@@ -511,7 +511,14 @@ function required(run) {
   return run.status === "action_required" || run.conclusion === "action_required";
 }
 
-export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false, unexecuted }) {
+export function ciHandoff(snapshot) {
+  const ci = selectCiHandoff(snapshot);
+  return ci.unattributedRuns?.length
+    ? { protection: "unknown-ci-authorization", needsSourceCheck: true }
+    : ci;
+}
+
+function selectCiHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false, unexecuted }) {
   if (!pr.head) {
     return {};
   }
@@ -577,23 +584,23 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   const boundary = confirmed.forkRun
     ? time(confirmed.forkRun.created_at)
     : (confirmed.released ?? 0);
-  if (
-    !confirmed.task &&
-    unattributed.some((run) => {
-      const created = time(run.created_at);
-      if (created && created < boundary) {
-        return false;
+  const unattributedRuns = [];
+  if (!confirmed.task) {
+    for (const run of unattributed) {
+      if (singleSkip(run) || (sameRepository && !approvalCapable(run))) {
+        continue;
       }
-      if (sameRepository) {
-        return approvalCapable(run);
+      const created = time(run.created_at);
+      if (!boundary || !created || (required(run) && created >= boundary)) {
+        return { ...unknown, needsSourceCheck: true };
       }
       const queued = run.status === "queued" && !run.conclusion && (run.run_attempt ?? 1) === 1;
-      return !singleSkip(run) && (!boundary || !queued);
-    })
-  ) {
-    return { ...unknown, needsSourceCheck: true };
+      if (!required(run) && !queued) {
+        unattributedRuns.push(run);
+      }
+    }
   }
-  return { ...confirmed, needsSourceCheck: true };
+  return { ...confirmed, needsSourceCheck: true, unattributedRuns };
 }
 
 function matchingCiHandoff(pr, matching, unexecuted) {
@@ -658,7 +665,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
   let uniqueSource = verifiedSource;
   const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
   for (;;) {
-    const ci = ciHandoff({
+    const ci = selectCiHandoff({
       pr,
       workflowRuns: jobless.size ? workflowRuns.filter((run) => !jobless.has(run)) : workflowRuns,
       timeline,
@@ -689,7 +696,10 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     const result = execution?.released ? execution : ci;
     const checkOverlap = checkApproval || Boolean(ci.task);
     const checkRelease = result.released && pr.base?.repo?.id;
-    if (!ci.approvalIntervals?.length || (!checkOverlap && !checkRelease)) {
+    if (
+      (!ci.approvalIntervals?.length && !ci.unattributedRuns?.length) ||
+      (!checkOverlap && !checkRelease)
+    ) {
       return result;
     }
     let released = result.released;
@@ -698,7 +708,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     if (result.approvalSince && result.released) {
       approvalIntervals.push({ since: result.approvalSince, through: result.released });
     }
-    for (const { since, through, replacement } of ci.approvalIntervals) {
+    for (const { since, through, replacement } of ci.approvalIntervals ?? []) {
       if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
         const outcome = await forkRunOutcome(io, replacement, checkOverlap, since);
         if (checkRelease && !outcome.released && !outcome.unexecuted) {
@@ -714,6 +724,14 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       }
       if (since) {
         approvalIntervals.push({ since, through });
+      }
+    }
+    if (checkRelease) {
+      for (const run of ci.unattributedRuns ?? []) {
+        const outcome = await forkRunOutcome(io, run, false, 0);
+        if (!outcome.unexecuted && (!outcome.released || outcome.released > released)) {
+          return { protection: "unknown-ci-authorization" };
+        }
       }
     }
     return { ...result, released, protection, approvalSince: 0, approvalIntervals };

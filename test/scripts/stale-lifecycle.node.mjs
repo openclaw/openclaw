@@ -2886,7 +2886,20 @@ describe("Barnacle maintainer handoffs", () => {
       params.run_id === older.id ? { data: { jobs: [later], total_count: 1 } } : list(params);
     const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
     assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    const listPulls = h.options.github.rest.pulls.list;
+    h.run.pull_requests = [{ number: 10 }];
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12 }],
+    });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    later.started_at = WARNING;
+    later.steps[0].started_at = WARNING;
+    assert.equal((await scan()).action, "close");
     later.steps = [];
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.run.pull_requests = [];
+    h.options.github.rest.pulls.list = listPulls;
+    later.started_at = RECENT;
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     actions.listJobsForWorkflowRunAttempt = async (params) => {
       if (params.run_id === older.id) {
