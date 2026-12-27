@@ -14,6 +14,10 @@ import {
   type SignedStatement,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import { memoryStore as profileFixture } from "./openclaw-id.test-support.js";
@@ -24,9 +28,16 @@ const now = () => Math.floor(Date.now() / 1000);
 
 const memoryStore = profileFixture;
 
-async function linkedClaw() {
+async function linkedClaw(onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>) {
   const store = memoryStore();
-  const authority = createOpenClawIdAuthority(store);
+  const authority = createOpenClawIdAuthority(
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    onDevicesRemoved,
+  );
   const kGw = formatEd25519PublicKey((await generateEd25519Signer()).publicKey);
   const prep = await authority.prepareLink({
     kSrv: K_SRV,
@@ -89,7 +100,6 @@ function serviceFor(authority: Awaited<ReturnType<typeof linkedClaw>>["authority
       keys.map((key) => `conn-${key.slice(5, 9)}`),
     ),
     cancelRuns: vi.fn(async (connections: readonly string[]) => connections.length),
-    stopDeviceWork: vi.fn(async () => {}),
     closeConnections: vi.fn(),
     revokeDeviceTokens: vi.fn(async (tokens) => [...tokens]),
     describeActivity: vi.fn((keys: readonly string[]) =>
@@ -117,6 +127,53 @@ function serviceFor(authority: Awaited<ReturnType<typeof linkedClaw>>["authority
 }
 
 describe("Gateway membership authority and enforcement", () => {
+  it.each(["tunnel", "mailbox"] as const)(
+    "reports only devices removed on purpose over the %s",
+    async (channel) => {
+      const removed = vi.fn(async (_peerKeys: readonly string[]) => {});
+      const claw = await linkedClaw(removed);
+      setRuntimeConfigSnapshot({
+        gateway: {
+          roles: {
+            definitions: {
+              viewer: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
+            },
+          },
+        },
+      });
+      try {
+        const [bob, replacement] = [1, 2].map(() => formatIrohEndpointKey(randomBytes(32)));
+        const submit = async (target: MembershipTarget) => {
+          const seq = (claw.authority.current()?.authority?.seq ?? 0) + 1;
+          expect(
+            await claw.authority.submit(await claw.sign(seq, target, claw.root), channel),
+          ).toMatchObject({ ok: true });
+        };
+        await submit({
+          op: "add",
+          account_id: "acct-bob",
+          role: "operator",
+          peer_keys: [bob!],
+          invite_id: null,
+        });
+        await submit({ op: "set_role", account_id: "acct-bob", role: "viewer" });
+        // The recovery kit gives the owner's device new keys and drops the old ones.
+        const cert = await signStatement(
+          "OwnerDeviceCert",
+          { ...claw.cert.body, peer_keys: [replacement!] },
+          claw.root,
+        );
+        await submit({ op: "add_owner_device", cert });
+        expect((await claw.authority.admittedPeerKeys()).admitted).not.toContain(claw.w1);
+        expect(removed).not.toHaveBeenCalled();
+        await submit({ op: "revoke_device", peer_key: bob! });
+        expect(removed.mock.calls).toEqual([[[bob]]]);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
   it("adds a member from an owner device over the tunnel and admits its key", async () => {
     const claw = await linkedClaw();
     const { service } = serviceFor(claw.authority);
@@ -209,7 +266,6 @@ describe("Gateway membership authority and enforcement", () => {
     const connection = `conn-${bob.slice(5, 9)}`;
     expect(effects.captureConnections).toHaveBeenCalledWith([bob]);
     expect(effects.cancelRuns).toHaveBeenCalledWith([connection]);
-    expect(vi.mocked(effects.stopDeviceWork!).mock.calls).toEqual([[[bob]]]);
     expect(effects.closeConnections).toHaveBeenCalledWith([connection]);
     expect(effects.revokeDeviceTokens).toHaveBeenCalledWith([
       { deviceId: "bob-device", role: "operator", peerKey: bob },

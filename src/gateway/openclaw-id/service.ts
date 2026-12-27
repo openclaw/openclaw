@@ -390,6 +390,7 @@ export function createOpenClawIdService(params: {
               onReduced,
               scheduler,
               initialRead,
+              stopDeviceWork,
             );
             const stored = await owner.load();
             if (stored?.upgrade) {
@@ -578,9 +579,6 @@ export function createOpenClawIdService(params: {
       return result;
     }
     const removal = await applyEvents(result.events);
-    await stopDeviceWork(
-      result.events.flatMap((event) => (event.type === "disconnect" ? event.peer_keys : [])),
-    );
     return removal ? { ...result, removal } : result;
   };
 

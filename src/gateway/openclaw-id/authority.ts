@@ -68,6 +68,7 @@ import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,
   assertSandboxGrantReady,
+  removedDevicePeers,
   roleChangeDisconnects,
   refuseMemberRole,
 } from "./member-role-change.js";
@@ -628,8 +629,9 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    submit(input: unknown, channel: Channel): Promise<AuthorityAccepted | AuthorityRefusal> {
-      return serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
+    async submit(input: unknown, channel: Channel): Promise<AuthorityAccepted | AuthorityRefusal> {
+      let removed: IrohEndpointKey[] = [];
+      const outcome = await serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
         const stored = await load();
         if (!stored?.authority) {
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
@@ -669,6 +671,7 @@ export function createOpenClawIdAuthority(
             ? new Map([[roleChange.account_id, roleChange.role]])
             : undefined,
         );
+        removed = removedDevicePeers(input, result.events);
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,
@@ -676,6 +679,10 @@ export function createOpenClawIdAuthority(
           events: [...expiry, ...result.events, ...reconnect],
         };
       }).catch(refuseMemberRole);
+      if (removed.length) {
+        await onDevicesRemoved?.(removed);
+      }
+      return outcome;
     },
 
     registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {

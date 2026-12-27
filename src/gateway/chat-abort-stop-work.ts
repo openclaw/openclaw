@@ -1,5 +1,8 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  stopRestoredExecServices,
+} from "../agents/bash-process-control.js";
 import { abortControlledSubagents } from "../agents/subagents/cancel-descendants.js";
 import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
@@ -200,6 +203,16 @@ async function stopOperatorWork(
     settlementFailures.push(error);
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
+  if ("openclawIdPeerKeys" in params) {
+    await stopRestoredExecServices(
+      (source) =>
+        source.kind === "gateway" &&
+        params.openclawIdPeerKeys.has(source.snapshot.openclawIdPrincipal?.peerKey ?? ""),
+    ).catch((error: unknown) => {
+      settlementFailures.push(error);
+      context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
+    });
+  }
   // Cloud workers record who started a command, not which device, so a device's commands stay there.
   const workerResult: Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> =
     "openclawIdPeerKeys" in params

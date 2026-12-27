@@ -266,6 +266,24 @@ export async function stopSessionExecProcesses(
   );
 }
 
+/** Stops services restored after a restart, whose requester is known only from their saved record. */
+export async function stopRestoredExecServices(
+  startedBy: (source: NonNullable<ProcessSession["operatorSource"]>) => boolean,
+): Promise<void> {
+  await drainExecSessions(
+    listExecSessionsForCancellation().filter(
+      (session) =>
+        session.durable &&
+        !session.accessLossOwners &&
+        session.operatorSource &&
+        (!session.exited || session.finalizing) &&
+        startedBy(session.operatorSource),
+    ),
+    () => {},
+    "Service",
+  );
+}
+
 function collectExecRequestOwners(
   target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,

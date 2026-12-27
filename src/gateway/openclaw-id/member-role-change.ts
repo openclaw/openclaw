@@ -2,6 +2,7 @@ import {
   parseStatement,
   type AuthorityEvent,
   type AuthorityState,
+  type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { onOperatorRolePolicyChanged } from "../operator-role-policy.js";
@@ -80,6 +81,25 @@ export function roleChangeDisconnects(
     return previous && previous.role !== member.role ? member.peer_keys : [];
   });
   return peerKeys.length > 0 ? [{ type: "disconnect", peer_keys: peerKeys }] : [];
+}
+
+/** Keys that a signed change removes on purpose, not ones it replaces, expires or only reconnects. */
+export function removedDevicePeers(
+  input: unknown,
+  events: readonly AuthorityEvent[],
+): IrohEndpointKey[] {
+  const parsed = parseStatement(input);
+  if (!parsed.ok) {
+    return [];
+  }
+  if (parsed.statement.type !== "Revocation") {
+    const change = parseStatement(input, "MembershipChange");
+    const op = change.ok && change.statement.body.target.op;
+    if (op !== "remove" && op !== "revoke_device") {
+      return [];
+    }
+  }
+  return events.flatMap((event) => (event.type === "disconnect" ? event.peer_keys : []));
 }
 
 export function publishMemberProfileRoleChanges(params: {

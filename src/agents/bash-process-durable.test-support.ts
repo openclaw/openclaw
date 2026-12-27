@@ -50,10 +50,12 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
+  stopRestoredExecServices,
 } from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
@@ -519,6 +521,70 @@ for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] 
     });
   });
 }
+
+void it("stops a service after a restart only for the device that started it", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const removedPeer = `iroh:${"aa".repeat(32)}`;
+    const openclawIdPrincipal = {
+      kind: "owner" as const,
+      peerKey: removedPeer,
+      authority: {
+        v: 2 as const,
+        clawId: "synthetic-claw",
+        generation: "synthetic-generation",
+        grantId: "synthetic-grant",
+      },
+    };
+    const operator = createTestOperatorAuthority({
+      profileId: "same-person",
+      scopes: ["operator.admin"],
+      openclawIdPrincipal,
+      recoverySnapshot: {
+        profileId: "same-person",
+        openclawIdPrincipal,
+        scopes: ["operator.admin"],
+        assignedRole: null,
+        githubLogin: null,
+        grant: null,
+        aliasBindingIds: [],
+        authPolicy: {
+          generation: "",
+          grantGeneration: "synthetic",
+          role: "operator",
+          authMethod: "trusted-proxy",
+        },
+        controlUiAdmin: true,
+        localOperator: false,
+        sourceIngress: "control-ui",
+      },
+    });
+    const { id } = await withExecRequestTurn(
+      {
+        identity: {
+          agentId: "main",
+          sessionKey,
+          sessionId,
+          initiatingPersonalOperator: operator,
+        },
+      },
+      () => launch(state, false),
+    );
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const stop = (peerKey: string) =>
+      stopRestoredExecServices(
+        (source) =>
+          source.kind === "gateway" && source.snapshot.openclawIdPrincipal?.peerKey === peerKey,
+      );
+    await stop(`iroh:${"bb".repeat(32)}`);
+    assert.equal(getSession(id)?.exited, false);
+    await stop(removedPeer);
+    assert.equal(getSession(id), undefined);
+    assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
+  });
+});
 
 void it("re-adopts persisted work with scoped list/log/poll/kill and restart admission", async () => {
   await scenario(async (state, managerFile) => {

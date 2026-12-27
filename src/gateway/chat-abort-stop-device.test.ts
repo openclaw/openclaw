@@ -1,6 +1,7 @@
 import { afterEach, expect, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { listRunningSessions } from "../agents/bash-process-registry.js";
+import { addSession, listRunningSessions, markExited } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
@@ -46,6 +47,7 @@ async function start(name: string, peerKey?: string) {
   expect(result.details).toMatchObject({ status: "running" });
 }
 
+/** Restored services have no scope, so they show as empty names. */
 const running = () =>
   listRunningSessions()
     .map((session) => session.scopeKey ?? "")
@@ -57,7 +59,28 @@ it("stops commands that outlived their reply only for the removed devices", asyn
   await start("approved-by-removed", "approved-peer");
   await start("other-device", "other-peer");
   await start("this-computer");
-  expect(running()).toEqual(["approved-by-removed", "other-device", "removed", "this-computer"]);
+  const restored = (["removed-peer", "other-peer"] as const).map((peerKey) => {
+    const cancel = vi.fn(async () => markExited(session, null, "SIGTERM", "killed"));
+    const session = createProcessSessionFixture({ id: `restored-${peerKey}`, backgrounded: true });
+    // SAFETY: stopping reads only the saved principal and the durable cancel function.
+    Object.assign(session, {
+      durable: { cancel },
+      operatorSource: {
+        kind: "gateway",
+        snapshot: { openclawIdPrincipal: { kind: "owner", peerKey } },
+      },
+    });
+    addSession(session);
+    return cancel;
+  });
+  expect(running()).toEqual([
+    "",
+    "",
+    "approved-by-removed",
+    "other-device",
+    "removed",
+    "this-computer",
+  ]);
   const listAsync = vi.fn();
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {
@@ -71,7 +94,8 @@ it("stops commands that outlived their reply only for the removed devices", asyn
       stopReason: "access-removed",
     }),
   ).toEqual({ status: "stopped" });
-  expect(running()).toEqual(["other-device", "this-computer"]);
+  expect(running()).toEqual(["", "other-device", "this-computer"]);
+  expect(restored.map((cancel) => cancel.mock.calls.length)).toEqual([1, 0]);
   // Cloud workers can't tell a person's devices apart, so they aren't asked.
   expect(listAsync).not.toHaveBeenCalled();
 });
