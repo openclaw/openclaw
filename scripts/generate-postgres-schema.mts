@@ -281,9 +281,9 @@ export async function generatePostgresSchemas(
     const data = catalogs[name]!;
     let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
-      // The cache-only v49 migration leaves unrelated SQLite additions deferred.
+      // The cache-only v49 and SQLite-only v50 migrations leave unrelated SQLite additions deferred.
       // Continuation (karmaterminal): the fork's recipient-authority and lineage steps defer them too.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 51) {
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 52) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&
@@ -306,6 +306,16 @@ export async function generatePostgresSchemas(
           (table) => table.name !== "session_transcript_cold_cleanup_marks",
         );
       }
+      const reportRunTables = new Set(["transcript_report_runs", "transcript_report_run_coverage"]);
+      for (const item of data.objects) {
+        if (reportRunTables.has(item.table)) {
+          item.sql = null;
+          item.category = "SQLite-only table";
+          item.reason =
+            "SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.";
+        }
+      }
+      data.tables = data.tables.filter((table) => !reportRunTables.has(table.name));
       translatePostgresTriggers(data);
       v48CacheIndexes = projectAgentCache(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
@@ -338,6 +348,7 @@ export async function generatePostgresSchemas(
           item.category !== "SQLite-only cache index" &&
           item.category !== "same-version SQLite index" &&
           item.category !== "same-version SQLite table" &&
+          item.category !== "SQLite-only table" &&
           [
             "table",
             "column",

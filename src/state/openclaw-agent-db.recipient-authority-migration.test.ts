@@ -1,5 +1,5 @@
-// Recipient authority is the strict step after upstream's schema 49 (cache projection, which leaves
-// SQLite unchanged) and 48 (trajectory archive). SQLite's
+// Recipient authority is the strict step after upstream's schema 50 (transcript report runs), 49
+// (cache projection, which leaves SQLite unchanged) and 48 (trajectory archive). SQLite's
 // v47 DDL is byte identical to the captured v45 DDL because v46 and v47 change PostgreSQL search only.
 import fs, { readFileSync } from "node:fs";
 import path from "node:path";
@@ -44,6 +44,7 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
 import { withoutAgentOptionalReferencesIndex } from "./openclaw-agent-storage-schema.js";
 import { withoutAgentTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
+import { withoutAgentTranscriptReportRuns } from "./openclaw-agent-transcript-report-runs-schema.js";
 import {
   assertOpenClawMigrationWitnessPreserved,
   captureOpenClawMigrationWitness,
@@ -52,6 +53,7 @@ import {
   AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -192,10 +194,10 @@ function hasRecipientAuthorityTable(handle: EngineConnection): boolean {
   );
 }
 
-const upstreamV49Fixture = migrationFixture({
+const upstreamV50Fixture = migrationFixture({
   seed(database) {
-    database.exec(getOpenClawAgentMigrationSchema(AGENT_CACHE_PROJECTION_SCHEMA_VERSION));
-    seedVersion(database, AGENT_CACHE_PROJECTION_SCHEMA_VERSION);
+    database.exec(getOpenClawAgentMigrationSchema(AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION));
+    seedVersion(database, AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION);
     database.exec(`INSERT INTO session_nodes (session_key, current_session_id, entry_json, entry_valid, updated_at)
         VALUES ('agent:main:retained', 'retained', '{"sessionId":"retained","updatedAt":1}', 1, 1);
       INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
@@ -205,7 +207,7 @@ const upstreamV49Fixture = migrationFixture({
       INSERT INTO cache_entries (scope, key, value_json, updated_at)
         VALUES ('talk-client-voice-sessions', 'voice', '{"status":"open"}', 1);`);
   },
-  predecessor: AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+  predecessor: AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
   target: OPENCLAW_AGENT_SCHEMA_VERSION,
   scope: [
     "schema_meta",
@@ -352,16 +354,18 @@ describe("openclaw agent database", () => {
     }
   });
 
-  // The current schema without the continuation steps (50, 51), upstream's v48 archive and its
-  // two unversioned additions must be upstream's captured v47 layout, the v45 SQLite DDL.
+  // The current schema without the continuation steps (51, 52), upstream's v50 report runs, its v48 archive
+  // and its two unversioned additions must be upstream's captured v47 layout, the v45 SQLite DDL.
   it("derives upstream's captured SQLite layout by removing the continuation steps", () => {
     expect(
       schemaLayout(
         withoutAgentTrajectoryArchive(
           withoutAgentOptionalReferencesIndex(
             withoutAgentColdCleanupMarks(
-              withoutSessionRecipientAuthoritySchema(
-                withoutAgentContinuationLineageSchema(OPENCLAW_AGENT_SCHEMA_SQL),
+              withoutAgentTranscriptReportRuns(
+                withoutSessionRecipientAuthoritySchema(
+                  withoutAgentContinuationLineageSchema(OPENCLAW_AGENT_SCHEMA_SQL),
+                ),
               ),
             ),
           ),
@@ -370,19 +374,23 @@ describe("openclaw agent database", () => {
     ).toBe(schemaLayout(readCapturedAgentSchema("openclaw-agent-schema-v45.sql")));
   });
 
-  // Upstream's v48 and v49 stores share one SQLite layout (v49 changes PostgreSQL only). Both take
-  // upstream's remaining step first, then only the continuation steps: 50 (authority) and 51
-  // (lineage); a second run changes nothing.
+  // Upstream's v48 and v49 stores share one SQLite layout (v49 changes PostgreSQL only); v50 adds the
+  // report-runs tables. Each takes upstream's remaining steps first, then only the continuation
+  // steps: 51 (authority) and 52 (lineage); a second run changes nothing.
   it.each([
     ["v48 trajectory-archive", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
     ["v49 cache-projection", AGENT_CACHE_PROJECTION_SCHEMA_VERSION],
+    ["v50 report-runs", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
   ])("migrates upstream's %s database through the continuation steps alone", async (_, version) => {
     const env = { OPENCLAW_STATE_DIR: createTempStateDir() };
+    const upstreamSchema = withoutSessionRecipientAuthoritySchema(
+      withoutAgentContinuationLineageSchema(OPENCLAW_AGENT_SCHEMA_SQL),
+    );
     const databasePath = stageAgentDatabase(
       env,
-      withoutSessionRecipientAuthoritySchema(
-        withoutAgentContinuationLineageSchema(OPENCLAW_AGENT_SCHEMA_SQL),
-      ),
+      version < AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION
+        ? withoutAgentTranscriptReportRuns(upstreamSchema)
+        : upstreamSchema,
       version,
     );
     {
@@ -441,12 +449,12 @@ describe("openclaw agent database", () => {
     expect(layout()).toEqual(migratedLayout);
   });
 
-  // Upstream's v49 store takes both continuation steps in one transaction: a refused commit leaves
+  // Upstream's v50 store takes both continuation steps in one transaction: a refused commit leaves
   // its version, layout and rows exactly as they were.
   it.each(["commit", "rollback"])(
-    "runs the continuation steps on upstream's v49 store atomically (%s)",
+    "runs the continuation steps on upstream's v50 store atomically (%s)",
     async (outcome) => {
-      await upstreamV49Fixture("upstream-v49.sqlite", async ({ database, migrate }) => {
+      await upstreamV50Fixture("upstream-v50.sqlite", async ({ database, migrate }) => {
         const layout = () =>
           rows(database, "SELECT type, name, sql FROM sqlite_schema ORDER BY type, name");
         const before = { witness: agentWitness(database), layout: layout() };
@@ -457,7 +465,7 @@ describe("openclaw agent database", () => {
           assertOpenClawMigrationWitnessPreserved(before.witness, agentWitness(database)),
         ).toEqual({ warnings: [] });
         if (outcome === "rollback") {
-          expectVersion(database, AGENT_CACHE_PROJECTION_SCHEMA_VERSION);
+          expectVersion(database, AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION);
           expect(layout()).toEqual(before.layout);
           return;
         }

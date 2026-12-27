@@ -190,7 +190,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
       database
         .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
         .get() !== undefined;
-    // Seed real predecessor state and agent v50 schemas with custody rows
+    // Seed real predecessor state and agent v51 schemas with custody rows
     const statePre = new DatabaseSync(stateDbPath);
     try {
       statePre.exec(getOpenClawStatePredecessorSchema(stateStart));
@@ -226,11 +226,11 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
 
     const agentPre = new DatabaseSync(agentDbPath);
     try {
-      agentPre.exec(getOpenClawAgentMigrationSchema(50));
-      agentPre.exec("PRAGMA user_version = 50;");
+      agentPre.exec(getOpenClawAgentMigrationSchema(51));
+      agentPre.exec("PRAGMA user_version = 51;");
       agentPre
         .prepare(
-          "INSERT OR REPLACE INTO schema_meta(meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 50, 'main', '2026.12.10', ?, ?)",
+          "INSERT OR REPLACE INTO schema_meta(meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 51, 'main', '2026.12.10', ?, ?)",
         )
         .run(Date.now(), Date.now());
     } finally {
@@ -238,7 +238,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
     }
 
     // Open through canonical owners -> upgrades state to 44 (upstream's 43 first when it is due, then
-    // continuation 44) and agent 50->51 via doctor maintenance lease
+    // continuation 44) and agent 51->52 via doctor maintenance lease
     const upgradeEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const stateHandle = openOpenClawStateDatabase({ env: upgradeEnv });
     await withAgentDatabaseMaintenanceLease({ env: upgradeEnv }, async (maintenance) => {
@@ -260,7 +260,7 @@ describe("Class A Tier 1: schema, migration, and adoption", () => {
       const aVer = (adb.prepare("PRAGMA user_version;").get() as { user_version: number })
         .user_version;
       expect(sVer).toBe(44);
-      expect(aVer).toBe(51);
+      expect(aVer).toBe(52);
       expect(hasMeetingIndex(sdb)).toBe(false);
 
       // Verify backfill of obligation_state and clearing of terminal_notice_pending for held_reset_released

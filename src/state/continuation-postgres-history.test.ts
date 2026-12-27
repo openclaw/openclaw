@@ -17,7 +17,7 @@ function step(schema: typeof agentEngineSchema | typeof stateEngineSchema, versi
 
 describe("PostgreSQL history before continuation lineage", () => {
   it.each([
-    ["agent v51", agentEngineSchema, 51],
+    ["agent v52", agentEngineSchema, 52],
     ["state v44", stateEngineSchema, 44],
   ] as const)("%s starts from a schema without continuation names", (_name, schema, version) => {
     const { fromSchema } = step(schema, version);
@@ -28,6 +28,7 @@ describe("PostgreSQL history before continuation lineage", () => {
   });
 
   it.each([
+    ["agent", 51, loadAgentPortDescriptor],
     ["agent", 50, loadAgentPortDescriptor],
     ["agent", 49, loadAgentPortDescriptor],
     ["agent", 48, loadAgentPortDescriptor],
@@ -42,8 +43,8 @@ describe("PostgreSQL history before continuation lineage", () => {
     ).not.toMatch(CONTINUATION_NAMES);
   });
 
-  it("agent v51 adds every foreign key its generated schema declares", () => {
-    const { sql } = step(agentEngineSchema, 51);
+  it("agent v52 adds every foreign key its generated schema declares", () => {
+    const { sql } = step(agentEngineSchema, 52);
     const declared = agentEngineSchema.postgres
       .match(/ALTER TABLE "[^"]+" ADD FOREIGN KEY[^;]*;/gu)
       ?.filter((statement) => CONTINUATION_NAMES.test(statement));
@@ -53,8 +54,8 @@ describe("PostgreSQL history before continuation lineage", () => {
     }
   });
 
-  it("agent v51 leaves the transcript table alone", () => {
-    const { sql } = step(agentEngineSchema, 51);
+  it("agent v52 leaves the transcript table alone", () => {
+    const { sql } = step(agentEngineSchema, 52);
     expect(sql).toContain('CREATE TABLE "transcript_event_owner_lineage"');
     expect(sql).not.toMatch(/(?:ALTER|UPDATE)\s+(?:TABLE\s+)?"?transcript_events"?\s/u);
   });

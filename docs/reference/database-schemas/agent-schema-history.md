@@ -59,7 +59,8 @@ title: "Agent schema history"
 | 47      | Language-independent PostgreSQL keyword search             | `v2026.12.9`  |
 | 48      | Trajectory archive tables                                  | `v2026.12.15` |
 | 49      | Smaller PostgreSQL cache indexes for open voice sessions   | Unreleased    |
-| 50      | Continuation: recipient authority for named returns        | `Unreleased`  |
+| 50      | SQLite index of helper result run IDs                      | Unreleased    |
+| 51      | Continuation: recipient authority for named returns        | `Unreleased`  |
 
 Version 3 never shipped. Versions 2 and 4-8 first appeared in `v2026.7.2-beta.1`, and version 9 in `v2026.7.2-beta.2`.
 
@@ -87,9 +88,13 @@ Development databases that have session tables and a schema version below 8 cann
 
 ## Version notes
 
+### Agent schema 51
+
+Continuation adds `session_recipient_authority`: one recipient-authority generation per session key for delayed named returns. It survives session materialization and deletion. Gateway startup or `openclaw doctor --fix` creates the table in the transaction that advances the version, and imports valid UUID-v4 epochs from earlier session entries. Invalid values never create authority; malformed session entries stay for Doctor to repair. Doctor backs up only the new table for this step. Older builds refuse schema 51: to roll back, restore the pre-upgrade backup with its matching build.
+
 ### Agent schema 50
 
-Continuation adds `session_recipient_authority`: one recipient-authority generation per session key for delayed named returns. It survives session materialization and deletion. Gateway startup or `openclaw doctor --fix` creates the table in the transaction that advances the version, and imports valid UUID-v4 epochs from earlier session entries. Invalid values never create authority; malformed session entries stay for Doctor to repair. Doctor backs up only the new table for this step. Older builds refuse schema 50: to roll back, restore the pre-upgrade backup with its matching build.
+SQLite adds two empty tables: one records which helper result each saved chat message belongs to, and one records how far each chat has been read. A chat's entries fill in the first time it saves a helper result or notice it has not saved before. That first save reads all of the chat's saved helper results and notices once, which takes longer on chats with many of them. After saved messages in a chat are rewritten or removed, the next such save reads them once more. Later saves read only what was added since. PostgreSQL changes only its version number. Existing messages are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
 
 ### Agent schema 49
 

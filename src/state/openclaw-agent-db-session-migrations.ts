@@ -19,10 +19,12 @@ import { migrateAgentMemberAccessInTransaction } from "./openclaw-agent-member-a
 import { sessionRecipientAuthoritySchemaSql } from "./openclaw-agent-recipient-authority-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { AGENT_TRAJECTORY_ARCHIVE_SQL } from "./openclaw-agent-trajectory-archive-schema.js";
+import { agentTranscriptReportRunsSql } from "./openclaw-agent-transcript-report-runs-schema.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
 
@@ -38,6 +40,9 @@ export function migrateSessionAccessVersionSteps(
   }
   if (crossesVersion(AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION)) {
     db.exec(AGENT_TRAJECTORY_ARCHIVE_SQL);
+  }
+  if (crossesVersion(AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION)) {
+    db.exec(agentTranscriptReportRunsSql());
   }
 }
 

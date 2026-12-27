@@ -10,8 +10,8 @@ afterEach(() => vi.restoreAllMocks());
 
 it("reads the agent version through its exported constant alias", async () => {
   const { agent } = await readHeadFloorSides();
-  expect(agent.version).toBe(51);
-  expect(agent.agentReaderFloor?.(undefined, 51)).toBe(51);
+  expect(agent.version).toBe(52);
+  expect(agent.agentReaderFloor?.(undefined, 52)).toBe(52);
 });
 
 it("keeps reading a numeric version literal", async () => {

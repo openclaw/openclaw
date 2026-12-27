@@ -19,7 +19,7 @@
     ],
     "schemaVersions": {
       "state": 44,
-      "agent": 51
+      "agent": 52
     }
   },
   "description": "Multi-channel AI gateway with extensible messaging integrations",

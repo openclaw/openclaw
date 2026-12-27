@@ -97,6 +97,7 @@ import {
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
   AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
@@ -108,8 +109,8 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV50Sql = withoutAgentContinuationLineagePostgresSchema(agentPostgresSql);
-  const agentPostgresV49Sql = withoutSessionRecipientAuthorityPostgresSchema(agentPostgresV50Sql);
+  const agentPostgresV51Sql = withoutAgentContinuationLineagePostgresSchema(agentPostgresSql);
+  const agentPostgresV49Sql = withoutSessionRecipientAuthorityPostgresSchema(agentPostgresV51Sql);
   const agentPostgresV48Sql = withLegacyAgentCacheIndexes(
     agentPostgresV49Sql,
     agentPostgresRuntime.v48CacheIndexes,
@@ -506,6 +507,24 @@ export function createAgentPostgresMigrations(
         WHERE meta_key = 'primary';`,
     },
     {
+      version: AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      schema: {
+        ...transcriptTriggerSchema,
+        postgres: agentPostgresV49Sql,
+        postgresTextSearchVersion: 3,
+      },
+      sql: `UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
       version: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
       minReader: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
       fromSchema: {
@@ -515,10 +534,10 @@ export function createAgentPostgresMigrations(
       },
       schema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresV50Sql,
+        postgres: agentPostgresV51Sql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresV50Sql)}
+      sql: `${sessionRecipientAuthorityPostgresSql(agentPostgresV51Sql)}
         UPDATE schema_meta SET schema_version = ${AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
@@ -529,7 +548,7 @@ export function createAgentPostgresMigrations(
       minReader: AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION,
       fromSchema: {
         ...transcriptTriggerSchema,
-        postgres: agentPostgresV50Sql,
+        postgres: agentPostgresV51Sql,
         postgresTextSearchVersion: 3,
       },
       schema: {

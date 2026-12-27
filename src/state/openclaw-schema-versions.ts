@@ -9,13 +9,14 @@ export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
 export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
 export const AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION = 48;
 export const AGENT_CACHE_PROJECTION_SCHEMA_VERSION = 49;
-export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 50;
-export const AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION = 51;
+export const AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION = 50;
+export const AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION = 51;
+export const AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION = 52;
 
-// v51 (continuation) adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
+// v52 (continuation) adds same-owner lineage columns, single-agent-DB adoption/staging/fencing,
 // operation-level write-ahead effect ledger, and interrupted obligation tables.
-// v50 (continuation) records durable session-key recipient-authority generations for delayed
-// named returns after upstream's v49.
+// v51 (continuation) records durable session-key recipient-authority generations for delayed
+// named returns after upstream's v50.
 export const OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
 
 export const AGENT_STRICT_READER_FLOOR = 43;

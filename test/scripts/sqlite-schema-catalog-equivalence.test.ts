@@ -18,6 +18,8 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
 import { withoutAgentColdCleanupMarks } from "../../src/state/openclaw-agent-session-transcript-archive-schema.js";
 import { withoutAgentOptionalReferencesIndex } from "../../src/state/openclaw-agent-storage-schema.js";
+import { withoutAgentTranscriptReportRuns } from "../../src/state/openclaw-agent-transcript-report-runs-schema.js";
+import { AGENT_CACHE_PROJECTION_SCHEMA_VERSION } from "../../src/state/openclaw-schema-versions.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import {
@@ -136,6 +138,17 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
+  it("keeps the pre-report-runs agent catalog readable after a build swap", () => {
+    const hash = "19232ec32be2dd5f5b891fa589ce57e969a50b2e38f1a62dfb2a330576a3e9da";
+    // Continuation (karmaterminal): the fork's pre-report-runs layout carries its own tables, so
+    // upstream's published hash is its v49 layout.
+    const upstreamSql = getOpenClawAgentMigrationSchema(AGENT_CACHE_PROJECTION_SCHEMA_VERSION);
+    const preRuns = readGeneratedSqliteFingerprint(upstreamSql);
+    expect(preRuns).toBeDefined();
+    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preRuns?.fingerprint);
+    expect(readSqliteAgentCatalog(hash)).toEqual(readGeneratedSqliteCatalog(upstreamSql));
+  });
+
   // Continuation (karmaterminal): upstream's own layouts, beside the fork's, for an installed
   // upstream build that still hashes them. The names count from upstream's v43.
   it.each([
@@ -196,16 +209,18 @@ describe("generated SQLite schema catalogs", () => {
   });
 
   // Continuation (karmaterminal): the fork's v48 and recipient-authority builds (fork v49, numbered
-  // 50 since upstream took 49) shipped without both same-version additions; no fork build carried
+  // 51 since upstream took 49 and 50) shipped without both same-version additions; no fork build carried
   // the index without the cleanup marks.
   it.each([
     [48, "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e"],
-    [50, "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9"],
+    [51, "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9"],
   ])(
     "keeps the fork's pre-cleanup v%s agent catalog readable after a build swap",
     (version, hash) => {
-      const sql = withoutAgentColdCleanupMarks(
-        withoutAgentOptionalReferencesIndex(getOpenClawAgentMigrationSchema(version)),
+      const sql = withoutAgentTranscriptReportRuns(
+        withoutAgentColdCleanupMarks(
+          withoutAgentOptionalReferencesIndex(getOpenClawAgentMigrationSchema(version)),
+        ),
       );
       const preCleanup = readGeneratedSqliteFingerprint(sql);
       expect(preCleanup).toBeDefined();

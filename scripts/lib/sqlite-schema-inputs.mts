@@ -19,6 +19,7 @@ import {
   AGENT_PROGRESS_CARD_SCHEMA_SQL,
   AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
   AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS,
   AGENT_V14_ADDITIVE_SCHEMA_SQL,
   AGENT_V14_BOARD_SCHEMA_SQL,
   AGENT_V14_CORE_SCHEMA_SQL,
@@ -34,10 +35,12 @@ import {
   withoutAgentOptionalReferencesIndex,
 } from "../../src/state/openclaw-agent-storage-schema.js";
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "../../src/state/openclaw-agent-transcript-fts-schema-source.js";
+import { withoutAgentTranscriptReportRuns } from "../../src/state/openclaw-agent-transcript-report-runs-schema.js";
 import {
   AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "../../src/state/openclaw-schema-versions.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
@@ -162,6 +165,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     add(`upstream-${id}`, "state", withoutContinuationState(sql));
   }
   add("agent", "agent", OPENCLAW_AGENT_SCHEMA_SQL);
+  add("agent-before-transcript-report-runs", "agent", AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS);
   add("agent-before-cold-cleanup-marks", "agent", AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
   add(
     "agent-before-optional-references-index",
@@ -169,8 +173,8 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   );
   // Continuation (karmaterminal): the fork's v48 builds and its recipient-authority builds (fork v49,
-  // numbered 50 since upstream took 49) predate both same-version additions, which arrive at those
-  // layouts with the fork's current v51.
+  // numbered 51 since upstream took 49 and 50) predate both same-version additions, which arrive at those
+  // layouts with the fork's current v52, as do upstream's report runs.
   for (const version of [
     AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
     AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
@@ -178,10 +182,19 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     add(
       `agent-version-${version}-before-cold-cleanup`,
       "agent",
-      withoutAgentColdCleanupMarks(
-        withoutAgentOptionalReferencesIndex(getOpenClawAgentMigrationSchema(version)),
+      withoutAgentTranscriptReportRuns(
+        withoutAgentColdCleanupMarks(
+          withoutAgentOptionalReferencesIndex(getOpenClawAgentMigrationSchema(version)),
+        ),
       ),
     );
+  }
+  // Continuation (karmaterminal): upstream's own v49 and v50 layouts, without the fork's tables.
+  for (const version of [
+    AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+    AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+  ]) {
+    add(`upstream-agent-version-${version}`, "agent", getOpenClawAgentMigrationSchema(version));
   }
   add(
     "upstream-agent-before-cold-cleanup-marks",

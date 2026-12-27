@@ -15,7 +15,7 @@ import {
 } from "./schema-migration.test-support.js";
 
 const predecessor = 30;
-// Continuation (karmaterminal): recipient authority (50) is the step after upstream's 49 and
+// Continuation (karmaterminal): recipient authority (51) is the step after upstream's 50 and
 // creates its table, so a migration from 30 reaches it too.
 const target = OPENCLAW_AGENT_SCHEMA_VERSION;
 const scope = [
@@ -33,6 +33,8 @@ const scope = [
   "trajectory_archive_runs",
   "trajectory_archive_state",
   "transcript_events",
+  "transcript_report_run_coverage",
+  "transcript_report_runs",
 ].toSorted();
 
 const withFixture = migrationFixture({ seed, predecessor, target, scope, admission: true });

@@ -57,9 +57,11 @@ import {
 } from "./openclaw-agent-tool-usage-schema.js";
 import { withoutAgentTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { withoutTrajectoryPayloadColumns } from "./openclaw-agent-trajectory-storage-migration.js";
+import { withoutAgentTranscriptReportRuns } from "./openclaw-agent-transcript-report-runs-schema.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 
 export const LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL = `
@@ -335,8 +337,11 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS =
-  withoutAgentColdCleanupMarks(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS =
+  withoutAgentTranscriptReportRuns(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS = withoutAgentColdCleanupMarks(
+  AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS,
+);
 export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX = withoutAgentOptionalReferencesIndex(
   AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
 );
@@ -384,7 +389,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
                   : targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
                     ? AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX
-                    : OPENCLAW_AGENT_SCHEMA_SQL;
+                    : targetVersion < AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION
+                      ? AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS
+                      : OPENCLAW_AGENT_SCHEMA_SQL;
   const lineageSchemaSql =
     targetVersion < AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
       ? withoutAgentContinuationLineageSchema(schemaSql)

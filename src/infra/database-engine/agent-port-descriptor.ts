@@ -81,6 +81,7 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withoutAgentPostgresTrajectoryArchive } from "../../state/openclaw-agent-trajectory-archive-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
+import { TRANSCRIPT_REPORT_RUN_TABLES } from "../../state/openclaw-agent-transcript-report-runs-schema.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
@@ -88,6 +89,7 @@ import {
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
@@ -260,7 +262,7 @@ export async function loadAgentPortDescriptor(
     if (backup?.version === sourceVersion && backup.id === "agent") {
       return backup;
     }
-    // Schema 50 (continuation) adds recipient authority, absent in upstream v49 and earlier.
+    // Schema 51 (continuation) adds recipient authority, absent in upstream v50 and earlier.
     if (
       backup ||
       OPENCLAW_AGENT_SCHEMA_VERSION !== AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION ||
@@ -288,6 +290,7 @@ export async function loadAgentPortDescriptor(
         47,
         AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
         AGENT_CACHE_PROJECTION_SCHEMA_VERSION,
+        AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
         AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
       ].includes(sourceVersion)
     ) {
@@ -449,6 +452,7 @@ export async function loadAgentPortDescriptor(
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
           SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+          ...TRANSCRIPT_REPORT_RUN_TABLES,
           ...metadata.sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             [

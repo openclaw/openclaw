@@ -30,7 +30,10 @@ import {
   OPENCLAW_AGENT_SCHEMA_V22_SQL,
 } from "./openclaw-agent-schema-v22.test-support.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
-import { AGENT_SEARCH_CASE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
@@ -503,7 +506,7 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
     });
-    // Continuation (karmaterminal): the recipient-authority step follows upstream's 49, so the
+    // Continuation (karmaterminal): the recipient-authority step follows upstream's 50, so the
     // only upgrade a v45 store still needs is to the current version.
     expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).toThrow(
       new RegExp(
@@ -609,6 +612,41 @@ it.each([45, 47])(
   },
 );
 
+it.each([
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION - 2,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION - 1,
+])("adds an empty report run index while migrating schema %i", async (previous) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+    const pathname = path("report-runs-upgrade.sqlite");
+    using db = new DatabaseSync(pathname);
+    db.exec(getOpenClawAgentMigrationSchema(previous));
+    seedVersion(db, previous);
+    expect(
+      readRow(
+        db,
+        "SELECT count(*) AS count FROM sqlite_schema WHERE name LIKE 'transcript_report_run%'",
+      ),
+    ).toEqual({ count: 0 });
+    await withAgentDatabaseMaintenanceLease({ env }, async () => {
+      runSqliteIntegrityOperationSync(
+        ensureOpenClawAgentDatabaseSchemaSteps(db, {
+          agentId: "main",
+          path: pathname,
+          env,
+          versionMigrationOnly: true,
+        }),
+      );
+    });
+    expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+    expect(
+      readRow(
+        db,
+        "SELECT (SELECT count(*) FROM transcript_report_runs) + (SELECT count(*) FROM transcript_report_run_coverage) AS count",
+      ),
+    ).toEqual({ count: 0 });
+  });
+});
+
 it.each([undefined, "quick"] as const)(
   "finishes the v47 archive and authority upgrade without scanning unchanged session tables (check: %s)",
   async (integrityCheck) => {
@@ -650,6 +688,8 @@ it.each([undefined, "quick"] as const)(
                   "PRAGMA integrity_check('session_recipient_authority');",
                   "PRAGMA integrity_check('trajectory_archive_runs');",
                   "PRAGMA integrity_check('trajectory_archive_state');",
+                  "PRAGMA integrity_check('transcript_report_run_coverage');",
+                  "PRAGMA integrity_check('transcript_report_runs');",
                 ]
               : [],
           );

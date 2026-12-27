@@ -1,6 +1,8 @@
 import { CLIENT_CREDENTIAL_SOURCE_TABLES } from "../infra/client-credential-schema.js";
 import { AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "./openclaw-agent-recipient-authority-schema.js";
+import { TRANSCRIPT_REPORT_RUN_TABLES } from "./openclaw-agent-transcript-report-runs-schema.js";
+import { AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
   MEETING_TRANSCRIPT_START_TIME_SCHEMA_VERSION,
@@ -45,6 +47,7 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     47: [],
     48: ["trajectory_archive_runs", "trajectory_archive_state"],
     49: [],
+    [AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION]: TRANSCRIPT_REPORT_RUN_TABLES,
     // Continuation: recipient authority is a strict reader-floor step.
     [AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION]: ["session_recipient_authority"],
   },
