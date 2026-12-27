@@ -46,11 +46,14 @@ export async function searchProjectedSessionTranscripts(params: {
     includeCatalog: true,
   };
   let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
-  const select = (deviceFilter: SessionListFilterParams["deviceFilter"], archivedKey?: string) => {
+  const select = (
+    deviceFilter: SessionListFilterParams["deviceFilter"],
+    archivedKeys?: ReadonlySet<string>,
+  ) => {
     const { prepared, presentation, filters } = prepareProjectedSessionList({
       projection,
-      opts: archivedKey ? { ...params.scope, archived: true } : params.scope,
-      key: archivedKey,
+      opts: archivedKeys ? { ...params.scope, archived: true } : params.scope,
+      candidateKeys: archivedKeys,
       deviceFilter,
       personalPins: params.personalPins,
       context: params.context,
@@ -146,24 +149,36 @@ export async function searchProjectedSessionTranscripts(params: {
         pages.every(({ path, page }) => {
           const { rows, target } = selected.stores.get(path)!;
           const next = current.stores.get(path);
-          const canVerifyNonHits = page.metadataSessionKeys && !page.indexing;
+          const missing = new Set<string>();
           for (const [key, row] of rows) {
-            const live =
-              next?.rows.get(key) ??
-              (canVerifyNonHits &&
-              !page.metadataSessionKeys?.includes(key) &&
-              !params.scope.archived &&
-              !page.hits.some((hit) => hit.sessionKey === key)
-                ? select(deviceFilter, key).stores.get(path)?.rows.get(key)
-                : undefined);
-            if (
-              live?.generation !== row.generation ||
+            const live = next?.rows.get(key);
+            if (!live) {
+              missing.add(key);
+            } else if (
+              live.generation !== row.generation ||
               live.storeTarget.agentId !== target.agentId
             ) {
               return false;
             }
           }
-          return true;
+          if (!missing.size) {
+            return true;
+          }
+          if (
+            params.scope.archived ||
+            !page.metadataSessionKeys ||
+            page.metadataSessionKeys.some((key) => missing.has(key)) ||
+            page.hits.some((hit) => missing.has(hit.sessionKey))
+          ) {
+            return false;
+          }
+          const archived = select(deviceFilter, missing).stores.get(path);
+          return (
+            archived?.target.agentId === target.agentId &&
+            [...missing].every(
+              (key) => archived.rows.get(key)?.generation === rows.get(key)!.generation,
+            )
+          );
         });
       if (projection.needsSelectionPreparation(selection)) {
         await projection.prepareSelection(selection);

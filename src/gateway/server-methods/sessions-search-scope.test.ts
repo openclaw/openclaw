@@ -1211,6 +1211,7 @@ test.each([
   ["pending update", true],
   ["archive", true],
   ["device archive", true],
+  ["archive during indexing", true],
   ["archive beside a truncated page", true],
   ["replace", false],
   ["revoke", false],
@@ -1241,6 +1242,7 @@ test.each([
       ];
       const read = transcriptSearch.searchSessionTranscripts;
       let calls = 0;
+      const placementReads = vi.fn((_ids: readonly string[]) => new Map<string, never>());
       vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
         const page = await read(...args);
         const sessionKey = expectDefined(others[calls++], "bounded search attempt");
@@ -1261,14 +1263,21 @@ test.each([
             }),
           });
         }
+        if (change === "device archive") {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: "agent:main:second" },
+            { archivedAt: Date.now() },
+          );
+          placementReads.mockClear();
+        }
         if (change === "placement refresh") {
           sessionChanges.emit({ all: true, scope: "worker-placements" });
         }
-        return page;
+        return change === "archive during indexing" ? { ...page, indexing: true } : page;
       });
       const context = requestContext(cfg);
       if (change === "placement refresh" || change === "device archive") {
-        context.workerSessionPlacementService = { getMany: () => new Map() };
+        context.workerSessionPlacementService = { getMany: placementReads };
         await initializeSessionReadContext(context);
         await expectDefined(
           getSessionRowProjection(context),
@@ -1300,6 +1309,14 @@ test.each([
         expect(result.payload?.sessions?.map((row) => row.key)).toEqual([visible]);
         expect(result.payload?.truncated).toBe(truncated || undefined);
         expect(result.payload).not.toHaveProperty("metadataSessionKeys");
+        if (change === "archive during indexing") {
+          expect(result.payload?.indexing).toBe(true);
+        }
+        if (change === "device archive") {
+          expect(placementReads).toHaveBeenCalledWith(
+            expect.arrayContaining(["main-first", "main-second"]),
+          );
+        }
         expect(calls).toBe(1);
       }
     });
