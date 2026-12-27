@@ -22,6 +22,7 @@ import {
 } from "../../auto-reply/commands-registry.js";
 import type { CommandArgChoice } from "../../auto-reply/commands-registry.types.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
+import { isRestartEnabled } from "../../config/commands.flags.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getPluginCommandEntrySpecs,
@@ -30,6 +31,8 @@ import {
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+
+const RESTART_GATED_COMMAND_KEYS = new Set(["restart", "update"]);
 
 export async function buildCommandsListResult(params: {
   sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
@@ -53,7 +56,10 @@ export async function buildCommandsListResult(params: {
     sessionKey: params.sessionKey,
     ...params.projectSkillRoot,
   });
-  const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
+  const restartEnabled = isRestartEnabled(params.cfg);
+  const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands }).filter(
+    (cmd) => restartEnabled || !RESTART_GATED_COMMAND_KEYS.has(cmd.key),
+  );
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
 
   const commands: CommandEntry[] = [];
