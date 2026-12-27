@@ -469,6 +469,9 @@ export function prepareCronToolArguments(args: unknown): unknown {
   return prepared;
 }
 
+const REMINDER_ADD_HINT =
+  'For a one-time reminder, use {"action":"add","job":{"name":"<planned name>","schedule":{"kind":"at","at":"YYYY-MM-DDTHH:mm","tz":"Area/City"},"payload":{"kind":"systemEvent","text":"<reminder>"}}}. Fill in the requested local time and time zone.';
+
 export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
   let recovered = false;
   if (!isRecord(params.job) || Object.keys(params.job).length === 0) {
@@ -479,10 +482,12 @@ export function readCronToolJob(params: Record<string, unknown>, action: "add" |
     }
   }
   if (!isRecord(params.job)) {
-    throw new Error("job required: provide an object or usable flat job fields");
+    const message = "job required: provide an object or usable flat job fields";
+    throw new Error(action === "add" ? `${message}. ${REMINDER_ADD_HINT}` : message);
   }
-  return {
-    job: canonicalizeCronToolObject(params.job),
-    recovered,
-  };
+  const job = canonicalizeCronToolObject(params.job);
+  if (action === "add" && job.schedule !== undefined && !isRecord(job.schedule)) {
+    throw new Error(`job.schedule must be an object. ${REMINDER_ADD_HINT}`);
+  }
+  return { job, recovered };
 }

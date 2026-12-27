@@ -76,6 +76,28 @@ it.each([
   expect(input).toEqual(original);
 });
 
+it("shows the nested reminder fields and leaves the planned slot available for a corrected add", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  const name = "Parcel";
+  const text = "Pick up the parcel";
+  await tool.execute("plan", { action: "plan", names: [name] });
+  for (const input of [{ name }, { name, schedule: "tomorrow at 9 am", text }]) {
+    await expect(tool.execute("invalid", { action: "add", ...input })).rejects.toThrow(
+      /"schedule":\{"kind":"at".*"tz":.*"payload":\{"kind":"systemEvent"/,
+    );
+  }
+  expect(callGatewayMock).not.toHaveBeenCalled();
+
+  const payload = { kind: "systemEvent", text };
+  const schedule = { kind: "at", at: "2026-12-05T09:00", tz: "UTC" };
+  await tool.execute("retry", { action: "add", job: { name, schedule, payload } });
+  expect(callGatewayMock).toHaveBeenCalledOnce();
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: { name, schedule: { kind: "at", at: "2026-12-05T09:00:00.000Z" }, payload },
+  });
+});
+
 it("keeps valid nested wrappers authoritative and rejects unusable recovery", () => {
   const tool = createTestCronTool();
   const nested = { schedule: { everyMs: 60_000 }, payload: { text: "Nested" } };
