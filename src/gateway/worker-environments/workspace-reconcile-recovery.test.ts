@@ -381,7 +381,7 @@ describe("worker workspace reconciliation recovery", () => {
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
     await expect(fs.readFile(path.join(local, "kept.txt"), "utf8")).resolves.toBe("base kept");
     await expect(fs.access(path.join(local, "added.bin"))).rejects.toThrow();
-    const [preserved] = (await fs.readdir(local)).filter((name) =>
+    const preserved = (await fs.readdir(local)).find((name) =>
       name.startsWith("added.bin.openclaw-cut-off-"),
     );
     expect(preserved).toBeDefined();
