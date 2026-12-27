@@ -855,6 +855,37 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(sleepWithAbort).not.toHaveBeenCalled();
     });
 
+    const followUp = { role: "user", content: "Include the totals.", timestamp: 1 } as const;
+    const steer = { ...followUp, __openclaw: { steerTargetRunId: runId } };
+    it("keeps a same-run steer with the settled tools when an account runs out", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        afterToolMessages: [steer],
+      });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+        transcript: fixture.attempt.messagesSnapshot,
+        unsettledTail: false,
+      });
+      expect(fixture.attempt.messagesSnapshot).toContainEqual(steer);
+    });
+
+    const otherSteer = { ...followUp, __openclaw: { steerTargetRunId: "other" } };
+    it.each<[string, TransportDropScenario]>([
+      ["a different turn", { afterToolMessages: [followUp, steer] }],
+      ["another run's steer", { afterToolMessages: [otherSteer] }],
+      ["an incomplete tool batch", { afterToolMessages: [steer], missingToolResult: true }],
+      ["an active tool", { afterToolMessages: [steer], activeCount: 1 }],
+    ])("does not carry tool results across %s", async (_, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...exhaustedAccount, ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+
     it("records both exhausted accounts and hands off without trying a third", async () => {
       using decisions = vi.spyOn(log, "warn").mockImplementation(() => {});
       const fixture = await recoverAfterTransportDrop(exhaustedAccount);

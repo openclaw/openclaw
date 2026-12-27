@@ -177,7 +177,10 @@ export async function recoverEmbeddedRunAttempt(input: {
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   const boundaryCompacted =
     promptErrorSource === "precheck" && attempt.requestBoundaryCompacted === true;
-  const settledEvidence = resolveSettledToolBatchEvidence(attempt, { midTurn: boundaryCompacted });
+  const settledEvidence = resolveSettledToolBatchEvidence(attempt, {
+    midTurn: boundaryCompacted,
+    run: attemptAssistant?.stopReason === "error" ? params : undefined,
+  });
   const recordRecoveryDecision = (
     decision: "accepted" | "rejected",
     reason:

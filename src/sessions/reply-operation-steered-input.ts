@@ -1,4 +1,5 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
@@ -75,6 +76,24 @@ export function recordAcceptedSteeredInput(
 export function readCommittedSteeredInputs(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
   return Array.from(accepted ?? []).flatMap((recorder) => recorder.getPersistedMessage?.() ?? []);
+}
+
+export function isSteeredInputForRun(
+  message: PersistedUserTurnMessage,
+  run: { runId: string; replyOperation?: object },
+): boolean {
+  const target = message.__openclaw?.steerTargetRunId;
+  if (target !== undefined) {
+    return target === run.runId;
+  }
+  return Boolean(
+    message.idempotencyKey &&
+      readCommittedSteeredInputs(run.replyOperation).some(
+        (input) =>
+          input.idempotencyKey === message.idempotencyKey &&
+          input.__openclaw?.steerTargetRunId === run.runId,
+      ),
+  );
 }
 
 export function noteReplyOperationSteeredUserInput(operation: object): void {

@@ -14,6 +14,14 @@ import {
 } from "../infra/agent-run-registry.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  replyMessageInjectionTargetOwner,
+  type ReplyMessageInjectionAttempt,
+} from "../sessions/session-controller.contracts.js";
+import {
+  beginReplyMessageInjectionTarget,
+  captureCurrentReplyMessageInjectionTarget,
+} from "../sessions/session-controller.message-injection.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
@@ -47,6 +55,7 @@ const model = "gpt-5.5";
 const backupModel = "synthetic-backup";
 const profileId = "openai:default";
 const revisionInstruction = "Include the verification result in your answer.";
+const steerText = "Include the totals in the report.";
 
 function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig {
   const next = structuredClone(base);
@@ -67,6 +76,7 @@ async function runWithPublicationDuringPreparation(params: {
     | "revision"
     | "provider-error"
     | "account-limit"
+    | "steered-limit"
     | "both-limited"
     | "fallback";
 }) {
@@ -80,8 +90,9 @@ async function runWithPublicationDuringPreparation(params: {
     const sessionId = "superseded-preparation";
     const fallback = params.publishDuringInPlaceRetry === "fallback";
     const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
+    const steered = params.publishDuringInPlaceRetry === "steered-limit";
     const usageLimit =
-      fallback || bothLimited || params.publishDuringInPlaceRetry === "account-limit";
+      fallback || bothLimited || steered || params.publishDuringInPlaceRetry === "account-limit";
     const names = ["first"];
     if (usageLimit) {
       names.push("second");
@@ -164,6 +175,8 @@ async function runWithPublicationDuringPreparation(params: {
         catalogMode: "static",
       });
     };
+    const runId = `${sessionId}-wake`;
+    let injection: ReplyMessageInjectionAttempt | undefined;
     configureAiTransportHost({
       ...host,
       requiresManagedTransport: () => true,
@@ -177,6 +190,24 @@ async function runWithPublicationDuringPreparation(params: {
         assert(isRecord(payload));
         requests.push(payload);
         const turn = requests.length;
+        if (steered && turn === 1) {
+          const active = captureCurrentReplyMessageInjectionTarget(target.sessionKey);
+          assert(active && active.runId === runId);
+          const queueIdentity = `${runId}:steer`;
+          injection = await beginReplyMessageInjectionTarget(active, steerText, {
+            queueIdentity,
+            steeringTiming: "after-tool",
+            waitForTranscriptCommit: true,
+            isInboundUserMessage: true,
+            toolAuthorityFingerprint:
+              active[replyMessageInjectionTargetOwner].toolAuthorityFingerprint,
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              target: { ...target, sessionEntry: undefined },
+              input: { text: steerText, timestamp: 2, idempotencyKey: queueIdentity },
+            }),
+          });
+          assert(await injection.acceptance);
+        }
         const retryScript = usageLimit || params.publishDuringInPlaceRetry === "settled-tool";
         if ((usageLimit && turn === 2) || (bothLimited && turn === 3)) {
           const message = fallback
@@ -184,7 +215,10 @@ async function runWithPublicationDuringPreparation(params: {
             : "Monthly usage limit reached";
           return new Response(JSON.stringify({ error: { message, type: "usage_limit_reached" } }), {
             status: 429,
-            headers: { "content-type": "application/json", "retry-after": "30" },
+            headers: {
+              "content-type": "application/json",
+              ...(bothLimited || fallback ? { "retry-after": "30" } : {}),
+            },
           });
         }
         if ((retryScript && turn === 2) || params.publishDuringInPlaceRetry === "provider-error") {
@@ -230,7 +264,6 @@ async function runWithPublicationDuringPreparation(params: {
         await publish(`during retry ${attemptBootstraps}`);
       }
     };
-    const runId = `${sessionId}-wake`;
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "preparation-proof");
     if (usageLimit) {
       registerAgentRunContext(runId, {});
@@ -289,6 +322,9 @@ async function runWithPublicationDuringPreparation(params: {
           (error: unknown) => ({ result: undefined, error }),
         );
       let outcome = await run(input);
+      if (steered) {
+        expect(await injection?.outcome).toEqual({ status: "accepted" });
+      }
       if (fallback || bothLimited) {
         expect(outcome.error).toMatchObject({ reason: "rate_limit" });
         expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
@@ -411,6 +447,7 @@ it("reprepares a superseded in-place retry without replaying its settled tool", 
 
 it.each([
   { scenario: "account-limit", models: [model, model, model] },
+  { scenario: "steered-limit", models: [model, model, model] },
   { scenario: "fallback", models: [model, model, backupModel] },
   { scenario: "both-limited", models: [model, model, model, backupModel] },
 ] as const)(
@@ -428,6 +465,12 @@ it.each([
     expect(requests.map((request) => request.model)).toEqual(models);
     expect(toolRuns).toBe(1);
     const lastRequest = requests.at(-1);
+    if (scenario === "steered-limit") {
+      for (const request of requests.slice(1)) {
+        expect(userTexts(request).filter((text) => text.includes(steerText))).toHaveLength(1);
+        expect(JSON.stringify(request).split("synthetic tool result")).toHaveLength(2);
+      }
+    }
     expect(JSON.stringify(lastRequest)).toContain("synthetic tool result");
     expect(
       userTexts(lastRequest).filter((text) => text.includes("Children finished.")),

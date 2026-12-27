@@ -66,6 +66,7 @@ export type TransportDropScenario = {
   providerOwner?: PreparedProviderFailoverOwner;
   assistantTexts?: string[];
   precedingMessages?: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
+  afterToolMessages?: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
   answerSegments?: EmbeddedRunAttemptWithReceiptEvidence["answerSegments"];
   toolMediaUrls?: string[];
   sourceReplyDelivered?: EmbeddedRunAttemptWithReceiptEvidence["sourceReplyDelivered"];
@@ -281,6 +282,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           ? [{ type: "text", text: scenario.toolResultText }]
           : undefined,
       })),
+    ...(scenario.afterToolMessages ?? []),
     ...(scenario.postToolAnswer
       ? [
           buildEmbeddedRunnerAssistant({

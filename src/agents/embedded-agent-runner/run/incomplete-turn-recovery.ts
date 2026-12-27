@@ -12,6 +12,7 @@ import {
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isSteeredInputForRun } from "../../../sessions/reply-operation-steered-input.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -366,16 +367,25 @@ export function hasRecordedCollectorResult(
 
 export function resolveSettledToolBatchEvidence(
   attempt: IncompleteTurnAttempt,
-  options?: { midTurn?: boolean },
+  options?: { midTurn?: boolean; run?: Pick<TerminalRunParams, "runId" | "replyOperation"> },
 ) {
   const snapshot = attempt.messagesSnapshot ?? [];
   let assistant = attempt.currentAttemptAssistant;
   let assistantIndex = assistant ? snapshot.indexOf(assistant) : -1;
-  const latestUserIndex = snapshot.findLastIndex(
-    (message, index) =>
-      message.role === "user" &&
-      !(options?.midTurn && assistantIndex >= 0 && index > assistantIndex),
-  );
+  let latestSteer = -1;
+  const latestUserIndex = snapshot.findLastIndex((message, index) => {
+    if (
+      message.role !== "user" ||
+      (options?.midTurn && assistantIndex >= 0 && index > assistantIndex)
+    ) {
+      return false;
+    }
+    if (options?.run && isSteeredInputForRun(message, options.run)) {
+      latestSteer = Math.max(latestSteer, index);
+      return false;
+    }
+    return true;
+  });
   if (assistantIndex <= latestUserIndex || readSettledToolCalls(assistant).length === 0) {
     assistantIndex = snapshot.findLastIndex(
       (message, index) =>
@@ -400,7 +410,11 @@ export function resolveSettledToolBatchEvidence(
     requestedToolCalls.length > 0 &&
     requestedToolCalls.every(
       ({ id, name }) =>
-        id !== null && name !== null && settledToolResults.get(id)?.toolName === name,
+        id !== null &&
+        name !== null &&
+        settledToolResults.get(id)?.toolName === name &&
+        (assistantIndex > latestSteer ||
+          attempt.toolMetas.some((entry) => entry.toolCallId === id && entry.toolName === name)),
     );
   const allToolsProvenSettled =
     allToolCallsRecorded &&

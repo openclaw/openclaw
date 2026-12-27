@@ -42,7 +42,7 @@ Some failures skip steps:
 
 Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
 
-If a usage limit blocks the next step before any output, OpenClaw can try another eligible account on the same model with the finished tool results.
+After tools finish, if a usage limit blocks the next step before any output and a fallback model remains, OpenClaw can try one more eligible account on the same model first.
 
 OpenClaw stops if an action that is unsafe to repeat may have started. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
 
@@ -151,7 +151,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 
 When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-[Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. If one account runs out, OpenClaw can try another eligible plan account. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
+[Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. Configure a fallback model to allow account rotation after tools finish. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
 
 ## Cooldowns
 

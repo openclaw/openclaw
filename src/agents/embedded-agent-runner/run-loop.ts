@@ -429,6 +429,7 @@ export async function runPreparedEmbeddedLoop(
             refresh.continueAfterSupersededRuntime(
               {
                 runInput: admittedRunInput,
+                preparedRuntime,
                 sessionPromptState,
                 usageAccumulator,
                 provider,
