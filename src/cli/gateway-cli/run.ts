@@ -647,11 +647,13 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const tokenRaw = toOptionString(opts.token);
 
   gatewayLog.info("resolving authentication…");
-  const guardErrors = getGatewayStartGuardErrors({
-    allowUnconfigured: opts.allowUnconfigured,
-    configExists: snapshot.exists,
-    mode: cfg.gateway?.mode,
-  });
+  const startGuardErrors = (candidate: ConfigFileSnapshot) =>
+    getGatewayStartGuardErrors({
+      allowUnconfigured: opts.allowUnconfigured,
+      configExists: candidate.exists,
+      mode: candidate.config.gateway?.mode,
+    });
+  const guardErrors = startGuardErrors(snapshot);
   if (guardErrors.length > 0) {
     for (const error of guardErrors) {
       defaultRuntime.error(error);
@@ -828,6 +830,10 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
                 restartSnapshot.path,
                 `${renderConfigValidationIssueLines(restartSnapshot).join("\n")}\nRun openclaw doctor --fix, then retry the restart.`,
               );
+        }
+        const restartErrors = startGuardErrors(restartSnapshot);
+        if (restartErrors.length > 0) {
+          throw new Error(restartErrors.join("\n"));
         }
       },
       onProcessResourcesSettled: hooks.onProcessResourcesSettled,

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Command } from "commander";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_AUDIT_STORE_LABEL } from "../../config/io.audit.js";
 import type { ConfigSnapshotReadOptions } from "../../config/io.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.js";
@@ -1208,6 +1208,17 @@ describe("gateway run option collisions", () => {
     }
     expect(triageAfterFailure).not.toHaveBeenCalled();
     expect(startGatewayServer).toHaveBeenCalledTimes(phase === "server" ? 1 : 0);
+  });
+
+  it("applies the startup mode guard to a restart and accepts a corrected config", async () => {
+    configState.snapshot = runtimeSnapshot(localConfig());
+    await runGatewayCli(["gateway", "run"]);
+    const preflight = runGatewayLoop.mock.calls[0]?.[0].beforeRestart;
+    assert.isDefined(preflight);
+    configState.snapshot = runtimeSnapshot({ gateway: { mode: "remote" } });
+    await expect(preflight()).rejects.toThrow("set gateway.mode=local");
+    configState.snapshot = runtimeSnapshot(localConfig());
+    await expect(preflight()).resolves.toBeUndefined();
   });
 
   it("blocks invalid config without automatic recovery", async () => {

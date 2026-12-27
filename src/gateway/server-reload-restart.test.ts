@@ -197,10 +197,9 @@ describe("gateway restart readiness preflight", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(prepareRuntimeConfig).toHaveBeenCalledOnce();
-    expect(requestRecoveryRestart).toHaveBeenCalledExactlyOnceWith(
-      "config reload: gateway.port",
-      undefined,
-    );
+    expect(requestRecoveryRestart).toHaveBeenCalledExactlyOnceWith("config reload: gateway.port", {
+      checkDeferral: expect.any(Function),
+    });
     expect(logReload.warn).not.toHaveBeenCalledWith(expect.stringContaining("failed"));
   });
 

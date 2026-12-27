@@ -326,6 +326,15 @@ describe("resolveEffectivePluginActivationState", () => {
 });
 
 describe("resolveEnableState", () => {
+  it("keeps a conflicting plugin disabled when a later alias requests activation", () => {
+    const entries = {
+      google: { hooks: { allowPromptModification: true, allowPromptInjection: false } },
+      "google-gemini-cli": { enabled: true },
+    };
+    const policy = normalizePluginsConfig({ entries });
+    expect(resolveEnableState("google", "bundled", policy)).toMatchObject({ enabled: false });
+  });
+
   it("uses declared non-channel ownership without discovering the bundled channel catalog", () => {
     const rootConfig: OpenClawConfig = {
       channels: { telegram: { enabled: false } },

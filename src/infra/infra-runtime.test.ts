@@ -156,7 +156,7 @@ describe("infra runtime", () => {
       expect(orphanLease).not.toBeNull();
       expect(isGatewayWorkAdmissionClosed()).toBe(true);
 
-      // Run-loop refused path: mark handled / explicit rollback with no stored lease.
+      // Explicit recovery can clear an orphan; ordinary token consumption cannot.
       expect(rollbackGatewayRestartSignalAdmission()).toBe(true);
       expect(isGatewayWorkAdmissionClosed()).toBe(false);
       expect(orphanLease?.rollback()).toBe(false);
@@ -164,6 +164,13 @@ describe("infra runtime", () => {
       const root = tryBeginGatewayRootWorkAdmission();
       expect(root).not.toBeNull();
       root?.release();
+    });
+
+    it("does not steal a live signal lease from another owner when emitting", () => {
+      using _ = listenForRestartSignal();
+      const owner = beginGatewayRestartSignalAdmission();
+      expect(requestGatewayRestartWithSignalAdmission("concurrent")).toEqual({ status: "failed" });
+      expect(owner?.rollback()).toBe(true);
     });
 
     it("does not leave admission closed when a deferred emission is cancelled mid-prepare", async () => {
@@ -180,6 +187,9 @@ describe("infra runtime", () => {
       await Promise.resolve();
       expect(isGatewayWorkAdmissionClosed()).toBe(true);
 
+      // An unrelated external signal did not consume this preparation's lease.
+      markGatewayRestartHandled();
+      expect(isGatewayWorkAdmissionClosed()).toBe(true);
       handle.cancel();
       releasePrepare?.();
       await vi.advanceTimersByTimeAsync(0);

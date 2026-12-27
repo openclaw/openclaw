@@ -117,6 +117,24 @@ it.each([false, true])(
   },
 );
 
+it("keeps ambiguous plugin aliases invalid instead of reporting an ineffective quarantine", async () => {
+  const entries = {
+    "minimax-portal-auth": {
+      hooks: { allowPromptInjection: true, allowPromptModification: false },
+    },
+    minimax: { enabled: true },
+  };
+  const context = fixture({ plugins: { entries } }, { pluginValidation: "core-only" });
+  const snapshot = await readSnapshot(context);
+  expect(snapshot.valid).toBe(false);
+  expect(
+    snapshot.issues.some((issue) => issue.path === "plugins.entries.minimax-portal-auth.hooks"),
+  ).toBe(true);
+  expect(snapshot.warnings.some((issue) => issue.errorCode === "PLUGIN_POLICY_QUARANTINED")).toBe(
+    false,
+  );
+});
+
 it("does not hide malformed plugin enablement behind a permission quarantine", async () => {
   const context = fixture(
     {

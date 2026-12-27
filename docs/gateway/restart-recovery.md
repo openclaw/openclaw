@@ -691,6 +691,14 @@ it does not launch another model turn or replay an update continuation. If the
 requesting session was running at graceful shutdown, the generic marker sends its
 one resume input.
 
+Only one session owns the pending restart notice. While the Gateway validates
+that restart, another request can still be scheduled, but it cannot replace the
+notice. The second RPC reports `emitHooksQueued: false`.
+
+Before the Gateway accepts a restart, it clears the request's pending success
+notice if it declines the request, validation expires, or shutdown supersedes
+the request. Cleanup does not wait for a stalled config read or remove a newer notice.
+
 Update sentinels retain their `stats.runId` link to `update_runs`. The new Gateway
 records observed version/build and startup facts without replacing a terminal
 outcome already written by the updater. The originating session keeps the report;

@@ -3969,7 +3969,7 @@ describe("gateway Gmail hot reload handlers", () => {
       await harness.restartEmitted;
 
       expect(harness.requestRecoveryRestart.mock.calls).toEqual([
-        ["config reload: gateway.bind", undefined],
+        ["config reload: gateway.bind", { checkDeferral: expect.any(Function) }],
       ]);
     } finally {
       hoisted.activeAgentRunCount.value = 0;

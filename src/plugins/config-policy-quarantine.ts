@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigValidationIssue } from "../config/types.openclaw.js";
+import { normalizePluginId } from "./plugin-policy-id.js";
 
 const PLUGIN_POLICY_QUARANTINED = "PLUGIN_POLICY_QUARANTINED";
 
@@ -22,6 +23,7 @@ export function projectPluginPolicyQuarantine(raw: unknown): {
     return { config: raw, warnings: [] };
   }
   let entries: Record<string, unknown> | undefined;
+  let ownerCounts: Map<string, number> | undefined;
   const warnings: ConfigValidationIssue[] = [];
   for (const [id, entry] of Object.entries(raw.plugins.entries)) {
     if (
@@ -30,6 +32,18 @@ export function projectPluginPolicyQuarantine(raw: unknown): {
       !isRecord(entry.hooks) ||
       !hasConflictingPluginPromptPolicy(entry.hooks)
     ) {
+      continue;
+    }
+    // A second spelling could override the disable during activation. Leave
+    // ambiguous input untouched so the ordinary schema rejects the retired key.
+    if (!ownerCounts) {
+      ownerCounts = new Map();
+      for (const key of Object.keys(raw.plugins.entries)) {
+        const owner = normalizePluginId(key);
+        ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1);
+      }
+    }
+    if (ownerCounts.get(normalizePluginId(id)) !== 1) {
       continue;
     }
     entries ??= { ...raw.plugins.entries };

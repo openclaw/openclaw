@@ -118,44 +118,243 @@ describe("runGatewayLoop", () => {
     }
   });
 
-  it.each(["SIGINT", "SIGTERM"] as const)(
-    "joins a slow restart preflight before closing on %s without a late restart",
-    async (signal) => {
+  it.each(["SIGINT", "SIGTERM", "supervisor restart", "short stop", "native recovery"] as const)(
+    "joins a slow restart preflight within the shutdown budget on %s without a late restart",
+    async (action) => {
+      const native = action === "native recovery";
+      const bounded = native || action === "short stop";
+      if (bounded) {
+        process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway.service";
+        mocks.systemctl.mockResolvedValue(testLoop.systemdReply(native ? "30s" : "5s"));
+        mocks.restartGatewayProcessWithFreshPid.mockReturnValue({ mode: "supervised" });
+      }
+      const completeBoot = vi.fn();
+      const custody = vi.fn();
       const preflight = testLoop.createLifecycleGate();
       await mocks.withRunningGateway(
         async ({ captureSignal, close, start, runtime, exited }) => {
-          const stop = captureSignal(signal);
           await testLoop.withLifecycleClock(async () => {
             try {
               captureSignal("SIGUSR2")();
               await vi.advanceTimersByTimeAsync(0);
               await preflight.entered;
-              stop();
-              // The later stop's intent deadline must not discard its pending predecessor.
-              await vi.advanceTimersByTimeAsync(1_001);
+              if (action === "supervisor restart") {
+                mocks.consumeGatewayRestartIntentPayload.mockResolvedValueOnce({
+                  reason: "gateway.restart",
+                });
+              } else if (native) {
+                mocks.peekGatewayRestartReason.mockReturnValueOnce(
+                  "gateway.native-worker-unsettled",
+                );
+                mocks.consumeGatewayRestartIntent.mockReturnValueOnce({
+                  force: true,
+                  requireFreshProcess: true,
+                });
+              }
+              captureSignal(native ? "SIGUSR2" : action === "SIGINT" ? "SIGINT" : "SIGTERM")();
+              await vi.advanceTimersByTimeAsync(0);
               expect(gatewayWorkAdmissionActual.isGatewayRestartDraining()).toBe(true);
+              // A slow preflight must not cost the supervisor its stored intent.
+              await vi.advanceTimersByTimeAsync(1_001);
               expect(close).not.toHaveBeenCalled();
               expect(runtime.exit).not.toHaveBeenCalled();
-              preflight.release();
-              await vi.advanceTimersByTimeAsync(0);
-              await expect(exited).resolves.toBe(0);
-              testLoop.expectStopCloseCall(close);
-              expect(close).toHaveBeenCalledOnce();
-              expect(start).toHaveBeenCalledOnce();
+              if (bounded) {
+                // 5s stop minus margin leaves 3750ms. Native recovery is capped at 10s.
+                await vi.advanceTimersByTimeAsync((native ? 5_000 : 1_875) - 1_001);
+                expect(close).toHaveBeenCalledOnce();
+                expect(mocks.writeGatewayRestartHandoff).toHaveBeenCalledTimes(native ? 1 : 0);
+                expect(custody).toHaveBeenCalledExactlyOnceWith("retained");
+              }
             } finally {
               preflight.release();
               await vi.advanceTimersByTimeAsync(0);
-              stop();
-              await vi.advanceTimersByTimeAsync(0);
-              await exited;
+              await expect(exited).resolves.toBe(0);
             }
+            if (action === "supervisor restart") {
+              expect(completeBoot).toHaveBeenCalledWith({
+                outcome: "planned_restart",
+                reason: "restart (SIGTERM: gateway.restart)",
+              });
+            } else if (!native) {
+              testLoop.expectStopCloseCall(close);
+            }
+            expect(close).toHaveBeenCalledOnce();
+            expect(start).toHaveBeenCalledOnce();
           });
         },
-        false,
-        { beforeRestart: preflight.wait },
+        bounded,
+        { beforeRestart: preflight.wait, completeBoot, onProcessResourcesSettled: custody },
       );
     },
   );
+
+  it("serves work during validation and bounds stalled reads from each signal receipt", async () => {
+    const preflight = testLoop.createLifecycleGate();
+    const beforeRestart = vi.fn(preflight.wait);
+    await mocks.withRunningGateway(
+      async ({ captureSignal, close, start, exited }) => {
+        await testLoop.withLifecycleClock(async () => {
+          try {
+            captureSignal("SIGUSR2")();
+            await vi.advanceTimersByTimeAsync(0);
+            await preflight.entered;
+            const work =
+              gatewayWorkAdmissionActual.tryBeginGatewayIndependentRootWorkAdmission(
+                "test:config-repair",
+              );
+            expect(work).not.toBeNull();
+            work?.release();
+            await vi.advanceTimersByTimeAsync(100_000);
+            captureSignal("SIGUSR2")();
+            await vi.advanceTimersByTimeAsync(199_999);
+            expect(beforeRestart).toHaveBeenCalledOnce();
+            // The queued signal has only 100s left when the first decision expires.
+            await vi.advanceTimersByTimeAsync(100_002);
+            expect(beforeRestart).toHaveBeenCalledTimes(2);
+            captureSignal("SIGUSR2")();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+              expect.stringContaining("two config reads are still pending"),
+            );
+            expect(beforeRestart).toHaveBeenCalledTimes(2);
+            preflight.release();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(close).not.toHaveBeenCalled();
+            expect(mocks.abortPendingChannelReloads).not.toHaveBeenCalled();
+            expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+              expect.stringContaining("Restart validation expired"),
+            );
+            expect(start).toHaveBeenCalledOnce();
+            expect(gatewayWorkAdmissionActual.isGatewayWorkAdmissionClosed()).toBe(false);
+          } finally {
+            preflight.release();
+            captureSignal("SIGINT")();
+            await vi.advanceTimersByTimeAsync(0);
+            await exited;
+          }
+        });
+      },
+      false,
+      { beforeRestart },
+    );
+  });
+
+  it("expires a validated restart behind a held fence and lets a queued retry proceed", async () => {
+    const first = testLoop.createLifecycleGate();
+    const beforeRestart = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(first.wait)
+      .mockResolvedValue(undefined);
+    mocks.restartGatewayProcessWithFreshPid.mockReturnValue({ mode: "supervised" });
+    await mocks.withRunningGateway(
+      async ({ captureSignal, close, exited, runtime }) => {
+        await testLoop.withLifecycleClock(async () => {
+          const restart = captureSignal("SIGUSR2");
+          restart();
+          await vi.advanceTimersByTimeAsync(0);
+          await first.entered;
+          const fence = gatewayWorkAdmissionActual.beginGatewayRestartSignalAdmission();
+          try {
+            expect(fence).not.toBeNull();
+            first.release();
+            await vi.advanceTimersByTimeAsync(200_000);
+            restart();
+            await vi.advanceTimersByTimeAsync(100_001);
+            // The retry must not validate until the other owner releases admission.
+            expect(beforeRestart).toHaveBeenCalledOnce();
+            expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+              expect.stringContaining("Restart validation expired"),
+            );
+            expect(close).not.toHaveBeenCalled();
+            expect(fence?.rollback()).toBe(true);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(beforeRestart).toHaveBeenCalledTimes(2);
+            expect(close).toHaveBeenCalledOnce();
+          } finally {
+            fence?.rollback();
+            if (!runtime.exit.mock.calls.length) {
+              captureSignal("SIGINT")();
+              await vi.advanceTimersByTimeAsync(0);
+            }
+            await exited;
+          }
+        });
+      },
+      false,
+      { beforeRestart },
+    );
+  });
+
+  it("reserves the native cleanup budget until ordinary restart preflight passes", async () => {
+    const { getProcessCleanupBudget } = await import("../../process/supervisor/cleanup-budget.js");
+    process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway.service";
+    mocks.systemctl.mockResolvedValue(testLoop.systemdReply("90s"));
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    try {
+      await mocks.withRunningGateway(
+        async ({ captureSignal, close, start, exited }) => {
+          let remainingMs: number | undefined;
+          close.mockImplementationOnce(async () => {
+            const budget = getProcessCleanupBudget();
+            remainingMs = budget && budget.deadline - performance.now();
+          });
+          try {
+            captureSignal("SIGUSR2")();
+            await waitForCalls(start, 2);
+            // 90s native limit, minus 5s supervisor margin and 1s close reserve.
+            expect(remainingMs).toBe(84_000);
+          } finally {
+            captureSignal("SIGINT")();
+            await exited;
+          }
+        },
+        false,
+        {
+          beforeRestart: async () => {
+            clock.mockReturnValue(7_000);
+          },
+        },
+      );
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("accepts a durable retry queued behind a slow refused preflight", async () => {
+    const first = testLoop.createLifecycleGate();
+    const beforeRestart = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(first.wait)
+      .mockResolvedValue(undefined);
+    await mocks.withRunningGateway(
+      async ({ captureSignal, start, close, exited }) => {
+        try {
+          await testLoop.withLifecycleClock(async () => {
+            const restart = captureSignal("SIGUSR2");
+            restart();
+            await vi.advanceTimersByTimeAsync(0);
+            await first.entered;
+            mocks.consumeGatewayRestartAuthorization.mockReturnValueOnce(false);
+            mocks.consumeGatewayRestartIntentPayload.mockResolvedValueOnce({
+              reason: "gateway.restart",
+            });
+            restart();
+            await vi.advanceTimersByTimeAsync(1_001);
+            expect(close).not.toHaveBeenCalled();
+          });
+          first.reject(new Error("invalid on-disk config"));
+          await waitForCalls(start, 2);
+          expect(close).toHaveBeenCalledOnce();
+        } finally {
+          first.release();
+          captureSignal("SIGINT")();
+          await exited;
+        }
+      },
+      false,
+      { beforeRestart },
+    );
+  });
 
   it("keeps the serving Gateway open after failed restart admission and accepts a repaired retry", async () => {
     const beforeRestart = vi

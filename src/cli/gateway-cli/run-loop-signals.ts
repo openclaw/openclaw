@@ -6,12 +6,21 @@ import {
   consumeGatewaySuspendHandoff,
   type GatewaySuspendHandoffOwner,
 } from "../../infra/gateway-suspend-coordinator.js";
+import { resolveGatewayRestartDeferralTimeoutMs } from "../../infra/restart-budget.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
-import { beginGatewayRestartSignalAdmission } from "../../process/gateway-work-admission.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  getGatewayRestartDrainSignal,
+  getGatewaySuspendAdmissionPhase,
+  isGatewayWorkAdmissionClosed,
+  onGatewaySuspendAdmissionChange,
+  waitForGatewayWorkAdmissionChange,
+} from "../../process/gateway-work-admission.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { sleep } from "../../utils/sleep.js";
 import type { createGatewayHostLifecycle } from "./host-lifecycle.js";
 import { createGatewaySignalObserver } from "./run-loop-exit.js";
-import { isUpdateProcessRestartReason } from "./run-loop-request.js";
 import type {
   GatewayRunSignalAction,
   GatewayRunSignalContext,
@@ -45,6 +54,7 @@ export function createGatewayRunSignals(params: {
   getExternalRestartOwner: () => GatewaySuspendHandoffOwner | undefined;
   getTerminalHostedStop: () => ReturnType<typeof createGatewayHostLifecycle> | undefined;
   updateSuccessor: Pick<GatewayUpdateSuccessor, "stop" | "stopRequested">;
+  canReplaceProcess: boolean;
   beforeRestart?: () => Promise<void>;
   request: (
     action: GatewayRunSignalAction,
@@ -57,7 +67,17 @@ export function createGatewayRunSignals(params: {
 }) {
   const { lifecycle: eagerLifecycleRuntime, logger: gatewayLog, request, updateSuccessor } = params;
   const observeSignal = createGatewaySignalObserver(gatewayLog);
+  let intentSettlement: Promise<void> | undefined;
+  let nativeRecovery: Promise<void> | undefined;
   let signalSettlement: Promise<void> | undefined;
+  // Decisions serialize; an expired disk read belongs only to cleanup. Permit
+  // one retry past a stalled read without accumulating unbounded native work.
+  const validationReads = new Set<Promise<void>>();
+  // Drain retires decisions, not their notice cleanup. Only the underlying
+  // config reads may outlive the retained generation's bounded signal joins.
+  let preflightRetained = false;
+  const pending = () =>
+    signalSettlement ?? (preflightRetained ? undefined : validationReads.values().next().value);
   let signalAdmission: ReturnType<typeof beginGatewayRestartSignalAdmission> = null;
   let signalStoreOpen = true;
   let signalStoreOpening: Promise<void> | undefined;
@@ -79,12 +99,13 @@ export function createGatewayRunSignals(params: {
   };
   const drainRestartSignals = async (sealStore = false) => {
     for (;;) {
-      if (!signalSettlement) {
+      const work = pending();
+      if (!work) {
         break;
       }
-      await signalSettlement;
+      await work;
     }
-    if (sealStore) {
+    if (sealStore && !preflightRetained) {
       // Captured signals wait for close to settle before reacquiring this file.
       sealSignalStore();
     }
@@ -93,6 +114,7 @@ export function createGatewayRunSignals(params: {
     readIntent: boolean,
     handle: (intent: GatewayRestartIntent | null, acceptedAtMs: number) => void | Promise<void>,
     failed: (error: unknown, acceptedAtMs: number) => void | Promise<void>,
+    afterDecision?: () => Promise<void> | undefined,
   ) => {
     const iteration = params.getIteration();
     const acceptedAtMs = performance.now();
@@ -150,8 +172,11 @@ export function createGatewayRunSignals(params: {
     // Native writes still settle with their owner; abort refuses any late consumption.
     const timeoutMs = Math.min(1_000, params.timeoutMs);
     const previousSettlement = signalSettlement;
-    const handled = raceWithTimeout(
-      () => (previousSettlement ? previousSettlement.then(processSignal) : processSignal()),
+    // Only the storage read waits on the prior intent. Shutdown must still be
+    // able to consume its own durable request while config preflight is slow.
+    const previousIntent = intentSettlement;
+    const reading = raceWithTimeout(
+      () => (previousIntent ? previousIntent.then(processSignal) : processSignal()),
       Math.max(0, timeoutMs - (performance.now() - acceptedAtMs)),
       () => {
         const error = new Error(
@@ -161,24 +186,40 @@ export function createGatewayRunSignals(params: {
         throw error;
       },
       { ref: false },
-    )
-      .then((result) => result?.handled)
-      .catch(async (error: unknown) => {
-        if (isCurrent()) {
-          await failed(error, acceptedAtMs);
-        }
-      });
-    // A later signal can time out waiting for preflight and request a stop.
-    // Keep its predecessor joined so server cleanup cannot close resources still in use.
+    );
+    const finishIntent = () => {
+      if (intentSettlement === intent) {
+        intentSettlement = undefined;
+        // Only the ordered intent decision needs the reversible fence. A stop
+        // or handoff has already committed drain; ordinary disk IO must not
+        // block service work or native recovery waiting behind the emitter.
+        signalAdmission?.rollback();
+        signalAdmission = null;
+      }
+    };
+    // A failed SIGTERM read still commits a stop before recovery can proceed.
+    const handled = reading.then(
+      (result) => result?.handled,
+      (error: unknown) => (isCurrent() ? failed(error, acceptedAtMs) : undefined),
+    );
+    const intent = reading.then(finishIntent, finishIntent);
+    intentSettlement = intent;
+    // Notice cleanup belongs to signal settlement, not the intent-read deadline.
+    const settleDecision = async () => {
+      try {
+        await handled;
+      } finally {
+        await afterDecision?.();
+      }
+    };
+    const decision = afterDecision ? settleDecision() : handled;
     const settled = previousSettlement
-      ? Promise.all([previousSettlement, handled]).then(() => {})
-      : handled;
+      ? Promise.all([previousSettlement, decision]).then(() => {})
+      : decision;
     signalSettlement = settled;
     void settled.then(() => {
       if (signalSettlement === settled) {
         signalSettlement = undefined;
-        signalAdmission?.rollback();
-        signalAdmission = null;
       }
     });
   };
@@ -277,7 +318,7 @@ export function createGatewayRunSignals(params: {
     } catch {
       // Token recovery must not prevent admission recovery.
     }
-    if (!updateSuccessor.stopRequested) {
+    if (!signalAdmission && !updateSuccessor.stopRequested) {
       try {
         eagerLifecycleRuntime.rollbackGatewayRestartSignalAdmission();
       } catch {
@@ -297,15 +338,19 @@ export function createGatewayRunSignals(params: {
       // Capture this emitted cycle before yielding; a later signal owns a later
       // token and must not be consumed by this continuation.
       const authorized = eagerLifecycleRuntime.consumeGatewayRestartAuthorization();
-      const localIntent = authorized ? eagerLifecycleRuntime.consumeGatewayRestartIntent() : null;
+      const captured = authorized ? eagerLifecycleRuntime.consumeGatewayRestartIntent() : null;
+      const { onAdmissionRejected, checkDeferral, ...local } = captured ?? {};
+      const localIntent = captured ? local : null;
+      let rejectNotice = onAdmissionRejected;
       const reason = eagerLifecycleRuntime.peekGatewayRestartReason();
       const deferRestartDrain = params.isRuntimeResetPending();
       eagerLifecycleRuntime.markGatewayRestartHandled();
       const iteration = params.getIteration();
-      const handleRestart = (
+      const previous = signalSettlement;
+      const handleRestart = async (
         durableIntent: GatewayRestartIntent | null,
         acceptedAtMs: number,
-      ): void | Promise<void> => {
+      ): Promise<void> => {
         const restartIntent = durableIntent
           ? {
               ...durableIntent,
@@ -333,56 +378,213 @@ export function createGatewayRunSignals(params: {
           eagerLifecycleRuntime.scheduleGatewayRestart({ delayMs: 0, reason: "SIGUSR2" });
           return;
         }
-        const restart = () => {
+        const restart = (admittedAtMs = acceptedAtMs, intent = restartIntent) => {
+          const previousRequest = params.getRequest();
           eagerLifecycleRuntime.abortPendingChannelReloads();
           request(
             "restart",
             "SIGUSR2",
-            restartIntent?.reason ?? (durableIntent ? "gateway.restart" : reason),
-            restartIntent ?? undefined,
+            intent?.reason ?? (durableIntent ? "gateway.restart" : reason),
+            intent ?? undefined,
             undefined,
-            { acceptedAtMs, deferRestartDrain },
+            { acceptedAtMs: admittedAtMs, deferRestartDrain },
           );
+          // The loop records a new request on acceptance or upgrade, not when ignored.
+          if (params.getRequest() !== previousRequest) {
+            rejectNotice = undefined;
+          }
         };
         if (
           params.beforeRestart &&
           !params.isShuttingDown() &&
           !params.isRuntimeResetPending() &&
-          !restartIntent?.successorOwner &&
-          !isUpdateProcessRestartReason(restartIntent?.reason ?? reason)
+          // Only process-local owners supply these handoffs. RPC and stored
+          // reasons are display text, not authority to skip disk validation.
+          !localIntent?.requireFreshProcess &&
+          !localIntent?.successorOwner
         ) {
-          return params.beforeRestart().then(
-            () => {
-              // A stop or another iteration can win while the disk snapshot is read.
-              if (
-                signalsActive &&
-                !params.isTerminal() &&
-                !params.isShuttingDown() &&
-                params.getIteration() === iteration
-              ) {
-                restart();
+          const drain = getGatewayRestartDrainSignal();
+          const current = () =>
+            signalsActive &&
+            !params.isTerminal() &&
+            !params.isForcedExitStarted() &&
+            !params.isShuttingDown() &&
+            !drain.aborted &&
+            params.getIteration() === iteration;
+          const timeoutMs = resolveGatewayRestartDeferralTimeoutMs();
+          let expiresAt = acceptedAtMs + timeoutMs;
+          const expired = () =>
+            gatewayLog.error(
+              "Restart validation expired; keeping the current Gateway running. Retry the restart.",
+            );
+          // Queueing, admission and every disk read share one validation budget.
+          const wait = async (work: Promise<void>) => {
+            const remaining = Math.min(timeoutMs, expiresAt - performance.now());
+            // A committed shutdown retires the decision and its notice immediately.
+            // validationReads still owns the actual IO through bounded cleanup.
+            const completed = await raceWithTimeout(
+              work.then(() => true),
+              Math.max(0, remaining),
+              () => false,
+              {
+                ref: false,
+                signal: drain,
+                onAbort: () => false,
+              },
+            );
+            if (completed && performance.now() < expiresAt) {
+              return true;
+            }
+            if (current()) {
+              expired();
+            }
+            return false;
+          };
+          // Only the live-lock-verified, process-local RPC may cross a prepared
+          // lease. It must not queue behind an ordinary restart waiting for resume.
+          const targeted = () =>
+            localIntent?.targetsCurrentGateway && getGatewaySuspendAdmissionPhase() === "prepared";
+          let queued = previous?.then(() => {
+            queued = undefined;
+          });
+          let checkIdle = restartIntent?.force ? undefined : checkDeferral;
+          const bypassed = () => checkIdle && !captured?.checkDeferral;
+          let validated: false | "idle" | "forced" = false;
+          // Both success and failure from an idle read go stale at the force deadline.
+          const crossedForceDeadline = (ready: GatewayRestartIntent | number | undefined) =>
+            validated === "idle" && typeof ready === "object";
+          while (current()) {
+            if (performance.now() >= expiresAt) {
+              expired();
+              return;
+            }
+            // A delivered skip releases only this signal's work gate. Discard
+            // any snapshot captured before the override and validate once more.
+            if (bypassed()) {
+              checkIdle = undefined;
+              validated = false;
+            }
+            // A verified target can cross the lease blocking native recovery,
+            // but never outranks an earlier intent decision.
+            const priority =
+              intentSettlement ?? (targeted() ? undefined : (queued ?? nativeRecovery));
+            if (!priority && (!isGatewayWorkAdmissionClosed() || targeted())) {
+              if (!validated) {
+                // Poll work, not disk. An idle retry needs a fresh config read.
+                const deferral = checkIdle?.();
+                if (typeof deferral === "number") {
+                  // Only the scheduler's bounded busy wait pauses validation.
+                  // Its original deadline still forces a fresh read, not a fresh budget.
+                  expiresAt += deferral;
+                  if (!(await wait(sleep(deferral, drain)))) {
+                    return;
+                  }
+                  continue;
+                }
+                if (validationReads.size >= 2) {
+                  gatewayLog.error(
+                    "Restart blocked; two config reads are still pending. Check config storage before retrying.",
+                  );
+                  return;
+                }
+                // A full suspend/resume can fit inside a single disk read.
+                validated = deferral ? "forced" : "idle";
+                const unsubscribe = onGatewaySuspendAdmissionChange(() => {
+                  validated = false;
+                });
+                try {
+                  const read = params.beforeRestart();
+                  const release = () => {
+                    validationReads.delete(settlement);
+                  };
+                  const settlement = read.then(release, release);
+                  validationReads.add(settlement);
+                  if (!(await wait(read))) {
+                    return;
+                  }
+                } catch (error) {
+                  if (!validated || bypassed() || crossedForceDeadline(checkIdle?.())) {
+                    validated = false;
+                    continue;
+                  }
+                  if (current()) {
+                    gatewayLog.error(
+                      `Restart blocked; keeping the current Gateway running: ${formatErrorMessage(error)}`,
+                    );
+                  }
+                  return;
+                } finally {
+                  unsubscribe();
+                }
+                continue;
               }
-            },
-            (error: unknown) => {
-              gatewayLog.error(
-                `Restart blocked; keeping the current Gateway running: ${formatErrorMessage(error)}`,
-              );
-              eagerLifecycleRuntime.rollbackGatewayRestartSignalAdmission();
-            },
-          );
+              if (validationReads.size > 0 && !params.canReplaceProcess) {
+                gatewayLog.error(
+                  "Restart blocked; an earlier config read is still pending and the Gateway must restart in place. Retry after the read settles.",
+                );
+                return;
+              }
+              const admission = beginGatewayRestartSignalAdmission();
+              if (admission) {
+                try {
+                  const ready = checkIdle?.();
+                  if (typeof ready === "number" || crossedForceDeadline(ready)) {
+                    validated = false;
+                    continue;
+                  }
+                  restart(performance.now(), ready ?? restartIntent);
+                } finally {
+                  admission.rollback();
+                }
+                return;
+              }
+            }
+            // Never carry a snapshot across suspension or a competing emitter's fence.
+            validated = false;
+            const controller = new AbortController();
+            // A verified target may already be queued when its predecessor
+            // becomes blocked on resume. Wake to recheck, never to grant admission.
+            const prepared = localIntent?.targetsCurrentGateway ? createDeferredCore() : undefined;
+            const unsubscribe =
+              prepared &&
+              onGatewaySuspendAdmissionChange((phase) => {
+                if (phase === "prepared") {
+                  prepared.resolve();
+                }
+              });
+            try {
+              const blocked = priority ?? waitForGatewayWorkAdmissionChange(controller.signal);
+              if (!(await wait(prepared ? Promise.race([blocked, prepared.promise]) : blocked))) {
+                return;
+              }
+            } finally {
+              unsubscribe?.();
+              controller.abort();
+            }
+          }
+          return;
         }
         restart();
       };
-      enqueueSignal(true, handleRestart, (error, acceptedAtMs) => {
-        if (!authorized) {
-          restartSignalFailed(error, false);
-          return undefined;
-        }
-        gatewayLog.warn(
-          `Restart intent could not be read; continuing the authorized local restart: ${formatErrorMessage(error)}`,
+      const dispatch = (intent: GatewayRestartIntent | null, acceptedAtMs: number) =>
+        handleRestart(intent, acceptedAtMs).catch((error: unknown) =>
+          restartSignalFailed(error, false),
         );
-        return handleRestart(null, acceptedAtMs)?.catch(restartSignalFailed);
-      });
+      enqueueSignal(
+        true,
+        dispatch,
+        (error, acceptedAtMs) => {
+          if (!authorized) {
+            restartSignalFailed(error, false);
+            return undefined;
+          }
+          gatewayLog.warn(
+            `Restart intent could not be read; continuing the authorized local restart: ${formatErrorMessage(error)}`,
+          );
+          return dispatch(null, acceptedAtMs);
+        },
+        onAdmissionRejected ? () => rejectNotice?.() : undefined,
+      );
     } catch (err) {
       restartSignalFailed(err);
     }
@@ -398,7 +600,18 @@ export function createGatewayRunSignals(params: {
   };
   return {
     get pending() {
-      return signalSettlement;
+      return pending();
+    },
+    onNativeRecovery: (work: Promise<unknown>) => {
+      const clear = () => {
+        nativeRecovery = undefined;
+      };
+      nativeRecovery = work.then(clear, clear);
+    },
+    retainPreflight() {
+      preflightRetained = true;
+      // Seal now, not when the superseded preflight eventually returns.
+      sealSignalStore();
     },
     get active() {
       return signalsActive;

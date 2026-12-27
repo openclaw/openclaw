@@ -56,7 +56,8 @@ When both keys contain opposite booleans, ordinary runtime reads quarantine the
 affected optional plugin instead of choosing a permission or stopping an otherwise
 valid core Gateway. Its hooks and capabilities remain inactive until explicit
 repair. Source config, includes, and last-known-good remain unchanged; explicit
-validation and writes still reject the conflict. Other invalid or retired values
+validation and writes still reject the conflict. If multiple entries name the
+same plugin, the conflict remains an error. Other invalid or retired values
 remain validation errors. Doctor also
 keeps active legacy prompt policy ahead of last-known-good recovery, so an older
 backup cannot replace a newer grant or denial while an include needs repair. Existing

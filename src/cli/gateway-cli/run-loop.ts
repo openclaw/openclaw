@@ -8,6 +8,7 @@ import { startDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-lifecycle.js";
 import { acquireGatewayLock } from "../../infra/gateway-lock.js";
+import { resolveShutdownReserveMs } from "../../infra/gateway-shutdown-budget.js";
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
@@ -604,7 +605,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       ]);
     }
     let forceExitTimer: ReturnType<typeof setTimeout> | null = null;
-    let shutdownDeadline: number | undefined;
+    let shutdownDeadline: { drain: number; close: number } | undefined;
     let hardExitWatchdog: ShutdownHardExitWatchdog | null = null;
     let shutdownFailure: ShutdownFailure | undefined;
     const armForceExitTimer = (forceExitMs: number) => {
@@ -614,7 +615,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       if (forceExitTimer || (updateSuccessor.waitingForStop && !getManagedUpdateOwner())) {
         return;
       }
-      shutdownDeadline = performance.now() + deadlineMs;
+      const close = performance.now() + deadlineMs;
+      shutdownDeadline = { drain: close - resolveShutdownReserveMs(deadlineMs), close };
       forceExitTimer = setTimeout(() => {
         hardExitWatchdog?.reportPending();
         const exitOk = budget.nativeStopBudget && !restartWithoutSupervisor && !shutdownFailure;
@@ -752,11 +754,20 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           );
         }
         shutdownStep = "restart-signal-settlement";
-        await cleanup.settleResource("restart.close.signals", () => signals.settle());
+        // Use the active deadline (including the fresh-process cap), not the
+        // original supervisor budget. Leave the cleanup reserve for server close.
+        const grace = shutdownDeadline
+          ? Math.min(5_000, Math.max(0, shutdownDeadline.drain - performance.now()))
+          : undefined;
+        if (
+          !(await cleanup.settleResource("restart.close.signals", () => signals.settle(), grace))
+        ) {
+          signals.retainPreflight();
+        }
         shutdownStep = "gateway-server-close";
         // Natural exit must retire native watchers, not detach them for a forced exit.
         await runWithProcessCleanupBudget(
-          budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
+          budget.cleanupBudget(shutdownDeadline?.close, HARD_EXIT_WATCHDOG_GRACE_MS),
           () =>
             server?.close({
               retainSharedState: true,
@@ -1023,6 +1034,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     getTerminalHostedStop: () =>
       terminalHostedStop === hostLifecycle ? terminalHostedStop : undefined,
     updateSuccessor,
+    canReplaceProcess:
+      params.ownsProcessLifecycle === true && restartDecision.mode === "supervised",
     beforeRestart: params.beforeRestart,
     request,
   });
@@ -1030,6 +1043,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     decision: restartDecision,
     ownsProcessLifecycle: params.ownsProcessLifecycle === true,
     isCurrent: () => signals.active && !shuttingDown && terminalExitCode === undefined,
+    onNativeRecovery: signals.onNativeRecovery,
   });
   const releaseInstallationObserver = registerGatewayRunInstallationReplacement({
     waitForUpdates: eagerLifecycleRuntime.waitForSystemServiceUpdateHandoffs,

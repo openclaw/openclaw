@@ -142,19 +142,23 @@ function normalizePluginEntries(
     return {};
   }
   const normalized: NormalizedPluginsConfig["entries"] = {};
+  let conflicts: Set<string> | undefined;
   for (const [key, value] of Object.entries(entries)) {
     const normalizedKey = normalizePluginId(key);
     if (!normalizedKey) {
       continue;
     }
     if (!isRecord(value)) {
-      normalized[normalizedKey] = {};
+      normalized[normalizedKey] = conflicts?.has(normalizedKey) ? { enabled: false } : {};
       continue;
     }
     const entry = value;
+    if (hasConflictingPluginPromptPolicy(entry.hooks)) {
+      (conflicts ??= new Set()).add(normalizedKey);
+    }
     normalized[normalizedKey] = {
       ...normalized[normalizedKey],
-      enabled: hasConflictingPluginPromptPolicy(entry.hooks)
+      enabled: conflicts?.has(normalizedKey)
         ? false
         : typeof entry.enabled === "boolean"
           ? entry.enabled

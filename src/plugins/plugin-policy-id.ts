@@ -11,3 +11,15 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 export function normalizePluginPolicyId(id: string): string {
   return normalizeOptionalLowercaseString(id) ?? "";
 }
+
+const BUILT_IN_PLUGIN_ALIAS_LOOKUP = new Map<string, string>([
+  ["google-gemini-cli", "google"],
+  ["minimax-portal", "minimax"],
+  ["minimax-portal-auth", "minimax"],
+]);
+
+/** Normalizes user/config plugin ids into the canonical lowercase key form. */
+export function normalizePluginId(id: string): string {
+  const normalized = normalizePluginPolicyId(id);
+  return BUILT_IN_PLUGIN_ALIAS_LOOKUP.get(normalized) ?? normalized;
+}

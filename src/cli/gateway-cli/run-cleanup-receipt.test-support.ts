@@ -4,6 +4,7 @@ import { installGatewayRunRuntimeHooks } from "./runtime-hooks.js";
 type GatewayLoopStart = (params?: { startupStartedAt?: number }) => Promise<unknown>;
 export type GatewayLoopParams = {
   start: GatewayLoopStart;
+  beforeRestart?: () => Promise<void>;
   beginBoot?: (startedAtMs: number) => Promise<void> | void;
   completeBoot?: Parameters<typeof import("./run-loop.js").runGatewayLoop>[0]["completeBoot"];
   onProcessResourcesSettled?: (outcome: "drained" | "retained") => void;

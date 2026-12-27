@@ -82,7 +82,10 @@ export class GatewayRestartRequest {
   readonly #assertCurrent: (() => void) | undefined;
   #revoked = false;
 
-  constructor(readonly hooks?: RestartEmitHooks) {
+  constructor(
+    readonly hooks?: RestartEmitHooks,
+    readonly skipDeferral = false,
+  ) {
     this.#assertCurrent = hooks?.assertCurrent;
   }
 
@@ -106,14 +109,18 @@ export class PendingGatewayRestart {
   emitHooks: GatewayRestartRequest | undefined;
   sessionKey: string | undefined;
 
-  admit(hooks: RestartEmitHooks | undefined): GatewayRestartRequest {
-    const request = new GatewayRestartRequest(hooks);
+  admit(hooks: RestartEmitHooks | undefined, skipDeferral: boolean): GatewayRestartRequest {
+    const request = new GatewayRestartRequest(hooks, skipDeferral);
     this.#requests.push(request);
     return request;
   }
 
   isCurrent(): boolean {
     return this.#requests.some((request) => request.isCurrent());
+  }
+
+  hasCurrentBypass(): boolean {
+    return this.#requests.some((request) => request.skipDeferral && request.isCurrent());
   }
 
   takeEmitHooks(): GatewayRestartRequest | undefined {

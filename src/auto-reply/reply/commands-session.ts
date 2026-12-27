@@ -460,7 +460,7 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
         emitHooks: {
           assertCurrent: params.command.assertOwnerCurrent,
           beforeEmit: prepareSentinel,
-          afterEmitRejected: clearSentinel,
+          afterEmitRejected: sentinelPayload ? clearSentinel : undefined,
         },
       });
       return sessionCommandReply(

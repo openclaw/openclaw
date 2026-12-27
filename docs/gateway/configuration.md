@@ -108,9 +108,10 @@ permission wins. Startup and reload quarantine that plugin's hooks and capabilit
 while retaining other valid settings, authentication, and plugins. `config.get`
 reports a `PLUGIN_POLICY_QUARANTINED` warning identifying the conflicting keys.
 Source config, `$include` files, and the trusted last-known-good copy stay unchanged.
-Explicit validation and config writes still require a valid authored config.
-Resolve the permission values explicitly, then run Doctor or save the corrected
-config; reload makes the plugin available again. This exception does not repair
+If multiple entries name the same plugin, the conflict remains a validation
+error. Explicit validation and config writes still require a valid authored config.
+Reconcile duplicate entries and resolve the permission values explicitly, then
+run Doctor or save the corrected config; reload makes the plugin available again. This exception does not repair
 malformed core authentication, access rules, or arbitrary invalid configuration.
 
 When validation still fails:
@@ -125,8 +126,23 @@ but startup and hot reload do not restore it automatically - only `openclaw doct
 does. Outside the optional-plugin exception above, unresolved invalid configuration
 prevents cold startup. An invalid hot reload is skipped and the current runtime
 keeps the last accepted config. Ordinary `SIGUSR2` restarts validate the on-disk
-config before draining; a rejected restart leaves the serving Gateway and pending
-channel reloads intact. Update-owned handoffs retain their own admission checks.
+config and apply the same Gateway mode check as startup before draining. The
+Gateway accepts work while it checks the file. Each ordinary restart has five
+minutes for validation, including queue time and the wait for admission. Waiting
+for active work to finish uses the scheduler's separate five-minute budget.
+When that budget expires, the Gateway still checks the file before draining.
+If the host prepares a suspension during validation, an ordinary restart waits
+for resume or lease expiry, then checks the file again within the original
+deadline. Only an exact, non-safe restart request verified
+against the live Gateway lock can cross a prepared suspension.
+A timed-out read cannot restart the Gateway later. A supervised Gateway can
+retry while one expired read is pending. If the Gateway must restart in place,
+it keeps serving until that read finishes and you retry. If two reads remain
+stuck, check config storage before retrying.
+Rejected restarts leave the serving Gateway and pending channel reloads intact.
+Managed update handoffs and mandatory fresh-process recovery for an unsettled
+native worker retain their own admission checks. A restart reason such as
+`update.run` does not skip validation.
 A quarantined runtime never promotes its conflicting source as last-known-good. When a write is blocked as an
 accidental clobber, OpenClaw attempts to save the rejected payload as
 `<path>.rejected.<timestamp>` for inspection. The warning reports whether that save

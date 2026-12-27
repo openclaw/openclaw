@@ -105,7 +105,10 @@ export const restartHandlers: GatewayRequestHandlers = {
         return;
       }
       readGatewayRequestMutationAuthority(options).assertCurrent();
-      const result = requestGatewayRestartWithSignalAdmission(reason, intent);
+      const result = requestGatewayRestartWithSignalAdmission(reason, {
+        ...intent,
+        targetsCurrentGateway: true,
+      });
       if (result.status === "failed") {
         respond(
           false,
@@ -185,8 +188,7 @@ export const restartHandlers: GatewayRequestHandlers = {
                   })
                 ).revision;
               },
-              afterEmitRejected: clearNotice,
-              afterEmitFailed: clearNotice,
+              afterEmitRejected: sessionKey ? clearNotice : undefined,
             },
           }
         : {}),

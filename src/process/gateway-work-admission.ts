@@ -276,14 +276,13 @@ export function isGatewayRestartDraining(): boolean {
 }
 
 /** Resolves when one-way drain commits or the reversible signal fence clears. */
-export async function waitForGatewayRestartFenceSettlement(): Promise<void> {
-  if (!GATEWAY_WORK_ADMISSION_STATE.restartSignalPending) {
-    return;
+export async function waitForGatewayRestartFenceSettlement(signal?: AbortSignal): Promise<void> {
+  for (;;) {
+    if (!GATEWAY_WORK_ADMISSION_STATE.restartSignalPending) {
+      return;
+    }
+    await waitForGatewayWorkAdmissionChange(signal);
   }
-  await new Promise<void>((resolve) => {
-    GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(resolve);
-  });
-  await waitForGatewayRestartFenceSettlement();
 }
 
 export function getGatewayRestartDrainSignal(): AbortSignal {
@@ -417,7 +416,8 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
-async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+/** Wait for the owner to wake admission; callers recheck their full policy on wake. */
+export async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
   const wake = createDeferredCore();
   GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
   try {

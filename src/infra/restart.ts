@@ -53,6 +53,7 @@ let preRestartCheck: (() => number) | null = null;
 let unhandledRestartSignal = false;
 let emittedRestartReason: string | undefined;
 let emittedRestartIntent: GatewayRestartIntent | undefined;
+let pendingRestartNotice: GatewayRestartIntent["onAdmissionRejected"];
 // null marks "never emitted": a 0 sentinel would collide with the monotonic
 // clock origin and impose a phantom cooldown during the first RESTART_COOLDOWN_MS
 // of process life.
@@ -63,6 +64,7 @@ let pendingRestartReason: string | undefined;
 let pendingRestartSuccessorOwner: GatewayRestartIntent["successorOwner"];
 let pendingRestartRequest: PendingGatewayRestart | undefined;
 let pendingRestartSkipDeferral = false;
+let deferredWorkGate: GatewayRestartIntent | undefined;
 let pendingRestartPreparing = false;
 let pendingRestartSignalAdmission: GatewayRestartSignalAdmissionLease | null = null;
 let restartTransientGeneration = 0;
@@ -95,25 +97,21 @@ function clearPendingScheduledRestart(): void {
   pendingRestartPreparing = false;
 }
 
-/** Releases a signal fence when the run loop rejects or fails to handle the signal. */
+/** Only an explicit failed-handler recovery may clear a fence without a lease. */
 export function rollbackGatewayRestartSignalAdmission(): boolean {
   const lease = pendingRestartSignalAdmission;
   pendingRestartSignalAdmission = null;
-  if (lease?.rollback()) {
-    return true;
-  }
-  // A concurrent emission must never replace a live lease with a dead handle.
-  // If that still happens, reopen the reversible fence directly so refused or
-  // abandoned signals cannot wedge process admission forever.
-  return rollbackGatewayRestartSignalFence();
+  return lease ? lease.rollback() : rollbackGatewayRestartSignalFence();
 }
 
 function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
   pendingRestartTimer = setTimeout(
     () => {
       const scheduledReason = pendingRestartReason;
-      const scheduledSkipDeferral = pendingRestartSkipDeferral;
       const request = pendingRestartRequest;
+      // The batch can outlive its skip requester during cooldown. The remaining
+      // ordinary requests still owe the normal active-work check.
+      const scheduledSkipDeferral = request?.hasCurrentBypass();
       pendingRestartTimer = null;
       pendingRestartDueAt = 0;
       pendingRestartReason = undefined;
@@ -123,6 +121,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       if (scheduledSkipDeferral || !pendingCheck) {
         void emitPreparedGatewayRestart(undefined, scheduledReason, undefined, {
           scheduledRequest: request,
+          skipDeferral: scheduledSkipDeferral,
         });
         return;
       }
@@ -155,6 +154,8 @@ export function resetGatewayRestartStateForInProcessRestart(): void {
   unhandledRestartSignal = false;
   emittedRestartReason = undefined;
   emittedRestartIntent = undefined;
+  pendingRestartNotice = undefined;
+  deferredWorkGate = undefined;
   lastRestartEmittedAt = null;
   clearActiveDeferralPolls();
   clearPendingScheduledRestart();
@@ -225,11 +226,6 @@ function emitGatewayRestartWithSignalAdmission(
 ): boolean {
   let signalAdmission = pendingRestartSignalAdmission;
   if (!signalAdmission) {
-    // Orphan fence: pending without a lease and without a delivered signal.
-    // Reopen before acquiring so a lost lease cannot block all future emissions.
-    if (!unhandledRestartSignal) {
-      rollbackGatewayRestartSignalFence();
-    }
     signalAdmission = beginGatewayRestartSignalAdmission();
     if (!signalAdmission) {
       // Another emission owns the fence, or one-way drain already closed admission.
@@ -239,7 +235,11 @@ function emitGatewayRestartWithSignalAdmission(
   }
   const hadUnconsumedRestartSignal = unhandledRestartSignal;
   const emitted = emitGatewayRestart(reasonOverride, intent);
-  if (!emitted && !hadUnconsumedRestartSignal) {
+  if (
+    !emitted &&
+    !hadUnconsumedRestartSignal &&
+    pendingRestartSignalAdmission === signalAdmission
+  ) {
     rollbackGatewayRestartSignalAdmission();
   }
   return emitted;
@@ -306,6 +306,27 @@ export function consumeGatewayRestartIntent(): GatewayRestartIntent | null {
     return null;
   }
   const intent = emittedRestartIntent ?? null;
+  // Signal consumption reopens scheduling, but not the single acknowledgement
+  // slot. The run loop still owns that notice until refusal or lifecycle reset.
+  if (intent?.onAdmissionRejected) {
+    pendingRestartNotice = intent.onAdmissionRejected;
+  }
+  // Only the FIFO head checks work before reading disk. A queued delivery
+  // must not take the active signal's bypass while that read is in flight.
+  if (intent?.checkDeferral) {
+    const check = intent.checkDeferral;
+    intent.checkDeferral = () => {
+      deferredWorkGate = intent;
+      return check();
+    };
+    const reject = intent.onAdmissionRejected;
+    intent.onAdmissionRejected = async () => {
+      if (deferredWorkGate === intent) {
+        deferredWorkGate = undefined;
+      }
+      await reject?.();
+    };
+  }
   emittedRestartIntent = undefined;
   return intent;
 }
@@ -316,15 +337,17 @@ export function consumeGatewayRestartIntent(): GatewayRestartIntent | null {
  * consumeGatewayRestartAuthorization().
  */
 export function markGatewayRestartHandled(): void {
-  if (unhandledRestartSignal) {
-    unhandledRestartSignal = false;
-    emittedRestartReason = undefined;
-    emittedRestartIntent = undefined;
+  // An external signal has no emitted cycle. The run loop or an unfinished
+  // deferred preparation may already own the reversible fence.
+  if (!unhandledRestartSignal) {
+    return;
   }
-  // Accepted handlers first promote the fence to one-way restart drain, so
-  // this rollback becomes a no-op there. Rejected or test-only handlers must
-  // reopen admission or the next restart/root would wait forever.
-  rollbackGatewayRestartSignalAdmission();
+  unhandledRestartSignal = false;
+  emittedRestartReason = undefined;
+  emittedRestartIntent = undefined;
+  if (pendingRestartSignalAdmission) {
+    rollbackGatewayRestartSignalAdmission();
+  }
 }
 
 function rollBackGatewayRestartEmission(): false {
@@ -388,6 +411,7 @@ async function emitPreparedGatewayRestartUnderAdmission(
   transientGeneration = restartTransientGeneration,
   canEmit: () => boolean = () => true,
   scheduledRequest?: PendingGatewayRestart,
+  skipDeferral = false,
 ): Promise<GatewayRestartEmitResult | null> {
   const hooks = caller?.hooks;
   const isCurrent = () => transientGeneration === restartTransientGeneration && canEmit();
@@ -498,7 +522,14 @@ async function emitPreparedGatewayRestartUnderAdmission(
     await rejectPreparedRestartHooks(preparedHooksList);
     return null;
   }
+  // Any current requester can sustain the batch. Only one that asked to skip
+  // can also release an earlier signal's active-work gate.
+  const bypassGate =
+    skipDeferral && deferredWorkGate && scheduledRequest?.hasCurrentBypass()
+      ? deferredWorkGate
+      : undefined;
   if (
+    !bypassGate &&
     !caller?.isCurrent() &&
     !scheduledRequest?.isCurrent() &&
     !pendingRestartRequest?.isCurrent()
@@ -516,19 +547,33 @@ async function emitPreparedGatewayRestartUnderAdmission(
     : undefined;
   const resolvedReason = preferredReason ?? reasonOverride;
   const successorOwner = pendingRestartSuccessorOwner ?? intent?.successorOwner;
+  // Delivery is synchronous, but the run loop can still reject this cycle.
+  // Share one rollback between delivery failure and that later decision.
+  let rejection: Promise<void> | undefined;
+  const reject = () => {
+    if (pendingRestartNotice === reject) {
+      pendingRestartNotice = undefined;
+    }
+    return (rejection ??= rejectPreparedRestartHooks(preparedHooksList));
+  };
+  const needsRollback = preparedHooksList.some((prepared) => prepared.afterEmitRejected);
   const resolvedIntent =
-    preferredReason || successorOwner
+    preferredReason || successorOwner || needsRollback
       ? {
           ...intent,
           ...(resolvedReason ? { reason: resolvedReason } : {}),
           ...(successorOwner ? { successorOwner } : {}),
+          ...(needsRollback ? { onAdmissionRejected: reject } : {}),
         }
       : intent;
   const emitResult = emitOwner?.emitRestart
     ? emitOwner.emitRestart(resolvedReason, resolvedIntent)
     : requestGatewayRestartWithSignalAdmission(resolvedReason, resolvedIntent);
   if (emitResult.status !== "emitted") {
-    await rejectPreparedRestartHooks(preparedHooksList);
+    await reject();
+  } else if (bypassGate) {
+    bypassGate.checkDeferral = undefined;
+    deferredWorkGate = undefined;
   }
   if (emitResult.status === "failed") {
     // Isolate each failure callback: one throwing hook set must not skip the
@@ -550,6 +595,7 @@ async function emitPreparedGatewayRestart(
   intent?: GatewayRestartIntent,
   options: {
     finalIdleCheck?: () => boolean;
+    skipDeferral?: boolean;
     setFenceRollback?: (rollback: (() => void) | null) => void;
     signal?: AbortSignal;
     scheduledRequest?: PendingGatewayRestart;
@@ -576,8 +622,6 @@ async function emitPreparedGatewayRestart(
         let signalAdmission = pendingRestartSignalAdmission;
         let ownsFenceLease = false;
         if (!signalAdmission) {
-          // Orphan fence: pending without a lease and without a delivered signal.
-          rollbackGatewayRestartSignalFence();
           signalAdmission = beginGatewayRestartSignalAdmission();
           if (!signalAdmission) {
             return false;
@@ -608,10 +652,7 @@ async function emitPreparedGatewayRestart(
         };
         setFenceRollback?.(rollbackFence);
         try {
-          const isIdle = finalIdleCheck
-            ? finalIdleCheck() && getActiveGatewayRootWorkCount({ excludeCurrent: true }) === 0
-            : true;
-          if (!isIdle) {
+          if (finalIdleCheck && !finalIdleCheck()) {
             return false;
           }
           const emitResult = await emitPreparedGatewayRestartUnderAdmission(
@@ -621,6 +662,7 @@ async function emitPreparedGatewayRestart(
             transientGeneration,
             () => fenceActive && !signal?.aborted,
             scheduledRequest,
+            options.skipDeferral,
           );
           if (
             emitResult &&
@@ -732,6 +774,15 @@ export function deferGatewayRestartUntilIdle(
       getActiveGatewayRootWorkCount({ excludeCurrent: true }) === 0
     );
   };
+  // Disk validation reopens admission after emission. Carry this scheduler's
+  // predicate and deadline to the actual drain, not a new deferral cycle.
+  const checkDeferral = () => {
+    const remaining = maxWaitMs === undefined ? Infinity : startedAt + maxWaitMs - monotonicNow();
+    if (remaining <= 0) {
+      return timeoutIntent;
+    }
+    return isIdleOutsideCaller() ? undefined : Math.min(DEFAULT_DEFERRAL_POLL_MS, remaining);
+  };
   const attemptEmission = (timedOut: boolean) => {
     if (cancelled || activeAttempt || preparation) {
       return;
@@ -784,14 +835,9 @@ export function deferGatewayRestartUntilIdle(
     void emitPreparedGatewayRestart(
       opts.emitHooks,
       opts.reason,
-      timedOut ? timeoutIntent : undefined,
+      timedOut ? timeoutIntent : { checkDeferral },
       {
-        finalIdleCheck: timedOut
-          ? undefined
-          : () => {
-              const current = readPendingCount();
-              return current !== undefined && current <= 0;
-            },
+        finalIdleCheck: timedOut ? undefined : isIdleOutsideCaller,
         setFenceRollback: (rollback) => {
           if (activeAttempt === attempt) {
             attempt.rollbackFence = rollback;
@@ -882,7 +928,7 @@ export function triggerOpenClawRestart(): RestartAttempt {
   return restartGatewayViaSupervisor();
 }
 
-export function scheduleGatewayRestart(opts?: {
+export function scheduleGatewayRestart(requested?: {
   delayMs?: number;
   reason?: string;
   audit?: RestartAuditInfo;
@@ -892,6 +938,12 @@ export function scheduleGatewayRestart(opts?: {
   skipDeferral?: boolean;
   successorOwner?: GatewayRestartIntent["successorOwner"];
 }): ScheduledRestart {
+  // Keep the request and its authority check, but never overwrite a notice
+  // already handed to the run loop, even after the signal cooldown expires.
+  const opts =
+    pendingRestartNotice && requested?.emitHooks?.afterEmitRejected
+      ? { ...requested, emitHooks: undefined, sessionKey: undefined }
+      : requested;
   const requestedDelayMs = normalizeGatewayRestartDelayMs(opts?.delayMs);
   const reason = normalizeRestartIntentReason(opts?.reason);
   const mode: ScheduledRestart["mode"] =
@@ -947,7 +999,7 @@ export function scheduleGatewayRestart(opts?: {
   }
 
   const requestOwner = (pendingRestartRequest ??= new PendingGatewayRestart());
-  const requester = requestOwner.admit(opts?.emitHooks);
+  const requester = requestOwner.admit(requested?.emitHooks, skipDeferral);
   let nextPendingEmitHooks = opts?.emitHooks ? requester : undefined;
 
   if (pendingRestartTimer || pendingRestartPreparing) {
@@ -971,6 +1023,7 @@ export function scheduleGatewayRestart(opts?: {
       }
       void emitPreparedGatewayRestart(undefined, reason, undefined, {
         scheduledRequest: requestOwner,
+        skipDeferral: true,
       });
       return result(0, false, opts?.emitHooks !== undefined);
     }

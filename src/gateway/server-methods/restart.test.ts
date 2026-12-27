@@ -6,10 +6,8 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
-import { gatewayRequest } from "../request-frame.test-support.js";
-import { handleGatewayRequest } from "../server-methods.js";
-import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { restartHandlers } from "./restart.js";
+import { invokeRestartRequestThroughGateway } from "./restart.test-support.js";
 
 const scheduleSafeGatewayRestart = vi.hoisted(() => vi.fn());
 const createSafeGatewayRestartPreflight = vi.hoisted(() => vi.fn());
@@ -67,29 +65,6 @@ function prepareSuspension() {
   return suspension;
 }
 
-async function invokeRestartRequestThroughGateway(params: unknown) {
-  const respond = vi.fn();
-  const handler = expectDefined(
-    restartHandlers["gateway.restart.request"],
-    'restartHandlers["gateway.restart.request"] test invariant',
-  );
-  await handleGatewayRequest({
-    req: gatewayRequest(`request-${crypto.randomUUID()}`, "gateway.restart.request", params),
-    respond,
-    client: {
-      connId: `conn-${crypto.randomUUID()}`,
-      clientIp: "127.0.0.1",
-      connect: gatewayConnect(["operator.admin"], { id: "cli", platform: "linux", mode: "cli" }),
-    },
-    isWebchatConnect: () => false,
-    context: { logGateway: { warn: vi.fn() } } as unknown as Parameters<
-      typeof handleGatewayRequest
-    >[0]["context"],
-    extraHandlers: { "gateway.restart.request": handler },
-  });
-  return respond;
-}
-
 describe("gateway restart handlers", () => {
   beforeEach(() => {
     resetGatewayWorkAdmission();
@@ -145,6 +120,7 @@ describe("gateway restart handlers", () => {
       expect(scheduleSafeGatewayRestart).not.toHaveBeenCalled();
       expect(requestGatewayRestartWithSignalAdmission).toHaveBeenCalledWith("operator", {
         reason: "operator",
+        targetsCurrentGateway: true,
         ...expected,
       });
       expect(respond).toHaveBeenCalledWith(true, emittedReply);

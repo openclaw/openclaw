@@ -1,0 +1,23 @@
+# Exercise verified native recovery through the real admission fence while an
+# ordinary retry, supervisor stop or update is still reading its restart intent.
+# Include real token consumption, ignored signals and concurrent/deferred lease ownership.
+# Cover recovery already waiting at deferred emission and work admitted during stalled validation.
+# Exercise real corrected retries, late success/failure, FIFO deadlines and bounded read retention.
+# Verify unmanaged availability, supervised handoff, native recovery priority and admission deadline.
+# Cover host resume, lease and restart deadlines, stop priority and the live-target RPC exception.
+# Exercise blocked native recovery across target validation and real RPC reason vs update ownership.
+# Exercise RPC emission through admission and the SQLite startup reader with revision-safe cleanup.
+# Recheck disk after suspension and read the next boot notice before superseded IO settles.
+# Cover full suspend/resume inside one read and competing RPC notices after cooldown.
+# Exercise a verified target queued before suspension and real SQLite contention at terminal cleanup.
+# Cover safe RPC restart with real cron work during validation, the original timeout, and bypass.
+# Verify a managed gateway.port reload rechecks real cron work and disk before one restart.
+# Prove immediate safe force, invalid-disk veto, and remaining validation time after cron deferral.
+# Check valid and invalid disk edits as an idle read crosses the safe scheduler force deadline.
+# Exercise an explicit skip retry through cooldown, disk veto, ordinary signal and notice ownership.
+# Deliver skip during the first read, recheck disk and prove a new request still waits after denial.
+# Verify FIFO skip ownership across three RPCs and preserve the original notice after a corrected read.
+# Exercise coalesced RPC delivery with live and revoked chat skip owners during cooldown.
+# Exercise supervised predecessor expiry with a revoked skip, live ordinary requester and active cron.
+# Reread a rejected idle snapshot at force time, both corrected and still invalid.
+1241

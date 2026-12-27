@@ -94,6 +94,7 @@ export function registerGatewayRuntimeRecovery(params: {
   decision: GatewayRestartDecision;
   ownsProcessLifecycle: boolean;
   isCurrent: () => boolean;
+  onNativeRecovery?: (work: Promise<GatewayRuntimeRecoveryResult>) => void;
 }): () => void {
   const { decision } = params;
   // Native target detection can request a Node report, which waits for every worker.
@@ -177,11 +178,13 @@ export function registerGatewayRuntimeRecovery(params: {
         "the service Node cannot start. Repair the service runtime, then restart the Gateway.",
       );
     }
-    // Do not wait for new admission after another lifecycle request has closed it.
     if (!active || !params.isCurrent()) {
       return reportGatewayRuntimeRecoveryOnly("the Gateway lifecycle is already stopping.");
     }
-    return runWithGatewayIndependentRootWorkAdmission(async () => {
+    if (!isCurrent()) {
+      return reportGatewayRuntimeRecoveryOnly("the native worker has already settled.");
+    }
+    const request = runWithGatewayIndependentRootWorkAdmission(async () => {
       if (!active || !params.isCurrent()) {
         return reportGatewayRuntimeRecoveryOnly("the Gateway lifecycle is already stopping.");
       }
@@ -200,6 +203,11 @@ export function registerGatewayRuntimeRecovery(params: {
           }
         : reportGatewayRuntimeRecoveryOnly(`restart request ${result.status}.`);
     }, reason);
+    // Include time spent waiting for a deferred emitter's reversible fence.
+    if (intent?.requireFreshProcess) {
+      params.onNativeRecovery?.(request);
+    }
+    return request;
   };
   const releaseChildRecovery = registerChildRuntimeRecovery(() =>
     recover(CHILD_RUNTIME_RESTART_REASON, () => true),
