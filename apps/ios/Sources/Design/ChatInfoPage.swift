@@ -82,6 +82,7 @@ struct ChatInfoPage: View {
                 guard let lookup = self.panelLookup, self.panelVisit != lookup else { return }
                 let gateway = self.appModel.operatorSession
                 guard let route = await gateway.currentRoute(ifGatewayID: lookup.gatewayID),
+                      await gateway.supportsServerCapability(.controlUIDashboardPanels, ifCurrentRoute: route) == true,
                       await gateway.supportsServerMethod("plugins.controlUi.list", ifCurrentRoute: route) == true,
                       let data = try? await gateway.request(
                           method: "plugins.controlUi.list", paramsJSON: "{}", ifCurrentRoute: route),
