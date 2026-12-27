@@ -506,16 +506,16 @@ describe("automatic config repair", () => {
       repaired: false,
     },
     {
-      name: "refuses a repair that shrinks the main file below the writer's limit",
-      config: {
+      name: "repairs a main file that shrinks to less than half",
+      config: idleConfig({
         gateway: { mode: "local" },
         agents: {
           defaults: { compaction: { postCompactionSections: Array(80).fill("Synthetic") } },
         },
         env: { $include: "./included.json" },
-      },
+      }),
       included: { vars: { SYNTHETIC_KEY: "synthetic-secret" } },
-      repaired: false,
+      repaired: true,
     },
     {
       name: "refuses when the agent list is included",
@@ -598,6 +598,31 @@ describe("automatic config repair", () => {
       const reloaded = await readFixture(configPath);
       expect(reloaded.valid).toBe(repaired);
       expect(reloaded.sourceConfig.session?.reset?.idleMinutes).toBe(repaired ? 45 : undefined);
+    });
+  });
+
+  it("shrinks the main file for a planned repair but refuses after an edit", async () => {
+    await withDoctorConfigPreflightHome(async (home) => {
+      const { configPath, raw } = await writeFixture(home, {
+        gateway: { mode: "local" },
+        logging: { level: "debug" },
+        agents: {
+          defaults: { compaction: { postCompactionSections: Array(80).fill("Synthetic") } },
+        },
+      });
+      const snapshot = await readFixture(configPath);
+      const plan = await requireRepair(snapshot);
+      const edited = raw.replace('"debug"', '"trace"');
+      await fs.writeFile(configPath, edited);
+      await expect(commitAutomaticConfigRepair(plan, snapshot)).rejects.toThrow();
+      expect(await fs.readFile(configPath, "utf8")).toBe(edited);
+
+      await fs.writeFile(configPath, raw);
+      await commitAutomaticConfigRepair(plan, snapshot);
+      const repaired = await readFixture(configPath);
+      expect(repaired.valid).toBe(true);
+      expect(repaired.sourceConfig.logging?.level).toBe("debug");
+      expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(raw);
     });
   });
 

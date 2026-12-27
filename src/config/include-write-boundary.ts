@@ -11,11 +11,6 @@ import {
 } from "./includes.js";
 import { normalizeConfigIoDeps, resolveConfigIncludesForRead } from "./io.read-helpers.js";
 import { resolvePersistCandidateForWrite } from "./io.write-prepare.js";
-import {
-  resolveConfigSizeBaselineBytes,
-  resolveConfigWriteBlockingReasons,
-  resolveConfigWriteSuspiciousReasons,
-} from "./io.write-safety.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 
 export type IncludeWriteBoundary = {
@@ -240,19 +235,9 @@ export function canRepairMainConfig(
       persistCanonicalAgentRoster: true,
     });
     const reloaded = resolveConfigIncludesForRead(written, configPath, deps);
-    const suspicious = resolveConfigWriteSuspiciousReasons({
-      existsBefore: snapshot.exists,
-      unreadableBefore: snapshot.readError != null,
-      sizeBaselineBytes: resolveConfigSizeBaselineBytes({ raw: snapshot.raw }),
-      nextBytes: resolveConfigSizeBaselineBytes({ raw: JSON.stringify(written) }),
-      hasMetaBefore: sourceConfig.meta !== undefined,
-      gatewayModeBefore: sourceConfig.gateway?.mode ?? null,
-      gatewayModeAfter: nextConfig.gateway?.mode ?? null,
-    });
     const authored = pick(parsed);
     const owned = pick(sourceConfig).every((v, i) => v === undefined || authored[i] !== undefined);
-    const writable = resolveConfigWriteBlockingReasons(suspicious).length === 0;
-    return writable && owned && isDeepStrictEqual(pick(reloaded), pick(nextConfig));
+    return owned && isDeepStrictEqual(pick(reloaded), pick(nextConfig));
   } catch {
     return false;
   }
