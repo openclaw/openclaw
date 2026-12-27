@@ -1,8 +1,7 @@
 import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
-import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import type { PluginListResult } from "../../lib/plugins/index.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 
 const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
@@ -16,146 +15,84 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(readSource: () => ToolIconSource): PluginToolIcons {
-  const readBinding = () => {
-    const { context, session } = readSource();
-    const { snapshot, connectionRevision: revision } = context.gateway;
+export function createChatToolIcons(
+  readSource: () => ToolIconSource,
+  isPresented: () => boolean = () => true,
+): PluginToolIcons {
+  const readBinding = ({ context, session }: ToolIconSource) => {
+    const { snapshot } = context.gateway;
     return snapshot.client &&
       session &&
-      canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
-      ? { client: snapshot.client, session, revision }
+      !snapshot.accessLost &&
+      !snapshot.client.offlineRecoveryRetired &&
+      (snapshot.phase === "connected" || snapshot.phase === "reconnecting") &&
+      canPresentGatewayMethod(snapshot, "plugins.list", "operator.read") &&
+      canPresentGatewayMethod(snapshot, "tools.effective", "operator.read")
+      ? {
+          client: snapshot.client,
+          session,
+          scope: gatewayPresentationScope(context.gateway),
+          bootId: snapshot.hello?.server?.bootId,
+          generation: snapshot.pluginCapabilities?.generation,
+        }
       : null;
   };
   type Binding = ReturnType<typeof readBinding>;
   const sameBinding = (a: Binding, b: Binding) =>
     a?.client === b?.client &&
-    a?.revision === b?.revision &&
+    a?.scope === b?.scope &&
+    a?.bootId === b?.bootId &&
+    (b?.generation === undefined || a?.generation === b.generation) &&
     a?.session.sessionKey === b?.session.sessionKey &&
     a?.session.agentId === b?.session.agentId;
-  const binding = createMemo(readBinding, { equals: sameBinding });
+  const binding = createMemo(() => readBinding(readSource()), { equals: sameBinding });
   const icons = createMemo(() => {
-    const current = binding();
-    if (!current) {
+    const owner = binding();
+    if (!owner) {
       return undefined;
     }
-    const owner: NonNullable<Binding> & {
-      controller: AbortController;
-      plugins?: Promise<PluginListResult>;
-      loading?: boolean;
-    } = { ...current, controller: new AbortController() };
-    let disposed = false;
-    const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
-    const [urls, setUrls] = createSignal<Record<string, string>>({});
-    const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
-    const known = new Set<string>();
-    const requested = new Set<string>();
-    const pending = new Set<string>();
-    const isCurrent = () => !disposed && sameBinding(owner, readBinding());
-    let loader:
-      | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtworkLoader>
+    let retired = false;
+    const [revision, notify] = createSignal(0);
+    let artwork:
+      | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtwork>
       | undefined;
+    const socket = () => {
+      const source = readSource();
+      const { snapshot } = source.context.gateway;
+      return !retired && snapshot.phase === "connected" && sameBinding(owner, readBinding(source))
+        ? snapshot.hello
+        : null;
+    };
     onCleanup(() => {
-      disposed = true;
-      owner.controller.abort();
-      loader?.reset();
+      retired = true;
+      artwork?.dispose();
     });
-
-    function refresh() {
-      const active = owner;
-      if (!isCurrent() || active.loading || pending.size === 0) {
-        return;
+    const start = (module: Awaited<ReturnType<typeof loadToolArtwork>>) =>
+      (artwork ??= module.createToolArtwork(
+        owner,
+        () => readSource().context,
+        socket,
+        isPresented,
+        () => notify((n) => n + 1),
+      ));
+    return (name: string) => {
+      revision();
+      const hello = isPresented() && socket();
+      if (!hello) {
+        return undefined;
       }
-      for (const name of pending) {
-        known.add(name);
+      if (artwork) {
+        return artwork.get(name, hello);
       }
-      pending.clear();
-      active.loading = true;
-      const options = { signal: active.controller.signal };
-      void Promise.all([
-        loadToolArtwork(),
-        active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
-        (active.plugins ??= active.client
-          .request<PluginListResult>("plugins.list", {}, options)
-          .catch((error: unknown) => {
-            active.plugins = undefined;
-            throw error;
-          })),
-      ])
-        .then(([{ createToolArtworkLoader, resolveToolArtwork }, tools, plugins]) => {
-          if (!isCurrent()) {
-            return;
-          }
-          loader ??= createToolArtworkLoader(
-            () => readSource().context,
-            isCurrent,
-            artwork,
-            () => setUrls((previous) => ({ ...previous })),
-            (next) => {
-              if (!disposed) {
-                setUrls(next);
-              }
-            },
-          );
-          const keys = resolveToolArtwork(tools, plugins, artwork);
-          for (const key of keys.keys()) {
-            known.add(key);
-            pending.delete(key);
-          }
-          setToolKeys((previous) => new Map([...previous, ...keys]));
-          loader.reconcileKeys(new Set(artwork.keys()));
-          for (const name of requested) {
-            const key = keys.get(name)?.[0];
-            if (key) {
-              loader.load(key);
-            }
+      void loadToolArtwork()
+        .then((loaded) => {
+          if (isPresented() && socket() === hello) {
+            start(loaded).get(name, hello);
           }
         })
-        .catch(() => {})
-        .finally(() => {
-          if (disposed) {
-            return;
-          }
-          active.loading = false;
-          refresh();
-        });
-    }
-
-    return {
-      get(name: string) {
-        const keys = toolKeys();
-        const images = urls();
-        if (!isCurrent()) {
-          return undefined;
-        }
-        requested.add(name);
-        if (!known.has(name)) {
-          const scheduled = pending.size > 0;
-          pending.add(name);
-          if (!scheduled) {
-            queueMicrotask(refresh);
-          }
-        }
-        const currentLoader = loader;
-        if (!currentLoader) {
-          return undefined;
-        }
-        for (const key of keys.get(name) ?? []) {
-          if (currentLoader.isUnavailable(key)) {
-            continue;
-          }
-          currentLoader.load(key);
-          const url = images[key];
-          return url
-            ? {
-                url,
-                branding: artwork.get(key)?.branding,
-                onError: () => currentLoader.handleError(key),
-              }
-            : undefined;
-        }
-        return undefined;
-      },
+        .catch(() => {});
+      return undefined;
     };
   });
-  return { get: (name) => icons()?.get(name) };
+  return { get: (name) => icons()?.(name) };
 }

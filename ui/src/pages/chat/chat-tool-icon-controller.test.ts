@@ -54,7 +54,7 @@ const group = catalog.groups[0]!;
 const branded = plugins.plugins.map((plugin) => ({ ...plugin, hasToolBrandIcon: true }));
 const namedTool = (id: string) => ({ ...group.tools[0]!, id });
 
-function setup() {
+function setup(isPresented?: () => boolean) {
   const client = new GatewayBrowserClient({ url: window.location.origin.replace(/^http/u, "ws") });
   const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
     if (method === "plugins.list") {
@@ -99,7 +99,7 @@ function setup() {
       icons: createChatToolIcons(() => {
         revision();
         return { context, session };
-      }),
+      }, isPresented),
       notify: () => setRevision((value) => value + 1),
       dispose: disposeRoot,
     };
@@ -134,6 +134,90 @@ function setup() {
 useMockCleanup({ unstubGlobals: true });
 
 describe("chat tool icon ownership", () => {
+  it("retires old artwork when a tool changes plugins on the same connection", async () => {
+    const { icon, context, update, setInventory, fetch, revoke } = setup();
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    setInventory([{ ...namedTool("meeting_status"), pluginId: "unused" }]);
+    context.gateway.snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
+    update();
+    expect(icon("meeting_status")).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    expect(fetch.mock.calls.map(([params]) => params.pluginId)).toEqual(["meetings", "unused"]);
+  });
+
+  it("retries interrupted images without rediscovering tools after reconnect", async () => {
+    let visible = true;
+    const { icon, request, context, update, setInventory, fetch } = setup(() => visible);
+    context.gateway.snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
+    update();
+    const image = createDeferred<string | null>();
+    fetch.mockReturnValueOnce(image.promise);
+    icon("read");
+    icon("meeting_status");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    const snapshot = context.gateway.snapshot;
+    snapshot.phase = "reconnecting";
+    update();
+    image.reject(new Error("offline"));
+    await vi.dynamicImportSettled();
+    snapshot.phase = "connected";
+    snapshot.pluginCapabilities = { ok: true, descriptors: [] };
+    snapshot.hello = { ...snapshot.hello! };
+    update();
+    expect(icon("read")).toBeUndefined();
+    await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(2);
+    icon("meeting_join");
+    visible = false;
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(2);
+    visible = true;
+    setInventory(
+      [...group.tools, { ...namedTool("meeting_join"), pluginId: "calendar" }],
+      [{ ...plugins.plugins[0]!, id: "calendar" }],
+    );
+    await vi.waitFor(() => expect(icon("meeting_join")).toBeDefined());
+    const owners = fetch.mock.calls.map(([params]) => params.pluginId);
+    expect(owners).toEqual(["meetings", "meetings", "calendar"]);
+  });
+
+  it("discards discovery that arrives from the old socket after reconnect", async () => {
+    const { icon, request, context, update, fetch } = setup();
+    const previous = createDeferred<ToolsEffectiveResult>();
+    request.mockImplementationOnce(() => previous.promise);
+    icon("meeting_status");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    context.gateway.snapshot.hello = { ...context.gateway.snapshot.hello! };
+    update();
+    previous.resolve(catalog);
+    await vi.dynamicImportSettled();
+    expect(icon("meeting_status")).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    expect(icon("meeting_list")).toBeDefined();
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("retires artwork when a reconnect changes the recovery scope", async () => {
+    const { icon, context, update, revoke } = setup();
+    const snapshot = context.gateway.snapshot;
+    snapshot.hello!.auth!.recoveryScope = "reader-one";
+    update();
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    snapshot.phase = "reconnecting";
+    update();
+    snapshot.phase = "connected";
+    snapshot.hello = {
+      ...snapshot.hello!,
+      auth: { ...snapshot.hello!.auth!, recoveryScope: "reader-two" },
+    };
+    update();
+    expect(icon("meeting_status")).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
+  });
+
   it("keeps fallback icons without broad read access and retires artwork when access changes", async () => {
     const { icon, context, update, request, fetch } = setup();
     const setScopes = (scopes: string[]) => {
@@ -274,6 +358,8 @@ describe("chat tool icon ownership", () => {
     icon("meeting_status");
     await vi.waitFor(() => expect(pluginRequests).toBe(1));
     expect(icon("meeting_status")).toBeUndefined();
+    await vi.dynamicImportSettled();
+    expect(pluginRequests).toBe(1);
     await vi.waitFor(() => expect(icon("meeting_list")).toBeDefined());
     expect(icon("meeting_status")).toBeDefined();
     expect(pluginRequests).toBe(2);
@@ -377,7 +463,7 @@ describe("chat tool icon ownership", () => {
       request.mockImplementationOnce(() => pending.promise);
       update();
       icon("meeting_status");
-      await Promise.resolve();
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
       setSession(change === "agent" ? "global" : "second", "second");
       update();
       await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());

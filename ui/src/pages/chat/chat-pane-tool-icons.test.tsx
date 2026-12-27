@@ -22,7 +22,13 @@ afterEach(() => vi.restoreAllMocks());
 
 const sessionKey = "agent:main:older-chat";
 
-function mountHistory(messages: unknown[]) {
+const namedTool = {
+  role: "assistant",
+  timestamp: 1,
+  content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
+};
+
+function mountHistory(messages: unknown[], pluginsReady?: Promise<void>) {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionInfo: GatewaySessionRow = {
@@ -77,6 +83,7 @@ function mountHistory(messages: unknown[]) {
       };
     }
     if (method === "plugins.list") {
+      await pluginsReady;
       return {
         plugins: [
           {
@@ -124,13 +131,7 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
 }
 
 it("renders plugin artwork for accepted history absent from the capped session list", async () => {
-  const { view, request, artworkRequested, fixture } = mountHistory([
-    {
-      role: "assistant",
-      timestamp: 1,
-      content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
-    },
-  ]);
+  const { view, request, artworkRequested, fixture } = mountHistory([namedTool]);
   await artworkRequested.promise;
   expect(request).toHaveBeenCalledWith(
     "tools.effective",
@@ -146,6 +147,79 @@ it("renders plugin artwork for accepted history absent from the capped session l
   );
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
 });
+
+it.each(["retained pane", "hidden document"])(
+  "keeps settled artwork across visible reconnects and waits for return from a %s",
+  async (scenario) => {
+    const setVisibility = mockDocumentVisibility();
+    const discovery = Promise.withResolvers<void>();
+    const { view, request, fixture } = mountHistory([namedTool], discovery.promise);
+    const expectArtwork = () =>
+      expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
+    const expectReads = (count: number) => {
+      const methods = request.mock.calls.map(([method]) => method);
+      for (const rpc of ["tools.effective", "plugins.list"]) {
+        const calls = methods.filter((name) => name === rpc);
+        expect(calls, rpc).toHaveLength(count);
+      }
+      expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(count);
+    };
+    const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
+    const present = async (visible: boolean) => {
+      if (scenario === "retained pane") {
+        pane.active = visible;
+        pane.presented = visible;
+      } else {
+        setVisibility(visible ? "visible" : "hidden");
+      }
+      flush();
+      await vi.dynamicImportSettled();
+    };
+
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("plugins.list", {}, expect.anything()),
+    );
+    await present(false);
+    discovery.resolve();
+    await vi.dynamicImportSettled();
+    expect(iconLoader.fetchPluginActivityIconBlobUrl).not.toHaveBeenCalled();
+    await present(true);
+    await waitForSolid(expectArtwork);
+    expectReads(1);
+    const snapshot = fixture.context.gateway.snapshot;
+    for (const visible of [true, false]) {
+      await present(visible);
+      fixture.pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting", accessLost: false });
+      flush();
+      fixture.pane.applyGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello! } });
+      flush();
+      await vi.dynamicImportSettled();
+      expectReads(1);
+      await present(true);
+      expectArtwork();
+      expectReads(1);
+    }
+
+    await present(false);
+    for (let i = 0; i < 2; i++) {
+      reconnect(fixture);
+      await vi.dynamicImportSettled();
+    }
+    expectReads(1);
+
+    if (scenario === "retained pane") {
+      setVisibility("hidden");
+      flush();
+      setVisibility("visible");
+      flush();
+      await vi.dynamicImportSettled();
+      expectReads(1);
+    }
+    await present(true);
+    await waitForSolid(expectArtwork);
+    expectReads(2);
+  },
+);
 
 it.each([
   {
