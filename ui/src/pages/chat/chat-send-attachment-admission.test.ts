@@ -65,6 +65,10 @@ import { resolveChatComposerDurableScope } from "./composer-persistence-state.ts
 import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import {
+  QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR,
+  QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
+} from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
@@ -2246,7 +2250,7 @@ it.for(["confirm", "reject", "clear", "remove"] as const)(
   },
 );
 
-it("edits failed waiting submissions from the transcript without replacing a newer draft", async () => {
+async function failedWaitingSubmissionsFixture() {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sizeTranscript = async (pane: HTMLElement) => {
@@ -2255,8 +2259,8 @@ it("edits failed waiting submissions from the transcript without replacing a new
     );
     emitTranscriptResize(thread, 800, 600);
   };
-  const { original, elsewhere, send, mountPage, visit, target, context, gate, submissions, batch } =
-    await switchWithWaitingDrafts(true);
+  const fixture = await switchWithWaitingDrafts(true);
+  const { target, gate, submissions, send } = fixture;
   const failures = new Map<string, { id: unknown; sendRunId: unknown }>();
   const write = sessionStorage.setItem.bind(sessionStorage);
   const fault = vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
@@ -2281,6 +2285,36 @@ it("edits failed waiting submissions from the transcript without replacing a new
   fault.mockRestore();
   expect([...failures.keys()]).toEqual(waitingDrafts.map(({ text }) => text));
   expect(send).not.toHaveBeenCalled();
+  return { ...fixture, failures, sizeTranscript };
+}
+
+it("does not offer Edit for failed waiting submissions in a read-only transcript", async () => {
+  const { original, context, mountPage, visit, sizeTranscript } =
+    await failedWaitingSubmissionsFixture();
+  const snapshot = context.gateway.snapshot;
+  const hello = expectDefined(snapshot.hello, "connected gateway");
+  const readOnly = vi.spyOn(context.gateway, "snapshot", "get").mockReturnValue({
+    ...snapshot,
+    hello: { ...hello, auth: { ...hello.auth, scopes: ["operator.read"] } },
+  });
+  const page = mountPage(original);
+  try {
+    const { pane: viewer } = await visit(page, original);
+    await sizeTranscript(viewer);
+    const viewerControls = within(viewer);
+    await vi.waitFor(() => {
+      expect(viewerControls.getAllByRole("button", { name: "Discard" })).toHaveLength(3);
+      expect(viewerControls.queryByRole("button", { name: /^Edit unsent message/ })).toBeNull();
+    });
+  } finally {
+    page.remove();
+    readOnly.mockRestore();
+  }
+});
+
+it("edits failed waiting submissions from the transcript without replacing a newer draft", async () => {
+  const { original, elsewhere, send, mountPage, visit, context, batch, failures, sizeTranscript } =
+    await failedWaitingSubmissionsFixture();
   const account = vi
     .spyOn(expectDefined(context.gateway.snapshot.client, "client"), "recoveryScope", "get")
     .mockReturnValue("different-account");
@@ -2301,9 +2335,16 @@ it("edits failed waiting submissions from the transcript without replacing a new
   expect(other.chatMessage).toBe("Other conversation's draft");
   expect(other.chatQueue).toEqual([]);
   const { pane, state } = await visit(page, original);
-  await vi.waitFor(() => expect(pane.composerElement?.value).toBe("A newer draft"));
-  expect(state.chatMentions ?? []).toEqual([]);
-  expect(state.chatReplyTarget).toBeNull();
+  const controls = within(pane);
+  const expectNewerDraft = () => {
+    expect(pane.presented).toBe(true);
+    expect(controls.getByRole("textbox", { name: "Chat composer" })).toBe(pane.composerElement);
+    expect(pane.composerElement?.value).toBe("A newer draft");
+    expect(state.chatMessage).toBe("A newer draft");
+    expect(state.chatMentions ?? []).toEqual([]);
+    expect(state.chatReplyTarget).toBeNull();
+  };
+  await vi.waitFor(expectNewerDraft);
   expect(state.chatQueue.map(({ text }) => text)).toEqual([
     "With files",
     ...waitingDrafts.map(({ text }) => text.trim()),
@@ -2315,7 +2356,6 @@ it("edits failed waiting submissions from the transcript without replacing a new
     { id: head.id, update: (item) => ({ ...item, sendAttempts: 1 }) },
   ]);
   await sizeTranscript(pane);
-  const controls = within(pane);
   const button = (name: string) => controls.getByRole("button", { name });
   await vi.waitFor(() => {
     expect(button("Retry queued message 1 of 3")).toBeDefined();
@@ -2324,25 +2364,6 @@ it("edits failed waiting submissions from the transcript without replacing a new
     expect(button("Edit unsent message 2 of 3").textContent).toBe("Edit");
     expect(button("Edit unsent message 3 of 3").textContent).toBe("Edit");
   });
-  const snapshot = context.gateway.snapshot;
-  const hello = expectDefined(snapshot.hello, "connected gateway");
-  const readOnly = vi.spyOn(context.gateway, "snapshot", "get").mockReturnValue({
-    ...snapshot,
-    hello: { ...hello, auth: { ...hello.auth, scopes: ["operator.read"] } },
-  });
-  const readOnlyPage = mountPage(original);
-  try {
-    const { pane: viewer } = await visit(readOnlyPage, original);
-    await sizeTranscript(viewer);
-    const viewerControls = within(viewer);
-    await vi.waitFor(() => {
-      expect(viewerControls.getAllByRole("button", { name: "Discard" })).toHaveLength(3);
-      expect(viewerControls.queryByRole("button", { name: /^Edit unsent message/ })).toBeNull();
-    });
-  } finally {
-    readOnlyPage.remove();
-    readOnly.mockRestore();
-  }
   state.removeQueuedMessage(head.id, "discard");
   const rows = [...state.chatQueue];
   expect(rows.map(({ text, sendState }) => [text, sendState])).toEqual(
@@ -2376,8 +2397,10 @@ it("edits failed waiting submissions from the transcript without replacing a new
     });
     changeEditor(editor, "Not submitting this edit");
     button("Cancel editing and keep the queued message").click();
-    await vi.waitFor(() => expect(state.chatQueuedEdit).toBeNull());
-    expect(pane.composerElement?.value).toBe("A newer draft");
+    await vi.waitFor(() => {
+      expect(state.chatQueuedEdit).toBeNull();
+      expectNewerDraft();
+    });
   }
   state.removeQueuedMessage(rows[0]!.id, "discard");
   expect(state.chatQueue.map(({ id }) => id)).toEqual([rows[1]!.id]);
@@ -2389,10 +2412,40 @@ it("edits failed waiting submissions from the transcript without replacing a new
   const corrected = "  Tell @Sam on Monday ";
   changeEditor(editor, corrected);
   expect(state.chatQueuedEdit?.draftText).toBe(corrected);
-  const row = expectDefined(editor.closest<HTMLElement>("[data-chat-queue-item]"), "editing row");
+  const failedButton = (name: string) =>
+    vi.waitFor(() => {
+      const footer = expectDefined(
+        pane.querySelector<HTMLElement>('.chat-send-status[data-send-state="failed"]'),
+        "failed message in transcript",
+      );
+      return within(footer).getByRole("button", { name });
+    });
+  (await failedButton("Retry queued message")).click();
+  expect(state.chatError).toBe(QUEUED_MESSAGE_RETRY_CONFLICT_ERROR);
+  (await failedButton("Discard")).click();
+  expect(state.chatError).toBe(QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR);
+  expect(state.chatQueue.map(({ id, sendState }) => [id, sendState])).toEqual([
+    [rows[1]!.id, "failed"],
+  ]);
+  expect(state.chatQueuedEdit).toMatchObject({
+    id: rows[1]!.id,
+    draftText: corrected,
+    mentions: draft.mentions,
+    replyTarget: draft.reply,
+  });
+  expect(send).not.toHaveBeenCalled();
+  const row = await vi.waitFor(() => {
+    const current = expectDefined(
+      pane.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input"),
+      "queue editor after Retry and Discard",
+    );
+    expect(current.value).toBe(corrected);
+    return expectDefined(current.closest<HTMLElement>("[data-chat-queue-item]"), "editing row");
+  });
   within(row).getByRole("button", { name: "Send message" }).click();
   await vi.waitFor(() => {
     expect(state.chatQueuedEdit).toBeNull();
+    expectNewerDraft();
     expect(state.chatQueue).toEqual([]);
   });
   await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
@@ -2403,9 +2456,7 @@ it("edits failed waiting submissions from the transcript without replacing a new
     sessionKey: original,
     ...expectedFollowUp({ ...draft, text: corrected }),
   });
-  expect(pane.composerElement?.value).toBe("A newer draft");
-  expect(state.chatMentions ?? []).toEqual([]);
-  expect(state.chatReplyTarget).toBeNull();
+  expectNewerDraft();
 });
 
 it("distinguishes Retry controls for two account-switched messages and retries each original input", async () => {
