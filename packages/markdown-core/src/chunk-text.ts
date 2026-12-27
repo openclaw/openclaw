@@ -3,7 +3,7 @@ import {
   skipWhitespaceGraphemes,
 } from "@openclaw/normalization-core/grapheme";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import { scanParenAwareBreakpoints } from "./text-breakpoints.js";
+import { findParenAwareBreakpoint } from "./text-breakpoints.js";
 
 export { avoidTrailingHighSurrogateBreak } from "@openclaw/normalization-core/utf16-slice";
 
@@ -89,8 +89,7 @@ export function chunkText(text: string, limit: number): string[] {
     }
     const windowEnd = Math.min(text.length, cursor + normalizedLimit);
     const window = text.slice(cursor, windowEnd);
-    const { lastNewline, lastWhitespace } = scanParenAwareBreakpoints(window, 0, window.length);
-    const breakOffset = lastNewline > 0 ? lastNewline : lastWhitespace;
+    const breakOffset = findParenAwareBreakpoint(window, 0, window.length);
     const end = findEnd(cursor, windowEnd, cursor + breakOffset);
     chunks.push(text.slice(cursor, end));
     cursor = skipWhitespaceGraphemes(text, end);
