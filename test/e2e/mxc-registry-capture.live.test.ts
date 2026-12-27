@@ -33,7 +33,7 @@ async function observe(stage: string) {
   const claims = pairs.slice(0, 8).map(([database]) => {
     const generation = path.dirname(database);
     const layout = path.basename(path.dirname(generation)) === "pg" ? "compact" : "ordinary";
-    return { layout, ...observer.counts(generation, cache) };
+    return { layout, ownership: observer.counts(generation, cache) };
   });
   console.info("[mxc-registry] capture claims", JSON.stringify({ stage, ...counts, claims }));
   return counts;
