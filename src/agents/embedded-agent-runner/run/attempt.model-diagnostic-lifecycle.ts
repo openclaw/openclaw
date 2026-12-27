@@ -516,7 +516,7 @@ export function createModelLifecycle(params: {
         ...providerTimingFields,
         ...sizeTimingFields,
         ...(retryEvents ? { retryEvents } : {}),
-        ...observer.terminalFields(startedAt),
+        ...observer.terminalFields(startedAt, failure === undefined),
       },
       ownerGeneration,
       modelContentPrivateData(

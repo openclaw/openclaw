@@ -957,7 +957,7 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each(["error", "aborted"] as const)(
-    "counts a stalled read in request duration but not generation (%s)",
+    "retains total and first output but omits generation after a stalled read (%s)",
     async (reason) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -979,8 +979,8 @@ describe("model diagnostic lifecycle", () => {
         type: "model.call.error",
         durationMs: 30_000,
         timeToFirstTokenMs: 60,
-        generationDurationMs: 30,
       });
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
     },
   );
 

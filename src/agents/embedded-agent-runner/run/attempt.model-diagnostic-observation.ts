@@ -311,14 +311,11 @@ function observeModelResponse(
   const now = Date.now();
   const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
-  const failed = kind === "chunk" && isRecord(value) && value.type === "error";
-  if (!state.terminalEventEmitted && !failed) {
-    if (kind === "chunk") {
-      state.lastStreamActivityAtMs = timing?.last ?? now;
-    }
-    if (kind === "chunk" || state.terminalReason === undefined) {
-      state.lastProviderActivityAtMs = now;
-    }
+  if (kind === "chunk" && !state.terminalEventEmitted) {
+    state.lastStreamActivityAtMs = timing?.last ?? now;
+  }
+  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
+    state.lastProviderActivityAtMs = now;
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
@@ -492,7 +489,8 @@ export function createModelObserver(params: {
           }
         : undefined;
     },
-    terminalFields(startedAt: number) {
+    terminalFields(startedAt: number, completed: boolean) {
+      const first = state.bufferedResponse ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
         state.timeToFirstTokenUpperBoundMs ??
         (state.bufferedResponse ? state.timeToFirstTokenMs : undefined);
@@ -502,12 +500,12 @@ export function createModelObserver(params: {
           ? Math.min(deliveryBound, observedAt - startedAt)
           : deliveryBound;
       return {
-        ...(state.timeToFirstTokenMs !== undefined && !state.bufferedResponse
+        ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
+        ...(first !== undefined && completed
           ? {
-              timeToFirstTokenMs: state.timeToFirstTokenMs,
               generationDurationMs: Math.max(
                 0,
-                (state.lastStreamActivityAtMs ?? startedAt) - startedAt - state.timeToFirstTokenMs,
+                (state.lastStreamActivityAtMs ?? startedAt) - startedAt - first,
               ),
             }
           : {}),
