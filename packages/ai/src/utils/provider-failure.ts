@@ -193,6 +193,9 @@ export function apiErrorInfo(
       field !== undefined &&
       (error?.code !== undefined || errorType !== undefined));
   const param = nested ? field : readStringField(payload, "param");
+  // Some proxies put the diagnostic on the attempt itself. Check its
+  // field and rejected input together, giving explicit details precedence.
+  const diagnostic = selectedAttempt && selectedAttempt.details == null ? selectedAttempt : payload;
   return {
     httpCode,
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
@@ -213,13 +216,11 @@ export function apiErrorInfo(
     ...(purpose === "rejection" && {
       hasRejectionField:
         Boolean(
-          field || readStringField(payload, "param") || readStringField(selectedAttempt, "param"),
+          readStringField(asOptionalRecord(diagnostic.error), "param") ||
+          readStringField(diagnostic, "param") ||
+          readStringField(selectedAttempt, "param"),
         ) &&
-        // Proxies may put the rejection directly on the attempt. When
-        // present, details describe the upstream failure and take precedence.
-        (!selectedAttempt ||
-          !rejectedAttempt ||
-          rejectedAttempt(selectedAttempt.details == null ? selectedAttempt : payload)),
+        (!selectedAttempt || !rejectedAttempt || rejectedAttempt(diagnostic)),
     }),
     ...(param === undefined ? {} : { param }),
     message: nested

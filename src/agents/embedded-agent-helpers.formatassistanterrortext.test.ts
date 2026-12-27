@@ -894,17 +894,21 @@ describe("formatAssistantErrorText", () => {
   );
 
   it.each([400, 422, 503])(
-    "uses the selected attempt's own rejection when there are no details behind HTTP %s",
+    "checks a named field against the selected attempt and its details behind HTTP %s",
     (status) => {
       const rejected = 'Invalid request: "ultra". Supported values are: low.';
       const previous = { status: 422, details: { param: "mode", message: rejected } };
       const unavailable = "503 upstream returned an empty response";
       for (const [diagnostic, retry] of [
-        [{ message: rejected }, false],
-        [{ message: unavailable }, true],
-        [{ message: rejected, details: unavailable }, true],
+        [{ param: "mode", message: rejected }, false],
+        [{ error: { param: "mode", message: rejected } }, false],
+        [{ param: "mode", details: rejected }, false],
+        [{ param: "mode", message: unavailable }, true],
+        [{ error: { param: "mode", message: unavailable } }, true],
+        [{ param: "mode", message: rejected, details: unavailable }, true],
+        [{ error: { param: "mode", message: rejected }, details: unavailable }, true],
       ] as const) {
-        const last = { status: 503, param: "mode", ...diagnostic };
+        const last = { status: 503, ...diagnostic };
         const errorBody = JSON.stringify({ attempts: [previous, last] });
         const errorMessage = status + " " + errorBody;
         const errorType = "invalid_request_error";
