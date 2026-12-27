@@ -66,10 +66,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  sanitizeAssistantVisibleTextWithProfile,
-  stripReasoningTagsFromText,
-} from "openclaw/plugin-sdk/text-chunking";
+import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -126,41 +123,6 @@ function mayBecomeAcpSilentText(text: string): boolean {
   );
 }
 
-const SILENT_ENVELOPE_TAGS = [
-  "final",
-  "internal",
-  "antthinking",
-  ...["think", "thinking", "thought", "reasoning"].flatMap((name) => [
-    name,
-    "antml:" + name,
-    "mm:" + name,
-  ]),
-];
-
-function mayBecomeTaggedSilence(text: string) {
-  if (!text.trimStart().startsWith("<")) {
-    return false;
-  }
-  const visible = sanitizeAssistantVisibleTextWithProfile(text, "final-answer-delivery", true);
-  const start = visible.lastIndexOf("<");
-  if (start >= 0) {
-    const prefix = visible
-      .slice(start)
-      .replace(/^<\s*\/?\s*/u, "")
-      .toLowerCase();
-    return (
-      SILENT_ENVELOPE_TAGS.some(
-        (name) =>
-          name.startsWith(prefix) ||
-          (prefix.startsWith(name) &&
-            /[\s/]/u.test(prefix.charAt(name.length)) &&
-            !prefix.includes(">")),
-      ) && mayBecomeAcpSilentText(visible.slice(0, start))
-    );
-  }
-  return mayBecomeAcpSilentText(visible);
-}
-
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
@@ -176,11 +138,24 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE =
-  /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n(O[^\n]*?))\s*$/;
-const AGY_RETRY_SUFFIX = /^Output retries exhausted after \d+(.*)$/;
+  /(?:^|\n)⚠ ?(agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n([^\n⚠]*)|[^\n]*?)\s*$/;
+const AGY_TRANSPORT =
+  /^agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.+?): ([A-Z][A-Z_]*) \(code \1\): \2$/u;
+const AGY_EXHAUSTED = /^Output retries exhausted after \d+ attempts$/u;
+
+function parseExecutorNotice(notice: RegExpExecArray | null) {
+  if (!notice) {
+    return;
+  }
+  const reason = notice[2]?.trimEnd();
+  if (reason && AGY_EXHAUSTED.test(reason)) {
+    return { reason };
+  }
+  const match = AGY_TRANSPORT.exec(notice[1] ?? "");
+  return match ? { status: Number(match[1]), code: match[3] } : undefined;
+}
+
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
-const AGY_TRANSPORT_ERROR =
-  /^agent executor error: generating and executing: transport error \((\w+), HTTP (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -194,56 +169,6 @@ const MIN_EXCERPT_BYTES = 1_024;
 const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the prompt limit]";
 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
-
-function mayBecomeQuotedCode(text: string) {
-  const suffix = text.trimStart().replace(/^[A-Z][A-Z_]*/u, "");
-  return (
-    " (code ".startsWith(suffix) || /^ \(code (?:\d{0,2}|\d{3}(?:\)(?::(?: .*)?)?)?)$/u.test(suffix)
-  );
-}
-
-function parseAgyBackendError(body: string) {
-  const transport = AGY_TRANSPORT_ERROR.exec(body);
-  if (transport) {
-    const [, transportCode = "", status, diagnostic = ""] = transport;
-    const repeated = /^(.+?): ([A-Z][A-Z_]*) \(code (\d{3})\): (\1)$/u.exec(diagnostic);
-    const delimiter =
-      repeated ??
-      Array.from(diagnostic.matchAll(/: ([A-Z][A-Z_]*) \(code (\d{3})\): /gu)).find(
-        (match) =>
-          match[2] === status &&
-          match[1]?.replaceAll("_", "").toLowerCase() ===
-            transportCode.replaceAll("_", "").toLowerCase(),
-      );
-    if (!delimiter || (repeated && repeated[3] !== status)) {
-      return null;
-    }
-    const code = repeated ? repeated[2] : delimiter[1];
-    const outer = repeated?.[1] ?? diagnostic.slice(0, delimiter.index);
-    const detail = repeated?.[4] ?? diagnostic.slice(delimiter.index + delimiter[0].length);
-    const colon = detail.lastIndexOf(":");
-    const partialQuote = colon >= 0 && mayBecomeQuotedCode(detail.slice(colon + 1));
-    return {
-      code,
-      status: Number(status),
-      wrapped: true,
-      complete:
-        outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
-      openWord: !partialQuote && !outer.startsWith(detail),
-      quotedCode:
-        partialQuote && !outer.startsWith(detail)
-          ? (/[A-Z][A-Z_]* \(code \d{3}\):$/u.exec(detail)?.[0] ?? detail.slice(colon + 1))
-          : undefined,
-      remaining: detail && outer.startsWith(detail) ? outer.slice(detail.length) : undefined,
-    };
-  }
-  const bare = AGY_BACKEND_ERROR.exec(body);
-  return bare && { code: bare[1], status: Number(bare[2]), message: bare[3], wrapped: false };
-}
-
-function isAgyExhausted(notice: RegExpExecArray) {
-  return notice[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
-}
 
 function isSummaryMessage(message: AgentMessage): message is SummaryMessage {
   return message.role === "compactionSummary" || message.role === "branchSummary";
@@ -687,28 +612,12 @@ export async function runAcpHarnessAttempt(params: {
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
-  const pendingBreaks: number[] = [];
-  const resolvePendingBreaks = (final: boolean) => {
-    const boundary = pendingBreaks[0];
-    if (boundary === undefined) {
-      return;
-    }
-    const start = segmentText.lastIndexOf("<", boundary - 1);
-    const visible = stripReasoningTagsFromText(segmentText.slice(start), {
-      recoverUnclosed: false,
-      trim: "none",
-    });
-    if (!visible.startsWith(segmentText.slice(start, boundary)) || isSilentSegment()) {
-      pendingBreaks.length = 0;
-    } else if (final || !segmentMayBeSilent) {
-      for (const index of pendingBreaks.toReversed()) {
-        segmentText = segmentText.slice(0, index) + PART_SEPARATOR + segmentText.slice(index);
-      }
-      pendingBreaks.length = 0;
-    }
-  };
   let sawSilentSegment = false;
   let fallbackBoundary: "usage" | "message" | undefined;
+  let executor: ReturnType<typeof parseExecutorNotice>;
+  let executorFailure: (Error & { status?: number; code?: string }) | undefined;
+  let backendReplayBlocked = false;
+  let submittedSteers = 0;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
   let pendingNewAssistantStream = false;
@@ -726,121 +635,61 @@ export async function runAcpHarnessAttempt(params: {
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
-  let terminalNotice: RegExpExecArray | null = null;
-  let heldNotice: {
-    match: RegExpExecArray;
-    messageId?: string;
-    openWord?: boolean;
-    quotedCode?: string;
-    remaining?: string;
-  } | null = null;
-  const continuesDiagnostic = () => {
-    if (!heldNotice?.openWord) {
+  const isSilentEnvelope = (rawText: string) =>
+    rawText.trimStart().startsWith("<") &&
+    (!stripReasoningTagsFromText(rawText).trim() ||
+      prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition === "silent");
+  const continuesExecutor = (next: string) => {
+    if (!antigravity || next.trimStart().startsWith("⚠") || isSilentReplyText(next)) {
       return false;
     }
-    if (/^[ \t]*[a-z]+[.!?]?\s*$/u.test(segmentText)) {
+    if (
+      (executor || executorFailure) &&
+      segmentMayBeSilent &&
+      !isSilentReplyText(segmentText) &&
+      (isSilentEnvelope(segmentText + next) || mayBecomeAcpSilentText(segmentText + next))
+    ) {
       return true;
     }
-    const prefix = heldNotice.match[0].split(": ").at(-1)?.trimStart().toLowerCase();
-    if (!prefix) {
+    const notice = AGY_NOTICE.exec(segmentText);
+    if (!notice || parseExecutorNotice(notice)) {
       return false;
     }
-    const joined = (prefix + segmentText).replace(/[ \t]+/gu, " ");
-    return ["quota exceeded", "request timed out"].some(
-      (phrase) =>
-        prefix.length < phrase.length &&
-        phrase.startsWith(prefix) &&
-        (phrase.startsWith(joined) || joined.startsWith(phrase + " ") || joined === phrase + "."),
-    );
-  };
-  const trailingNotice = (joined: string) => {
-    const direct = AGY_NOTICE.exec(joined);
-    if (
-      !heldNotice ||
-      (direct && segmentText.trim()) ||
-      (heldNotice.remaining !== undefined &&
-        !heldNotice.remaining.startsWith(segmentText.trimEnd())) ||
-      (heldNotice.quotedCode !== undefined &&
-        !mayBecomeQuotedCode(heldNotice.quotedCode + segmentText)) ||
-      (heldNotice.openWord && !continuesDiagnostic())
-    ) {
-      return direct;
-    }
-    const continued = AGY_NOTICE.exec(heldNotice.match[0] + segmentText);
-    const body = continued?.[1] ?? "";
-    if (
-      continued?.index !== 0 ||
-      (!continued[2] &&
-        !body.startsWith("agent executor error:") &&
-        !"agent executor error:".startsWith(body))
-    ) {
-      return direct;
-    }
-    continued.index = heldNotice.match.index;
-    return continued;
+    const body = notice[1] ?? "";
+    return "agent executor error:".startsWith(body) || body.startsWith("agent executor error:");
   };
   const visibleText = () => {
     if (!antigravity) {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    const notice = trailingNotice(joined);
-    const continuation = notice?.[2];
+    const notice = AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
     }
-    if (continuation && !"Output retries exhausted after ".startsWith(continuation)) {
-      const suffix = AGY_RETRY_SUFFIX.exec(continuation)?.[1];
-      if (suffix === undefined || !" attempts".startsWith(suffix)) {
+    const suffix = notice[2];
+    if (suffix && !"Output retries exhausted after ".startsWith(suffix)) {
+      const tail = /^Output retries exhausted after \d+(.*)$/u.exec(suffix)?.[1];
+      if (tail === undefined || !" attempts".startsWith(tail)) {
         return joined;
       }
     }
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
   };
-  const hasPendingFailure = () => Boolean(executorFailure || terminalNotice);
-  const isSilentSegment = () =>
-    isSilentReplyText(plainSilentLine(segmentText)) ||
-    (hasPendingFailure() &&
-      prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
-        "silent");
   const finishSegment = () => {
-    resolvePendingBreaks(true);
     if (
-      isSilentSegment() ||
-      (hasPendingFailure() &&
-        segmentText.trimStart().startsWith("<") &&
-        !stripReasoningTagsFromText(segmentText).trim())
+      isSilentReplyText(plainSilentLine(segmentText)) ||
+      ((executor || executorFailure) && isSilentEnvelope(segmentText))
     ) {
       sawSilentSegment = true;
-      heldNotice = null;
-    } else if (segmentText.trim() || (segmentText && heldNotice && !heldNotice.openWord)) {
-      if (segmentText.trim()) {
-        text = joinedText();
+    } else if (segmentText.trim()) {
+      text = joinedText();
+      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      executor = parseExecutorNotice(notice);
+      if (executor && notice) {
+        text = text.slice(0, notice.index).trimEnd();
       }
-      terminalNotice = antigravity ? trailingNotice(text) : null;
-      const body = terminalNotice?.[1] ?? "";
-      const backend = terminalNotice && parseAgyBackendError(body);
-      const exhausted = terminalNotice && isAgyExhausted(terminalNotice);
-      if (terminalNotice && (exhausted || backend?.wrapped)) {
-        text = text.slice(0, terminalNotice.index).trimEnd();
-        terminalNotice.index = text.length;
-      }
-      const rawNotice = terminalNotice?.[0] ?? "";
-      const trailingSpace = rawNotice.slice(rawNotice.trimEnd().length);
-      heldNotice =
-        terminalNotice && !exhausted && !backend?.complete
-          ? {
-              match: terminalNotice,
-              messageId: segmentMessageId ?? heldNotice?.messageId,
-              openWord: backend?.openWord,
-              remaining: backend?.remaining?.startsWith(trailingSpace)
-                ? backend.remaining.slice(trailingSpace.length)
-                : backend?.remaining,
-              quotedCode:
-                backend?.quotedCode === undefined ? undefined : backend.quotedCode + trailingSpace,
-            }
-          : null;
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -850,9 +699,6 @@ export async function runAcpHarnessAttempt(params: {
   let reasoning = "";
   let started = false;
   let backendFailed = false;
-  let executorFailure: (Error & { status?: number; code?: string }) | undefined;
-  let backendReplayBlocked = false;
-  let submittedSteers = 0;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -1964,8 +1810,8 @@ export async function runAcpHarnessAttempt(params: {
       assertActive,
       onPermissionRequest,
       onElicitation: (request, context) => {
-        replaySafe = false;
         backendReplayBlocked = true;
+        replaySafe = false;
         return awaitUser(() => elicit(request, context));
       },
       ...(images.length
@@ -2061,25 +1907,14 @@ export async function runAcpHarnessAttempt(params: {
               segmentMessageId &&
               event.messageId === segmentMessageId,
             );
-            if (segmentText && !sameIdentifiedSegment) {
-              const previousId = segmentMessageId ?? heldNotice?.messageId;
-              const changedId = event.messageId && previousId && event.messageId !== previousId;
-              if (
-                changedId ||
-                fallbackBoundary === "message" ||
-                (fallbackBoundary === "usage" && event.text.trimStart().startsWith("⚠"))
-              ) {
-                finishSegment();
-                heldNotice = null;
-              } else if (fallbackBoundary === "usage") {
-                if (hasPendingFailure() && segmentMayBeSilent && !isSilentSegment()) {
-                  if (segmentText.lastIndexOf("<") > segmentText.lastIndexOf(">")) {
-                    pendingBreaks.push(segmentText.length);
-                  }
-                } else if (!continuesDiagnostic() || /[.!?]\s*$/u.test(segmentText)) {
-                  finishSegment();
-                }
-              }
+            if (
+              segmentText &&
+              (event.messageId && segmentMessageId
+                ? event.messageId !== segmentMessageId
+                : fallbackBoundary === "message" ||
+                  (fallbackBoundary === "usage" && !continuesExecutor(event.text)))
+            ) {
+              finishSegment();
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
@@ -2088,7 +1923,6 @@ export async function runAcpHarnessAttempt(params: {
                 if (text.trim()) {
                   preToolFallbackText = text;
                   text = "";
-                  heldNotice = null;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -2100,8 +1934,7 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent =
                 mayBecomeAcpSilentText(segmentText) ||
-                (hasPendingFailure() && mayBecomeTaggedSilence(segmentText));
-              resolvePendingBreaks(false);
+                Boolean((executor || executorFailure) && segmentText.trimStart().startsWith("<"));
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
@@ -2111,6 +1944,15 @@ export async function runAcpHarnessAttempt(params: {
           fallbackBoundary = "message";
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
+          }
+          if (
+            segmentMayBeSilent &&
+            (executor || executorFailure) &&
+            segmentText.trimStart().startsWith("<") &&
+            !isSilentEnvelope(segmentText)
+          ) {
+            segmentMayBeSilent = false;
+            await publishText(visibleText());
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
@@ -2154,34 +1996,35 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = terminalNotice;
-      terminalNotice = null;
-      heldNotice = null;
+      const wrapped = executor;
+      executor = undefined;
+      if (wrapped?.reason) {
+        executorFailure = new Error(
+          `${params.label} generation failed. ${wrapped.reason}. Check earlier actions before resending with another model.`,
+        );
+        return { retry: false, error: executorFailure };
+      }
+      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
-      const exhausted = notice && isAgyExhausted(notice);
-      const backend = parseAgyBackendError(body);
+      const backend = AGY_BACKEND_ERROR.exec(body);
       if (
-        !notice ||
-        (!backend &&
-          !exhausted &&
-          (body !== AGY_VERIFICATION_REQUIRED ||
-            text.slice(requestTextStart, notice.index).trim() ||
-            toolUpdates.size > requestToolStart))
+        !wrapped &&
+        (!notice ||
+          (!backend &&
+            (body !== AGY_VERIFICATION_REQUIRED ||
+              text.slice(requestTextStart, notice.index).trim() ||
+              toolUpdates.size > requestToolStart)))
       ) {
         return undefined;
       }
-      text = text.slice(0, notice.index).trimEnd();
+      if (!wrapped && notice) {
+        text = text.slice(0, notice.index).trimEnd();
+      }
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
       }
-      if (exhausted) {
-        executorFailure = new Error(
-          `${params.label} generation failed. ${notice[2]}. Check earlier actions before resending with another model.`,
-        );
-        return { retry: false, error: executorFailure };
-      }
-      if (!backend) {
+      if (!backend && !wrapped) {
         return {
           retry: false,
           error: new Error(
@@ -2195,13 +2038,14 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const { code, status, message } = backend;
-      const detail = message ? `: ${message}` : "";
+      const code = wrapped?.code ?? backend?.[1];
+      const status = wrapped?.status ?? Number(backend?.[2]);
+      const detail = !wrapped && backend ? `: ${backend[3]}` : "";
       const error = Object.assign(
         new Error(`${params.label} backend error: ${code} (code ${status})${detail}`),
         { status, code },
       );
-      if (executorFailure || backend.wrapped) {
+      if (wrapped || executorFailure) {
         executorFailure = error;
       }
       return {
@@ -2491,10 +2335,7 @@ export async function runAcpHarnessAttempt(params: {
       : message;
     failure = Object.assign(
       new AgentHarnessPreflightError(userMessage, { userMessage, summaryAsTitle: true }),
-      {
-        status,
-        code,
-      },
+      { status, code },
     );
   }
   const result: EmbeddedRunAttemptResult = {

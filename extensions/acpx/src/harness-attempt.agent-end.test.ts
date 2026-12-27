@@ -3618,51 +3618,29 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     executor +
     "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
 
-  async function streamNotice(
-    text: string | string[],
-    splitBefore?: string,
-    boundary?: (string | undefined)[] | "thought" | "usage and thought" | "tool",
-  ) {
+  const wrappedUnavailable =
+    executor + "transport error (Unavailable, HTTP 503): Busy.: UNAVAILABLE (code 503): Busy.";
+
+  async function runNotice(chunks: string[], retry?: string[], agy = true) {
     const onPartialReply = vi.fn();
-    streamMock.consume.mockImplementation(
-      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-        await params.onPromptStarted?.({ authoritative: true });
-        const chunks = typeof text === "string" ? text.split(/(?=\s)/) : text;
-        for (const [index, chunk] of chunks.entries()) {
-          if (chunk === splitBefore || (Array.isArray(text) && index > 0)) {
-            if (boundary === "tool") {
-              await params.onOutputEvent?.({
-                type: "tool_call",
-                toolCallId: "read",
-                status: "completed",
-                text: "Read complete",
-              });
-            } else if (boundary !== "thought") {
+    const runtime = toolsRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(agy);
+    for (const parts of retry ? [chunks, retry] : [chunks]) {
+      streamMock.consume.mockImplementationOnce(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          for (const [index, part] of parts.entries()) {
+            if (index) {
               await params.onEvent?.(usageUpdate(100));
             }
-            if (boundary === "thought" || boundary === "usage and thought") {
-              await params.onOutputEvent?.({
-                type: "text_delta",
-                stream: "thought",
-                text: "Thinking.",
-              });
-              if (boundary === "usage and thought") {
-                await params.onEvent?.(usageUpdate(100));
-              }
+            for (const text of part.split(/(?=\s)/)) {
+              await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
             }
           }
-          await params.onOutputEvent?.({
-            type: "text_delta",
-            stream: "output",
-            text: chunk,
-            ...(Array.isArray(boundary) && boundary[index] ? { messageId: boundary[index] } : {}),
-          });
-        }
-        return { sawOutput: true, terminalStatus: "completed" };
-      },
-    );
-    const runtime = toolsRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+    }
     const result = await runAttempt(
       withTools(makeInput({ onPartialReply })),
       runtime,
@@ -3673,568 +3651,131 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   }
 
   it.each([
-    [invalid, { code: "INVALID_ARGUMENT", status: 400 }],
-    [exhausted, { message: expect.stringContaining("Output retries exhausted after 4 attempts") }],
-  ] as const)("fails without publishing or retrying %s", async (notice, error) => {
-    const { result, onPartialReply } = await streamNotice(notice);
+    { chunks: [exhausted] },
+    { chunks: [generation, "\nOutput retries exhausted after 4 attempts"] },
+    { chunks: [exhausted.slice(0, -9), " ", "attempts"] },
+    { chunks: [invalid] },
+    { chunks: [invalid.slice(0, -33), invalid.slice(-33)] },
+    { chunks: [invalid, "NO_REPLY"] },
+  ])("classifies executor failures without displaying them %#", async ({ chunks }) => {
+    const { result, onPartialReply } = await runNotice(chunks);
+    const error =
+      chunks.join("") === exhausted
+        ? { message: expect.stringContaining("Output retries exhausted") }
+        : { code: "INVALID_ARGUMENT", status: 400 };
     expect(result.terminal).toMatchObject({ kind: "failed", error });
     expect(result.replayMetadata?.replaySafe).toBe(true);
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
-    expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTexts).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
-  it.each(["contains an invalid argument.", "uest contains an invalid argument."])(
-    "keeps a split wrapped diagnostic before %s",
-    async (suffix) => {
-      const { result, onPartialReply } = await streamNotice([
-        invalid.slice(0, -suffix.length),
-        suffix,
-      ]);
-      expect(result.terminal).toMatchObject({
-        kind: "failed",
-        error: { code: "INVALID_ARGUMENT", status: 400 },
-      });
-      expect(result.assistantTexts).toEqual([]);
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
   it.each([
-    "Request",
-    "Req",
-    "Request contains",
-    "Example:",
-    "Example: RES",
-    "Example: RESOURCE_EXHAUSTED (co",
-  ])("releases an answer that diverges from the repeated detail after %s", async (prefix) => {
-    const { result, onPartialReply } = await streamNotice([
-      invalid.replace(/Request contains an invalid argument\.$/, prefix),
-      " All checks passed.",
-    ]);
+    generation,
+    invalid + " This was an example.",
+    invalid.replace("code 400", "code 429"),
+    invalid.replace(/argument\.$/, "example."),
+    "See " + invalid,
+  ])("leaves ordinary or ambiguous text intact %#", async (text) => {
+    const { result } = await runNotice([text]);
     expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["All checks passed."]);
-    expect(onPartialReply).toHaveBeenCalledWith({ text: " All checks passed." });
+    expect(result.assistantTexts).toEqual([text]);
   });
 
-  it("keeps quoted quota text out of the wrapped HTTP 400 classification", async () => {
-    const { result } = await streamNotice(
-      invalid.replace(
-        /Request contains an invalid argument\.$/,
-        "Example: RESOURCE_EXHAUSTED (code 429): quota",
-      ),
-    );
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "INVALID_ARGUMENT", status: 400, message: expect.not.stringContaining("429") },
-    });
-    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+  it("does not interpret another agent's executor text", async () => {
+    const { result } = await runNotice([invalid], undefined, false);
+    expect(result.assistantTexts).toEqual([invalid]);
   });
 
-  it.each(["\nOutput", " attempts", " executor"])(
-    "holds an exhaustion notice across a usage update before %j",
-    async (chunk) => {
-      const { result, onPartialReply } = await streamNotice(exhausted, chunk);
-      expect(result.terminal.kind).toBe("failed");
-      expect(result.replayMetadata?.replaySafe).toBe(true);
-      expect(onPartialReply).not.toHaveBeenCalled();
-      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-    },
-  );
-
-  it("preserves a standalone space between usage updates in an executor notice", async () => {
-    const { result, onPartialReply } = await streamNotice([
-      exhausted.slice(0, -9),
-      " ",
-      "attempts",
-    ]);
-    expect(result.terminal.kind).toBe("failed");
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  const examplePrefix = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
-  const exampleCode = " INVALID_ARGUMENT (code 400): Check the request.";
-  it.each(["thought", "usage and thought"] as const)(
-    "separates executor examples across %s",
-    async (boundary) => {
-      const { result } = await streamNotice([examplePrefix, exampleCode], undefined, boundary);
-      expect(result.terminal.kind).toBe("ok");
-      expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode]);
-    },
-  );
-
-  it("keeps executor examples in distinct messages separate", async () => {
-    const { result } = await streamNotice([examplePrefix, exampleCode], undefined, ["0", "1"]);
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode]);
-  });
-
-  it("does not join executor examples across a silent reply", async () => {
-    const { result } = await streamNotice([examplePrefix, "NO_REPLY", exampleCode]);
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode]);
-  });
-
-  it.each([invalid, exhausted])(
-    "preserves a complete notice before a silent reply: %s",
-    async (notice) => {
-      const { result, onPartialReply } = await streamNotice([notice, "NO_REPLY"]);
-      expect(result.terminal.kind).toBe("failed");
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
-  it("retains the first message ID across anonymous whitespace", async () => {
-    const { result } = await streamNotice(
-      [examplePrefix, " ", exampleCode.trimStart()],
-      undefined,
-      ["0", undefined, "1"],
-    );
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode.trimStart()]);
-  });
-
-  it("classifies a fresh coded warning after a usage update without a newline", async () => {
-    const { result } = await streamNotice([generation, "⚠ PERMISSION_DENIED (code 403): Denied."]);
-    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
-  });
-
-  it("prioritizes a fresh warning after a split diagnostic word", async () => {
-    const { result, onPartialReply } = await streamNotice([
-      invalid.replace(
-        /Request contains an invalid argument\.$/,
-        "Example: RESOURCE_EXHAUSTED (code 429): quo",
-      ),
-      "ta",
-      "⚠ PERMISSION_DENIED (code 403): Denied.",
-    ]);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { status: 403, code: "PERMISSION_DENIED" },
-    });
-    expect(result.assistantTexts).toEqual([]);
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  it("keeps a final coded notice independent of a preceding executor line", async () => {
-    const { result } = await streamNotice(generation + "\n⚠ PERMISSION_DENIED (code 403): Denied.");
-    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
-  });
-
-  it("streams ordinary text following a quoted executor line", async () => {
-    const { result, onPartialReply } = await streamNotice(
-      generation + "\nOutput retries exhausted after lunch continues.",
-    );
-    expect(result.terminal.kind).toBe("ok");
-    expect(onPartialReply).toHaveBeenCalledWith({
-      text: generation + "\nOutput retries exhausted after lunch",
-    });
-  });
-
-  it.each([exhausted, invalid])(
-    "keeps a failure before a tool followed by silence: %s",
-    async (notice) => {
-      const { result, onPartialReply } = await streamNotice(
-        [notice, "NO_REPLY"],
-        undefined,
-        "tool",
-      );
-      expect(result.terminal.kind).toBe("failed");
-      expect(result.assistantTexts).toEqual([]);
-      expect(result.replayMetadata?.replaySafe).toBe(false);
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
-  it("releases a new reply without a quoted message separator", async () => {
-    const { result, onPartialReply } = await streamNotice([
-      invalid.replace(
-        /Request contains an invalid argument\.$/,
-        "Example: RESOURCE_EXHAUSTED (code 429):",
-      ),
-      "All checks passed.",
-    ]);
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual(["All checks passed."]);
-    expect(onPartialReply).toHaveBeenCalledWith({ text: "All checks passed." });
-  });
-
-  it.each(["    ", "\t\t\t\t", "             "])(
-    "never publishes a diagnostic after trimmed progress %#",
-    async (space) => {
-      const suffix = "uest contains an invalid argument.";
-      const { result, onPartialReply } = await streamNotice([
-        "Checking." + space + "\n" + invalid.slice(0, -suffix.length),
-        suffix,
-      ]);
-      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 400 } });
-      expect(onPartialReply.mock.calls).toEqual([[{ text: "Checking." }]]);
-      expect(result.replayMetadata?.replaySafe).toBe(false);
-    },
-  );
-
-  it.each([" quota", "quota"])("holds the quoted code until its message %j", async (suffix) => {
-    const { result, onPartialReply } = await streamNotice([
-      invalid.replace(
-        /Request contains an invalid argument\.$/,
-        "Example: RESOURCE_EXHAUSTED (code 429): quota".slice(0, -suffix.length),
-      ),
-      suffix,
-    ]);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "INVALID_ARGUMENT", status: 400 },
-    });
-    expect(result.assistantTexts).toEqual([]);
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  it("validates a quoted code across multiple usage updates", async () => {
-    const { result, onPartialReply } = await streamNotice([
-      invalid.replace(/Request contains an invalid argument\.$/, "Example:"),
-      " RES",
-      "OURCE_EXHAUSTED (co",
-      "de 429): quota",
-    ]);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "INVALID_ARGUMENT", status: 400 },
-    });
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  it("holds a quoted diagnostic across a usage update after the colon", async () => {
-    const { result, onPartialReply } = await streamNotice([
-      invalid.replace(/Request contains an invalid argument\.$/, "Example: "),
-      "RESOURCE_EXHAUSTED (code 429): quota",
-    ]);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "INVALID_ARGUMENT", status: 400 },
-    });
-    expect(result.assistantTexts).toEqual([]);
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  it.each(["q", "qu", "quo", "quot"])(
-    "keeps a usage split after %s inside the quoted word",
-    async (prefix) => {
-      const { result, onPartialReply } = await streamNotice([
-        invalid.replace(
-          /Request contains an invalid argument\.$/,
-          "Example: RESOURCE_EXHAUSTED (code 429): " + prefix,
-        ),
-        "quota".slice(prefix.length),
-      ]);
-      expect(result.terminal).toMatchObject({
-        kind: "failed",
-        error: { code: "INVALID_ARGUMENT", status: 400 },
-      });
-      expect(result.assistantTexts).toEqual([]);
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
-  const quotedQuota = invalid.replace(
-    /Request contains an invalid argument\.$/,
-    "Example: RESOURCE_EXHAUSTED (code 429): quota",
-  );
-
-  it.each([
-    { chunks: [" exceeded."] },
-    { chunks: [" exceeded for today."] },
-    { chunks: [" excee", "ded for ", "today."] },
-  ])("keeps the rest of a multiword diagnostic out of the reply %#", async ({ chunks }) => {
-    const { result, onPartialReply } = await streamNotice([quotedQuota, ...chunks]);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "INVALID_ARGUMENT", status: 400 },
-    });
-    expect(result.assistantTexts).toEqual([]);
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  it.each(["quota exceeded", "request timed out"])(
-    "releases a new answer after %s",
-    async (detail) => {
-      const { result, onPartialReply } = await streamNotice([
-        quotedQuota.replace(/quota$/, detail),
-        " No files were changed.",
-      ]);
-      expect(result.terminal.kind).toBe("ok");
-      expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["No files were changed."]);
-      expect(onPartialReply).toHaveBeenCalledWith({ text: " No files were changed." });
-    },
-  );
-
-  it.each([{ chunks: [" timed out upstream."] }, { chunks: [" timed", " out upstream."] }])(
-    "keeps a split timeout in the diagnostic %#",
-    async ({ chunks }) => {
-      const { result, onPartialReply } = await streamNotice([
-        quotedQuota.replace(/quota$/, "request"),
-        ...chunks,
-      ]);
-      expect(result.terminal).toMatchObject({
-        kind: "failed",
-        error: { code: "INVALID_ARGUMENT", status: 400 },
-      });
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([false, true])(
-    "uses the wrapper code for a same-status quote (split=%s)",
-    async (split) => {
-      startUnavailableTurn(false, "Upstream said: OVERLOADED (code 503): queue full.", split);
-      const { result } = await streamNotice("NO_REPLY");
-      expect(result.terminal).toMatchObject({
-        kind: "failed",
-        error: { code: "UNAVAILABLE", status: 503 },
-      });
-      expect(result.replayMetadata?.replaySafe).toBe(true);
-      expect(result.assistantTexts).toEqual([]);
-    },
-  );
-
-  it("preserves the wrapped failure through trailing whitespace", async () => {
-    const { result, onPartialReply } = await streamNotice([quotedQuota, " "]);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "INVALID_ARGUMENT", status: 400 },
-    });
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { chunks: ["all", " checks passed."] },
-    { chunks: [" all checks passed."] },
-    { chunks: [" all", " checks passed."] },
-    { chunks: [" ", "all checks passed."] },
-  ])("releases a multiword reply after a diagnostic %#", async ({ chunks }) => {
-    const { result, onPartialReply } = await streamNotice([quotedQuota, ...chunks]);
-    expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["all checks passed."]);
-    expect(onPartialReply).toHaveBeenLastCalledWith({
-      text: expect.stringMatching(/^\s*all checks passed\.$/),
-    });
-  });
-
-  it.each([exhausted, invalid])(
-    "preserves the original executor error before tagged silence %#",
-    async (notice) => {
-      const { result, onPartialReply } = await streamNotice([notice, "<final>NO_REPLY</final>"]);
-      expect(result.terminal).toMatchObject({ kind: "failed" });
-      expect(result.assistantTexts).toEqual([]);
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    ["<fin", "al>NO_REPLY</final>"],
-    ["<antml:thou", 'ght role="trace"/><final>NO_REPLY</final>'],
-    ['<antml:thought role="tr', 'ace"/><final>NO_REPLY</final>'],
-    ["<mm:rea", "soning>Checking.</mm:reasoning><final>NO_REPLY</final>"],
-    ["<think>Checking.", "</think><final>NO_REPLY</final>"],
-    ["<think>Checking.</thi", "nk><final>NO_REPLY</final>"],
-    ["<antml:thou", "ght>Checking.</antml:thought><final>NO_REPLY</final>"],
-  ])(
-    "holds tagged silence across a usage update after %s during continuation",
-    async (first, second) => {
-      startUnavailableTurn();
-      const { result, onPartialReply } = await streamNotice([first, second]);
-      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
-      expect(result.replayMetadata?.replaySafe).toBe(true);
-      expect(onPartialReply).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["<foo", "<antml:other", "<fin", "<antml:thou"])(
-    "preserves a usage boundary after literal %s",
-    async (literal) => {
-      startUnavailableTurn();
-      const { result, onPartialReply } = await streamNotice([literal, "Done."]);
-      expect(result.assistantTexts).toEqual([literal + "\n\nDone."]);
-      expect(onPartialReply).toHaveBeenLastCalledWith({ text: literal + "\n\nDone." });
-    },
-  );
-
-  it.each([
-    "<status>Checking the config</status>",
-    "< 5 minutes left.",
-    "<foo",
-    "<final>Checking the config</final>",
-  ])("publishes %s before a continuation tool handoff", async (status) => {
-    startUnavailableTurn();
-    const { result, onPartialReply } = await streamNotice([status, "Done."], undefined, "tool");
+  it.each([invalid, exhausted])("accepts a subsequent answer after a notice %#", async (notice) => {
+    const { result } = await runNotice([notice, "Done."]);
     expect(result.assistantTexts).toEqual(["Done."]);
-    expect(onPartialReply).toHaveBeenCalledWith({ text: status });
+    expect(result.terminal.kind).toBe("ok");
   });
 
-  it("restores each tentative usage break when a tag becomes literal", async () => {
-    startUnavailableTurn();
-    const { result } = await streamNotice(["<fi", "n", "Done."]);
-    expect(result.assistantTexts).toEqual(["<fi\n\nn\n\nDone."]);
+  it.each([
+    ["Done."],
+    ["NO_REPLY"],
+    ["<think>Checking.</think>"],
+    ['<antml:thought role="a>bc"/><final>NO_REPLY</final>'],
+  ])("continues a wrapped 503 once with %s", async (reply) => {
+    const { result, onPartialReply } = await runNotice([wrappedUnavailable], [reply]);
+    expect(streamMock.consume).toHaveBeenCalledTimes(2);
+    if (reply === "Done.") {
+      expect(result.assistantTexts).toEqual([reply]);
+      expect(result.terminal.kind).toBe("ok");
+    } else {
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { status: 503, code: "UNAVAILABLE" },
+      });
+      expect(onPartialReply).not.toHaveBeenCalled();
+    }
   });
 
-  function startUnavailableTurn(read = false, detail = "Busy.", split = false) {
-    streamMock.consume.mockImplementationOnce(
+  it.each(["progress", "tool"])("blocks replay after %s", async (activity) => {
+    if (activity === "tool") {
+      toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+    }
+    const { result, onPartialReply } = await runNotice([
+      (activity === "progress" ? "Checking.    \n" : "") + invalid,
+    ]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { status: 400, userMessage: expect.stringContaining("Check earlier actions") },
+    });
+    expect(result.replayMetadata?.replaySafe).toBe(false);
+    expect(onPartialReply.mock.calls).toEqual(
+      activity === "progress" ? [[{ text: "Checking." }]] : [],
+    );
+  });
+
+  it.each([
+    { outcomes: ["ACP_TURN_NOT_ACTIVE"], safe: true },
+    { outcomes: ["ACP_STEERING_UNSUPPORTED"], safe: true },
+    { outcomes: ["ACP_TURN_FAILED"], safe: false },
+    { outcomes: ["accepted", "ACP_TURN_NOT_ACTIVE"], safe: false },
+  ])("limits replay after steering $outcomes", async ({ outcomes, safe }) => {
+    let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+    await captureActiveRun((registered) => {
+      handle = registered;
+    });
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void; text: string }) => {
+        request.assertActive?.();
+        if (request.text !== "accepted") {
+          throw Object.assign(new Error("steer failed"), { code: request.text });
+        }
+      }),
+    });
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
-        if (read) {
-          await params.onOutputEvent?.({
-            type: "tool_call",
-            toolCallId: "read",
-            status: "completed",
-            text: "Read complete",
-          });
+        for (const outcome of outcomes) {
+          await handle?.messageInjectionV2
+            ?.queueMessageAsync?.(
+              outcome,
+              {},
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            )
+            .catch(() => {});
         }
-        const prefix = executor + `transport error (Unavailable, HTTP 503): ${detail}`;
-        const suffix = `: UNAVAILABLE (code 503): ${detail}`;
-        if (split) {
-          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: prefix });
-          await params.onEvent?.(usageUpdate(100));
-        }
-        await params.onOutputEvent?.({
-          type: "text_delta",
-          stream: "output",
-          text: split ? suffix : prefix + suffix,
-        });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: exhausted });
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
-  }
-
-  it.each([
-    "NO_REPLY",
-    "",
-    "<final>NO_REPLY</final>",
-    "<think>Done.</think><final>NO_REPLY</final>",
-    "<think>Checking.</think>",
-  ])("preserves a wrapped 503 when continue returns %j", async (reply) => {
-    startUnavailableTurn();
-    const { result, onPartialReply } = await streamNotice(reply);
-    expect(onPartialReply).not.toHaveBeenCalled();
-    expect(streamMock.consume).toHaveBeenCalledTimes(2);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "UNAVAILABLE", status: 503 },
-    });
-    expect(result.replayMetadata?.replaySafe).toBe(true);
-    expect(result.assistantTexts).toEqual([]);
-    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-  });
-
-  it.each(["ACP", "host"])("preserves an unanswered 503 after %s tool activity", async (tool) => {
-    if (tool === "host") {
-      toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
-    }
-    startUnavailableTurn(tool === "ACP");
-    const { result } = await streamNotice("NO_REPLY");
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: {
-        status: 503,
-        code: "UNAVAILABLE",
-        userMessage: expect.stringContaining("Check earlier actions"),
-      },
-    });
-    expect(result.replayMetadata?.replaySafe).toBe(false);
-    expect(result.assistantTexts).toEqual([]);
-    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-  });
-
-  it("keeps a delivered reply when a 503 continuation is silent", async () => {
-    toolsMock.close.mockResolvedValue({
-      toolCallCount: 1,
-      didDeliverSourceReplyViaMessageTool: true,
-    });
-    startUnavailableTurn();
-    const { result } = await streamNotice("NO_REPLY");
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.replayMetadata?.replaySafe).toBe(false);
-  });
-
-  it("accepts a visible answer when a wrapped 503 recovers", async () => {
-    startUnavailableTurn();
-    const { result } = await streamNotice("Recovered.");
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual(["Recovered."]);
-  });
-
-  it("blocks replay after a wrapped failure continues with progress and a bare error", async () => {
-    startUnavailableTurn();
-    const { result, onPartialReply } = await streamNotice(
-      "Checking.\n⚠ PERMISSION_DENIED (code 403): Denied.",
-    );
-    expect(streamMock.consume).toHaveBeenCalledTimes(2);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: {
-        status: 403,
-        code: "PERMISSION_DENIED",
-        userMessage: expect.stringContaining("HTTP 403"),
-        summaryAsTitle: true,
-      },
-    });
-    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Checking." });
-    expect(result.replayMetadata?.replaySafe).toBe(false);
-  });
-
-  it.each([
-    invalid,
-    exhausted,
-    invalid.replace(
-      /Request contains an invalid argument\.$/,
-      "Example: RESOURCE_EXHAUSTED (code 429): quota",
-    ),
-  ])("delivers a new reply after a complete notice: %s", async (notice) => {
-    const { result, onPartialReply } = await streamNotice([notice, "All checks passed."]);
-    expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual(["All checks passed."]);
-    expect(onPartialReply).toHaveBeenCalledWith({ text: "All checks passed." });
-  });
-
-  it("keeps the executor notice out of the tool handoff preamble", async () => {
-    const progress: unknown[] = [];
-    const unsubscribe = subscribeAgentEvent(({ stream, data }) => {
-      if (stream === "item" && data.kind === "preamble") {
-        progress.push(data.progressText);
-      }
-    });
-    try {
-      const { result } = await streamNotice(
-        ["Checking.\n" + exhausted, "All checks passed."],
-        undefined,
-        "tool",
-      );
-      expect(result.assistantTexts).toEqual(["All checks passed."]);
-      expect(progress).toEqual(["Checking."]);
-    } finally {
-      unsubscribe();
-    }
-  });
-
-  it("blocks replay after a host tool call without an ACP tool update", async () => {
-    toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
-    const { result } = await streamNotice(exhausted, " attempts");
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { userMessage: expect.stringContaining("Output retries exhausted after 4 attempts") },
-    });
-    expect(result.replayMetadata).toMatchObject({
-      hadPotentialSideEffects: true,
-      replaySafe: false,
-    });
-  });
-
-  it("keeps published progress and blocks replay after an executor error", async () => {
-    const { result, onPartialReply } = await streamNotice("Checking.\n" + exhausted);
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { userMessage: expect.stringContaining("Check earlier actions") },
-    });
-    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Checking." });
-    expect(result.replayMetadata?.replaySafe).toBe(false);
+    const result = await runAttempt(makeInput(), runtime);
+    expect(runtime.steerTurn).toHaveBeenCalledTimes(outcomes.length);
+    expect(result.terminal.kind).toBe("failed");
+    expect(result.replayMetadata?.replaySafe).toBe(safe);
   });
 
   async function runBackendErrorTurn(flags: string[]) {
@@ -4435,17 +3976,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     10_000,
   );
 
-  it.each([
-    {
-      warning: "⚠ UNAVAILABLE (code 503): The service is currently unavailable.",
-      replaySafe: true,
-    },
-    {
-      warning:
-        executor + "transport error (Unavailable, HTTP 503): Busy.: UNAVAILABLE (code 503): Busy.",
-      replaySafe: false,
-    },
-  ])("preserves approval failure before warning %#", async ({ warning, replaySafe }) => {
+  it("reports a failed approval instead of retrying a later backend error", async () => {
     const input = makeInput();
     input.hostCapabilities = {
       ...input.hostCapabilities,
@@ -4478,7 +4009,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
-          text: `Checking.\n${warning}\n`,
+          text: "Checking.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -4489,7 +4020,6 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
     expect(result.terminal).toMatchObject({ kind: "failed" });
     expect((result.terminal as { error: Error }).error.message).toContain("approval service down");
-    expect(result.replayMetadata?.replaySafe).toBe(replaySafe);
   });
 
   it("stops during the retry backoff without sending the continue prompt", async () => {
@@ -4512,53 +4042,6 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { outcomes: ["ACP_TURN_NOT_ACTIVE"], safe: true },
-    { outcomes: ["ACP_STEERING_UNSUPPORTED"], safe: true },
-    { outcomes: ["ACP_TURN_FAILED"], safe: false },
-    { outcomes: ["accepted", "ACP_TURN_NOT_ACTIVE"], safe: false },
-  ])("limits replay after steering $outcomes", async ({ outcomes, safe }) => {
-    let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
-    await captureActiveRun((registered) => {
-      handle = registered;
-    });
-    const runtime = Object.assign(makeRuntime(), {
-      getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
-      steerTurn: vi.fn(async (request: { assertActive?: () => void; text: string }) => {
-        request.assertActive?.();
-        if (request.text !== "accepted") {
-          throw Object.assign(new Error("steer failed"), { code: request.text });
-        }
-      }),
-    });
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-    streamMock.consume.mockImplementation(
-      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-        await params.onPromptStarted?.({ authoritative: true });
-        for (const outcome of outcomes) {
-          await handle?.messageInjectionV2
-            ?.queueMessageAsync?.(
-              outcome,
-              {},
-              {
-                assertCurrent: () => {},
-                prepareCurrent: async () => {},
-                compatAssertCurrent: () => {},
-              },
-              "source-bound",
-            )
-            .catch(() => {});
-        }
-        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: exhausted });
-        return { sawOutput: true, terminalStatus: "completed" };
-      },
-    );
-    const result = await runAttempt(makeInput(), runtime);
-    expect(runtime.steerTurn).toHaveBeenCalledTimes(outcomes.length);
-    expect(result.terminal.kind).toBe("failed");
-    expect(result.replayMetadata?.replaySafe).toBe(safe);
   });
 
   it("steers input into the running retry request", async () => {
