@@ -75,22 +75,17 @@ function isObjectFreeze(callee: ts.Expression) {
 
 function inspectsData(callee: ts.Expression): boolean {
   const node = unwrapExpression(callee);
-  if (ts.isIdentifier(node)) {
-    return node.text === "inspect";
-  }
   if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) {
     return false;
   }
   const method = node.name.text;
   switch (node.expression.text) {
     case "Object":
-      return /^(?:keys|values|entries|hasOwn|getOwnProperty(?:Names|Symbols|Descriptors?)|isFrozen|isSealed|isExtensible)$/u.test(
+      return /^(?:keys|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|isFrozen|isSealed|isExtensible)$/u.test(
         method,
       );
     case "Reflect":
       return method === "ownKeys";
-    case "JSON":
-      return method === "stringify";
     case "console":
       return /^(?:log|info|warn|error|debug|dir|table|trace)$/u.test(method);
     default:
