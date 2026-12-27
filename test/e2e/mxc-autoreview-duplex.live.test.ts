@@ -15,7 +15,9 @@ import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { isMissingPathError } from "../../src/infra/errno.js";
+import { buildPluginCapabilitySummary } from "../../src/plugins/capability-summary.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../src/plugins/installed-plugin-index-records.js";
+import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import {
@@ -154,7 +156,10 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       models: { providers: { [provider.providerId]: provider.config } },
       plugins: {
         allow: ["autoreview", "mxc"],
-        entries: { autoreview: { enabled: true }, mxc: { enabled: true } },
+        entries: {
+          autoreview: { enabled: true },
+          mxc: { enabled: true, config: { network: "none" } },
+        },
       },
       tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
     });
@@ -165,9 +170,22 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     const plugin = await fs.realpath(
       fileURLToPath(new URL("../../dist/extensions/mxc", import.meta.url)),
     );
+    const loaded = loadPluginManifest(plugin);
+    if (!loaded.ok) throw new Error(loaded.error);
+    expect(loaded.manifest.id).toBe("mxc");
+    expect(loaded.manifest.configContracts?.dangerousFlags).toEqual([
+      { path: "network", equals: "default" },
+    ]);
+    const { declared } = buildPluginCapabilitySummary({
+      manifest: loaded.manifest,
+      origin: "global",
+    });
+    expect(Object.entries(declared).filter(([, values]) => values.length)).toEqual([
+      ["dangerousConfigFlags", ["network"]],
+    ]);
     await promisify(execFile)(
       process.execPath,
-      [cli, "plugins", "install", "--link", "--force", plugin],
+      [cli, "plugins", "install", "--link", "--force", "--accept-capabilities", plugin],
       {
         timeout: 90_000,
         maxBuffer: 128_000,
@@ -175,7 +193,12 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     );
     expect(
       (await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir: state.root }))?.mxc,
-    ).toMatchObject({ source: "path", sourcePath: plugin, installPath: plugin });
+    ).toMatchObject({
+      source: "path",
+      sourcePath: plugin,
+      installPath: plugin,
+      acceptedSurface: declared,
+    });
     expect(await setupMxcWorkspace(resources, state.root)).toBe(workspace);
     const snapshotConfig = await readConfigFileSnapshot();
     expect(snapshotConfig.valid).toBe(true);
