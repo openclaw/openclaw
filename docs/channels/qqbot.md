@@ -83,10 +83,9 @@ These examples keep direct messages open with `dmPolicy: "open"` while the
 `openclaw:approval-disabled` marker leaves native approval actions disabled.
 To enable those actions, replace the marker with specific approver QQ OpenIDs.
 
-Default-account env vars (top-level account only):
-
-- `QQBOT_APP_ID`
-- `QQBOT_CLIENT_SECRET`
+For the top-level account, the AppSecret can come from the
+`QQBOT_CLIENT_SECRET` environment variable. Set `appId` in the config:
+with only `QQBOT_APP_ID` set, the account may not start.
 
 Use a [SecretRef](/gateway/secrets/secretref-contract) to keep the AppSecret out
 of the channel config. For an environment-backed secret:
@@ -137,7 +136,7 @@ For a file-backed AppSecret, configure a `singleValue` file provider:
 Notes:
 
 - `openclaw channels add --channel qqbot --token-file ...` sets the AppSecret
-  only; `appId` must already be set in config or `QQBOT_APP_ID`. Run
+  only; set `appId` in the config too. Run
   `openclaw doctor --fix` afterward.
 - `clientSecret` accepts plaintext or an environment-, file-, exec-, or
   store-backed SecretRef. `openclaw doctor --fix` converts an old
@@ -388,7 +387,7 @@ when set). `/bot-clear-storage` deletes cached downloads.
   A missing credential surfaces as "QQBot not configured (missing appId or
   clientSecret)".
 - **Setup with `--token-file` still shows unconfigured:** `--token-file` only
-  sets the AppSecret. `appId` must still be set in config or `QQBOT_APP_ID`.
+  sets the AppSecret. Set `appId` in the config too.
 - **Proactive messages not arriving:** QQ may block bot-initiated messages if
   the user has not interacted recently.
 - **Bot replies "gone to Mars":** correct `appId` and `clientSecret`, then
