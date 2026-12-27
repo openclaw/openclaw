@@ -323,7 +323,11 @@ function readRetryDiagnostic(text: string, sdkError?: unknown) {
   let code = status?.code;
   // SDKs can expose HTTP status outside an event body. Only the response
   // itself can inherit that status, never a quoted field inside the event.
-  if (code === undefined && sdkError && ERROR_EVENT_PREFIX.test(text)) {
+  if (
+    code === undefined &&
+    sdkError &&
+    (ERROR_EVENT_PREFIX.test(text) || RETRY_REASON_PREFIX_RE.test(text))
+  ) {
     const response = ownDataValue(sdkError, "response");
     const transport = [
       ownDataValue(sdkError, "status"),

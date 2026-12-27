@@ -191,6 +191,13 @@ describe("provider error retry authority", () => {
       ).toBe(2);
       expect(googleDelay({ response: { statusCode: 429, body: event } })).toBe(75);
       expect(googleDelay({ status: 200, response: { statusCode: 429, body: event } })).toBe(75);
+      expect(
+        providerSeconds({
+          headers: failure.headers,
+          response: { statusCode: 429, body: "Too Many Requests: " + event },
+        }),
+      ).toBe(75);
+      expect(googleDelay({ status: 200, message: "Too Many Requests: " + event })).toBeUndefined();
       expect(googleDelay({ status: 200, message: event })).toBeUndefined();
       expect(googleDelay({ status: 429, message: "Invalid value: " + event })).toBeUndefined();
       expect(googleDelay({ status: 429, message: "200: " + event })).toBeUndefined();

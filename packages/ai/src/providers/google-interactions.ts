@@ -458,7 +458,9 @@ export const streamGoogleInteractions: StreamFunction<
         const retrySeconds = snippet?.truncated
           ? resolveHttpResponseRetryFloorSeconds({
               status: response.status,
-              headers: response.headers,
+              // Project only the body minimum here. The SDK still has the
+              // headers and uses bucket resets only without explicit timing.
+              headers: undefined,
               bodyText: errorText,
               bodyTruncated: true,
             })

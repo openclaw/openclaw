@@ -476,6 +476,28 @@ describe("google-interactions provider", () => {
     expect(result.retryAfterMs).toBe(60_000);
   });
 
+  it("keeps the bucket reset as a fallback when the quota detail is clipped", async () => {
+    const retry = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "6s" };
+    const headers = { "x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "5m" };
+    for (const length of [0, 9000]) {
+      const quota = {
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        id: "x".repeat(length),
+      };
+      for (const [details, expected] of [
+        [[quota], 300_000],
+        [[retry, quota], 6000],
+      ] as const) {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => Response.json({ error: { details } }, { status: 429, headers })),
+        );
+        const result = await interactionResult("plan-token", { perUserQuota: true });
+        expect(result.retryAfterMs).toBe(expected);
+      }
+    }
+  });
+
   it("keeps complete RetryInfo entries when later quota details exceed the diagnostic limit", async () => {
     const retry = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
     const quota = { "@type": "type.googleapis.com/google.rpc.QuotaFailure", id: "x".repeat(9000) };
