@@ -9,7 +9,6 @@ import {
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
 
-// A tool-result record carries each image twice; fit two copies of a 32 MB Messages API request.
 const MAX_LINE_CHARS = 72 * 1024 * 1024;
 const CLOSE_GRACE_MS = 500;
 const KILL_GRACE_MS = 1_000;

@@ -23,8 +23,6 @@ import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
 import type { CliTerminalInterruption } from "../cli-output-contracts.js";
-import { normalizeClaudeCliStreamJsonRecord } from "../cli-output-echoed-binary.js";
-import { isClaudeStreamJsonDialect } from "../cli-output-records.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
@@ -325,10 +323,6 @@ export async function executePluginOwnedProcess(params: {
 }): Promise<RunExit> {
   const run = params.context.params;
   const cwd = params.context.cwd ?? params.context.workspaceDir;
-  const claudeStreamJson = isClaudeStreamJsonDialect({
-    backend: params.context.backendResolved.config,
-    providerId: params.context.backendResolved.id,
-  });
   const { command, leadingArgv } = resolveCliExecutionInvocation({
     command: params.executionCommand,
     cwd,
@@ -557,8 +551,7 @@ export async function executePluginOwnedProcess(params: {
         reportOutstandingWork();
       }
       const before = params.parsedTerminalCount?.();
-      const echoed = claudeStreamJson ? normalizeClaudeCliStreamJsonRecord(next.value) : undefined;
-      params.consumeStdout(`${echoed?.line ?? JSON.stringify(next.value)}\n`);
+      params.consumeStdout(`${JSON.stringify(next.value)}\n`);
       const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
       if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
         terminalResult =

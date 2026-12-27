@@ -372,7 +372,7 @@ export async function executeCliProcess(params: {
     },
   });
   let stopForParserRefusal: (() => void) | undefined;
-  const consumeStdout = (chunk: string) => {
+  const consumeStdout = (chunk: string, framedRecord = false) => {
     const chunkBytes = Buffer.byteLength(chunk);
     params.diagnostics?.observeCliOutput(chunk, "stdout", chunkBytes);
     if (chunkBytes > 0) {
@@ -388,7 +388,11 @@ export async function executeCliProcess(params: {
     if (chunk && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
-    streamingParser?.push(chunk);
+    if (framedRecord) {
+      streamingParser?.pushRecord(chunk.endsWith("\n") ? chunk.slice(0, -1) : chunk);
+    } else {
+      streamingParser?.push(chunk);
+    }
     if (streamingParser?.getErrorText()) {
       stopForParserRefusal?.();
     }
@@ -500,7 +504,7 @@ export async function executeCliProcess(params: {
             pluginResponded = true;
             params.onPromptSubmitted?.();
           }
-          consumeStdout(chunk);
+          consumeStdout(chunk, true);
           const errorText = streamingParser?.getErrorText();
           if (errorText) {
             throw refuseStream(errorText, streamingParser?.getOutput());

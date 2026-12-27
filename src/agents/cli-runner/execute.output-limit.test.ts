@@ -226,6 +226,40 @@ describe("CLI stream-json output limit", () => {
     expect(closed).toBe(true);
   });
 
+  it("answers after a plugin-owned tool result echoes a large image batch", async () => {
+    const context = buildClaudeStreamJsonRunContext("large-image-echo");
+    const freeze = <T>(value: T): T => {
+      if (value && typeof value === "object") {
+        Object.values(value).forEach(freeze);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    const images = () =>
+      Array.from({ length: 13 }, () => ({
+        type: "image",
+        source: { type: "base64", media_type: "image/jpeg", data: "A".repeat(700_000) },
+      }));
+    context.preparedBackend.backend.command = process.execPath;
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        yield freeze({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "toolu-images", content: images() }],
+          },
+          tool_use_result: images(),
+        });
+        yield { type: "result", subtype: "success", is_error: false, result: "inspected" };
+      },
+    };
+
+    const result = await runPreparedCliAgent(context);
+    expect(result.payloads).toEqual([{ text: "inspected" }]);
+  });
+
   it("stops model fallback when a turn that already ran a tool exceeds the output limit", async () => {
     const context = buildClaudeStreamJsonRunContext("run-limit-after-tool");
     const tool = { type: "tool_use", id: "toolu-1", name: "exec", input: { command: "true" } };
