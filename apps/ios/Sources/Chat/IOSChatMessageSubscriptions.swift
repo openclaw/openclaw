@@ -8,6 +8,7 @@ actor IOSChatMessageSubscriptions {
     private var owners: [UUID: OpenClawChatSessionTarget] = [:]
     private var route: GatewayNodeSessionRoute?
     private var subscribed: Set<OpenClawChatSessionTarget> = []
+    private var unconfirmed: Set<OpenClawChatSessionTarget> = []
     private var tail: Task<Void, Error>?
     private var rejectsOpeningPage = false
     private var wanted: [UUID: OpenClawChatSessionTarget] = [:]
@@ -68,6 +69,7 @@ actor IOSChatMessageSubscriptions {
             guard let route = await gateway.currentRoute() else {
                 self.route = nil
                 self.subscribed.removeAll()
+                self.unconfirmed.removeAll()
                 self.openingReads.removeAll()
                 if target != nil { throw URLError(.notConnectedToInternet) }
                 return nil
@@ -76,6 +78,7 @@ actor IOSChatMessageSubscriptions {
                 self.route = route
                 self.rejectsOpeningPage = false
                 self.subscribed.removeAll()
+                self.unconfirmed.removeAll()
                 self.openingReads.removeAll()
             }
             var openingRead: OpeningRead?
@@ -184,8 +187,10 @@ actor IOSChatMessageSubscriptions {
                 continuation.finish()
             }
             guard self.openingReads.removeValue(forKey: id) != nil else { return }
-            if (try? result.get()) != nil || !self.wanted.values.contains(target) {
+            if (try? result.get()) != nil {
                 self.subscribed.insert(target)
+            } else {
+                self.unconfirmed.insert(target)
             }
             let previous = self.tail
             self.tail = Task {
@@ -246,7 +251,7 @@ actor IOSChatMessageSubscriptions {
     private func retireUnused(gateway: GatewayNodeSession) async throws {
         let desired = Set(self.owners.values)
         guard let route = self.route, desired.isSubset(of: self.subscribed) else { return }
-        for scope in self.subscribed.subtracting(desired) {
+        for scope in self.subscribed.union(self.unconfirmed).subtracting(desired) {
             try await self.unsubscribe(scope, gateway: gateway, route: route)
         }
     }
@@ -264,6 +269,7 @@ actor IOSChatMessageSubscriptions {
             timeoutMs: subscription.timeoutMs,
             ifCurrentRoute: route)
         self.subscribed.remove(target)
+        self.unconfirmed.remove(target)
     }
 
     private static func decodeOpeningPage(_ data: Data, cursor: String?) -> OpenClawChatHistoryPayload? {

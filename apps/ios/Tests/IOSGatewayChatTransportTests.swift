@@ -760,6 +760,43 @@ struct IOSGatewayChatTransportTests {
         })
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func `returning to a chat whose slow opening failed subscribes it again`() async throws {
+        let first = "agent:reviewer:first"
+        let second = "agent:reviewer:second"
+        let (firstReply, replyToFirst) = AsyncStream.makeStream(of: Void.self)
+        let (secondReply, replyToSecond) = AsyncStream.makeStream(of: Void.self)
+        let opens: @Sendable (RecordedRequest, String) -> Bool = {
+            $0.params["initialHistory"] != nil && $0.params["key"]?.value as? String == $1
+        }
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        try await self.withSessionTransport(gateway: gateway, beforeReply: { request in
+            if opens(request, first) { for await _ in firstReply {} }
+            if opens(request, second) { for await _ in secondReply {} }
+        }, refuses: { opens($0, first) }, { _, recorder in
+            var openings: [Task<Void, any Error>] = []
+            for key in [first, second] {
+                openings.append(Task { _ = try await transport.subscribeWithOpeningPage(sessionKey: key) })
+                while await !recorder.all().contains(where: { opens($0, key) }) {
+                    await Task.yield()
+                }
+            }
+            replyToFirst.finish()
+            try await Task.sleep(for: .milliseconds(50))
+
+            try await transport.setActiveSessionKey(first)
+            #expect(await recorder.all().contains {
+                $0.method == "sessions.messages.subscribe" && $0.params["initialHistory"] == nil &&
+                    $0.params["key"]?.value as? String == first
+            })
+            replyToSecond.finish()
+            for opening in openings {
+                _ = await opening.result
+            }
+        })
+    }
+
     @Test func `history waits for a subscription only when that chat still has to subscribe`() async throws {
         let gateway = GatewayNodeSession()
         let transport = IOSGatewayChatTransport(gateway: gateway)
