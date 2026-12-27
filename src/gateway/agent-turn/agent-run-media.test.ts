@@ -519,6 +519,82 @@ it("does not disclose pre-hook caption when before_message_write clears text on 
     }
   }));
 
+it.each([false, true])(
+  "preserves an uncommitted tool-authored PDF caption alongside a later assistant answer (hookEdit: %s)",
+  (hookEdit) =>
+    withOpenClawTestState({ label: "agent-mixed-tool-pdf" }, async (state) => {
+      const pdfPath = path.join(state.workspaceDir, "albaran.pdf");
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(pdfPath, Buffer.from("%PDF-1.4\n%%EOF\n", "utf8"));
+      const toolCaption = "Pedido SO1 creado. 18 botellas · total 459,85 €.";
+      const assistantAnswer = "Later answer.";
+      const expectedAssistantText = hookEdit
+        ? `${assistantAnswer}\n\nFOOTER LINE`
+        : assistantAnswer;
+      const { replyItems } = buildSourceReplyPayloadState({
+        sessionKey: "agent:main:dispatch-owner",
+        agentId: "main",
+        payloads: [
+          {
+            text: toolCaption,
+            mediaUrls: [pdfPath],
+            idempotencyKey: "run-1:tool-source-reply:tc-1",
+            sourceReplyFinal: true,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: "tc-1",
+          },
+        ],
+      });
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const turn = await runMediaTurn(state, assistantText(assistantAnswer), {
+          payloads: [...replyItems, { text: assistantAnswer }],
+        });
+        expectSuccess(turn);
+        expectDisplay(
+          turn.messageAtFinal,
+          displayedText(expectedAssistantText),
+          displayedText(toolCaption),
+          expect.objectContaining({
+            type: "attachment",
+            attachment: expect.objectContaining({
+              kind: "document",
+              label: "albaran.pdf",
+              mimeType: "application/pdf",
+            }),
+          }),
+        );
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },
   { name: "reasoning media", payload: { isReasoning: true } },

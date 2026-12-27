@@ -866,7 +866,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
     responsePrefix?: string;
     responseUsageLine?: string;
     retainOriginalText?: true;
-    preserveDeliveryCaptionWhenEmpty?: true;
+    preservedDeliveryCaptions?: ReadonlySet<Record<string, unknown>>;
     expectedDisplay: Content;
     checkReplay?: boolean;
   };
@@ -1160,17 +1160,70 @@ describe("assistant display rewrite with hook-edited captions", () => {
       expectedDisplay: [text("Caption.\nFOOTER LINE"), attachmentError],
       checkReplay: true,
     },
-    {
-      name: "M15: empty assistant turn enriched by message-tool source media keeps delivery text",
-      message: cliAssistant([text("")]),
-      displayContent: [text("File ready"), managedImage],
-      mediaBySource: toolMediaMap,
-      managedMediaUrls: [toolMediaPath],
-      retainOriginalText: true,
-      preserveDeliveryCaptionWhenEmpty: true,
-      expectedDisplay: [text("File ready"), managedImage],
-      checkReplay: true,
-    },
+    (() => {
+      const deliveryCaption = text("File ready");
+      return {
+        name: "M15: empty assistant turn enriched by message-tool source media keeps delivery text",
+        message: cliAssistant([text("")]),
+        displayContent: [deliveryCaption, managedImage],
+        mediaBySource: toolMediaMap,
+        preservedDeliveryCaptions: new Set([deliveryCaption]),
+        managedMediaUrls: [toolMediaPath],
+        retainOriginalText: true,
+        expectedDisplay: [deliveryCaption, managedImage],
+        checkReplay: true,
+      };
+    })(),
+    (() => {
+      const pdfCaption = text("Order SO1 created.");
+      const pdfAttachment = {
+        type: "attachment",
+        attachment: {
+          artifactId: "artifact_pdf_1",
+          url: "/api/chat/media/outgoing/s1/artifact_pdf_1/full",
+          openUrl: "/api/chat/media/outgoing/s1/artifact_pdf_1/full",
+          filename: "albaran.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 32,
+        },
+      };
+      return {
+        name: "M15b: mixed uncommitted tool-authored PDF caption survives alongside hook-edited assistant answer",
+        message: cliAssistant([text("Later answer.\n\nFOOTER LINE")]),
+        displayContent: [pdfCaption, pdfAttachment, text("Later answer.")],
+        mediaBySource: new Map([["/tmp/albaran.pdf", [pdfAttachment]]]),
+        preservedDeliveryCaptions: new Set([pdfCaption]),
+        managedMediaUrls: ["/tmp/albaran.pdf"],
+        retainOriginalText: true,
+        expectedDisplay: [text("Later answer.\n\nFOOTER LINE"), pdfCaption, pdfAttachment],
+        checkReplay: true,
+      };
+    })(),
+    (() => {
+      const pdfCaption = text("Order confirmed.");
+      const pdfAttachment = {
+        type: "attachment",
+        attachment: {
+          artifactId: "artifact_pdf_2",
+          url: "/api/chat/media/outgoing/s1/artifact_pdf_2/full",
+          openUrl: "/api/chat/media/outgoing/s1/artifact_pdf_2/full",
+          filename: "receipt.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 32,
+        },
+      };
+      return {
+        name: "M15c: tool-authored PDF caption stays distinct even when assistant repeats identical text",
+        message: cliAssistant([text("Order confirmed.")]),
+        displayContent: [pdfCaption, pdfAttachment, text("Order confirmed.")],
+        mediaBySource: new Map([["/tmp/receipt.pdf", [pdfAttachment]]]),
+        preservedDeliveryCaptions: new Set([pdfCaption]),
+        managedMediaUrls: ["/tmp/receipt.pdf"],
+        retainOriginalText: true,
+        expectedDisplay: [text("Order confirmed."), pdfCaption, pdfAttachment],
+        checkReplay: true,
+      };
+    })(),
     {
       name: "M16a: responsePrefix preserved without hook edit on keyed path",
       message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),
@@ -1428,11 +1481,11 @@ describe("assistant display rewrite with hook-edited captions", () => {
       message: testCase.message,
       displayContent: testCase.displayContent,
       mediaBySource: testCase.mediaBySource,
+      preservedDeliveryCaptions: testCase.preservedDeliveryCaptions,
       managedMediaUrls: testCase.managedMediaUrls,
       responsePrefix: testCase.responsePrefix,
       responseUsageLine: testCase.responseUsageLine,
       retainOriginalText: testCase.retainOriginalText,
-      preserveDeliveryCaptionWhenEmpty: testCase.preserveDeliveryCaptionWhenEmpty,
     });
     expect(rewritten.content).toEqual(testCase.message.content);
     const display = readAssistantDisplayContent(rewritten);
@@ -1442,11 +1495,11 @@ describe("assistant display rewrite with hook-edited captions", () => {
         message: rewritten,
         displayContent: testCase.displayContent,
         mediaBySource: testCase.mediaBySource,
+        preservedDeliveryCaptions: testCase.preservedDeliveryCaptions,
         managedMediaUrls: testCase.managedMediaUrls,
         responsePrefix: testCase.responsePrefix,
         responseUsageLine: testCase.responseUsageLine,
         retainOriginalText: testCase.retainOriginalText,
-        preserveDeliveryCaptionWhenEmpty: testCase.preserveDeliveryCaptionWhenEmpty,
       });
       expect(readAssistantDisplayContent(replayed)).toEqual(testCase.expectedDisplay);
     }
@@ -1532,13 +1585,14 @@ describe("assistant display rewrite with hook-edited captions", () => {
     expect(JSON.stringify(clearedHistory)).not.toContain("Sensitive pre-hook caption");
     expect(JSON.stringify(clearedHistory)).not.toContain("[Agent]");
 
+    const messageToolCaption = text("File ready");
     const messageToolRewritten = buildAssistantDisplayRewrite({
       message: cliAssistant([text("")]),
-      displayContent: [text("File ready"), managedImage],
+      displayContent: [messageToolCaption, managedImage],
       mediaBySource: toolMediaMap,
+      preservedDeliveryCaptions: new Set([messageToolCaption]),
       managedMediaUrls: [toolMediaPath],
       retainOriginalText: true,
-      preserveDeliveryCaptionWhenEmpty: true,
     });
     const messageToolHistory = projectChatDisplayMessages([messageToolRewritten]);
     expect(messageToolHistory).toHaveLength(1);

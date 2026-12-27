@@ -135,6 +135,7 @@ export async function buildAssistantReplyContentFromInputs(
   assistantContent: AssistantDisplayContentBlock[] | undefined;
   persistedAssistantContent: AssistantDisplayContentBlock[] | undefined;
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
 }> {
   const payloads = params.inputs.map((input) =>
     input.kind === "raw" ? input.payload : input.plan.payload,
@@ -175,6 +176,7 @@ export async function buildAssistantReplyContentFromInputs(
     1;
   const content: Array<AssistantDisplayContentBlock | [string, ...string[]]> = [];
   const persistedContent: AssistantDisplayContentBlock[] = [];
+  const preservedDeliveryCaptions = new Set<AssistantDisplayContentBlock>();
   const mediaBySource = new Map<string, readonly AssistantDisplayContentBlock[]>();
   const persistSensitiveDisplay = !payloads.some(
     (payload) =>
@@ -186,6 +188,10 @@ export async function buildAssistantReplyContentFromInputs(
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
     const mediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+    const isSourceReplyMirror = Boolean(
+      getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror ??
+      getReplyPayloadMetadata(metadataSource)?.sourceReplyTranscriptMirror,
+    );
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
     const statusNoticeFields = statusNotice
@@ -216,11 +222,15 @@ export async function buildAssistantReplyContentFromInputs(
     }
     const transcriptText = params.transcriptMediaMessage?.payloadTexts[entry.sourceIndex] ?? text;
     if (transcriptText) {
-      persistedContent.push({
+      const persistedTextBlock: AssistantDisplayContentBlock = {
         type: "text",
         text: transcriptText,
         ...statusNoticeFields,
-      });
+      };
+      persistedContent.push(persistedTextBlock);
+      if (isSourceReplyMirror) {
+        preservedDeliveryCaptions.add(persistedTextBlock);
+      }
     }
     if (params.includeSensitiveDisplay === true) {
       try {
@@ -297,6 +307,7 @@ export async function buildAssistantReplyContentFromInputs(
   return {
     assistantContent,
     ...(mediaBySource.size > 0 ? { mediaBySource } : {}),
+    ...(preservedDeliveryCaptions.size > 0 ? { preservedDeliveryCaptions } : {}),
     persistedAssistantContent:
       persistedContent.length > 0
         ? persistedContent

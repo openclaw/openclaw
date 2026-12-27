@@ -90,6 +90,7 @@ function mergeAssistantDisplayContent(
   modelContent: AssistantDisplayContentBlock[],
   preparedDisplayContent: AssistantDisplayContentBlock[],
   retainedCommentary: ReadonlySet<unknown>,
+  preservedDeliveryCaptions: ReadonlySet<unknown> = new Set(),
 ): AssistantDisplayContentBlock[] {
   const remainingDisplayContent = [...preparedDisplayContent];
   const content: AssistantDisplayContentBlock[] = [];
@@ -98,8 +99,13 @@ function mergeAssistantDisplayContent(
       content.push(block);
       continue;
     }
-    const matchingTextIndex = remainingDisplayContent.findIndex(
-      (candidate) => candidate.type === "text" && candidate.text === block.text,
+    const isPreserved = preservedDeliveryCaptions.has(block);
+    const matchingTextIndex = remainingDisplayContent.findIndex((candidate) =>
+      isPreserved
+        ? candidate === block
+        : !preservedDeliveryCaptions.has(candidate) &&
+          candidate.type === "text" &&
+          candidate.text === block.text,
     );
     if (matchingTextIndex < 0) {
       content.push(block);
@@ -370,12 +376,12 @@ export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   responsePrefix?: string;
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
   retainOriginalText?: true;
   ttsSupplement?: boolean;
-  preserveDeliveryCaptionWhenEmpty?: true;
 }): Record<string, unknown> {
   const previousDisplay = Array.isArray(params.message[ASSISTANT_DISPLAY_CONTENT_FIELD])
     ? readAssistantDisplayContent(params.message)
@@ -431,9 +437,7 @@ export function buildAssistantDisplayRewrite(params: {
         block.type !== "toolCall",
     );
   const isCanonicalMediaEnrichment =
-    !isTranscriptOnlyOpenClawAssistantMessage(params.message) &&
-    hasMediaDisplay &&
-    (Boolean(authoredText) || !params.preserveDeliveryCaptionWhenEmpty);
+    !isTranscriptOnlyOpenClawAssistantMessage(params.message) && hasMediaDisplay;
   let original = previousDisplay ?? modelContent;
   const previousCommentaryOwned = new Set<unknown>();
   if (
@@ -511,6 +515,17 @@ export function buildAssistantDisplayRewrite(params: {
       }
     }
   }
+  const preservedDeliveryCaptionBlocks = new Set<AssistantDisplayContentBlock>();
+  for (const sourceBlock of params.preservedDeliveryCaptions ?? []) {
+    const captionBlock = preparedBlocks.get(sourceBlock);
+    if (captionBlock) {
+      preservedDeliveryCaptionBlocks.add(captionBlock);
+    }
+  }
+  const excludedCaptionBlocks = new Set<AssistantDisplayContentBlock>([
+    ...mediaSourceBlocks,
+    ...preservedDeliveryCaptionBlocks,
+  ]);
   const nativeMirror = Boolean(
     readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
   );
@@ -529,7 +544,7 @@ export function buildAssistantDisplayRewrite(params: {
           responsePrefix: params.responsePrefix,
           usageLine: params.responseUsageLine,
           canonicalMedia: isCanonicalMediaEnrichment,
-          excludedBlocks: mediaSourceBlocks,
+          excludedBlocks: excludedCaptionBlocks,
         })
       : emptyCaptions;
   };
@@ -637,14 +652,17 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
-  const captionDecorationExcluded = new Set<unknown>([...commentaryBlocks, ...mediaSourceBlocks]);
+  const captionDecorationExcluded = new Set<unknown>([
+    ...commentaryBlocks,
+    ...excludedCaptionBlocks,
+  ]);
   prependCaptionPrefix(content, captions.prefix, captionDecorationExcluded);
   appendCaptionUsage(content, captions.usage, captionDecorationExcluded);
   for (const block of prepared.content) {
     if (
       block.type === "text" &&
       typeof block.text === "string" &&
-      !seenText.has(block.text) &&
+      (!seenText.has(block.text) || preservedDeliveryCaptionBlocks.has(block)) &&
       !consumedDisplay.has(block)
     ) {
       content.push(block);
@@ -658,6 +676,7 @@ export function buildAssistantDisplayRewrite(params: {
         content,
         prepared.content.filter((block) => !consumedDisplay.has(block)),
         commentaryOwnedBlocks,
+        preservedDeliveryCaptionBlocks,
       ),
       commentaryOwnedBlocks,
     ),
@@ -975,6 +994,7 @@ export async function rewriteSourceReplyTranscriptMirrors(params: {
 export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   responsePrefix?: string;
   responseUsageLine?: string;
   idempotencyKey: string;
@@ -1001,6 +1021,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
                 message: target.message,
                 displayContent: params.content,
                 mediaBySource: params.mediaBySource,
+                preservedDeliveryCaptions: params.preservedDeliveryCaptions,
                 responsePrefix: params.responsePrefix,
                 responseUsageLine: params.responseUsageLine,
                 managedMediaUrls: params.managedMediaUrls,
@@ -1022,6 +1043,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   assistantMessageIndex: number;
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   responsePrefix?: string;
   responseUsageLine?: string;
   expectedGeneration: string | null;
@@ -1052,6 +1074,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
         message: target.message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        preservedDeliveryCaptions: params.preservedDeliveryCaptions,
         responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
@@ -1075,6 +1098,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
 export async function enrichAssistantTranscriptMediaForRun(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   responsePrefix?: string;
   responseUsageLine?: string;
   mediaUrls: readonly string[];
@@ -1082,7 +1106,6 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   scope: ResolvedAssistantTranscriptScope;
   readSource?: CapturedSessionEntryReadSource;
-  preserveDeliveryCaptionWhenEmpty?: true;
 }): Promise<{ messageId: string } | null> {
   return await rewritePreparedAssistantTranscriptMessageForRun({
     scope: params.scope,
@@ -1094,11 +1117,11 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        preservedDeliveryCaptions: params.preservedDeliveryCaptions,
         responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
-        preserveDeliveryCaptionWhenEmpty: params.preserveDeliveryCaptionWhenEmpty,
       }),
       content: message.content,
     }),

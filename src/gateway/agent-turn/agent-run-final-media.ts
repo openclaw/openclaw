@@ -1,6 +1,5 @@
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
@@ -182,22 +181,22 @@ export async function finalizeAgentRunMedia(
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         return;
       }
-      const { persistedAssistantContent: content, mediaBySource } =
-        await prepareWebchatReplyMediaForDisplay({
-          scope: prepared,
-          storePath: scope.storePath,
-          inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
-          abortSignal: params.abortSignal,
-          logGateway: params.logGateway,
-          includeSensitiveMedia: false,
-          includeSensitiveDisplay: false,
-        });
+      const {
+        persistedAssistantContent: content,
+        mediaBySource,
+        preservedDeliveryCaptions,
+      } = await prepareWebchatReplyMediaForDisplay({
+        scope: prepared,
+        storePath: scope.storePath,
+        inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
+        abortSignal: params.abortSignal,
+        logGateway: params.logGateway,
+        includeSensitiveMedia: false,
+        includeSensitiveDisplay: false,
+      });
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
       }
-      const preserveDeliveryCaptionWhenEmpty = uncommitted.some(({ payload }) =>
-        Boolean(getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror),
-      );
       let retained = false;
       try {
         const rewritten = await withSessionTranscriptWriteAssertion(
@@ -211,10 +210,8 @@ export async function finalizeAgentRunMedia(
               expectedLifecycleRevision: reply.lifecycleRevision ?? null,
               content,
               mediaBySource,
+              preservedDeliveryCaptions,
               mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
-              ...(preserveDeliveryCaptionWhenEmpty
-                ? { preserveDeliveryCaptionWhenEmpty: true as const }
-                : {}),
             }),
         );
         if (!rewritten) {
