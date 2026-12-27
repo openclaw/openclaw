@@ -25,7 +25,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Remove only handoffs this test passed to the opener.
   const created = openLocalFileMock.mock.calls.map(([filePath]) => path.dirname(filePath));
   await Promise.all(
     created.map((dir) => fs.rm(dir, { recursive: true, force: true }).catch(() => {})),
@@ -83,7 +82,6 @@ it.runIf(process.platform !== "win32")(
         const close = () => fsSync.closeSync(fd);
         return { fd, close, [Symbol.dispose]: close };
       });
-    // Keep the simulated Windows ACL case on the native host’s actual temp root.
     const root = resolvePreferredOpenClawTmpDir();
     using tmp = vi.spyOn(tmpRoot, "resolvePreferredOpenClawTmpDir");
     tmp.mockReturnValue(root);

@@ -154,7 +154,6 @@ describe("ClawHub parent publication authorization", () => {
         rejectRecovery({ [key]: value }, /invalid/u);
       }
     }
-    // Explicit recovered-child inputs are validated as a pair; one half never falls back to discovery.
     for (const key of ["RECOVERED_CLAWHUB_RUN_ID", "RECOVERED_CLAWHUB_RUN_ATTEMPT"]) {
       for (const value of ["invalid", "0", "01", " ", "", "1.5"]) {
         rejectRecovery({ [key]: value }, /Recovered ClawHub run (id|attempt) is invalid/u);
@@ -199,7 +198,6 @@ describe("ClawHub parent publication authorization", () => {
       parentRunId: "10",
       parentRunAttempt: "2",
     });
-    // Receipts land on later pages of a full release inventory.
     const padded = Array.from({ length: 150 }, (_, index) => `clawhub-package-${index}`);
     expect(discover([...padded, receiptName])).toMatchObject({
       authorizedChildRunId: "21",
@@ -218,7 +216,6 @@ describe("ClawHub parent publication authorization", () => {
     expect(() => discover([receiptName], 2)).toThrow(
       /Incomplete release parent artifact inventory/u,
     );
-    // Explicit inputs win without any parent lookup.
     expect(createClawHubRecoveryApproval(recoveryEnv, noGh)).toMatchObject({
       authorizedChildRunId: "20",
       authorizedChildRunAttempt: "1",
@@ -239,7 +236,6 @@ describe("ClawHub parent publication authorization", () => {
     });
     const write = approval.steps.find((step) => step.run?.includes("recovery-approval --output"));
     expect(write?.if).toBe(directRecovery);
-    // Discovery lists the parent run's receipts, so the job needs a token and actions:read.
     expect(approval.permissions).toEqual({ actions: "read", contents: "read" });
     expect(write?.env).toEqual({
       GH_TOKEN: "${{ github.token }}",
@@ -265,7 +261,6 @@ describe("ClawHub parent publication authorization", () => {
       (step) => step.env?.TARGET_SHA,
     )?.env?.TARGET_SHA;
     expect(candidate).toBe("${{ needs.preview_plugins_clawhub.outputs.ref_revision }}");
-    // ClawHub compares both source fields with the candidate SHA in the publish token.
     expect(config.jobs.publish_plugins_clawhub?.with).toMatchObject({
       source_commit: candidate,
       source_ref: candidate,

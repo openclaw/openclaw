@@ -19,7 +19,6 @@ export type NativeOAuthProviderFixture = {
   canRefreshCredential?: (context: ProviderContext) => Promise<boolean>;
 };
 
-/** Configure external provider I/O once; managers still own independent real queues. */
 export function mockOAuthProviderOperations(options: NativeOAuthProviderFixture = {}) {
   const format = providerRuntime.formatProviderAuthProfileApiKeyWithPlugin;
   vi.spyOn(providerRuntime, "formatProviderAuthProfileApiKeyWithPlugin").mockImplementation(
@@ -49,6 +48,5 @@ export function mockOAuthProviderOperations(options: NativeOAuthProviderFixture 
       return { status: "available", credential: result, apiKey: result.access };
     },
   );
-  // A null synthetic plugin result must not reach a live built-in refresh.
   vi.spyOn(builtinOAuth, "getOAuthApiKey").mockResolvedValue(null);
 }

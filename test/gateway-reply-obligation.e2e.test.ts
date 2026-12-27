@@ -1,4 +1,3 @@
-// Real Gateway admission, in-process sessions_send, and HTTP provider completion.
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -75,7 +74,6 @@ it(
       signal,
     });
     instance = gateway;
-    // Keep the named service identity and logging inside the same disposable state.
     await gateway.state.writeConfig({
       ...createConfig(activeFixture.url),
       gateway: {
@@ -152,7 +150,6 @@ it(
       await withinTest(scenario.peerStarted.promise, signal);
       expect(modelReplyTexts(await history(scenario.parentKey))).toEqual([scenario.parentFinal]);
 
-      // Release only after the original final is committed and publicly readable.
       scenario.releasePeer.resolve();
       const terminal = await withinTest(scenario.peerTerminal.promise, signal);
       expect(terminal.data, gateway.logs()).toMatchObject({ phase: "end" });
@@ -180,7 +177,6 @@ it(
       });
 
       const requiredKey = "agent:main:reply-obligation-required";
-      // Public provenance is not the trusted owner's optional-reply decision.
       const required = await requestReply(requiredKey, REQUIRED_REQUEST, randomUUID(), {
         kind: "inter_session",
         sourceTool: "sessions_send",
@@ -234,7 +230,6 @@ function modelReplyTexts(messages: unknown[]): string[] {
   return messages.flatMap((message) => {
     const record = asOptionalRecord(message);
     const text = contentText(record?.content).trim();
-    // History presents forwarded peer input as an attributed assistant message.
     return record?.role === "assistant" &&
       asOptionalRecord(record.provenance)?.kind !== "inter_session" &&
       text
@@ -300,8 +295,6 @@ async function startFixture(scenario: Scenario) {
         messageId: "msg_" + id,
         responseId: "resp_" + id,
       });
-    // Search retained user turns too: an erroneous finalizer must count as a retry,
-    // not become an unrelated fixture error merely because it appended a prompt.
     if (userTexts.some((text) => text.includes(REQUIRED_REQUEST))) {
       if (++requiredRequests > 2) {
         throw new Error("Required reply exceeded one empty response and one recovery");

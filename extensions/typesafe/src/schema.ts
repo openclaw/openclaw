@@ -8,9 +8,7 @@ import {
 
 export type { Evaluation, EvaluationInput } from "./schema-definition.js";
 
-// Transport/CPU guards; each server enforces its model's context budget.
 export const MAX_JSON_BYTES = 4 * 1024 * 1024;
-// The vendor's image request body limit includes base64; ordinary JSON keeps its smaller guard.
 export const MAX_IMAGE_REQUEST_BYTES = 32 * 1024 * 1024;
 export type ImageAssets = Readonly<
   Record<
@@ -21,7 +19,6 @@ export type ImageAssets = Readonly<
 const MAX_JSON_NODES = 262144;
 const MAX_JSON_DEPTH = 64;
 
-/** Reject non-JSON values and excessive structure before schema validation or serialization. */
 function assertBoundedJson(value: unknown): void {
   let nodes = 0;
   const visit = (node: unknown, depth: number): void => {
@@ -78,11 +75,9 @@ function assertBoundedJson(value: unknown): void {
   }
 }
 
-/** Validate without including supplied state in diagnostics. */
 export function parseInput(value: unknown): EvaluationInput {
   assertBoundedJson(value);
   if (!isEvaluationInput(value)) {
-    // Report fixed schema guidance and ordinal positions, never supplied values/keys.
     if (
       value &&
       typeof value === "object" &&
@@ -115,7 +110,6 @@ export function parseInput(value: unknown): EvaluationInput {
   return value;
 }
 
-/** Check the response schema and correspondence to this exact question batch. */
 export function parseResult(value: unknown, input: EvaluationInput): Evaluation {
   try {
     assertBoundedJson(value);
@@ -154,7 +148,6 @@ export function parseResult(value: unknown, input: EvaluationInput): Evaluation 
         throw new Error();
       }
       if (answer.type === "score" && expected.type === "score") {
-        // Score and probabilities are reported independently; do not recompute rounded estimates.
         if (
           answer.score > labels.length - 1 ||
           Object.keys(answer.legend).length !== labels.length ||

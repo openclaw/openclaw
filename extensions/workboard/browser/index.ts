@@ -1,4 +1,5 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
+import { workboardReadAccess } from "./api/gateway.ts";
 import { WorkboardCatalog } from "./catalog.ts";
 import { deleteWorkboardBoard } from "./delete-board.tsx";
 import { bindWorkboardHost } from "./host.ts";
@@ -22,13 +23,13 @@ export default defineControlUiPlugin({
   activate(host) {
     const unbind = bindWorkboardHost(host, () => syncBoardNavigation(workboard.state.boards));
     const workboard = createWorkboardCapability();
-    const client = host;
     let pendingDeletion: Promise<void> | undefined;
     const navigation = new Map<
       string,
       { board: NavigationBoard; order: number; signature: string; dispose: () => void }
     >();
-    const syncBoardNavigation = (boards: readonly NavigationBoard[]) => {
+    const syncBoardNavigation = (availableBoards: readonly NavigationBoard[]) => {
+      const boards = host.connection.canRead ? availableBoards : [];
       const nameCounts = new Map<string, number>();
       for (const board of boards) {
         const name = workboardBoardName(board);
@@ -108,6 +109,25 @@ export default defineControlUiPlugin({
       }
     };
     const catalog = new WorkboardCatalog(syncBoardNavigation, workboard);
+    let disposeNavigation: (() => void) | undefined;
+    const syncCatalog = () => {
+      const connection = host.connection;
+      const access = workboardReadAccess(connection);
+      if (connection.canRead) {
+        disposeNavigation ??= host.ui.registerNavigation({
+          id: "workboard",
+          label: "Workboard",
+          page: workboardPageTarget(),
+          icon: "workboard",
+          order: 10,
+        });
+      } else if (connection.connected) {
+        disposeNavigation?.();
+        disposeNavigation = undefined;
+        syncBoardNavigation([]);
+      }
+      catalog.sync(host, access);
+    };
     const registrations = [
       host.ui.registerPage({
         id: "workboard",
@@ -124,13 +144,6 @@ export default defineControlUiPlugin({
             catalog.refresh();
           });
         }),
-      }),
-      host.ui.registerNavigation({
-        id: "workboard",
-        label: "Workboard",
-        page: workboardPageTarget(),
-        icon: "workboard",
-        order: 10,
       }),
       host.ui.registerAccessory({
         id: "linked-card",
@@ -151,13 +164,14 @@ export default defineControlUiPlugin({
         }),
       ),
       workboard.subscribe(host.ui.invalidate),
-      host.subscribe(() => catalog.sync(client, host.connection.connected)),
+      host.subscribe(syncCatalog),
       host.onEvent(WORKBOARD_CHANGED_EVENT, (payload) =>
         catalog.handleGatewayEvent(WORKBOARD_CHANGED_EVENT, payload),
       ),
     ];
-    catalog.sync(client, host.connection.connected);
+    syncCatalog();
     return () => {
+      disposeNavigation?.();
       for (const dispose of registrations.toReversed()) {
         dispose();
       }

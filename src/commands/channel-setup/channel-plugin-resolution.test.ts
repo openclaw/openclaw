@@ -1,4 +1,3 @@
-// Channel plugin resolution tests cover trusted catalog lookup, install prompts, and setup plugin snapshots.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import type { ChannelPluginCatalogEntry } from "../../channels/plugins/catalog.js";
@@ -16,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   loadChannelSetupPluginRegistrySnapshotForChannel: vi.fn(),
   ensureChannelSetupPluginInstalled: vi.fn(),
   createClackPrompter: vi.fn(() => ({}) as never),
+  isTerminalInteractive: vi.fn(() => true),
 }));
 
 vi.mock("../../agents/agent-scope.js", () => ({
@@ -41,6 +41,11 @@ vi.mock("./plugin-install.js", () => ({
 
 vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
+}));
+
+vi.mock("../../cli/terminal-interactivity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../cli/terminal-interactivity.js")>()),
+  isTerminalInteractive: mocks.isTerminalInteractive,
 }));
 
 import { resolveInstallableChannelPlugin } from "./channel-plugin-resolution.js";
@@ -78,6 +83,7 @@ describe("resolveInstallableChannelPlugin", () => {
       cfg: {},
       installed: false,
     });
+    mocks.isTerminalInteractive.mockReturnValue(true);
   });
 
   it("returns a registered plugin before resolving a multi-agent workspace owner", async () => {
@@ -355,6 +361,62 @@ describe("resolveInstallableChannelPlugin", () => {
     expect(mocks.loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenLastCalledWith(
       expect.objectContaining({ workspaceDir: "/tmp/workspace" }),
     );
+  });
+
+  it("skips installation in JSON output mode even on an interactive terminal", async () => {
+    const catalogEntry = createCatalogEntry({
+      id: "telegram",
+      pluginId: "telegram",
+      origin: "bundled",
+    });
+    mocks.getLoadedChannelPlugin.mockReturnValue(undefined);
+    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
+    mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
+      channels: [],
+      channelSetups: [],
+    });
+
+    const result = await resolveInstallableChannelPlugin({
+      cfg: { plugins: { enabled: true } },
+      runtime: {} as never,
+      rawChannel: "telegram",
+      allowInstall: true,
+      json: true,
+      supports: (plugin) => Boolean(plugin.directory),
+    });
+
+    expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
+    expect(result.catalogEntry).toBe(catalogEntry);
+    expect(result.plugin).toBeUndefined();
+    expect(result.configChanged).toBe(false);
+    expect(result.pluginInstalled).toBe(false);
+  });
+
+  it("skips installation without an interactive terminal", async () => {
+    mocks.isTerminalInteractive.mockReturnValue(false);
+    const catalogEntry = createCatalogEntry({
+      id: "telegram",
+      pluginId: "telegram",
+      origin: "bundled",
+    });
+    mocks.getLoadedChannelPlugin.mockReturnValue(undefined);
+    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
+    mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
+      channels: [],
+      channelSetups: [],
+    });
+
+    const result = await resolveInstallableChannelPlugin({
+      cfg: { plugins: { enabled: true } },
+      runtime: {} as never,
+      rawChannel: "telegram",
+      allowInstall: true,
+      supports: (plugin) => Boolean(plugin.directory),
+    });
+
+    expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
+    expect(result.catalogEntry).toBe(catalogEntry);
+    expect(result.plugin).toBeUndefined();
   });
 
   it.each([true, false])(

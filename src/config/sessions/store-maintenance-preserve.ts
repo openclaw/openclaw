@@ -1,4 +1,3 @@
-// Maintenance preserve providers protect runtime-owned sessions from pruning/capping.
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
@@ -20,10 +19,8 @@ import type { SessionEntry } from "./types.js";
 
 type PreparedSessionMaintenancePreserveKeys = {
   capture(): Iterable<string> | undefined;
-  /** True while the provider cannot yet name every key it protects. */
   isPending?(): boolean;
   refreshCandidates?(sessionKeys: readonly string[]): Iterable<string> | undefined;
-  /** Release prepared source custody; this must not throw. */
   dispose(): void;
 };
 
@@ -46,7 +43,6 @@ export type PreparedSessionMaintenancePreservation = {
 
 const preserveKeysProviders = new Set<{ prepare: PrepareSessionMaintenancePreserveKeys }>();
 
-/** Registers a provider for session maintenance preserve keys. */
 export function registerSessionMaintenancePreserveKeysProvider(
   prepare: PrepareSessionMaintenancePreserveKeys,
 ): () => void {
@@ -57,7 +53,6 @@ export function registerSessionMaintenancePreserveKeysProvider(
   };
 }
 
-// Read durable receipts for both Gateway maintenance and offline sessions cleanup.
 registerSessionMaintenancePreserveKeysProvider(async ({ env }) => {
   const publication = await prepareUnfinishedGitHubPublicationKeys(env);
   return {
@@ -71,7 +66,6 @@ registerSessionMaintenancePreserveKeysProvider(async ({ env }) => {
   };
 });
 
-/** Resolves store keys owned by active work, including aliases sharing a backing session id. */
 export function collectActiveSessionWorkAdmissionKeys(params: {
   storePath: string;
   store: Record<string, SessionEntry>;
@@ -82,7 +76,6 @@ export function collectActiveSessionWorkAdmissionKeys(params: {
   return keys.size > 0 ? keys : undefined;
 }
 
-/** Prepare storage-backed providers before workers acquire their transaction permit. */
 export async function prepareSessionMaintenancePreservation(
   storePath: string,
   options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
@@ -173,7 +166,6 @@ export async function prepareSessionMaintenancePreservation(
   }
 }
 
-/** Collects runtime, active-work, and lifecycle keys protected from automatic maintenance. */
 export async function collectSessionMaintenancePreserveKeysForStore(params: {
   storePath: string;
   store: Record<string, SessionEntry>;

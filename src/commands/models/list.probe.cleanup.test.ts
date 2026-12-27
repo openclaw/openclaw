@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { upsertAuthProfileWithLock } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { createAgentCleanupScope } from "../../agents/run-cleanup-timeout.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
@@ -11,6 +12,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import * as agentDatabaseDisposal from "../../state/openclaw-agent-db-disposal.js";
 import * as agentDatabase from "../../state/openclaw-agent-db.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
 import { runAuthProbes, withAuthProbeStateOwnership } from "./list.probe.js";
 
 const runner = vi.hoisted(() =>
@@ -34,6 +36,34 @@ afterEach(async () => {
   vi.restoreAllMocks();
   runner.mockReset();
   await state.cleanup();
+});
+
+describe.runIf(process.platform === "linux")("probe database descriptor cleanup", () => {
+  it("retires the probe database descriptor before unlinking its directory", async () => {
+    const ownedDir = state.path("openclaw-auth-probe-fd");
+    await fs.promises.mkdir(ownedDir, { recursive: true });
+    const updated = await upsertAuthProfileWithLock({
+      profileId: "probe-control:direct",
+      credential: { type: "api_key", provider: "probe-control", key: "synthetic" },
+      agentDir: ownedDir,
+      stateDir: state.stateDir,
+    });
+    expect(updated).toBeTruthy();
+    await disposeAuthProbeDirectory(ownedDir, state.env);
+    const leaked = fs
+      .readdirSync("/proc/self/fd")
+      .map((fd) => {
+        try {
+          return fs.readlinkSync(`/proc/self/fd/${fd}`);
+        } catch {
+          return "";
+        }
+      })
+      .filter(
+        (target) => target.includes("openclaw-auth-probe-fd") && target.includes("(deleted)"),
+      );
+    expect(leaked).toEqual([]);
+  });
 });
 
 async function probeParams(concurrency: number) {
@@ -152,7 +182,6 @@ it("retains failed probe custody until disposal is explicitly settled", async ()
         await dispose(path.join(directory, "openclaw-agent.sqlite"), { env: state.env });
         await fs.promises.rm(directory, { recursive: true, force: true });
       };
-      // The fixture observes the real retained lease; only settled disposal releases it.
       await (retained ? retained.run(settle) : settle());
     }
     retained?.release();

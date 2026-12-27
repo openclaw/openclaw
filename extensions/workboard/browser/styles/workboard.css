@@ -918,7 +918,6 @@ button.workboard-heading__scope-name:hover {
   --board-gutter: var(--space-5);
   --board-inset: var(--space-3);
   --board-icon-size: 18px;
-  /* The group's 1px border precedes its icon rail; field text uses the same inset. */
   --board-label-inset: calc(1px + var(--board-inset));
   gap: 0;
   padding: 0;
@@ -1716,7 +1715,6 @@ button.workboard-heading__scope-name:hover {
   --workboard-column-width: 280px;
 }
 
-/* Leave the next column in view on phones so the board reads as scrollable. */
 @media (max-width: 560px) {
   .workboard-board--page:not(.workboard-board--compact) {
     --workboard-column-width: min(340px, calc(100vw - 72px));
@@ -1933,8 +1931,6 @@ button.workboard-heading__scope-name:hover {
   padding: 0 0 var(--space-3);
   padding-inline-end: var(--space-1);
   display: grid;
-  /* Pin implicit rows to content height so an overflowing column scrolls instead
-     of squeezing cards, which collapsed their line-clamped titles to 0px. */
   grid-auto-rows: max-content;
   gap: var(--space-3);
   align-content: start;
@@ -1943,7 +1939,6 @@ button.workboard-heading__scope-name:hover {
 }
 
 .workboard-column__window {
-  /* Keep an aggregate content box for the scroll viewport's resize observer. */
   display: grid;
   grid-auto-rows: max-content;
   gap: inherit;
@@ -1962,7 +1957,6 @@ button.workboard-heading__scope-name:hover {
 
 .workboard-column__cards[data-scrollable],
 .workboard-detail__body[data-scrollable] {
-  /* Keep the native scrollbar opaque while fading only the content. */
   mask-image:
     linear-gradient(
       to bottom,
@@ -2187,7 +2181,6 @@ button.workboard-heading__scope-name:hover {
   white-space: nowrap;
 }
 
-/* Card title. */
 .workboard-card__title {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -2209,7 +2202,6 @@ button.workboard-heading__scope-name:hover {
   align-items: center;
 }
 
-/* Card labels and archive state. */
 .workboard-card__meta,
 .workboard-card__labels {
   display: flex;
@@ -2231,7 +2223,6 @@ button.workboard-heading__scope-name:hover {
   display: none;
 }
 
-/* Card session. The status always keeps its own space. */
 .workboard-card__session {
   min-height: 24px;
   display: grid;
@@ -2268,7 +2259,6 @@ button.workboard-heading__scope-name:hover {
   color: var(--ok);
 }
 
-/* Card alert. Only the icon carries severity color. */
 .workboard-card__alert {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 14px;
@@ -2293,7 +2283,6 @@ button.workboard-heading__scope-name:hover {
   color: var(--danger);
 }
 
-/* Card footer. */
 .workboard-card__footer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -2366,7 +2355,6 @@ button.workboard-heading__scope-name:hover {
   min-width: 0;
 }
 
-/* Shared session badge and its full-text hover card. */
 .workboard-session-status {
   display: inline-flex;
   flex: 0 0 auto;
@@ -2887,7 +2875,6 @@ button.workboard-heading__scope-name:hover {
   color: var(--text);
   font-size: 0.92rem;
   line-height: 1.65;
-  /* Reading text keeps macOS stem darkening; app chrome keeps the body's antialiased smoothing. */
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }
@@ -3147,12 +3134,10 @@ workboard-inline-text {
   font-size: 0.85rem;
   line-height: 1.55;
   cursor: text;
-  /* Same notes prose as .workboard-detail__description, in its editable state. */
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }
 
-/* The base role="button" rule turns selection off; the value opts back in. */
 .workboard-detail__text-trigger--notes .workboard-detail__text-value {
   white-space: pre-wrap;
   user-select: text;
@@ -3845,7 +3830,6 @@ workboard-inline-text {
     border-block-end: thin solid var(--border);
   }
 
-  /* Sessions boards have two named filters, not the card board's trailing icon actions. */
   .workboard-sessions .workboard-toolbar {
     display: flex;
   }
@@ -3996,7 +3980,6 @@ workboard-inline-text {
   }
 }
 
-/* Match the mobile panel presentation without changing the form's draft or dialog owner. */
 .oc-mobile-panel.workboard-board-modal {
   --openclaw-modal-backdrop-color: var(--mobile-panel-backdrop);
   .workboard-board-draft {
@@ -4061,7 +4044,6 @@ workboard-inline-text {
   .oc-mobile-panel__title {
     margin: 0;
   }
-  /* All pages use the same detent. The shell canvas, not the active form, sets its height. */
   & > .oc-modal-dialog {
     --openclaw-modal-backdrop-filter: none;
     inset: auto var(--safe-area-right) calc(100dvh - var(--shell-canvas-height))
@@ -4171,7 +4153,6 @@ workboard-inline-text {
 
 .workboard-column--drop-target .workboard-column__cards {
   padding-bottom: 8px;
-  /* Keep the insertion marker visible when dropping at a scroll edge. */
   mask-image: none;
 }
 
@@ -4457,7 +4438,6 @@ workboard-inline-text {
   color: var(--text-strong);
 }
 
-/* The list responds to available board space, including the sidebar. */
 .workboard-board-viewport:has(> .workboard-board--list) {
   container: workboard-list / inline-size;
   flex: 1;
@@ -4469,7 +4449,6 @@ workboard-inline-text {
   display: none;
 }
 
-/* Headers and rows share the same tracks, including empty cells. */
 .workboard-board.workboard-board--list {
   --workboard-list-action-size: var(--space-7);
   --workboard-list-columns: 76px minmax(220px, min(44%, calc(var(--space-7) * 16)))
@@ -4551,7 +4530,6 @@ workboard-inline-text {
   outline: none;
 }
 
-/* Extend the native disclosure button across the header, below its separate actions. */
 .workboard-list-group__toggle::after {
   position: absolute;
   inset: 0;
@@ -4917,9 +4895,7 @@ workboard-inline-text {
   color: var(--muted);
 }
 
-/* At phone width the filters take the shell's filter sheet shape: same dim, header and rhythm. */
 @media (max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* Anchoring writes left and top inline while the popover is open. */
   .workboard-filter-popover {
     inset: auto var(--safe-area-right, 0px) 0 var(--safe-area-left, 0px) !important;
     width: auto;
@@ -4941,7 +4917,6 @@ workboard-inline-text {
     overscroll-behavior: contain;
   }
 
-  /* The panel scrolls as one here, so close stays reachable on short phones. */
   .workboard-filter-heading {
     position: sticky;
     top: 0;
@@ -4993,7 +4968,6 @@ workboard-inline-text {
     border: 0;
   }
 
-  /* The agent reads like the other fields: its label above, its value in the field. */
   .workboard-filter-agent openclaw-agent-select,
   .workboard-filter-agent .agent-select,
   .workboard-filter-agent .agent-select > div {
@@ -5091,7 +5065,6 @@ workboard-inline-text {
     font-weight: var(--control-ui-font-weight-normal);
   }
 
-  /* Safari collapses an unsized svg in the picker's inline-flex chevron rail. */
   .workboard-filter-row .picker-select__chevron svg {
     width: 16px;
     height: 16px;

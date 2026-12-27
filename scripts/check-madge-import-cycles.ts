@@ -25,7 +25,6 @@ const ignoredPathPartPattern =
 
 function collectStaticModuleSpecifiers(sourceFile: ts.SourceFile): ts.StringLiteral[] {
   return sourceFile.imports.filter((specifier): specifier is ts.StringLiteral => {
-    // Compiler-injected helpers are not source imports.
     if (!ts.isStringLiteral(specifier) || specifier.pos < 0) {
       return false;
     }
@@ -45,13 +44,11 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
   const absoluteToRepoPath = new Map(
     files.map((file): [string, string] => [path.resolve(repoRoot, file), file]),
   );
-  // Keep one compiler, but release each batch's source trees before loading the next.
   const batchSize = 256;
   let batchFiles = files.slice(0, batchSize);
   const readConfig = () =>
     JSON.stringify({
       extends: "./tsconfig.json",
-      // Resolve edges without adding their transitive source trees to the batch.
       compilerOptions: { noResolve: true },
       files: batchFiles.map((file) => path.resolve(repoRoot, file)),
       include: [],
@@ -90,7 +87,6 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
       });
     } finally {
       children.unsubscribe(observeCompiler);
-      // Creation is synchronous: identify the spawned compiler before any event callback runs.
       for (const child of observed.filter((candidate) => candidate.spawnfile === executable)) {
         const closed = new Promise<void>((resolve, reject) => {
           let failure: Error | undefined;
@@ -108,7 +104,6 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
           });
         });
         compilers.push({ child, closed });
-        // The synchronous transport unrefs its child; retain it until the real close event.
         if (child.pid !== undefined) {
           child.ref();
         }
@@ -120,12 +115,10 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
     let snapshot = session.snapshot;
     const repoPaths = new Map<string, string>();
     const importedPaths = new Map<string, string[]>();
-    // Empty inventories still validate the project configuration.
     for (let offset = 0; offset === 0 || offset < files.length; offset += batchSize) {
       if (offset > 0) {
         batchFiles = files.slice(offset, offset + batchSize);
         const previous = snapshot;
-        // A config notification reloads the root list; invalidating files alone does not.
         snapshot = previous.update({
           fileNotifications: { changed: [configFileName] },
           ensurePrograms: true,
@@ -188,7 +181,6 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
     try {
       session?.close();
     } finally {
-      // A synchronous spawn rejection has no OS child and may never emit close.
       await Promise.all(
         compilers.filter(({ child }) => child.pid !== undefined).map(({ closed }) => closed),
       );

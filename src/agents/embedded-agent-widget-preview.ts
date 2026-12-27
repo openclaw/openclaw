@@ -31,7 +31,6 @@ function inlineHtmlArguments(args: Record<string, unknown>): boolean {
   );
 }
 
-/** Capture strings before serialized subscribers can observe a mutated provider buffer. */
 export function createWidgetInputPreviewCapture() {
   const calls = new Map<string, PreviewState>();
   return {
@@ -74,7 +73,6 @@ export function createWidgetInputPreviewCapture() {
             ? asOptionalRecord(input)
             : undefined;
         } catch {
-          // Incomplete streamed ids are not catalog lookups yet.
           return undefined;
         }
       };
@@ -101,8 +99,6 @@ export function createWidgetInputPreviewCapture() {
       }
       const state = previous ?? { checkedAt: 0, checkedLength: 0, snapshots: 0, shown: false };
       const now = Date.now();
-      // Short calls may never reach the normal stride. Their complete arguments can arrive
-      // in a delta before toolcall_end. A closing CSS brace is not a complete JSON object.
       const compactArgs =
         !previous && json.length < MIN_PREVIEW_ADVANCE_CHARS && json.trimEnd().endsWith("}")
           ? safeParseJsonRecord(json)

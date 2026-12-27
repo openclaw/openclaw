@@ -100,7 +100,6 @@ async function captureClosedDependencyImage(file: string, expectedHash: string) 
   return artifact;
 }
 
-/** Fixed-layout, hash-selected input; source SQL never runs against the destination. */
 export async function readSessionDependencyInput(directory: string, sha256: string) {
   const root = await fs.realpath(directory);
   await using requestFile = await fs.open(

@@ -54,7 +54,6 @@ suite.define(() => {
       await expect
         .poll(() => page.locator('[data-chat-talk-capability="realtime"]').count())
         .toBe(0);
-      // The oversized response completes without navigation; don't wait for one.
       await page
         .getByRole("button", { name: "Tap to talk" })
         .click({ noWaitAfter: scenario.status === 200 });

@@ -36,8 +36,6 @@ export function resolveVitestWorkerBuildInfo(
     }
     normalizeBuildTimestamp(value.builtAt);
     normalizeBuildTimestamp(value.modelCatalogUpdatedAt);
-    // Workers share the parent installation root. Minting a new identity here
-    // makes its unchanged dist look like a replacement during maintenance.
     return {
       version: normalized.version,
       commit: normalized.commit,

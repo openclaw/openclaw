@@ -1,13 +1,10 @@
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 
-/** Normalized terminal or pending state returned by `agent.wait`. */
 export type AgentWaitResult = {
   status: "ok" | "timeout" | "error" | "pending";
   error?: string;
-  /** Set locally when the wait RPC fails; terminal run text is never retry evidence. */
   retryableTransportError?: true;
-  /** Set locally when the caller lacks the scope to observe the run; nothing is known about the run. */
   missingScope?: true;
   startedAt?: number;
   endedAt?: number;

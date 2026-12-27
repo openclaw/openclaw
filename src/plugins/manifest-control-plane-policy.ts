@@ -10,17 +10,14 @@ import { resolveManifestOwnerBasePolicyBlock } from "./manifest-owner-policy.js"
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
-/** Enforces owner-specific policy while preserving bundled speech/global compatibility. */
 export function isManifestPluginOwnerAllowedByControlPlanePolicy(params: {
   plugin: Pick<PluginManifestRecord, "id" | "origin"> & {
     channels?: readonly string[];
   };
   config?: OpenClawConfig;
-  /** Batch callers carry the policy normalized from this same config. */
   normalizedConfig?: NormalizedPluginsConfig;
   allowRestrictiveAllowlistBypass?: boolean;
   allowBundledProviderCompat?: boolean;
-  /** Callers scoped to an explicit env read compat from that env's state root. */
   env?: NodeJS.ProcessEnv;
 }): boolean {
   if (!params.config?.plugins) {
@@ -28,7 +25,6 @@ export function isManifestPluginOwnerAllowedByControlPlanePolicy(params: {
   }
   const config = params.config;
   const normalized = params.normalizedConfig ?? normalizePluginsConfig(config.plugins);
-  // Global disable is owned by each runtime surface; bundled speech remains intentionally usable.
   const normalizedConfig = normalized.enabled ? normalized : { ...normalized, enabled: true };
   const block = resolveManifestOwnerBasePolicyBlock({
     plugin: params.plugin,
@@ -64,7 +60,6 @@ export function isManifestPluginAvailableForControlPlane(
   params: Parameters<typeof isManifestPluginOwnerAllowedByControlPlanePolicy>[0] & {
     snapshot: Pick<PluginMetadataSnapshot, "index">;
     plugin: Pick<PluginManifestRecord, "enabledByDefault" | "enabledByDefaultOnPlatforms">;
-    /** Batch callers prepare installed enablement for this same config and operation. */
     isInstalledPluginEnabled?: (pluginId: string) => boolean;
   },
 ): boolean {

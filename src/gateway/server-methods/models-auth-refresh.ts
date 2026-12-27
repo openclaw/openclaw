@@ -28,7 +28,6 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
         return;
       }
       await respondUnavailableOnThrow(respond, async () => {
-        // Explicit refresh must observe persisted changes that supplied no in-process receipt.
         clearRuntimeAuthProfileStoreSnapshots();
         await refreshModelAuthStateAfterMutation(context.getRuntimeConfig, scope.agentId);
         respond(true, { refreshed: true }, undefined);

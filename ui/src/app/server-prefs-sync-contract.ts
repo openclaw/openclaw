@@ -2,7 +2,6 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { RuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import type { ServerUiPrefs } from "./server-prefs-state.ts";
 
-// Contracts shared by the eager owner and deferred operations.
 export type ServerUiPrefsWriter = Pick<
   RuntimeConfigCapability,
   "canPatch" | "runExternalMutation"

@@ -9,8 +9,6 @@ export {
   readPositiveIntegerParam,
   readToolStringParam as readStringParam,
 } from "../agents/tools/common.js";
-export { captureMemoryReadSource } from "../../packages/memory-host-sdk/src/host/read-source.js";
-export { memoryRecallResult } from "../agents/tools/tool-results.js";
 export type { AnyAgentTool } from "../agents/tools/common.js";
 export { resolveCronStyleNow } from "../agents/current-time.js";
 export { resolveConfiguredAgentId, resolveDefaultAgentId } from "../agents/agent-scope.js";
@@ -18,8 +16,8 @@ export { listAgentIds, resolveSessionAgentIds } from "./agent-scope-runtime.js";
 export {
   resolveMemorySearchConfig,
   resolveMemorySearchIndexConfig,
+  resolveMemorySearchSourceConfig,
 } from "../agents/memory-search.js";
-export { resolveMemoryDreamingPluginConfig } from "../memory-host-sdk/dreaming.js";
 export { parseNonNegativeByteSize } from "../config/byte-size.js";
 export { resolveRuntimeConfigCacheKey } from "../config/config.js";
 export { getRuntimeConfig } from "./runtime-config-legacy.js";
@@ -39,15 +37,18 @@ export type {
   MemoryProviderFlushPlanResolver,
 } from "../plugins/memory-state.js";
 export {
+  captureMemoryReadSource,
   listMemoryArtifactProvenance,
   normalizeMemoryArtifactRelativePath,
   readMemoryArtifactProvenance,
   recordCuratedMemoryArtifactRewrite,
-} from "../memory/memory-artifact-provenance.js";
+} from "../memory/memory-artifact-provenance-deprecated.js";
 export type {
   MemoryArtifactOriginClass,
   MemoryArtifactProvenance,
-} from "../memory/memory-artifact-provenance.js";
+} from "../memory/memory-artifact-provenance-deprecated.js";
+export { memoryRecallResult } from "../agents/tools/tool-results.js";
+export { listHistoricalMemoryArtifactWrites } from "../memory/memory-artifact-history.js";
 export {
   clearMemoryPluginState,
   listMemoryCorpusSupplements,

@@ -1,8 +1,3 @@
-// Private benchmark preload, enabled only by fixed-duration gateway-concurrency runs.
-// Cumulative snapshots bracket the harness's two CPU samples. Counts cover main-thread
-// stat calls and native watch deliveries (including the macOS helper's IPC deliveries),
-// not worker-thread filesystem calls or consumer invalidation counts. Raw event classes
-// matter: macOS can report content writes as rename. Subtract snapshots; divide by elapsed seconds.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import promises from "node:fs/promises";
@@ -79,9 +74,7 @@ if (isMainThread && output) {
               counts.hostedEvents++;
               recordEvent(message.event, message.filename);
             }
-          } catch {
-            // A failed helper reports through its owning listener, not instrumentation.
-          }
+          } catch {}
         }
       });
     }

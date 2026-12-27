@@ -26,7 +26,6 @@ import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 
-// These fixtures exercise core classification without cold-loading provider runtimes.
 vi.mock("../plugins/provider-hook-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/provider-hook-runtime.js")>();
   return {

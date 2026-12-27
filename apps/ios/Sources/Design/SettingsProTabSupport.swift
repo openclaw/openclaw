@@ -9,6 +9,7 @@ enum SettingsRoute: Hashable {
     case gatewayDetails
     case deviceSettings
     case voiceAndTalk
+    case notifications
     case liveActivities
     case permissions
     case accessories

@@ -7,13 +7,6 @@ import type { Prepared } from "./storage-types.js";
 
 type Fence = SupersedeInput["by"];
 
-/**
- * Plan marking earlier claims superseded by one existing claim, or undoing that. The
- * superseding claim is never rewritten: each earlier claim gets `superseded_by` and a
- * lifecycle_change, exactly like the original side of a correction. `current` holds the
- * caller's eligible (active, in-scope) records. The superseding claim must be current and every
- * superseded claim active, so a supersession can never form a cycle.
- */
 export function planSupersede(
   data: Prepared["data"],
   current: LoadedRecord[],
@@ -67,7 +60,6 @@ export function planSupersede(
       `Superseding claim ${by.title} (${by.id}) is not current in this scope: it is ${by.lifecycle}, expired, or depends on an unavailable record. No publication accepted.`,
     );
   }
-  // Plausibly the same subject: both claims are filed on at least one common page.
   const redirects = mergeRedirects(data.records);
   const subjects = (r: LoadedRecord) =>
     [
@@ -89,9 +81,7 @@ export function planSupersede(
     }
     return { before: r, after: lifecycleRecord(r, "superseded", change, actor, by.id) };
   });
-  // Dependents of every superseded claim, once each; the claims themselves are receipt items.
   const impacts = ids.map((id) => lifecycleImpact(data.records, id));
-  // Retrieval hides dependents of inactive records, so the replacement must not be one of them.
   const hidden = impacts.findIndex((i) => i.items.some((item) => item.id === by.id));
   if (hidden !== -1) {
     const r = changes[hidden]!.before;

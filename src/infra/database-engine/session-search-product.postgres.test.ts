@@ -195,8 +195,6 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await client.connect();
   });
 
-  // Each topology owns its registry; duplicate canonical keys cannot span physical stores.
-  // Rebind after Vitest restores env stubs so gateway reads share the seeded state owner.
   beforeEach(async () => {
     root = directories.make("session-search-postgres-");
     installFixtureEnvironment();
@@ -357,6 +355,24 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("会议 missing -")).toEqual([]);
   });
 
+  it("keeps other matching chats visible when one chat repeats the term", async () => {
+    await append(
+      "spread-quiet",
+      "spread-quiet-hit",
+      "please review ticket 4417 before 明天开会 sync",
+    );
+    for (let index = 0; index < 30; index++) {
+      await append("spread-busy", `spread-busy-${index}`, `ticket 4417 明天开会 ${index}`);
+    }
+    const sessionKeys = [scope("spread-quiet").sessionKey, scope("spread-busy").sessionKey];
+    for (const query of ["4417", "开会"]) {
+      const result = await search(query, { limit: 25, sessionKeys, recentWindow: true });
+      expect(result.hits).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.hits.map((hit) => hit.messageId)).toContain("spread-quiet-hit");
+    }
+  });
+
   it("finds punctuation-joined phrases and keeps their source punctuation in snippets", async () => {
     await append(
       "filename",
@@ -368,7 +384,6 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(hits[0]!.snippet).toContain("fix to server.py landed");
     expect(hits[0]!.snippet).not.toContain("Opening");
 
-    // A length-changing fold before the hit would shift the displayed excerpt and its line.
     await append(
       "unicode",
       "unicode-hit",
@@ -383,8 +398,6 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       },
     ]);
 
-    // The real adjacency is past the per-word position limit; the decoy's last
-    // two positions collapse into one at the document-wide limit.
     await append("late", "late-hit", `deploy ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`);
     await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
     expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
@@ -482,7 +495,6 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       ["beta.tom", [2]],
       ["parser marker", [1, 2]],
       ["parser 東京", [1, 2]],
-      // The document matches this dotted phrase, but neither line does by itself.
       ["settings.I", undefined],
     ] as const) {
       const { hits } = await search(query, {
@@ -555,7 +567,10 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       old.close();
       fixture.invalidate();
       const upgraded = fixture.open(agentEngineSchema);
-      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({ version: 47, minReader: 45 });
+      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
+        version: agentEngineSchema.version,
+        minReader: 45,
+      });
       fixture.invalidate();
       const previousReader = fixture.open(source);
       expect(
@@ -621,7 +636,6 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
             message: { role: "user", content: "replacement marker" },
           },
         ]);
-        // Reconciliation after commit cannot hide a deferred rebuild here.
         expect(sessionTranscriptIndexNeedsReconcile(writer.db, target.sessionId)).toBe(false);
       }, toDatabaseOptions(resolved));
     });
@@ -695,7 +709,6 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       setRuntimeConfigSnapshot(config);
       const text = query === "会" ? "明天下午开会讨论" : "recallneedle";
       const epoch = Date.UTC(2026, 0, 1);
-      // Identical text keeps rank equal; newer denied rows fill the tool's first SQL page.
       for (let index = 0; index < 27; index++) {
         await seedRecall({
           agentId: "main",

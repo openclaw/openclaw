@@ -18,7 +18,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
-// SQLite import and receipt semantics for retired workspace state.
 import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import {
@@ -204,9 +203,6 @@ function findMigrationAuthority(params: {
       .where(
         "target_table",
         "=",
-        // "workspace_attestations" is a receipt discriminator, not a live table:
-        // installs that migrated before the v13 merge persisted it, so both
-        // read and write sides keep the historical value.
         params.source.kind === "setup" ? "workspace_setup_state" : "workspace_attestations",
       ),
   ).rows;
@@ -249,7 +245,6 @@ export function canonicalCoversParsedSource(params: {
             .selectAll()
             .where("workspace_key", "=", params.source.workspaceKey),
         );
-        // SQLite owns initialized milestones; a matching receipt permits cleanup only.
         return (
           row?.version === WORKSPACE_SETUP_STATE_VERSION &&
           row.workspace_path === params.source.workspaceDir
@@ -330,8 +325,6 @@ export function importAndRecordReceipt(params: {
             throw new Error("legacy workspace setup conflicts with canonical SQLite state");
           }
           const existingFingerprint = createWorkspaceSetupFingerprint(existing);
-          // The canonical record is authoritative even without an import receipt.
-          // Keep legacy differences for inspection instead of replaying old milestones.
           for (const [milestone, canonical] of [
             ["bootstrapSeededAt", existing.bootstrap_seeded_at],
             ["setupCompletedAt", existing.setup_completed_at],
@@ -346,8 +339,6 @@ export function importAndRecordReceipt(params: {
           resolution = differences.length > 0 ? "superseded" : "verified";
           verifiedFingerprint = existingFingerprint;
         } else {
-          // Missing row, or an attestation-only merged row (NULL version) that
-          // adopts the legacy setup facts; a differing recorded path conflicts.
           if (
             existing?.workspace_path != null &&
             existing.workspace_path !== params.source.workspaceDir
@@ -420,8 +411,6 @@ export function importAndRecordReceipt(params: {
             if (!authority) {
               throw new Error("legacy workspace attestation conflicts with canonical SQLite state");
             }
-            // Equal-time markers use source priority only when migration receipts
-            // prove which whole snapshot won; hashes are never merged.
             preserve = !(params.source.priority < authority.priority);
           }
           if (preserve) {
@@ -453,8 +442,6 @@ export function importAndRecordReceipt(params: {
               .insertInto("workspace_setup_state")
               .values({
                 workspace_key: params.source.workspaceKey,
-                // Orphan hashed-key attestation files carry no path; the row
-                // heals its NULL path when the workspace next appears live.
                 workspace_path: params.source.workspaceDir ?? null,
                 ...attestationColumns,
               })
@@ -495,9 +482,6 @@ export function importAndRecordReceipt(params: {
         sourceRecordCount: params.parsed.recordCount,
         sourcePriority: params.source.priority,
         canonicalFingerprint: verifiedFingerprint,
-        // Only a whole-source insert or precedence replacement can establish
-        // authority. Verification and complementary merges may cover cleanup,
-        // but must not let a legacy source overwrite unrelated canonical data.
         authoritative:
           resolution === "inserted" ||
           resolution === "replaced" ||

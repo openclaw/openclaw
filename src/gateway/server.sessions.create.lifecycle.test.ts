@@ -180,7 +180,6 @@ test.for([
     });
     expect(await successor).toMatchObject({ ok: true });
     expect(createGatewayActiveWorkSnapshot().counts.sessionMutations).toBe(0);
-    // Client closure does not settle detached connect work.
     expect(await waitForGatewayActiveWork(5_000)).toMatchObject({
       drained: true,
       snapshot: { idle: true, blockers: [] },
@@ -206,6 +205,14 @@ test("sessions.create registers a category only after the session commit succeed
     ),
   ).rejects.toThrow("session commit rejected");
   expect(readSessionGroupCatalog().groups.map((group) => group.name)).not.toContain(category);
+});
+
+test("sessions.create refuses top-level placement for a hidden subagent run", async () => {
+  const key = "agent:main:subagent:hidden-run";
+  const created = await createSession({ key, sidebarRoot: true });
+  expect(created.ok).toBe(false);
+  expect(created.error?.message).toContain("hidden subagent run");
+  expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
 });
 
 test("concurrent sessions.create requests adopt one canonical keyed session", async () => {
@@ -251,6 +258,11 @@ test("sessions.create preserves keyed draft adoption idempotency", async () => {
     },
   };
   expect(retried).toMatchObject(expected);
+  const adopted = await createSession({ key, visibility: "draft", sidebarRoot: true });
+  expect(adopted).toMatchObject(expected);
+  const persisted = readEntry(key);
+  expect(persisted?.sessionId).toBe(first.payload?.sessionId);
+  expect(persisted?.sidebarRoot).not.toBe(true);
   testState.sessionConfig = { sharing: { drafts: false } };
   const retriedAfterPolicyChange = await createSession({ key, visibility: "draft" });
   expect(retriedAfterPolicyChange).toMatchObject(expected);
@@ -563,7 +575,6 @@ test("sessions.create replays an identical creation once and rejects conflicting
     expectOk(differentOwner);
     expect(differentOwner.payload?.key).not.toBe(first.payload?.key);
     expect(chatSend).toHaveBeenCalledTimes(2);
-    // Initial-input custody must stay distinct when two owners reuse the public key.
     expect(chatSend.mock.calls[1]?.[0].params.idempotencyKey).not.toBe(
       chatSend.mock.calls[0]?.[0].params.idempotencyKey,
     );
@@ -659,8 +670,6 @@ test.each(["new-session", "reset"] as const)(
       ok: true,
       payload: { key: first.key, sessionId: first.sessionId },
     });
-    // Advance only the persisted retention deadline. Both incarnations and receipts
-    // still come from the public handlers; the independent warm cache stays live.
     const scope = resolveSqliteStoreScope(storePath, { agentId: "main" });
     await runExclusiveSqliteSessionWrite(
       scope,
@@ -738,7 +747,6 @@ test.each([
       }),
     });
     parentOperation.setPhase("running");
-    // Model a producer that releases custody when reset requests cancellation.
     parentOperation.abortSignal.addEventListener("abort", () => parentOperation.complete(), {
       once: true,
     });
@@ -751,7 +759,7 @@ test.each([
           parentSessionKey: parentKey,
           emitCommandHooks: true,
           succeedsParent: false,
-          ...(worktree ? { worktree: true, worktreeSource: "empty" } : {}),
+          ...(worktree ? { worktree: true, worktreeSource: "empty" } : { sidebarRoot: true }),
         },
         adminClient(),
       );
@@ -771,7 +779,9 @@ test.each([
           modelOverride: "parent-model",
           thinkingLevel: "high",
           fastMode: true,
+          sidebarRoot: true,
         });
+        expect(readEntry(createdKey)?.sidebarRoot).toBe(true);
       }
       expect(readEntry(parentKey)?.sessionId).toBe(parentSessionId);
       expect(parentOperation.phase).toBe("running");

@@ -91,7 +91,6 @@ it.each([
                   warnings: [],
                   persistRunningSessionsForRestart: (signal, collectNotice) =>
                     persistRunningSessionsForRestart({ cfg, signal, collectNotice }),
-                  // Once the old channel is retired even a perfectly worded late send cannot land.
                   cancelReceivedWork: () => {
                     http.respondToCall = () => ({
                       error_code: 400,
@@ -152,7 +151,6 @@ it.each([
         if (beforeFinal) {
           throw createAgentRunRestartAbortError();
         }
-        // A shutdown can interrupt the producer while a rejected final settles.
         const queuedFinal = dispatcher.sendFinalReply({ text: answer });
         await dispatcher.waitForIdle();
         if (restart) {

@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Reader and capture-editor copy loads with either lazy surface; shared search labels stay eager.
 const enTranscripts = {
   transcripts: {
     library: "Transcript library",

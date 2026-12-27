@@ -1,14 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import * as groups from "./child-process-tree.js";
 import { settleCommandProcessGroups } from "./command-process-custody.js";
 import * as identity from "./command-process-identity.js";
 import { COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS } from "./exec-spawn.js";
 import * as termination from "./kill-tree.js";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it.skipIf(process.platform === "win32")(
   "never signals an unknown, orphaned, or recycled group leader",
@@ -56,7 +54,6 @@ it.skipIf(process.platform === "win32")(
     });
     vi.spyOn(process, "kill").mockImplementation((pid) => {
       throw Object.assign(new Error("synthetic group probe"), {
-        // The denial canary's impossible group gets the kernel's ESRCH, so EPERM stays a kernel EPERM.
         code: pid !== -(4_194_304 + 1) && Date.now() < disappearsAt ? "EPERM" : "ESRCH",
       });
     });

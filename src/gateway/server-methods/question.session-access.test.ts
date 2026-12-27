@@ -308,7 +308,6 @@ it("keeps a trusted narrow question on worker-backed RPCs and fanout through lab
         { status: "answered", answers },
         undefined,
       ]);
-      // Completion retires requester liveness, not the ordinary question's retained read facts.
       releaseAgentRunDelegatedAuthority(requesterAuthority);
       expect(await waiting).toEqual([true, { status: "answered", answers }, undefined]);
       expect(await f.call("question.get", { id: "trusted-route" })).toMatchObject([
@@ -339,8 +338,6 @@ it.each(["narrow", "broad"] as const)(
     withQuestionFixture(async (f) => {
       expect((await f.request())[0]).toBe(true);
       const answerer = path === "narrow" ? f.owner : broadQuestionClient(f.owner);
-      // Admitted at request start; the policy now fails its assertion without aborting its
-      // signal. That loss applies on the connection's next request, not to this started answer.
       const client: GatewayClient = {
         ...answerer,
         internal: {
@@ -440,7 +437,6 @@ it("fans out requester-only questions after draft visibility changes with no glo
     broad.send.mockClear();
     broadcaster.broadcast(resolved[0], resolved[1], resolved[2]);
     expect(owner.send).not.toHaveBeenCalled();
-    // Prepared sharing is scoped to the original synchronous fanout, including broad clients.
     expect(broad.send).not.toHaveBeenCalled();
     for (const event of [
       "question.requested",
@@ -843,8 +839,6 @@ it.each(["source", "generation"] as const)(
     withQuestionFixture(async (f) => {
       const source = f.sourceController;
       const narrow = questionPeer(f.owner, "retired-narrow");
-      // The narrow recipient's connection holds the source's access grant; its revocation
-      // reaches that connection as `invalidated`.
       const handler = { close: vi.fn(), setCloseCause: vi.fn() };
       bindGatewayConnectOperatorAccess({ handler } as never, narrow.ws);
       const broad = questionPeer(broadQuestionClient(f.viewer), "retired-broad");

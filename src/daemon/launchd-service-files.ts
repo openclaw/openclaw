@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -28,6 +29,7 @@ import {
   readLaunchAgentProgramArgumentsFromFile,
 } from "./launchd-plist.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
+import { resolveMacosAppServiceEnv } from "./macos-app-cli.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
@@ -51,8 +53,6 @@ import {
 } from "./service-update-authority.js";
 
 const LAUNCH_AGENT_DIR_MODE = 0o755;
-// launchd rejects user LaunchAgent plists without group/other read access on
-// current macOS. Secrets stay in the separate 0600 environment file.
 const LAUNCH_AGENT_PLIST_MODE = 0o644;
 const LAUNCH_AGENT_PRIVATE_DIR_MODE = 0o700;
 const LAUNCH_AGENT_ENV_FILE_MODE = 0o600;
@@ -66,12 +66,6 @@ export function resolveLaunchAgentPlistPathForLabel(
   return path.posix.join(home, "Library", "LaunchAgents", `${label}.plist`);
 }
 
-/**
- * Removes a plist whose service is already booted out, keeping a copy in Trash when allowed.
- * macOS privacy protection can deny ~/.Trash to an app-launched helper while the user's
- * LaunchAgents directory stays writable; stopping halfway would leave the Gateway unloaded
- * with its definition still in place.
- */
 export async function removeBootedOutLaunchAgentPlist(
   plistPath: string,
   trashPath: string,
@@ -101,7 +95,6 @@ export function resolveLaunchAgentEnvWrapperPath(env: GatewayServiceEnv, label: 
   return path.join(resolveLaunchAgentEnvDir(env), `${label}-env-wrapper.sh`);
 }
 
-/** Doctor owns quote-shape recovery; runtime reads must preserve literal quotes. */
 export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv) {
   const filePath = resolveLaunchAgentEnvFilePath(env, resolveLaunchAgentLabel(env));
   const original = await fs.readFile(filePath, "utf8").catch((error: unknown) => {
@@ -111,8 +104,6 @@ export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv
     return null;
   }
   const keys: string[] = [];
-  // Consume whole shell values, including multiline data and escaped apostrophes,
-  // so an export-looking line inside another value is never treated as an entry.
   const contents = original.replace(
     /^export ([A-Za-z_][A-Za-z0-9_]*)='((?:[^']|'\\'')*)'(?=\n|$)/gm,
     (entry, key: string, value: string) => {
@@ -129,7 +120,6 @@ export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv
   return {
     filePath,
     keys,
-    // Caller holds this service's operation lock across inspection and consent.
     repair: async (assertCurrent: () => void) => {
       const verify = async () => {
         if ((await fs.readFile(filePath, "utf8")) !== original) {
@@ -159,7 +149,6 @@ function collectLaunchAgentEnvironmentEntries(
   const entries: Array<[string, string]> = [];
   for (const [rawKey, value] of Object.entries(environment ?? {})) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
-    // Empty NODE_OPTIONS intentionally clears launchd's inherited Node flags.
     if (!key || value === undefined || (!value.trim() && key !== "NODE_OPTIONS")) {
       continue;
     }
@@ -214,8 +203,6 @@ async function prepareLaunchAgentPlist(
   };
   let installedExtraCa: string | undefined;
   try {
-    // Read the actual installed service before replacing its private env file.
-    // The invoking updater shell does not own the service's CA configuration.
     const installed = await readLaunchAgentProgramArgumentsFromFile(params.plistPath, {
       ...resolveLaunchAgentEnvironmentReadOptions(params.env, params.label),
       requireEffective: true,
@@ -238,7 +225,6 @@ async function prepareLaunchAgentPlist(
   const entries = collectLaunchAgentEnvironmentEntries(environment);
   let { program, programArguments } = params;
   if (entries.length > 0) {
-    // Secret values belong to the private env file, never inline plist XML.
     const envDir = resolveLaunchAgentEnvDir(params.env);
     const envFilePath = resolveLaunchAgentEnvFilePath(params.env, params.label);
     const wrapperPath = resolveLaunchAgentEnvWrapperPath(params.env, params.label);
@@ -271,7 +257,6 @@ async function prepareLaunchAgentPlist(
         envFilePath,
         ...(program ? [program, ...programArguments.slice(1)] : programArguments),
       ];
-      // Only a newly inserted wrapper takes over the native Program selection.
       program = undefined;
     }
   }
@@ -285,7 +270,6 @@ async function prepareLaunchAgentPlist(
     programArguments,
     workingDirectory: params.workingDirectory,
     stdoutPath: params.stdoutPath,
-    // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
   if (!params.preservePolicy?.length) {
@@ -335,7 +319,6 @@ export async function readExistingLaunchAgentPlist(
 type LaunchAgentFileState = NonNullable<Awaited<ReturnType<typeof readServiceFileState>>>;
 type LaunchAgentFilePublication = Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
 
-/** Captured file identities bound rollback to this install's actual publications. */
 export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
   const label = resolveLaunchAgentLabel(env);
   const paths = [
@@ -381,7 +364,6 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
   };
   const beforeWrite = async () => {
     assertGatewayServiceUpdateCurrent();
-    // A rename may finish before publication confirmation or directory fsync fails.
     for (const [file, pending] of prepared) {
       const current = await readServiceFileState(file);
       if (matchesServiceFilePublication(current, pending)) {
@@ -445,7 +427,6 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
       }
       const order = (file: string) =>
         file === paths[0] ? 1 : originals.get(file)!.snapshot ? 0 : 2;
-      // Restore original inputs, then their reference, before retiring newly created inputs.
       for (const file of [...published.keys()].toSorted((a, b) => order(a) - order(b))) {
         const original = originals.get(file)!;
         if (original.snapshot !== null && original.state) {
@@ -501,9 +482,7 @@ async function ensureSecureDirectory(
       assertGatewayServiceUpdateCurrent();
       await fs.chmod(targetPath, tightenedMode);
     }
-  } catch {
-    // Best effort: keep install working even if chmod/stat is unavailable.
-  }
+  } catch {}
 }
 
 export async function writeLaunchAgentPlist(
@@ -563,20 +542,16 @@ function isMissing(file: string): Promise<boolean> {
   return fs.access(file).then(() => false, isMissingPathError);
 }
 
-/** Switch only the managed runtime prefix. The saved CLI arguments and launchd policy belong to the service. */
-export async function stageLaunchAgentBunRuntime({
-  env,
-  runtimePath,
-}: {
-  env: GatewayServiceEnv;
-  runtimePath: string;
-}) {
+async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireSaved: boolean) {
   const label = resolveLaunchAgentLabel(env);
   const plistPath = resolveLaunchAgentPlistPath(env);
   const publication = await captureLaunchAgentInstallFiles(env);
   const saved = publication.originals.get(plistPath)?.snapshot;
   if (!saved) {
-    throw new Error("No saved Gateway LaunchAgent was found.");
+    if (requireSaved) {
+      throw new Error("No saved Gateway LaunchAgent was found.");
+    }
+    return false;
   }
   const plist = await decodeLaunchdPlistMetadata(saved.contents);
   if (plist?.Label !== label || plist.Program !== undefined) {
@@ -592,9 +567,7 @@ export async function stageLaunchAgentBunRuntime({
   const gateway = argv.indexOf("gateway");
   const oldEntry = argv[gateway - 1] ?? "";
   const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
-  const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
-    await import("./gateway-entrypoint.js");
-  // The service installer saves pnpm's stable package link, not its versioned store path.
+  const { buildGatewayInstallEntrypointCandidates } = await import("./gateway-entrypoint.js");
   let oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
   const nvmRoot = resolveNvmOpenClawPackageRoot(oldEntry);
   if (!oldRoot && nvmRoot && (await fs.lstat(nvmRoot).then(() => false, isMissingPathError))) {
@@ -608,7 +581,6 @@ export async function stageLaunchAgentBunRuntime({
     ].includes(oldEntry);
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   const resident = !packaged && (await isManagedReleaseLauncher(oldEntry, env));
-  const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
   const { readServiceHeapExecArgv } = await import("./gateway-heap.js");
   const runtime = argv[0] ?? "";
   const heap = readServiceHeapExecArgv(argv);
@@ -631,6 +603,295 @@ export async function stageLaunchAgentBunRuntime({
   ) {
     return false;
   }
+  const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
+  const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
+  const savedLibrary =
+    savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
+  const resolveBun = async (runtimePath: string, effectiveEnv: GatewayServiceEnv) => {
+    const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
+    const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
+    const sqliteLibrary =
+      requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
+        ? absoluteBunSqliteLibraryPath(requestedLibrary)
+        : undefined;
+    const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", {
+      ...effectiveEnv,
+      OPENCLAW_SQLITE_LIBRARY: sqliteLibrary ?? savedLibrary,
+    });
+    if (!bun) {
+      throw new Error("A pinned Bun executable is required.");
+    }
+    return { bun, sqliteLibrary };
+  };
+  const publish = async (programArguments: string[], sqliteLibrary?: string) => {
+    const sources = command.environmentValueSources;
+    const updates = await resolveMacosAppServiceEnv(env, { ...command, programArguments }, runtime);
+    if (sqliteLibrary) {
+      updates.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary;
+    }
+    const inlineEnvironment: Record<string, string> = {};
+    const source = (key: string) =>
+      sources?.[key] ?? (prefix.length && key !== "OPENCLAW_SQLITE_LIBRARY" ? "file" : "inline");
+    const inFile = (key: string) => hasEnvironmentFileSource(source(key));
+    for (const [key, value] of Object.entries(updates)) {
+      if (hasInlineEnvironmentSource(source(key))) {
+        inlineEnvironment[key] = value;
+      }
+    }
+    if (Object.keys(updates).some(inFile)) {
+      const fileEntries = Object.entries({ ...command.environment, ...updates }).filter(([key]) =>
+        inFile(key),
+      );
+      await publishServiceFile({
+        filePath: resolveLaunchAgentEnvFilePath(env, label),
+        contents: buildLaunchAgentEnvironmentFile(fileEntries),
+        mode: LAUNCH_AGENT_ENV_FILE_MODE,
+        definitionTransaction: publication.hooks,
+        beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
+      });
+    }
+    const contents = await retargetLaunchAgentPlist(
+      saved.contents,
+      [...prefix, ...programArguments],
+      inlineEnvironment,
+    );
+    await publishLaunchAgentPlist({
+      label,
+      plistPath,
+      contents,
+      mode: saved.mode,
+      definitionTransaction: publication.hooks,
+    });
+  };
+  return {
+    command,
+    argv,
+    gateway,
+    heap,
+    runtime,
+    oldEntry,
+    packagedRoot: packaged ? oldRoot : undefined,
+    resident,
+    resolveBun,
+    savedLibrary,
+    label,
+    publication,
+    publish,
+  };
+}
+
+async function resolveAppServiceBun(
+  requested: string,
+  previous: string,
+  packageRoot: string,
+  stateDir: string,
+): Promise<string | undefined> {
+  const runtimes = path.join(stateDir, "runtime");
+  const parts = path.relative(runtimes, previous).split(path.sep);
+  if (
+    requested !== path.join(runtimes, "service", "bun") ||
+    parts.length !== 3 ||
+    parts[0] === ".." ||
+    parts[1] !== "bin" ||
+    parts[2] !== "bun"
+  ) {
+    return undefined;
+  }
+  const { readBuiltGatewayBuildId } = await import("../infra/update-git-runtime.js");
+  if (parts[0] !== (await readBuiltGatewayBuildId(packageRoot))) {
+    return undefined;
+  }
+  const { resolvePathViaExistingAncestorSync } = await import("../infra/boundary-path.js");
+  const { isPathInside } = await import("../infra/path-guards.js");
+  const realRoot = await fs.realpath(runtimes);
+  if (!isPathInside(realRoot, resolvePathViaExistingAncestorSync(previous))) {
+    return undefined;
+  }
+  if (!isPathInside(realRoot, await fs.realpath(requested))) {
+    throw new Error(
+      "The app service runtime belongs to another installation. Check it with openclaw gateway status --deep.",
+    );
+  }
+  await fs.access(requested, fsConstants.X_OK);
+  return requested;
+}
+
+export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRuntime?: string) {
+  const { GIT_RELEASE_LAUNCHER, appLauncherNeedsRepair, gitReleaseSlot, resolveGitReleasePrefix } =
+    await import("../infra/git-release-paths.js");
+  const prefix = resolveGitReleasePrefix(env);
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+  const { isManagedReleaseLauncher, writeLauncher } = await import("../update/launcher.js");
+  const managed = await isManagedReleaseLauncher(launcher, env);
+  const { readInstallOwner } = await import("../infra/install-owner.js");
+  const appOwnsRelease = async () => {
+    const { readPackageReleaseSlotSync } = await import("../infra/package-release-slot-path.js");
+    const slot = readPackageReleaseSlotSync(gitReleaseSlot(prefix));
+    return slot && (await readInstallOwner(slot.releaseRoot))?.owner === "macos-app";
+  };
+  const canRestore = async () => {
+    if (!(await appOwnsRelease())) {
+      return false;
+    }
+    const directory = await fs.lstat(prefix);
+    if (!directory.isDirectory() || directory.uid !== process.getuid?.()) {
+      return false;
+    }
+    return appLauncherNeedsRepair(prefix);
+  };
+  if (!managed && (serviceRuntime || !(await canRestore()))) {
+    return undefined;
+  }
+  const agent = await captureManagedGatewayLaunchAgent(env, false);
+  if (!agent || (agent.resident && !serviceRuntime)) {
+    return undefined;
+  }
+  const { resolveStateDir } = await import("../config/paths.js");
+  const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+  const { isPathInside } = await import("../infra/path-guards.js");
+  const serviceEnv: GatewayServiceEnv = {
+    ...mergeGatewayServiceEnv(env, agent.command),
+    OPENCLAW_LAUNCHD_LABEL: agent.label,
+  };
+  const serviceStateDir = resolveStateDir(serviceEnv);
+  if (agent.packagedRoot && (await readInstallOwner(agent.packagedRoot))?.owner !== "macos-app") {
+    return undefined;
+  }
+  const runtimePackage = path.join(path.dirname(agent.runtime), "../lib/node_modules/openclaw");
+  const appBun =
+    serviceRuntime &&
+    (await resolveAppServiceBun(serviceRuntime, agent.runtime, runtimePackage, serviceStateDir));
+  const switching = serviceRuntime && agent.runtime !== serviceRuntime;
+  if (switching && (agent.resident || isBunRuntime(agent.runtime)) && !appBun) {
+    return undefined;
+  }
+  if (appBun && (await readInstallOwner(runtimePackage))?.owner !== "macos-app") {
+    return undefined;
+  }
+  const state = await fs.realpath(resolveStateDir(env));
+  const serviceState = await fs.realpath(serviceStateDir);
+  if (serviceState !== state || !isPathInside(state, await fs.realpath(agent.oldEntry))) {
+    throw new Error(
+      "The Gateway service belongs to another installation. Run openclaw gateway status --deep to find its location.",
+    );
+  }
+  const launcherArgs = agent.argv.with(agent.gateway - 1, launcher);
+  const programArguments = appBun ? launcherArgs.with(0, appBun) : launcherArgs;
+  const repaired = { ...agent.command, programArguments };
+  return async (stdout?: GatewayServiceInstallArgs["stdout"]) => {
+    if (managed && !(await appOwnsRelease())) {
+      const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(ignoreMissingPath);
+      const serving = agent.packagedRoot
+        ? selected === (await fs.realpath(agent.packagedRoot))
+        : selected &&
+          isPathInside(state, selected) &&
+          (await readInstallOwner(selected))?.owner === "macos-app";
+      if (!serving) {
+        throw new Error("Cannot verify that the app manages the selected Gateway release.");
+      }
+    }
+    const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
+    const scope = { kind: "gateway", env: serviceEnv } as const;
+    const expected = readDaemonRuntimePin(scope, repaired, (pin) => {
+      if (stdout && pin.runtime === "bun" && pin.path !== agent.runtime) {
+        return [{ ...agent.command, programArguments: launcherArgs.with(0, pin.path) }];
+      }
+      if (!managed) {
+        return [];
+      }
+      return appBun && !agent.resident
+        ? [agent.command, { ...agent.command, programArguments: launcherArgs }]
+        : [agent.command];
+    });
+    let pin = expected.pin;
+    if (appBun) {
+      if (pin && (pin.runtime !== "bun" || (pin.path !== agent.runtime && pin.path !== appBun))) {
+        throw new Error(
+          "The saved runtime pin names another executable. Run openclaw gateway status --deep to inspect the service.",
+        );
+      }
+      pin = { runtime: "bun", path: appBun };
+    } else if (stdout && pin?.runtime === "bun" && pin.path !== agent.runtime) {
+      if (
+        !(await resolveAppServiceBun(pin.path, agent.runtime, runtimePackage, serviceStateDir)) ||
+        (await readInstallOwner(runtimePackage))?.owner !== "macos-app"
+      ) {
+        throw new Error("Cannot verify the app runtime for the saved Gateway launcher.");
+      }
+      programArguments[0] = pin.path;
+    }
+    if (!managed && (!stdout || pin?.path !== programArguments[0])) {
+      throw new Error("Cannot verify the saved launcher command. Open the app to restore it.");
+    }
+    const library =
+      serviceRuntime && programArguments[0] === serviceRuntime
+        ? (await agent.resolveBun(serviceRuntime, serviceEnv)).sqliteLibrary
+        : undefined;
+    if (agent.resident && !switching && !library) {
+      await agent.publication.assertCurrent();
+      return;
+    }
+    const stage = async () => {
+      if (!managed) {
+        await agent.publication.assertCurrent();
+        if (await canRestore()) {
+          await writeLauncher(prefix);
+        }
+        if (!(await isManagedReleaseLauncher(launcher, env))) {
+          throw new Error("The launcher changed during repair. Check the saved service and retry.");
+        }
+      }
+      await agent.publish(programArguments, library);
+    };
+    const commitPin = () => commitDaemonRuntimePin(scope, { expected, pin }, repaired);
+    if (stdout) {
+      const {
+        resolveRecordedDaemonRuntime,
+        resolveReplacementServiceNode,
+        resolvePreferredBunPath,
+      } = await import("./runtime-paths.js");
+      serviceEnv.OPENCLAW_SQLITE_LIBRARY = agent.savedLibrary;
+      const recorded = await resolveRecordedDaemonRuntime(programArguments[0], serviceEnv);
+      if (recorded && recorded.status !== "supported") {
+        let replacement: string | undefined;
+        if (!expected.pin) {
+          replacement =
+            recorded.runtime === "node"
+              ? await resolveReplacementServiceNode(serviceEnv)
+              : await resolvePreferredBunPath({ env: serviceEnv, runtime: recorded.runtime });
+        }
+        const selected =
+          replacement && (await resolveRecordedDaemonRuntime(replacement, serviceEnv));
+        if (!selected || selected.status !== "supported" || selected.runtime !== recorded.runtime) {
+          throw new Error(
+            `The saved Gateway runtime at ${recorded.path} cannot run OpenClaw. Restore it or rerun openclaw gateway install --force with an explicit --runtime and --runtime-path.`,
+          );
+        }
+        programArguments[0] = selected.path;
+      }
+      const { installLaunchAgent } = await import("./launchd-install.js");
+      await installLaunchAgent(
+        { ...repaired, env, stdout },
+        { files: agent.publication, stage, commitPin },
+      );
+      return;
+    }
+    await withGatewayServiceInstallationRecovery(stage, agent.publication.restore, commitPin);
+  };
+}
+
+export async function stageLaunchAgentBunRuntime({
+  env,
+  runtimePath,
+}: {
+  env: GatewayServiceEnv;
+  runtimePath: string;
+}) {
+  const agent = await captureManagedGatewayLaunchAgent(env, true);
+  if (!agent) {
+    return false;
+  }
+  const { command, argv, gateway, heap, oldEntry, resident, publication } = agent;
   const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
   const effectiveEnv = mergeGatewayServiceEnv(env, command);
   const { resolveConfigPath, resolveStateDir } = await import("../config/paths.js");
@@ -642,6 +903,9 @@ export async function stageLaunchAgentBunRuntime({
       "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
     );
   }
+  const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
+  const { resolveGatewayInstallEntrypoint } = await import("./gateway-entrypoint.js");
+  const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
   const entry = resident
     ? oldEntry
     : await resolveGatewayInstallEntrypoint(
@@ -651,21 +915,7 @@ export async function stageLaunchAgentBunRuntime({
   if (!entry || (await isDisposableEntrypoint(entry))) {
     throw new Error("A persistent OpenClaw installation is required.");
   }
-  const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
-  const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
-  const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
-  const savedLibrary =
-    savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
-  const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
-  const sqliteLibrary =
-    requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
-      ? absoluteBunSqliteLibraryPath(requestedLibrary)
-      : undefined;
-  effectiveEnv.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary ?? savedLibrary;
-  const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", effectiveEnv);
-  if (!bun) {
-    throw new Error("A pinned Bun executable is required.");
-  }
+  const { bun, sqliteLibrary } = await agent.resolveBun(runtimePath, effectiveEnv);
   const programArguments = [
     bun,
     ...resolveRuntimeArgs(bun),
@@ -677,36 +927,8 @@ export async function stageLaunchAgentBunRuntime({
     await import("./runtime-pin-state.js");
   const scope = { kind: "gateway", env } as const;
   const expected = readDaemonRuntimePinForInstall(scope, command, true);
-  const sources = command.environmentValueSources;
-  const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
-  const contents = await retargetLaunchAgentPlist(
-    saved.contents,
-    [...prefix, ...programArguments],
-    hasInlineEnvironmentSource(librarySource) ? sqliteLibrary : undefined,
-  );
   await withGatewayServiceInstallationRecovery(
-    async () => {
-      if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
-        const fileEntries = Object.entries({
-          ...command.environment,
-          OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
-        }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
-        await publishServiceFile({
-          filePath: resolveLaunchAgentEnvFilePath(env, label),
-          contents: buildLaunchAgentEnvironmentFile(fileEntries),
-          mode: LAUNCH_AGENT_ENV_FILE_MODE,
-          definitionTransaction: publication.hooks,
-          beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
-        });
-      }
-      await publishLaunchAgentPlist({
-        label,
-        plistPath,
-        contents,
-        mode: saved.mode,
-        definitionTransaction: publication.hooks,
-      });
-    },
+    () => agent.publish(programArguments, sqliteLibrary),
     publication.restore,
     () =>
       commitDaemonRuntimePin(
@@ -770,7 +992,6 @@ async function repairMissingLaunchAgentPaths(
     const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
     const { resolveGatewayInstallEntrypoint } = await import("./gateway-entrypoint.js");
     const root = await resolveOpenClawPackageRoot({ argv1: process.argv[1] });
-    // Only rebind to the invoking global npm install, never a temporary CLI or the cwd.
     const next = root?.endsWith(`/${npmPackage}`) && (await resolveGatewayInstallEntrypoint(root));
     if (!next) {
       return undefined;
@@ -778,7 +999,6 @@ async function repairMissingLaunchAgentPaths(
     argv[missingEntry] = next;
   }
   argv[0] = replacement;
-  // The pin includes the saved arguments. Rebind it once the repaired plist is published.
   return pin ? () => commitDaemonRuntimePin(scope, { expected, pin }, command) : undefined;
 }
 
@@ -819,12 +1039,17 @@ export async function rewriteLaunchAgentPlistForRestart({
     const serviceDescription = resolveGatewayServiceDescription({
       env,
     });
-    // Restart rewrites must retire install provenance from legacy plists instead
-    // of copying it into the next canonical definition.
-    const canonicalEnvironment = {
+    const canonicalEnvironment: GatewayServiceEnv = {
       ...existing.environment,
       OPENCLAW_SERVICE_VERSION: undefined,
     };
+    if (
+      !existing.program &&
+      !existing.environment?.OPENCLAW_WRAPPER &&
+      isGatewayServiceEnv(existing.environment ?? {})
+    ) {
+      Object.assign(canonicalEnvironment, await resolveMacosAppServiceEnv(env, existing));
+    }
     const plist = await prepareLaunchAgentPlist({
       env,
       label,

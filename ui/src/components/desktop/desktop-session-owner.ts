@@ -43,7 +43,6 @@ type DesktopStartup = {
   busy: boolean;
 };
 
-/** Synchronous admission for desktop inventory, availability, and session targets. */
 export class DesktopSessionOwner {
   private refreshId = 0;
   private desktopSource: NodeAvailability | null = null;
@@ -101,7 +100,6 @@ export class DesktopSessionOwner {
             .read()
             .then((source) => {
               const target = source && typeof source === "object" ? source.id : source;
-              // Preserve live input when the exact-row refresh leaves its target unchanged.
               if (
                 resolution.isCurrent() &&
                 target !== undefined &&
@@ -281,7 +279,6 @@ export class DesktopSessionOwner {
       if (environment.id !== environmentId) {
         throw new Error("Desktop status returned a different environment");
       }
-      // This targeted refresh is newer than the inventory that opened the viewer.
       this.availabilitySnapshot = { client, nodeId, availability: environment.desktopAvailability };
       this.notify();
     } catch {
@@ -307,7 +304,6 @@ export class DesktopSessionOwner {
       documentMode === this.context.documentMode &&
       this.context.available &&
       sameDesktopTarget(requestedSource, this.context.requestedSource);
-    // Embedded presenters and placement events already carry the authoritative target.
     const target = requestedSource ?? resolvedSessionTarget;
     if (target === undefined && documentMode && sessionKey !== null && !sessions) {
       throw new Error(t("desktop.sourceUnavailable"));
@@ -342,7 +338,6 @@ export class DesktopSessionOwner {
         }
         return status.closed ? "gateway" : status.environment;
       },
-      // Carry this owner across both target resolution and the selected status request.
       isCurrent,
     };
   }

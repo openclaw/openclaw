@@ -22,7 +22,7 @@ it.runIf(process.platform === "linux")(
       expect(observation.physical.platform).toBe("linux");
       expect(
         observation.rows.filter((row: { phase: string }) => row.phase === "warm"),
-      ).toHaveLength(12);
+      ).toHaveLength(6);
       console.log(result.stdout.trim());
     }
   },

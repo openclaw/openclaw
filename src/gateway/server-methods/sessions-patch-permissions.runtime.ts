@@ -19,7 +19,6 @@ export type ActiveSessionPermissionChange = {
   finish: () => void;
 };
 
-/** Prepare before persistence; apply and finish under the same session mutation owner. */
 export function prepareSessionPatchPermissionChange(params: {
   context: GatewayRequestContext;
   sessionId: string;
@@ -76,8 +75,6 @@ export function prepareSessionPatchPermissionChange(params: {
           }
           return undefined;
         } catch (error) {
-          // A saved mode must not leave an older, broader generation running.
-          // Stop only the captured owner, never an unrelated replacement run.
           try {
             change.stop();
           } catch (stopError) {

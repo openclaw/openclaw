@@ -1,11 +1,3 @@
-/**
- * Session-root preparation against an existing synthetic workspace (read-only):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-create-root-measure.mjs \
- *   --workspace /absolute/synthetic/inventory --source /absolute/checkout/src/gateway/server-methods/session-create-root.ts \
- *   --mode timing --iterations 1000
- * Run A/A/B/A in separate processes; count, timing and allocation passes are separate.
- * These are owner filesystem API calls, not kernel syscall or whole-Gateway counts.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

@@ -266,8 +266,6 @@ process.exit(99);
               .split("\n")
               .map((line) => JSON.parse(line))
           : [];
-      // GH's local --view path returns before HTTP construction; the real policy
-      // receipt proves native GH reached the selected executable in both modes.
       for (const { cwd, name } of repositories) {
         for (const asynchronous of [false, true]) {
           const count = readCalls().length;
@@ -366,8 +364,6 @@ process.exit(git.status ?? 1);
   it("uses actual native GH for offline default-repository lookup in each child cwd", async () => {
     const f = fixture();
     const env: NodeJS.ProcessEnv = { ...f.env };
-    // These fixtures own all authentication and Git configuration. Keep the
-    // Windows runtime environment, never the worker's credential/config routes.
     for (const key of Object.keys(env)) {
       if (
         /^(?:GH_|GITHUB_|GIT_|GCM_|OPENCLAW_PR_)/i.test(key) ||
@@ -396,7 +392,6 @@ process.exit(git.status ?? 1);
     writeFileSync(globalConfig, "[credential]\n\thelper =\n");
     writeFileSync(join(ghConfig, "config.yml"), "git_protocol: https\nprompt: disabled\n");
     writeFileSync(join(ghConfig, "hosts.yml"), "{}\n");
-    // Disabled selects NoOpService before gh creates telemetry device state.
     Object.assign(env, {
       HOME: home,
       USERPROFILE: home,
@@ -458,8 +453,6 @@ process.exit(git.status ?? 1);
       runGit(cwd, ["init", "--template="]);
       runGit(cwd, ["remote", "add", "origin", `https://github.com/${name}.git`]);
       runGit(cwd, ["config", "remote.origin.gh-resolved", "base"]);
-      // Go safeexec must ignore an implicit cwd candidate. This invalid PE
-      // would fail visibly if actual GH dispatches it instead of the PATH Git.
       writeFileSync(join(cwd, "git.exe"), "fixture sentinel: not an executable\n");
     }
     const configPaths = [
@@ -470,8 +463,6 @@ process.exit(git.status ?? 1);
     ];
     const before = configPaths.map((path) => readFileSync(path));
     const beforeNames = readdirSync(ghConfig).toSorted();
-    // GH 2.102.1 setdefault.go:136–144 returns before HttpClient/API creation;
-    // gh-resolved=base keeps this command local without API calls or config writes.
     for (const { cwd, name, path } of repositories) {
       const options = {
         cwd,
@@ -597,8 +588,6 @@ process.exit(git.status ?? 1);
         OPENCLAW_PR_GIT: exe,
         GIT_EXEC: exe,
       };
-      // Node keeps the first sorted case-insensitive key before omitting
-      // undefined values; gh must therefore use its default .COM-first order.
       const options = { cwd: f.root, env, encoding: "utf8" as const };
       const task = Promise.resolve().then(() =>
         asynchronous
@@ -632,7 +621,6 @@ process.exit(git.status ?? 1);
       realpathSync(com),
     );
     expect(admit(com, { Path: quotedPath, PATHEXT: undefined }).executable).toBe(realpathSync(com));
-    // Native Node passes the lexicographically first case-insensitive env key.
     expect(admit(exe, { PATH: `"${backend}"`, Path: f.root, PATHEXT: ".EXE" }).executable).toBe(
       realpathSync(exe),
     );
@@ -678,7 +666,6 @@ process.exit(git.status ?? 1);
 
   it("resolves relative and root-relative child cwd before drive-relative Git lookup", () => {
     const f = fixture();
-    // Keep the child cwd on the worker's drive even when TEMP uses another one.
     const root = tempDirs.make("openclaw-pr-relative-git-", process.cwd());
     const work = join(root, "work");
     mkdirSync(work);

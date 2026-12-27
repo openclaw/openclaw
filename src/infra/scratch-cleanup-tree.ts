@@ -24,8 +24,12 @@ export type ScratchTreeResult = {
 };
 export const SCRATCH_MAX_ENTRIES = 2_000_000;
 export const SCRATCH_DELETE_BATCH_SIZE = 128;
+const SCRATCH_INSPECT_BATCH_SIZE = 4096;
 
-/** Recursive filesystem work stays in the filesystem isolate; admission stays with its caller. */
+export function isScratchInspectionCheckpoint(scanned: number) {
+  return scanned % SCRATCH_INSPECT_BATCH_SIZE === 0;
+}
+
 export async function walkScratchTree(
   command: ScratchTreeRequest,
   assertCurrent: () => void,
@@ -49,6 +53,7 @@ export async function walkScratchTree(
     if (!observed || observed.dev !== expected.dev || observed.ino !== expected.ino) {
       throw new Error("scratch entry identity changed; entry retained");
     }
+    const inspectedBefore = SCRATCH_MAX_ENTRIES - command.remaining;
     const walk = async (
       relativePath: string,
       stat: ScratchStat,
@@ -64,6 +69,9 @@ export async function walkScratchTree(
         throw new Error("scratch scan budget exhausted; entry retained");
       }
       result.visited++;
+      if (!command.remove && isScratchInspectionCheckpoint(inspectedBefore + result.visited)) {
+        await pause(result);
+      }
       if (!stat.isSymbolicLink && !stat.isDirectory && !stat.isFile) {
         throw new Error("scratch contains a special file; entry retained");
       }
@@ -77,7 +85,6 @@ export async function walkScratchTree(
           symlinks: "reject",
         })) {
           const childNewest = await walk(path.join(relativePath, child.name), child, depth + 1);
-          // Refreshing a shared Git object is not activity in every linked checkout.
           newest = Math.max(
             newest,
             objectDirectory && child.isFile && child.nlink > 1 ? stat.mtimeMs : childNewest,

@@ -4,11 +4,10 @@ import { en } from "./en.ts";
 
 const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 
-// Session setup messages load with their consumers instead of every UI startup.
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",
-    fullAccessPermissionDenied: "You don’t have permission to turn on Full access.",
+    fullAccessPermissionDenied: "Full access requires admin access.",
     openClawWorker: "Cloud device",
     deviceFolder: "Existing folder",
     deviceFolderOn: "Existing folder on {device}",
@@ -24,7 +23,7 @@ const enNewSessionSetup = {
     deviceFolderPathRequired:
       "Enter an absolute path to an existing folder on the selected device.",
     deviceFolderAttachmentsUnsupported:
-      "OpenClaw can’t send file attachments to an existing folder on a device. Remove the file attachments or choose another workspace.",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
     requiredWorkerHint: "Say what you’d like to work on.",
     requiredWorker: "Device",
     requiredWorkerUnavailable: runtime.requiredWorkerUnavailable,
@@ -34,6 +33,8 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
+    cloudProfileWorkerInferenceUnsupported:
+      "This cloud device runs models on the worker, which OpenClaw sessions no longer support. Ask an operator to switch it to Gateway inference, or choose another destination if one is available.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:
@@ -67,18 +68,18 @@ const enNewSessionSetup = {
     gitCheckAccessDenied:
       "You don’t have permission to check Git for this folder. Ask an admin for access.",
     gitCheckUnavailable: "Couldn’t verify Git for this folder. Try again.",
-    starting: runtime.starting,
+    starting: en.newSession.starting,
     tryAgain: "Try again",
     followUps: "Follow-up messages",
     followUpCommandsUnavailable: runtime.followUpCommandsUnavailable,
     followUpReloadBlocked: runtime.followUpReloadBlocked,
-    followUpsPaused: runtime.followUpsPaused,
-    followUpsAdmissionFailed: runtime.followUpsAdmissionFailed,
+    followUpsPaused: en.newSession.followUpsPaused,
+    followUpsAdmissionFailed: en.newSession.followUpsAdmissionFailed,
     retrySetup: runtime.retrySetup,
-    createFailed: runtime.createFailed,
+    createFailed: en.newSession.createFailed,
     checkoutCurrentNote: "Works in the selected folder on its current branch.",
-    preferenceSaveUnconfirmed: runtime.preferenceSaveUnconfirmed,
-    worktreeNameClearUnconfirmed: runtime.worktreeNameClearUnconfirmed,
+    preferenceSaveUnconfirmed: en.newSession.preferenceSaveUnconfirmed,
+    worktreeNameClearUnconfirmed: en.newSession.worktreeNameClearUnconfirmed,
     agent: "Agent",
     agents: "Agents",
     switchAgent: "Switch to {name}",
@@ -86,7 +87,8 @@ const enNewSessionSetup = {
     gatewayNamed: "This computer · {name}",
     cloudWorker: "Cloud device · {profile}",
     cloudWorkerProvider: "Cloud provider: {provider}",
-    cloudRecoveryUnavailable: "This Gateway connection doesn’t support cloud session recovery.",
+    cloudRecoveryUnavailable:
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
     placementSyncsFolder: "Syncs {folder} to the selected device",
     placementClonesRepository:
       "Clones {folder} on the selected device. No checkout is created on this computer.",
@@ -96,7 +98,7 @@ const enNewSessionSetup = {
     offlineFor: "Offline for {duration}",
     lastSeen: "Last seen {time}",
     nodeUpdateRequired:
-      "Update this device: run {updateCommand}, then reconnect. For a headless device, run {restartCommand}.",
+      "Update this device: stop its node, run {updateCommand}, then start the node again.",
     nodeCommandPendingApproval:
       "Ask an admin to approve the pending command request, or pick another device.",
     nodeCommandUndeclared:
@@ -128,7 +130,7 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t show the folder’s contents.",
+    browserLoadFailed: "Couldn’t show the folder’s contents. Enter the folder path again.",
     hiddenFolder: "Hidden folder",
     worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
@@ -136,7 +138,8 @@ const enNewSessionSetup = {
     worktreeName: "Name",
     worktreeNamePlaceholder: "From session title",
     worktreeBranchNote: "Creates branch {branch} in a separate checkout.",
-    worktreeNameInvalid: "Use lowercase letters, digits, and dashes.",
+    worktreeNameInvalid:
+      "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.",
     draft: "Draft",
     draftDescription: "Keep this session to yourself until you publish it",
     draftUnavailable:
@@ -156,7 +159,6 @@ const enNewSessionSetup = {
     nativeHostsUnavailable:
       "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
-    terminalNodeFolder: "Existing absolute folder on this device",
     terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
@@ -216,8 +218,17 @@ const enNewSessionSetup = {
     persistentEnvironmentHint: "Reusable device",
     disposableEnvironmentHint: "Disposable device",
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",
-    updateAction: "This device needs an update. Run the following command:",
-    reconnectAction: "Then reconnect the device. For a headless device, run:",
+    updateAction:
+      "This device needs an update. If its node runs as a service, run these in order, the last one even if the update fails:",
+    updateNeeded: "This device needs an update.",
+    updateOlder: "This device runs an older OpenClaw version than the Gateway.",
+    updateDevice: "Update",
+    updatePreparing: "Preparing the update…",
+    updateWaiting: "Waiting for active work on this device to finish…",
+    updateRestarting: "Restarting into {version}…",
+    updateFailed: "Update failed: {reason}",
+    updateDone: "Updated to {version}",
+    reconnectAction: "Installed with npx, running in a terminal, or using the OpenClaw app?",
     runsOnGateway: "Runs on this computer",
     autoDeviceHint: "Chooses the least-busy connected device",
     autoDeviceHintEligible: "Chooses the first eligible connected device",
@@ -227,7 +238,7 @@ const enNewSessionSetup = {
     agentsUnavailable:
       "No agents are available on this Gateway. Ask an admin to add one before starting a session.",
     loadingAgentDefaults: "Refreshing agent defaults…",
-    agentDefaultsUnavailable: "Couldn’t load the agent list.",
+    agentDefaultsUnavailable: "Couldn’t load the agent list. Reload this page to try again.",
     terminalHostUnavailable:
       "Native CLI unavailable on this device. Check that the CLI is installed and the device is connected with its fresh-start command approved, then try again.",
     terminalDisabled: "Enable CLI agents and terminals in Gateway settings to start a native CLI.",
@@ -248,7 +259,8 @@ const enNewSessionSetup = {
     connectMachineFailed: "Couldn’t create the device connection link. Try again.",
     connectMachineMissingUrl:
       "The Gateway didn’t return a connection link. Select Create new code to try again.",
-    connectMachineUnavailable: "Reconnect to create a connection link.",
+    connectMachineUnavailable:
+      "The Gateway is disconnected. Open Connect a device again once it reconnects.",
     connectMachineTeamHint:
       "Installs a background service that connects this device to your team and can run agent sessions.",
     connectMachineCommandOnly: "Command access only (no agent sessions)",

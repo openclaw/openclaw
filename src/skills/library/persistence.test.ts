@@ -40,7 +40,6 @@ it("reopens original pins after replacement, rename, and removal", async ({ sign
     await assertBundle(root, pin, "old");
   }
 
-  // Every operation runs in a new process, ruling out in-memory pin/catalog reuse.
   await run({ action: "update-remove" });
   const removed = readDisk(root);
   expect(removed.pins).toEqual(before.pins);
@@ -58,7 +57,6 @@ it("reopens original pins after replacement, rename, and removal", async ({ sign
   expect(readDisk(root)).toEqual(removed);
 });
 
-// POSIX crash semantics; restart/byte persistence above also runs on Windows.
 it.runIf(process.platform !== "win32")(
   "keeps the original pointer and pin when a publisher is killed after all filesystem publication syncs",
   async ({ signal }) => {
@@ -69,7 +67,6 @@ it.runIf(process.platform !== "win32")(
       orphanRevision = path.basename(reply.directory);
       expect(reply.directory).toBe(revisionDir(root, { ...pin, revision: orphanRevision }));
       await assertBundle(root, { ...pin, revision: orphanRevision }, "orphan", false);
-      // Read committed SQLite independently before and after SIGKILL, not the receipt.
       expect(readDisk(root)).toEqual(before);
       await child.kill();
     });

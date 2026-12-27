@@ -104,7 +104,6 @@ describe("People error copy", () => {
 
   it("sanitizes and bounds diagnostics without serializing stacks or arbitrary payloads", () => {
     const redact = vi.fn((text: string) => text.replace(/Bearer \S+/g, "Bearer [redacted]"));
-    // A URL with userinfo, built at runtime so the fixture holds no credential literal.
     const credentialedUrl = Object.assign(
       new URL("https://example.test/path?code=private#secret"),
       {
@@ -133,4 +132,14 @@ describe("People error copy", () => {
     expect(peopleError({ secret: "do not serialize" }, "load", unchanged).diagnostic).toBe("");
     expect(peopleError(null, "load", unchanged).diagnostic).toBe("");
   });
+});
+
+it("redacts v2 node invitation fragments and explains membership conflicts", () => {
+  const failure = Object.assign(
+    new Error("openclaw-node://fixture.example/join#v=2&secret=do-not-log"),
+    { details: { code: "membership_changed" } },
+  );
+  const result = peopleError(failure, "update", (text) => text);
+  expect(result.message).toContain("review the current access");
+  expect(result.diagnostic).not.toMatch(/secret|do-not-log|openclaw-node/);
 });

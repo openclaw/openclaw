@@ -89,7 +89,6 @@ it.each(["retarget", "retire during lookup"] as const)(
       await closing;
       expect(grants).toBe(change === "retarget" ? 1 : 0);
       expect(admissions.length).toBeGreaterThan(0);
-      // Closing creates another unused admission; the dispatched mutation owns the first.
       expect(admissions[0]?.settlement).toEqual({ kind: "completed" });
       expect(admissions.every((owner) => owner.committed === undefined)).toBe(true);
       expect(fs.readFileSync(replacement, "utf8")).toBe("synthetic replacement");

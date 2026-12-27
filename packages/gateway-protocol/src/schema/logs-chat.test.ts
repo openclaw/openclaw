@@ -1,4 +1,4 @@
-import { it } from "vitest";
+import { expect, it } from "vitest";
 import * as S from "./logs-chat.js";
 import { schemaValidation } from "./protocol-validation.test-support.js";
 
@@ -114,6 +114,25 @@ it("ChatErrorEventSchema: accepts optional closed provider error details", () =>
     { ...event, errorDetail: { ...detail, rawErrorPreview: "raw" } },
     { ...event, state: "final", errorDetail: detail },
   );
+});
+
+it("projects only a Date-valid absolute provider retry deadline", () => {
+  const event = { runId: "run-1", sessionKey: "agent:main:main", seq: 1, state: "error" };
+  const detail = { provider: "fixture", model: "test-model", failoverReason: "rate_limit" };
+  const known = { ...detail, rateLimitResetAt: 1_800_000_000_000 };
+  chat.accepts(
+    { ...event, errorDetail: S.projectChatErrorDetail(known) },
+    { ...event, errorDetail: known },
+  );
+  expect(S.projectChatErrorDetail(known)).toMatchObject(known);
+  for (const rateLimitResetAt of [0, -1, Number.NaN, Infinity, 9e15, "1800000000000"]) {
+    const errorDetail = { ...detail, rateLimitResetAt };
+    chat.rejects({ ...event, errorDetail });
+    expect(S.projectChatErrorDetail(errorDetail)).not.toMatchObject({ rateLimitResetAt });
+  }
+  expect(
+    S.projectChatErrorDetail({ ...known, failoverReason: "billing" })?.rateLimitResetAt,
+  ).toBeUndefined();
 });
 
 it("ChatSendParamsSchema: admits bounded plugin page details while keeping ambient context closed", () => {

@@ -1,7 +1,5 @@
 import type { CodeModeOutputSource } from "./code-mode-json.js";
 
-// One task owns this bounded prefix. The host reads it only after Worker termination.
-// Alternate headers publish complete entries even if termination interrupts an append.
 const HEADER_BYTES = 88;
 export class CodeModeNodeProgress {
   readonly buffer: SharedArrayBuffer;

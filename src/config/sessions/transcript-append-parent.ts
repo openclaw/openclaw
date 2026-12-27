@@ -1,4 +1,3 @@
-/** Storage adapters supply ancestry from their admitted transcript. */
 export function resolveTranscriptAppendParent(params: {
   readTailId(): string | null;
   parentId: string | null | undefined;
@@ -31,10 +30,6 @@ export type PreparedAssistantMessageFacts = {
   provenance_source_channel: unknown;
 };
 
-/**
- * Only the admitted user, context-free commands, messages addressed to other
- * people, and final Talk records are transparent.
- */
 export function preparedAssistantMessagesPreserveTurn<T extends PreparedAssistantMessageFacts>(
   messages: readonly T[],
   admittedUserId: string | undefined,

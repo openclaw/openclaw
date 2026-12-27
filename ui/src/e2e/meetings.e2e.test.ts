@@ -76,7 +76,6 @@ function traceNextSheetAction(trigger: Element) {
           ".oc-sheet__panel",
         ].find((selector) => target?.closest(selector)) ?? "other");
     if (event.type === "click" && clear) {
-      // A DOM click can reach the button without invoking Solid's delegated handler.
       const handler = clear[delegatedClick];
       if (typeof handler !== "function") {
         facts.clearHandlerEntered = null;
@@ -624,7 +623,6 @@ suite.define(() => {
 
       await trigger.click();
       await panel.waitFor();
-      // The modal backdrop must also intercept taps at the outer edge of its trigger.
       await expect
         .poll(() =>
           trigger.evaluate((button) => {
@@ -660,7 +658,6 @@ suite.define(() => {
       }
 
       const listRequests = (await gateway.getRequests("transcripts.list")).length;
-      // The floating header hosts the page's actions outside the page element.
       const more = page.getByRole("button", { name: "More actions", exact: true });
       await more.click();
       await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();

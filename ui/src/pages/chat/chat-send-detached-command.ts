@@ -1,7 +1,7 @@
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -35,6 +35,7 @@ export async function sendDetachedCommandMessage(
     try {
       ack = await requestChatSend(host, {
         message: message.trim(),
+        detachedCommand: true,
         attachments: opts.attachments,
         runId: generateUUID(),
         expectedLeafEntryId: resolveDisplayedLeafEntryId(host),
@@ -47,7 +48,10 @@ export async function sendDetachedCommandMessage(
           activeLeafChanged ? t("chat.sendErrors.activeLeafChanged") : formatConnectError(err),
         );
         if (activeLeafChanged) {
-          void Promise.all([loadChatHistory(host), loadChatBranches(host)]);
+          void Promise.all([
+            loadChatHistory(host, { reconcileBeforeSend: true }),
+            refreshChatBranches(host),
+          ]);
         }
       }
     }

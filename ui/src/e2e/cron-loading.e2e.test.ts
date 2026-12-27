@@ -64,7 +64,6 @@ suite.define(() => {
       expect(page.url()).toBe(url);
       await gateway.setMethodResponse("cron.get", job);
       await page.reload();
-      // The mock's request history is tied to the document, so this is a fresh exact read.
       await gateway.waitForRequest("cron.get", { match });
       await expect.poll(() => page.locator(".cron-detail-title").textContent()).toBe(job.name);
       expect(page.url()).toBe(url);
@@ -113,7 +112,6 @@ suite.define(() => {
       const bEditorUrl = `${bUrl}&tab=settings`;
       const aEditorUrl = `${aUrl}&tab=settings`;
       await page.goto(bUrl);
-      // An automation opens on its prompt; its settings open from Edit.
       const openEditor = () => page.locator('[data-test-id="cron-edit"]').click();
       await openEditor();
       const name = page.locator("#cron-name");
@@ -135,7 +133,6 @@ suite.define(() => {
         ),
       });
       try {
-        // Visit A from B’s editor. Opening A’s settings adds another history entry.
         await page.evaluate((url) => {
           history.pushState(null, "", url);
           window.dispatchEvent(new PopStateEvent("popstate"));
@@ -175,7 +172,6 @@ suite.define(() => {
           });
         }
         if (!goBack && outcome === "saved") {
-          // A saved edit returns to the automation's prompt and history.
           await page.locator('[data-test-id="cron-edit"]').waitFor();
           expect(await editor.count()).toBe(0);
           await expect
@@ -288,7 +284,6 @@ suite.define(() => {
       expect(await name.inputValue()).toBe(readFails ? draft : latest.name);
       const message = (await error.textContent())?.trim();
       if (readFails) {
-        // The next exact read can succeed once the Gateway responds again.
         readsUnavailable = false;
         await page.reload();
         await page.waitForURL(editorUrl);

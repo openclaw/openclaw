@@ -92,6 +92,15 @@ export function portBackupFixture(client: Client, directory: string, descriptor:
     reverse: (db: DatabaseSync) => port(postgres, { engine: "sqlite", db }),
     inspect: (ns = namespace, verifyDefinitions = false) =>
       inspectDatabasePort({ ...postgres, namespace: ns }, descriptor, storeId, verifyDefinitions),
+    async clone() {
+      const copied = await backups.clonePostgresSchema({
+        client,
+        ...common,
+        anchor: { engine: "postgres", storeId, namespace },
+      });
+      namespaces.add(copied.namespace);
+      return copied;
+    },
     async export(sourcePath: string) {
       await fs.mkdir(backup.directory);
       writePortAnchor(file("backup/anchor.sqlite"), storeId, namespace);

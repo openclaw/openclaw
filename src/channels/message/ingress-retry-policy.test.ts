@@ -227,7 +227,6 @@ describe("ingress retry policy", () => {
         lastAttemptAt: 1000,
         lastError: "boom",
       },
-      // base * 2^(3-1) = 4000; remaining from t=1000 at now=2000 → 3000
       now: 2000,
       expected: 3000,
     },

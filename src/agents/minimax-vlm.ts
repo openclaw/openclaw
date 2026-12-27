@@ -46,7 +46,6 @@ function coerceApiHost(params: { modelBaseUrl?: string; provider?: string }): st
   if (url) {
     return url.origin;
   }
-  // Retry bare hosts only; malformed absolute URLs use the provider default.
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) {
     return defaultHost;
   }
@@ -62,9 +61,7 @@ export async function minimaxUnderstandImage(params: {
   provider?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Operator-configured private-network policy from the provider request config. */
   allowPrivateNetwork?: boolean;
-  /** Resolved model request transport metadata, including proxy and TLS policy. */
   request?: ModelProviderRequestTransportOverrides;
 }): Promise<string> {
   const apiKey = normalizeSecretInput(params.apiKey);
@@ -134,8 +131,6 @@ export async function minimaxUnderstandImage(params: {
   });
 
   try {
-    // All response fields below are provider-controlled and may reflect the
-    // authenticated request, so sanitize them before any error branch uses them.
     const traceId = redactErrorText(res.headers.get("Trace-Id") ?? "");
     const trace = traceId ? ` Trace-Id: ${traceId}` : "";
     if (!res.ok) {

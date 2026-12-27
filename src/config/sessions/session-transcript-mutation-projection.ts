@@ -2,7 +2,6 @@ import type { SessionRowTranscriptProjection } from "../../gateway/session-row-t
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
 import type { TranscriptWindowUpdate } from "./session-transcript-index-postgres.js";
 
-/** A turn persists several strict logical advances and one folded publication. */
 export type TranscriptMutationAdvance = {
   steps: number;
   adjustedTime: number;
@@ -17,7 +16,6 @@ export type TranscriptMutationOptions = {
   publicationAssistant?: SessionTranscriptAuthority["lastAssistantMessage"];
   persistActorMutation?: boolean;
   writeActorMutation?: (update: TranscriptWindowUpdate) => void;
-  /** The projection writer supplies sibling CTE postimages, which RETURNING cannot reread. */
   writeWindowMutation?: (update: TranscriptWindowUpdate) => SessionTranscriptAuthority | undefined;
   projectionReady?: boolean;
   forwardSearchAppend?: boolean;

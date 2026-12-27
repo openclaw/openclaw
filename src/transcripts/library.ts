@@ -128,7 +128,6 @@ export async function getTranscriptLibrary(
       }
       return projected;
     });
-  // Cursors advance through stored rows even when an entire page contains artifacts.
   const last = page?.utterances.at(-1);
   const result: TranscriptsGetResult = {
     session: presentTranscriptSession(
@@ -178,7 +177,6 @@ export async function exportTranscriptLibrary(
           }
           line = `${JSON.stringify(projectTranscriptUtterance(utterance))}\n`;
         }
-        // Include Markdown list/newline overhead while accumulating, before rendering the body.
         sizeBytes += Buffer.byteLength(line, "utf8") + (params.format === "markdown" ? 3 : 0);
         assertTranscriptByteCount(sizeBytes, TRANSCRIPTS_EXPORT_MAX_BYTES, true);
         if (speakerLabel) {

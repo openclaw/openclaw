@@ -1,4 +1,3 @@
-// Tests JSON UTF-8 byte counting helpers.
 import { describe, expect, it, vi } from "vitest";
 import {
   boundedJsonUtf8Bytes,

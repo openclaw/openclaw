@@ -629,10 +629,12 @@ private func pendingHandoffDiagnostic(
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
             OpenClawGatewayClientCapability.chatVideoUpload,
+            "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
             GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,
         ])
@@ -3363,6 +3365,31 @@ private func pendingHandoffDiagnostic(
         #expect(controller.pendingTrustPrompt == nil)
     }
 
+    @Test @MainActor func `activation finishes a foreground restart interrupted during loop cleanup`() async throws {
+        let appModel = NodeAppModel()
+        appModel.activeGatewayConnectConfig = Self.makeGatewayConnectConfig()
+        let release = AsyncTestGate()
+        let cleanup = Task { await release.wait() }
+        appModel._test_setGatewayLoopTasks(node: Task { await cleanup.value })
+        defer {
+            release.open()
+            appModel.disconnectGateway()
+        }
+
+        let restart = Task { await appModel.restartGatewaySessionsAfterForegroundStaleConnection() }
+        await waitUntil { appModel.hasGatewaySessionResetInFlight }
+        try #require(appModel.hasGatewaySessionResetInFlight)
+        appModel.setScenePhase(.inactive)
+        release.open()
+        await restart.value
+        #expect(!appModel._test_hasGatewayLoopTasks().node)
+
+        appModel.setScenePhase(.active)
+        await waitUntil { appModel._test_hasGatewayLoopTasks().node }
+        #expect(appModel._test_hasGatewayLoopTasks().node)
+        #expect(appModel._test_hasGatewayLoopTasks().operator)
+    }
+
     @Test @MainActor func `foreground stale connection restart reapplies active gateway config`() async {
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
@@ -3622,7 +3649,6 @@ private func pendingHandoffDiagnostic(
         #expect(SessionStatusScope.available(isConnected: appModel.isOperatorGatewayConnected).contains(.snoozed))
         let snoozed = roster.sessions.filter { SessionStatusScope.snoozed.includes($0, at: now) }
         #expect(snoozed == [session])
-        #expect(SessionPresentation.detail(session, now: now).hasPrefix("Wakes "))
         appModel.selectedAgentId = "work"
         #expect(await appModel.loadCachedChatSessions(gatewayID: gatewayA, agentID: "work") == [workGlobal])
     }

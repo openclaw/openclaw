@@ -14,7 +14,6 @@ import {
   type SessionsResolveResult,
 } from "./sessions-resolve.js";
 
-/** Both HTTP readers use the same URL grammar and the existing session resolution owner. */
 export async function resolveControlUiSessionPath(params: {
   target: ControlUiSessionPathTarget;
   projection: SessionRowProjection;
@@ -66,8 +65,6 @@ export async function resolveControlUiSessionPath(params: {
           if (projection.sharingRevision === revision) {
             return true;
           }
-          // Unrelated session activity must not invalidate an app document.
-          // Reapply the original selector's current access policy without yielding.
           try {
             const current = resolveSessionKeyFromResolveParams(selection);
             return (
@@ -88,8 +85,6 @@ export async function resolveControlUiSessionPath(params: {
   if (target.kind === "main") {
     const key = resolveAgentMainSessionKey({ cfg: projection.state.cfg, agentId: target.agentId });
     result = await resolve({ key });
-    // The main session is stored with its first message. Absent and hidden rows give the
-    // same answer, so an authenticated reader opens the app for both, as the app at "/" does.
     if (params.client && !params.publicOnly && result.ok && "missing" in result) {
       return { key, agentId: target.agentId, isCurrent: () => params.isCurrent?.() !== false };
     }
@@ -106,12 +101,9 @@ export async function resolveControlUiSessionPath(params: {
       },
     });
   }
-  // Never disclose candidates, names, or the difference between hidden and absent rows.
   if (!result.ok || !("key" in result)) {
     return null;
   }
-  // A document's currency reads projected sharing; prepare it once, bounded while cold.
-  // Still-pending facts are a retryable refusal, never an access denial.
   if (
     !isIncognitoSessionKey(result.key) &&
     projection.sharingTargetState(result).status === "pending"

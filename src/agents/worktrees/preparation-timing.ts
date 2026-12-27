@@ -29,15 +29,11 @@ type PreparationPhase =
   | "diskAdmission"
   | "registration"
   | "registrationInspect"
-  | "registrationMetadata"
   | "commitPrepare"
   | "cloneEstimate"
-  | "indexLocate"
   | "checkoutDestination"
   | "checkoutMarker"
   | "promptReady"
-  | "warmPoolTake"
-  | "warmPoolApply"
   | "templateRelease"
   | "provision"
   | "provisionEstimate"
@@ -57,6 +53,7 @@ type PreparationPhase =
   | "templateClone"
   | "templateValidateOutput"
   | "templateApply"
+  | "templateAdvance"
   | "snapshot"
   | "synchronizeCanonical"
   | "synchronizeProjection"
@@ -106,6 +103,7 @@ type PreparationTimingState = {
   enabled: boolean;
   template: TemplateState;
   templateDetails: TemplateDetails;
+  probeWorkers?: Partial<Record<"canonical" | "projection", number>>;
   copyDetails?: ProvisionCopyDetails;
   phases: Partial<Record<PreparationPhase, number>>;
   activePhases: number;
@@ -115,6 +113,13 @@ type PreparationTimingState = {
 };
 const log = createSubsystemLogger("agents/worktrees");
 const preparation = new AsyncLocalStorage<PreparationTimingState>();
+
+export function recordWorkspaceProbeWorker(target: "canonical" | "projection", workerId: number) {
+  const current = preparation.getStore();
+  if (current?.enabled) {
+    (current.probeWorkers ??= {})[target] = workerId;
+  }
+}
 
 export function markManagedWorktreePreparation() {
   const current = preparation.getStore();
@@ -138,7 +143,6 @@ export function setWorktreePreparationTemplate(
 
 export function recordWorktreePreparationFailure(phase: PreparationPhase, error: unknown) {
   const current = preparation.getStore();
-  // Preserve the innermost failing phase as the error crosses enclosing waits.
   if (
     current &&
     (!current.failure || !collectNestedErrorCandidates(error).includes(current.failure.error))
@@ -147,7 +151,6 @@ export function recordWorktreePreparationFailure(phase: PreparationPhase, error:
   }
 }
 
-/** Record only the completed probe's bounded outcome, never its repository output. */
 export function recordWorktreeTemplateProbeFailure(
   reason: "validation-failed" | "diff-probe-failed",
   result: Pick<SpawnResult, "termination" | "code" | "stdoutTruncatedBytes">,
@@ -183,7 +186,6 @@ export function recordWorktreeNativeClone(writeBytes: number | undefined) {
   }
 }
 
-/** Nested phases are inclusive; only total measures the complete preparation once. */
 export function startWorktreePreparationPhase(phase: PreparationPhase) {
   const current = preparation.getStore();
   const startedAt = performance.now();
@@ -287,6 +289,7 @@ export async function withWorktreePreparationTiming<T>(
           durationMs,
           unattributedMs,
           phaseDurationsMs,
+          ...(current.probeWorkers ? { probeWorkers: current.probeWorkers } : {}),
           reuseDominantPhase,
         });
         emit?.({
@@ -316,9 +319,7 @@ export async function withWorktreePreparationTiming<T>(
             ...phaseDurationsMs,
           },
         });
-      } catch {
-        // Telemetry must preserve the preparation's result or original failure.
-      }
+      } catch {}
     }
   }
 }

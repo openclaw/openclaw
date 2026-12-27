@@ -1,4 +1,3 @@
-// Zalouser tests cover group policy plugin behavior.
 import {
   resolveScopeRequireMention,
   resolveScopeToolsPolicy,

@@ -57,7 +57,7 @@ describe("probeMattermost", () => {
   it("bounds and cancels oversized probe success JSON bodies", async () => {
     const cancel = vi.fn();
     let pulled = 0;
-    const oversizeChunk = new Uint8Array(2 * 1024 * 1024).fill(0x7b); // 2 MiB of "{"
+    const oversizeChunk = new Uint8Array(2 * 1024 * 1024).fill(0x7b);
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
         pulled += 1;

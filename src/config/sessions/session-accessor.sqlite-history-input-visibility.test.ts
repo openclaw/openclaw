@@ -102,7 +102,6 @@ it.each([false, true])(
       }
 
       const nativeJson = new DatabaseSync(":memory:");
-      // JSONB preserves nested JSON values across the counting callback's SQL boundary.
       const extractJson = nativeJson.prepare("SELECT jsonb_extract(?, ?) AS value");
       let laterInputInspections = 0;
       let hiddenSteerInspections = 0;
@@ -144,7 +143,6 @@ it.each([false, true])(
           );
           try {
             expect(classify(10, "visible-run")).toBe(false);
-            // An ordinary input needs only its own facts, regardless of later display markers.
             expect(reads.rowCounts.selected).toBeLessThanOrEqual(8);
           } finally {
             reads.restore();

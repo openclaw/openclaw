@@ -1,6 +1,3 @@
-/** Classification belongs to the contract boundary, not error text or tool names.
- * This is diagnostic metadata only, never an effect receipt or retry permission.
- */
 export type ToolContractFailureCode = "input_contract" | "output_contract" | "invalid_contract";
 type ToolContractFailure = {
   code: ToolContractFailureCode;

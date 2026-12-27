@@ -31,8 +31,6 @@ import { isLogLevelEnabled } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateCommandOptions } from "./shared.js";
 
-// One command owns each observer. The final report flushes it before printing so
-// a fast final transition cannot appear after the report or leave a spinner active.
 const activeUpdateProgress = new Map<
   string,
   {
@@ -42,18 +40,12 @@ const activeUpdateProgress = new Map<
   }
 >();
 
-/**
- * Update Doctor children take exclusive SQLite custody of shared state. Any open
- * parent reader blocks that lock, so observation stops, and its in-flight read
- * settles, before the caller closes parent handles and spawns the child.
- */
 export async function suspendUpdateProgressForDoctor(runId: string): Promise<() => void> {
   return (await activeUpdateProgress.get(runId)?.suspendForDoctor()) ?? (() => {});
 }
 const UPDATE_PROGRESS_POLL_MS = 250;
 const UPDATE_STEP_NOTICE_MS = 30_000;
 
-/** Child phase facts stay visible while schema changes defer ledger observation. */
 export function createUpdateDoctorProgress(): ((line: string) => void) | undefined {
   const settings = getConsoleSettings();
   if (!isLogLevelEnabled("info", settings.level)) {
@@ -67,7 +59,6 @@ export function createUpdateDoctorProgress(): ((line: string) => void) | undefin
   };
 }
 
-// These CLI-only callbacks can render the row just committed by their ledger owner.
 export type UpdateDisplayProgress = {
   onStepStart?: (
     step: Parameters<NonNullable<UpdateStepProgress["onStepStart"]>>[0],
@@ -120,13 +111,10 @@ export function createUpdateProgress(
     pendingRead?.abort();
   };
   const renderRecord = (record: UpdateRunRecord | undefined) => {
-    // Doctor's unbound spinner does not observe ledger phases, even after a write.
     if (observation !== "active" || !run || !record) {
       return;
     }
     currentRecord = record;
-    // A child process can cross several phases between reads. Replay the recorded
-    // timeline rather than losing fast transitions or inferring unobserved phases.
     for (const phase of UPDATE_RUN_PHASES) {
       const recorded = record.steps.some(
         (step) => step.step === phase && step.status !== "pending",
@@ -171,7 +159,6 @@ export function createUpdateProgress(
         { env: run.env },
         controller.signal,
       );
-      // Activation can retire this reader while its native query is settling.
       if (!controller.signal.aborted) {
         if (!currentRecord || !record || record.updatedAtMs >= currentRecord.updatedAtMs) {
           renderRecord(record);
@@ -179,7 +166,6 @@ export function createUpdateProgress(
         polling = record?.status === "running";
       }
     } catch (error) {
-      // Doctor children hold their own custody; observation waits without borrowing it.
       if (!controller.signal.aborted && !isStateDatabaseMaintenanceContention(error)) {
         polling = false;
         defaultRuntime.error(`Update progress history unavailable: ${formatErrorMessage(error)}`);
@@ -219,7 +205,6 @@ export function createUpdateProgress(
         stop();
       },
       suspendForDoctor: async () => {
-        // Another owner's suspension stays theirs to resume.
         if (observation !== "active") {
           return () => {};
         }
@@ -289,8 +274,6 @@ function printStep(step: Omit<UpdateStepResult, "cwd">): void {
       defaultRuntime.log(`    ${theme.error(formatUpdateFailureFact(fact))}`);
     }
   }
-  // Build tools often report failures on stdout. Keep the final diagnostic from
-  // each stream, so npm's stderr footer cannot hide the actual build error.
   const color = step.advisory !== undefined ? theme.warn : theme.error;
   if (step.advisory) {
     defaultRuntime.log(`    ${color(step.advisory.message)}`);
@@ -310,7 +293,6 @@ function printStep(step: Omit<UpdateStepResult, "cwd">): void {
   }
 }
 
-/** Capture the completion history while the caller still owns terminal effects. */
 export async function prepareResult(
   result: UpdateRunResult,
   opts: UpdateCommandOptions,
@@ -338,7 +320,6 @@ export async function prepareResult(
       : undefined;
   const run = reportHints.record ?? readRun?.();
   return (additionalSteps = []) => {
-    // Supplemental diagnostics enrich output without reopening history.
     const reportedResult = additionalSteps.length
       ? { ...result, steps: [...result.steps, ...additionalSteps] }
       : result;
@@ -378,7 +359,6 @@ export async function prepareResult(
     for (const owed of reportedRun ? listUpdateOwedSteps(reportedRun) : []) {
       defaultRuntime.log(`Warning: ${formatUpdateOwedStep(owed)}`);
     }
-    // Cleanup states what it removed and kept even when nothing needs attention.
     for (const step of additionalSteps) {
       if (step.name === AUTOMATIC_RECOVERY_CLEANUP_STEP && step.diagnostics?.[0]) {
         defaultRuntime.log(step.diagnostics[0]);

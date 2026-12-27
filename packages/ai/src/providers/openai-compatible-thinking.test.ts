@@ -186,13 +186,11 @@ describe.each([
       : "openai-responses";
   afterEach(() => configureAiTransportHost({}));
 
-  // Shared mapping policy needs one wire boundary; adapters retain raw/simple and API-specific cases.
   const cases =
     transport === "managed-completions" ? [...mappingCases, ...adapterCases] : adapterCases;
   it.each(cases)("preserves $name", async (cell) => {
     const { requested, compat, thinkingLevelMap, expected } = cell;
     const modelId = cell.modelId ?? "custom-reasoner";
-    // Managed Completions sends official OpenAI reasoning tool turns through Responses.
     const wireApi =
       transport === "managed-completions" && cell.toolRoute === "native" ? "openai-responses" : api;
     const model = makeOpenAIProviderModel(api, {

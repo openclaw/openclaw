@@ -16,7 +16,6 @@ import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 
 registerEnglishCatalog(registerPortalsEnglish);
 
-/** The Portals section: one row per portal the open Portals page lists, its title over its port. */
 export function SidebarPortals(props: { host: AppSidebarRenderHost }): JSX.Element {
   const state = () => portalsSidebarSource()?.state();
   function Row(row: {

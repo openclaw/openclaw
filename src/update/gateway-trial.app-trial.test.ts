@@ -30,7 +30,6 @@ it("settles an app-published trial that has no update run", async () => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
   openOpenClawStateDatabase({ env: process.env });
   const recordVerification = vi.spyOn(updateWrites, "recordUpdateRunVerificationAsync");
-  // The app reports its own update; the launcher recorded a run ID only for the restore journal.
   const trial: Trial = {
     v: 2,
     runId: "app-run",

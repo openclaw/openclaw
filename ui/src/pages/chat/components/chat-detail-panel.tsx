@@ -71,7 +71,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
   let fileEditing = false;
   let fileDirty = false;
   let fileReloading = false;
-  // Plain admission also protects the dirty-editor close veto.
   let fileSaving = false;
   const fileOperation = createDetailOperationPresentation();
   let fileSaveNotice: { kind: "conflict" } | { kind: "error"; message: string } | null = null;
@@ -180,9 +179,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
       ) {
         presentation.fileReadingMode = "highlighted";
       }
-      // A line link is navigation, not replacement content: keep drafts, undo,
-      // save operations, and the mounted editor intact. Plain tab selection
-      // does not change this request and must not reset raw view or scroll.
       if (navigationChanged && navigation && content?.kind === "file" && rawView) {
         visibleContent = rawView.file ?? content;
         rawView = null;
@@ -312,13 +308,11 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
           editor.destroy();
           return;
         }
-        // Reload may settle while the editor awaits its language support.
         editor.setContent(currentFileText());
         fileEditor = editor;
         fileDraftContent = null;
         editor.onDocChanged((nextContent) => {
           const draft = captureFileEditorDraft(content, {
-            // Reload synchronization may normalize display text without a user edit.
             editing: fileEditing && !fileReloading,
             content: nextContent,
             dirty: !editor.contentEquals(fileSavedContent),
@@ -339,7 +333,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
         if (version !== fileOperationVersion || !isConnected()) {
           return;
         }
-        // A failed load is terminal for this selection; renders must not retry it.
         error = toErrorObject(cause, t("lazyView.errorTitle"));
         if (isStaleChunkImportError(error)) {
           void scheduleStaleChunkReload();
@@ -425,7 +418,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
       void editFile(current);
       return;
     }
-    // A view request never saves, discards, or exits an existing edit session.
     if (fileEditing) {
       return;
     }
@@ -460,7 +452,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
     fileDraftContent = !fileEditor && fileDirty ? draftContent : null;
     setFileDraft(content, fileDirty ? { content: draftContent, expectedHash: hash } : null);
     fileSaveNotice = null;
-    // The retained file tab owns the saved buffer used by later reads and opens.
     content.content = nextContent;
     content.rawText = nextContent;
     if (content.edit) {
@@ -539,7 +530,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
           return;
         }
         if (action === "overwrite") {
-          // Overwrite uses the local text captured at the user's click, not the fetched text.
           await saveFileContent(content, localContent, latest.hash, version);
           return;
         }
@@ -547,9 +537,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
         fileDraftContent = fileEditor ? null : latest.content;
         htmlPreview.discard(latest.content);
         updateSavedFile(content, latest.content, latest.hash);
-        // A reload can bring back content that no longer qualifies for edit
-        // mode (e.g. the agent rewrote the file with mixed line endings);
-        // drop the edit capability instead of letting a save corrupt it.
         if (!latest.editable) {
           setFileDraft(content, null);
           fileEditing = false;
@@ -701,11 +688,8 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
     (panel) => {
       publishDraft();
       notifyAppTab(panel.content);
-      // Bridge props may already describe the next selection while this frame applies.
-      // Consume only the navigation synchronized with visibleContent by renderPanel.
       const request = previousNavigation?.view;
       if (request && request !== handledFileViewRequest) {
-        // Consume even a mismatched request: it must not wait for a later selection.
         handledFileViewRequest = request;
         const version = fileViewRequestVersion;
         const current = () =>
@@ -717,7 +701,6 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
       }
       const scrollToNavigation = navigate;
       navigate = false;
-      // Mount CodeMirror after the sidebar has committed its editor host.
       queueMicrotask(() => {
         if (!disposed) {
           updateEditor(scrollToNavigation);

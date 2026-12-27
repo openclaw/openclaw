@@ -1,4 +1,7 @@
+import path from "node:path";
+import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
+import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -8,15 +11,25 @@ import {
   resolveGatewayDaemonRuntime,
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import {
+  normalizePathForComparison,
+  resolveConfigPath,
+  resolveStateDir,
+} from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
   resolveNodeWindowsTaskName,
   resolveNodeServiceIdentityEnvironment,
 } from "../../daemon/constants.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
-import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
+import {
+  resolveNodeProgramArguments,
+  resolveOpenClawWrapperPath,
+} from "../../daemon/program-args.js";
 import {
   buildPlatformRuntimeLogHints,
   buildPlatformServiceStartHints,
@@ -29,18 +42,22 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
+import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceCommandSnapshot,
+} from "../../daemon/service-types.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
-import {
-  isSystemdUserServiceAvailable,
-  readSystemdUserLingerStatus,
-  resolveSystemdUserServiceAccount,
-} from "../../daemon/systemd.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
+import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -65,7 +82,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -97,28 +114,172 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
-/**
- * User-level node services stop with the last SSH session unless lingering is enabled.
- * Diagnose this without changing the operator's login policy.
- */
-async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
-  if (process.platform !== "linux") {
-    return;
+function formatGatewayEndpoint(args: readonly string[]) {
+  const run = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run");
+  if (run < 0) {
+    return undefined;
   }
-  if (!(await isSystemdUserServiceAvailable())) {
-    return;
+  const endpoint: string[] = [];
+  for (let index = run + 2; index < args.length; index++) {
+    const arg = args[index]!;
+    if (/^--(?:host|port|context-path|tls-fingerprint)=/u.test(arg)) {
+      return undefined;
+    }
+    if (["--host", "--port", "--context-path", "--tls-fingerprint"].includes(arg)) {
+      endpoint.push(arg, args[++index] ?? "");
+    } else if (arg === "--tls" || arg === "--no-tls") {
+      endpoint.push(arg);
+    }
   }
-  const user = resolveSystemdUserServiceAccount(process.env);
-  if (!user) {
-    return;
-  }
-  const status = await readSystemdUserLingerStatus({ env: process.env, user });
-  if (!status || status.linger === "yes") {
-    return;
-  }
-  warn(
-    `Systemd lingering is disabled for ${status.user}. The node service will stop when you log out. Run: sudo loginctl enable-linger ${status.user}`,
+  return endpoint.includes("--host") ? JSON.stringify(endpoint) : undefined;
+}
+
+function formatNodeStateSelectors(
+  env: Record<string, string | undefined>,
+  stateDir: string,
+  configPath: string,
+  defaultConfigPath = resolveConfigPath({}, stateDir),
+): string[] {
+  return [
+    ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
+    ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
+    ...(normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath)
+      ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
+      : []),
+  ];
+}
+
+function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const startupEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(env).filter(([, value]) => value !== undefined),
   );
+  loadGlobalRuntimeDotEnvFiles({
+    env: startupEnv,
+    stateEnvPath: path.join(resolveStateDir(env), ".env"),
+  });
+  return startupEnv;
+}
+
+function formatNodeServiceConfigMismatch(
+  serviceEnv: NodeJS.ProcessEnv,
+  managed: GatewayServiceCommandSnapshot,
+  effective: Pick<
+    GatewayServiceCommandConfig,
+    "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
+  > | null,
+): { message: string; hints: string[] } | undefined {
+  const effectiveWorkingDirectory = effective?.workingDirectory;
+  const launchOverride = effective?.managedOverrides?.launcher;
+  const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
+  if (
+    launchOverride === "command" ||
+    managed.environment?.OPENCLAW_WRAPPER?.trim() ||
+    (launcher && launcher.kind !== "standalone")
+  ) {
+    return undefined;
+  }
+  const startupEnv = resolveStartupEnv(serviceEnv);
+  const selector = startupEnv.OPENCLAW_CONFIG_PATH?.trim();
+  const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
+  if (
+    relative &&
+    (!managed.workingDirectory ||
+      launchOverride ||
+      effectiveWorkingDirectory !== managed.workingDirectory)
+  ) {
+    return undefined;
+  }
+  const serviceConfig =
+    relative && managed.workingDirectory
+      ? path.resolve(managed.workingDirectory, selector)
+      : resolveConfigPath(startupEnv);
+  const shellConfig = resolveConfigPath(process.env);
+  const canonical = (file: string) => {
+    const real = normalizePathForComparison(file);
+    return real !== path.resolve(file)
+      ? real
+      : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
+  };
+  if (canonical(serviceConfig) === canonical(shellConfig)) {
+    return undefined;
+  }
+  const installed = effective?.environment ?? managed.environment ?? {};
+  const cloudflare =
+    installed.CF_ACCESS_CLIENT_ID || installed.CF_ACCESS_CLIENT_SECRET
+      ? "set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET in this shell, then "
+      : "";
+  const carried = (
+    ["OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const
+  ).flatMap((key) => {
+    const value = installed[key];
+    const active =
+      key === "OPENCLAW_ALLOW_INSECURE_PRIVATE_WS" ? value === "1" : Boolean(value?.trim());
+    return value && active ? [`${key}=${quoteCliArg(value)}`] : [];
+  });
+  return {
+    message: `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
+    hints: [
+      `To keep the service's config, ${process.platform === "win32" ? `run $env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(serviceConfig)} in PowerShell, or set "OPENCLAW_CONFIG_PATH=${serviceConfig}" in Command Prompt,` : `set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)}`} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
+      `To use ${shellConfig} instead, ${cloudflare}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}${carried.length ? ` with ${carried.join(" ")} set, as the current service has` : ""}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
+    ],
+  };
+}
+
+export async function findNodeServiceConfigMismatch(): Promise<string | undefined> {
+  const command = await resolveNodeService().readCommand(process.env);
+  const managed = resolveManagedGatewayServiceCommand(command);
+  if (!managed) {
+    return undefined;
+  }
+  const serviceEnv = mergeGatewayServiceEnv(process.env, command);
+  if (
+    normalizePathForComparison(resolveStateDir(serviceEnv)) !==
+    normalizePathForComparison(resolveStateDir(process.env))
+  ) {
+    return undefined;
+  }
+  const mismatch = formatNodeServiceConfigMismatch(serviceEnv, managed, command);
+  return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
+}
+
+function classifyNodeRunLauncher(
+  programArguments: readonly string[] | undefined,
+): { launcher: string; kind: "standalone" | "wrapper" | "unidentified" } | undefined {
+  const [launcher, command, action] = programArguments ?? [];
+  if (!launcher || command !== "node" || action !== "run" || !path.isAbsolute(launcher)) {
+    return undefined;
+  }
+  try {
+    return { launcher, kind: isStandaloneRuntimeExecutable(launcher) ? "standalone" : "wrapper" };
+  } catch {
+    return { launcher, kind: "unidentified" };
+  }
+}
+
+async function resolveUnsavedNodeWrapper(
+  existing: ReturnType<typeof classifyNodeRunLauncher>,
+  runtimeChosen: boolean,
+): Promise<{ path?: string; refusal?: string }> {
+  if (!existing || existing.kind === "standalone") {
+    return {};
+  }
+  const { launcher } = existing;
+  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly (on Windows a single space, such as set "OPENCLAW_WRAPPER= " in Command Prompt), then run ${formatCliCommand("openclaw node install --force")} again.`;
+  if (existing.kind === "unidentified") {
+    return {
+      refusal: `Node service starts through ${launcher}, which could not be identified as a wrapper or an OpenClaw build. ${choose}`,
+    };
+  }
+  try {
+    return { path: await resolveOpenClawWrapperPath(launcher) };
+  } catch {
+    if (runtimeChosen) {
+      return {};
+    }
+    return {
+      refusal: `Node service starts through ${launcher}, which is no longer an executable file. ${choose}`,
+    };
+  }
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -166,11 +327,34 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
+  const existingLauncher = classifyNodeRunLauncher(existingManagedCommand?.programArguments);
+  const unsaved: { path?: string; refusal?: string } =
+    process.env.OPENCLAW_WRAPPER === undefined &&
+    existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
+    opts.restoreServiceCli === undefined
+      ? await resolveUnsavedNodeWrapper(
+          existingLauncher,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        )
+      : {};
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
-      process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
+      process.env.OPENCLAW_WRAPPER ??
+      existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
+      unsaved.path,
   };
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "node",
+        wrapperPath: installEnv.OPENCLAW_WRAPPER,
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(
@@ -232,7 +416,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   if (loaded && !opts.force) {
-    await warnIfSystemdUserLingerDisabled(warn);
+    await warnIfSystemdUserLingerDisabled("node", warn);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -245,15 +429,57 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
+  if (unsaved.refusal) {
+    fail(unsaved.refusal);
+    return;
+  }
+  const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
+  const serviceState = resolveStateDir(serviceEnv);
+  const shellState = resolveStateDir(process.env);
+  if (
+    existingManagedCommand &&
+    normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
+  ) {
+    const keep = [
+      ...formatNodeStateSelectors(serviceEnv, serviceState, resolveConfigPath(serviceEnv)).map(
+        (value) => `${value} set`,
+      ),
+      ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
+        .filter((key) => process.env[key] && !serviceEnv[key])
+        .map((key) => `${key} unset`),
+    ];
+    fail(
+      `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
+      [
+        ...(keep.length
+          ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
+          : []),
+        `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+      ],
+    );
+    return;
+  }
+  const configMismatch = existingManagedCommand
+    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand, existingServiceCommand)
+    : undefined;
+  if (configMismatch) {
+    fail(configMismatch.message, configMismatch.hints);
+    return;
+  }
+  const shellConfig = resolveConfigPath(process.env);
+  const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
+  const freshShellConfig = resolveConfigPath(resolveStartupEnv(freshShellEnv));
 
   const recordedRuntime =
-    opts.runtime === undefined && !pinnedRuntimePath && !installEnv.OPENCLAW_WRAPPER?.trim()
+    opts.runtime === undefined &&
+    !pinnedRuntimePath &&
+    !installEnv.OPENCLAW_WRAPPER?.trim() &&
+    (!existingLauncher || existingLauncher.kind === "standalone")
       ? await resolveRecordedDaemonRuntime(existingManagedCommand?.programArguments[0], installEnv)
       : undefined;
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
   const wrapperPath = installEnv.OPENCLAW_WRAPPER;
-  // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
     await resolveDaemonInstallPlanInputs({
       service: "node",
@@ -299,16 +525,22 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warn,
     title: "Node daemon runtime",
   });
+  const shellCaEnv = omitProcessLocalServiceEnv(process.env);
+  const installedCaEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
   const environment = buildNodeServiceEnvironment({
-    env: installEnv,
+    env: {
+      ...installEnv,
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedCaEnv),
+      NODE_USE_SYSTEM_CA:
+        resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
+        resolveEnvironmentValue(installedCaEnv, "NODE_USE_SYSTEM_CA"),
+      ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
+    },
     execPath: restoreServiceCli?.executable,
     runtime,
-    // Match the Gateway install path so supervised services keep the chosen
-    // runtime toolchain on PATH for sibling binaries when needed.
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
   if (gatewayTarget?.kind === "openclaw-id") {
-    // This service resumes an enrolled key, not the installing shell's WebSocket credentials.
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
@@ -331,11 +563,55 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
   }
+  const retainsPrivateWs =
+    process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === undefined &&
+    existingManagedCommand?.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1" &&
+    formatGatewayEndpoint(programArguments) !== undefined &&
+    formatGatewayEndpoint(programArguments) ===
+      formatGatewayEndpoint(existingManagedCommand.programArguments);
+  if (retainsPrivateWs) {
+    environment.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS = "1";
+  }
+  const installedPrivateWsSource =
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS ?? "inline";
+  if (cloudflareAccess && existingManagedCommand) {
+    retainNodeHostCloudflareAccessEnv({
+      value: cloudflareAccess,
+      gateway: { host, port },
+      environment,
+      installed: existingManagedCommand,
+    });
+  }
+  const installedCaSources = (["NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const).flatMap(
+    (key) => {
+      const source = existingManagedCommand?.environmentValueSources?.[key] ?? "inline";
+      return source !== "inline" &&
+        environment[key]?.trim() &&
+        environment[key] === existingManagedCommand?.environment?.[key]
+        ? [[key, source] as const]
+        : [];
+    },
+  );
+  const installedConfigSource =
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline";
+  const updateSelectors =
+    process.platform === "win32"
+      ? []
+      : formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig);
+  const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
+    "openclaw",
+    "npx -y openclaw@latest",
+  );
+  const updateLine =
+    process.platform === "win32" &&
+    normalizePathForComparison(shellConfig) !== normalizePathForComparison(freshShellConfig)
+      ? `& { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH=${quotePowerShellArg(shellConfig)}; ${updateCommand} } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`
+      : [...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ");
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${formatCliCommand("openclaw node install --force", installEnv).replace("openclaw", "npx -y openclaw@latest")}`,
+    `Update this node: ${updateLine}`,
   ].join("\n");
 
   if (!json) {
@@ -376,6 +652,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...Object.fromEntries(installedCaSources),
+              ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH
+                ? { OPENCLAW_CONFIG_PATH: installedConfigSource }
+                : {}),
+              ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
+                ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installedPrivateWsSource }
+                : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
               CF_ACCESS_CLIENT_ID: "file",
@@ -386,8 +669,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               : {}),
           }),
       }),
-    // Failed installation must not carry a misleading linger warning.
-    onVerified: () => warnIfSystemdUserLingerDisabled(warn),
+    onVerified: () => warnIfSystemdUserLingerDisabled("node", warn),
   });
 }
 
@@ -469,7 +751,9 @@ export async function runNodeDaemonStatus(opts: NodeDaemonOutputOptions = {}) {
   defaultRuntime.log(`${label("Service:")} ${accent(service.label)} (${serviceStatus})`);
 
   if (command?.programArguments?.length) {
-    defaultRuntime.log(`${label("Command:")} ${infoText(command.programArguments.join(" "))}`);
+    defaultRuntime.log(
+      `${label("Command:")} ${infoText(formatServiceCommand(command.programArguments))}`,
+    );
   }
   if (command?.sourcePath) {
     defaultRuntime.log(`${label("Service file:")} ${infoText(command.sourcePath)}`);

@@ -23,7 +23,6 @@ export function detailsEnvironmentWork<
   >,
 >(candidate: Work | undefined): Work | undefined {
   const publication = candidate?.publication;
-  // A live PR replaces the branch unless an unresolved publication still needs attention.
   if (
     !candidate ||
     publication?.result?.status === "published" ||

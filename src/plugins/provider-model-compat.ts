@@ -6,8 +6,6 @@ import { getModelProviderRequestRouteFacts } from "../agents/provider-request-co
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { Model } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "./plugin-metadata-snapshot.types.js";
-// Tool-schema compat predicates moved into @openclaw/ai (agent-tools-parameter-schema);
-// re-export so existing core/plugin callers keep one canonical import site.
 export { resolveUnsupportedToolSchemaKeywords } from "@openclaw/ai/internal/tool-schema";
 
 export function extractModelCompat(
@@ -73,8 +71,6 @@ export function normalizeModelCompat(
   }
   const resolvedProviderMetadataOwners =
     providerMetadataOwners ?? getModelProviderRequestRouteFacts(model)?.providerMetadataOwners;
-  // Metadata supplies its capability resolver explicitly; only execution facades
-  // install the transport host, which would pull runtime into plugin discovery.
   const resolved = resolveOpenAICompletionsCompat(model, (input) =>
     resolveProviderRequestCapabilities({
       ...input,

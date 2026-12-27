@@ -12,8 +12,6 @@ let rowLabelSourceParser: MarkdownItParser | undefined;
 
 function makeRowLabelParser() {
   const parser = new MarkdownIt();
-  // Row labels are emitted as CommonMark. Keep the exact spelling of code, links (including references), escapes and
-  // entities. Their contents belong to their own inline syntax.
   parser.inline.ruler.before("text", "row_label_source", (state, silent) => {
     const start = state.pos;
     if (silent || !"[!<`\\&".includes(state.src.charAt(start))) {
@@ -87,11 +85,7 @@ function matchesLabel(
   );
 }
 
-// Cut at whitespace between top-level inline constructs. A link, code span, or
-// emphasis spanning multiple words stays together. All slices refer to the cell source.
 function rowLabelSlices(markdown: string, env: Env) {
-  // Use the same emphasis boundaries as markdownToIR when locating source
-  // ranges. CommonMark can pair a CJK star with one in a later word.
   const parser = (rowLabelSourceParser ??= makeRowLabelParser().use(markdownItCjkFriendly));
   const slices: string[] = [];
   let flattened = "";
@@ -127,8 +121,6 @@ function renderLabelRuns(runs: LabelRun[], compact: boolean): string {
   for (const [i, run] of runs.entries()) {
     const before = runs[i - 1];
     const after = runs[i + 1];
-    // Word boundaries outside a style must allow a delimiter to open or close,
-    // even when its neighbor is link punctuation or intraword emphasis.
     const afterClose = (before?.italic && !run.italic) || (before?.struck && !run.struck);
     const beforeOpen = (after?.italic && !run.italic) || (after?.struck && !run.struck);
     const start = text.length;
@@ -147,7 +139,6 @@ function renderLabelRuns(runs: LabelRun[], compact: boolean): string {
       strike.push({ style: "strikethrough", start, end: text.length });
     }
   }
-  // A strike spanning several italic or plain runs stays open across all of them.
   const marker = compact ? "*" : "_";
   return renderMarkdownWithMarkers(
     { text, styles: [...mergeStyleSpans(italic), ...mergeStyleSpans(strike)], links: [] },
@@ -255,7 +246,6 @@ function renderRowLabel(markdown: string, parser: MarkdownItParser, env: Env): s
   return fallback;
 }
 
-/** Convert only parsed table ranges; unrelated Markdown retains its original source bytes. */
 export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode): string {
   if (!markdown || mode === "off" || !markdown.includes("|")) {
     return markdown;
@@ -296,7 +286,6 @@ export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode)
         (cell, rowLabel) => {
           let value = cell.markdown ?? cell.text;
           if (rowLabel) {
-            // Adding the outer bold markers changes how adjacent star runs parse.
             if (value.includes("**")) {
               const parser = (rowLabelParser ??= makeRowLabelParser());
               const env = value.includes("[")

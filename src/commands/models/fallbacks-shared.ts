@@ -86,6 +86,7 @@ export async function changeFallbacksCommand(
   } & ({ action: "add" } | { action: "remove"; notFoundLabel: string }),
   modelRaw: string,
   runtime: RuntimeEnv,
+  opts: { json?: boolean } = {},
 ) {
   let warning: string | undefined;
   const updated = await updateConfig(
@@ -108,8 +109,6 @@ export async function changeFallbacksCommand(
         cfg: runtimeConfig,
         entries: getFallbacks(runtimeConfig, params.key),
       }).map((ref) => (ref ? modelKey(ref.provider, ref.model) : undefined));
-      // Compare effective refs, but filter their source positions so unrelated
-      // placeholders and source-authored values survive the config write.
       const fallbacks =
         params.action === "add"
           ? existingKeys.includes(targetKey)
@@ -136,6 +135,10 @@ export async function changeFallbacksCommand(
   if (warning) {
     runtime.error?.(terminalText`${warning}`);
   }
+  if (opts.json) {
+    writeRuntimeJson(runtime, { ok: true, fallbacks: getFallbacks(updated, params.key) });
+    return;
+  }
   logConfigUpdated(runtime);
   runtime.log(terminalText`${params.label}: ${getFallbacks(updated, params.key).join(", ")}`);
 }
@@ -143,11 +146,16 @@ export async function changeFallbacksCommand(
 export async function clearFallbacksCommand(
   params: { key: DefaultsFallbackKey; clearedMessage: string },
   runtime: RuntimeEnv,
+  opts: { json?: boolean } = {},
 ) {
-  await updateConfig((cfg) => {
+  const updated = await updateConfig((cfg) => {
     return patchDefaultsFallbacks(cfg, { key: params.key, fallbacks: [] });
   });
 
+  if (opts.json) {
+    writeRuntimeJson(runtime, { ok: true, fallbacks: getFallbacks(updated, params.key) });
+    return;
+  }
   logConfigUpdated(runtime);
   runtime.log(terminalText`${params.clearedMessage}`);
 }

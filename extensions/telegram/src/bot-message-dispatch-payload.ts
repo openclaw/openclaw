@@ -16,11 +16,9 @@ export const projectPayloadForDelivery = (
   payload: ReplyPayload,
   delivery?: CurrentTurnTranscriptFinal["openclawDelivery"],
 ): ReplyPayload | undefined => {
-  // Persisted delivery facts can accompany raw MEDIA lines; transcript text is not fully prepared.
   const projected = createOutboundPayloadPlan([payload])[0]?.payload;
   if (projected && delivery) {
     if (payload.replyToId !== undefined || payload.replyToCurrent === true) {
-      // A current-message target and an explicit id are alternative intents, not mergeable fields.
       projected.replyToId = payload.replyToId;
       projected.replyToCurrent = payload.replyToCurrent;
       projected.replyToTag = payload.replyToTag || payload.replyToCurrent === true;
@@ -36,7 +34,6 @@ export const projectPayloadForDelivery = (
     }
   }
   if (projected?.replyToCurrent && projected.replyToId === undefined) {
-    // The raw planner has no turn context; resolve current-message intent before preview reuse.
     projected.replyToId =
       turn.context.ctxPayload.MessageSidFull ?? turn.context.ctxPayload.MessageSid;
   }
@@ -59,10 +56,6 @@ export function normalizeDeliveryPayload(
 }
 
 export function normalizePreparedDeliveryPayload(turn: Turn, payload: ReplyPayload): ReplyPayload {
-  // Retained finals can still select HTML at send time, and HTML bypasses
-  // rich blocks. Converting a presentation here would strip it while the
-  // final funnel is still undecided, so rich accounts defer canonicalization
-  // to the sender which knows the text mode.
   if (turn.richMessages && payload.presentation) {
     return payload;
   }

@@ -66,7 +66,6 @@ test("unsubscribe preserves roster and other observers' baselines and retires ex
   const client = createTestGatewayClient(async (method, params) =>
     expectDefined(await request(method, params), `${method} payload`),
   );
-  // Both sessions belong to the same main-agent store.
   const { storePath } = await loadGatewaySessionEntryReadOnlyAsync(keyA, { agentId: "main" });
   const publish = (key: string) =>
     broadcastSessionActivitySummary(
@@ -94,7 +93,6 @@ test("unsubscribe preserves roster and other observers' baselines and retires ex
     let response: Parameters<typeof options.respond> | undefined;
     await unsubscribe({ ...options, respond: (...args) => (response = args) });
     const acknowledgement = expectDefined(response, "unsubscribe acknowledgement");
-    // The real mutation has finished; this frame must reach ingress before its ACK.
     await publish(keyB);
     options.respond(...acknowledgement);
   });

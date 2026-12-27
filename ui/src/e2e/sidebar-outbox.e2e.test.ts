@@ -132,7 +132,6 @@ suite.define(() => {
       await incident.getByRole("link", { name: "Review in chat" }).click();
       await delivery.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      // Review clears the notification but preserves the draft for explicit recovery.
       await expectReservedInbox(page);
       await delivery.getByRole("button", { name: "Discard", exact: true }).click();
       await delivery.waitFor({ state: "detached" });
@@ -188,10 +187,8 @@ suite.define(() => {
       await page.locator(".sidebar-issues-button:visible").click();
       await page.locator("#sidebar-issues-tab-system").click();
       const incidents = page.locator('[data-attention-kind="outbox"]');
-      expect(await incidents.count()).toBe(2);
       expect(await incidents.locator(".sidebar-issues-panel__entity").allTextContents()).toEqual([
-        "Couldn’t send your message.",
-        "Couldn’t send your message.",
+        "Couldn’t send 2 messages.",
       ]);
       for (const incident of await incidents.all()) {
         await expectCompactRow(incident);

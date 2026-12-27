@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { WorkerProvider } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
@@ -35,8 +36,7 @@ it("creates and reads a session while startup reserve cleanup waits for its prov
     cloudWorkers: { profiles: { development: { provider: "slow-provider", settings: {} } } },
     logging: { file: state.path("gateway.log") },
   });
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const ready = createDeferredCore();
   let providerFinished = false;
   const provider: WorkerProvider = {
@@ -48,8 +48,7 @@ it("creates and reads a session while startup reserve cleanup waits for its prov
     },
     inspect: async () => ({ status: "active" }),
     destroy: async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       providerFinished = true;
     },
   };
@@ -112,7 +111,7 @@ it("creates and reads a session while startup reserve cleanup waits for its prov
   );
   let client: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
   try {
-    await withinTest(entered.promise, signal);
+    await withinTest(gate.entered, signal);
     client = await connectGatewayClient({
       url: `ws://127.0.0.1:${claim.port}`,
       token,
@@ -138,7 +137,7 @@ it("creates and reads a session while startup reserve cleanup waits for its prov
     await withinTest(ready.promise, signal);
     await expect(client.request("sessions.resolve", { key })).resolves.toMatchObject({ key });
   } finally {
-    release.resolve();
+    gate.release();
     await client?.stopAndWait();
     await server.close({ reason: "startup maintenance proof complete" });
   }

@@ -43,7 +43,6 @@ export function TextSection(
       labelStyle: `font-family: ${metadata.stack}`,
     })),
   );
-  // Isolate committed values from unrelated settings and translation refreshes.
   const terminalFontFamily = createMemo(() => props.terminalFontFamily ?? "");
   return (
     <section id={APPEARANCE_SETTINGS_TARGET_IDS.typography} class="settings-section">
@@ -91,9 +90,6 @@ export function TextSection(
                       options: [
                         {
                           value: "theme",
-                          // Both slots say "Theme default": Dash and Absolutely default
-                          // chat to a serif that intentionally differs from the interface
-                          // face, so "match interface" would misname the actual fallback.
                           label: t("configView.appearance.fonts.themeDefault"),
                           description: t("configView.appearance.fonts.themeFace", {
                             theme: props.presentedTheme.label,

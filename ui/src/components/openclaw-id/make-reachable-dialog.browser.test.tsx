@@ -21,7 +21,6 @@ let storedDevice = false;
 afterEach(async () => {
   endFeature();
   vi.restoreAllMocks();
-  // Remove only this flow's real browser key, retaining any other test's custody.
   if (storedDevice) {
     const db = await requestResult(indexedDB.open("openclaw-id", 1));
     try {

@@ -24,7 +24,10 @@ const h = usePlacementStoreFixture(
   beforeAll,
 );
 beforeAll(async () => {
-  await advancePlacementFixtureToActive(h.store, h.database, session);
+  await advancePlacementFixtureToActive(h.store, h.database, {
+    ...session,
+    executionMode: "worker-turn",
+  });
 });
 afterEach(() => vi.restoreAllMocks());
 async function claim(name: string) {
@@ -145,7 +148,6 @@ it("reports an uncertain admission to teardown instead of waiting for an unowned
   verifyCorruption();
   expect(turn.authorized()).toBe(false);
   await expect(turn.close()).rejects.toThrow("restart recovery is required");
-  // Fixture recovery settles the exact retained row; production retains it for restart recovery.
   await turn.abandon();
 });
 

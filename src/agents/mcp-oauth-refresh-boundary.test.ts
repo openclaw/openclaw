@@ -295,7 +295,6 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     await using held = heldRefresh();
     const { fetchFn, first: holder, entered, release } = held;
     await entered();
-    // The waiter first checks for a reusable token without the lease; cancel once it waits.
     const waiting = createDeferred();
     const acquire = leaseAcquisition.acquireOpenClawStateLease;
     using acquisition = vi
@@ -309,7 +308,6 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     await waiting.promise;
     acquisition.mockRestore();
     controller.abort();
-    // Rejects while the holder still owns the lease.
     await expect(waiter).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
     release();
     await expect(holder).resolves.toBe("synthetic-new-access");

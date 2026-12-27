@@ -14,6 +14,7 @@ import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
   removalDeferralReason,
+  workspaceByteLimitDeferral,
 } from "./registry-retirement.js";
 import {
   createWorktreeRemovalClaimsGuard,
@@ -36,7 +37,6 @@ import type {
 
 const log = createSubsystemLogger("agents/worktrees");
 
-/** Capacity eviction retains checkout custody and a complete recovery snapshot. */
 export async function evictManagedWorktree(params: {
   env: NodeJS.ProcessEnv;
   record: ManagedWorktreeRecord;
@@ -158,7 +158,6 @@ export async function evictManagedWorktree(params: {
           const live = await readRegistryWorktrees(env, { liveOnly: true });
           const liveIds = new Set(live.map((candidate) => candidate.id));
           beforeRun();
-          // Cancellation can stop preparation, but never abandon an admitted deletion.
           const settleGuard = () => {
             guard.rollbackGuard();
             assertClaims();
@@ -210,7 +209,6 @@ export async function evictManagedWorktree(params: {
                 assertCurrent: assertEffectCurrent,
                 foregroundWorktreeEviction: params.foregroundEviction,
                 onEffect: async (effect, { signal }) => {
-                  // Admitted deletion keeps the worker deadline while caller cancellation joins settlement.
                   const effectSignal =
                     !deletionAdmitted && guard.signal
                       ? AbortSignal.any([signal, guard.signal])
@@ -246,7 +244,6 @@ export async function evictManagedWorktree(params: {
           await finalizeWorktreeRemoval(
             env,
             { worktreeId: record.id, lastActiveAt: record.lastActiveAt, removedAt, token },
-            // Deletion already holds custody; caller cancellation cannot abandon its settlement.
             { leaseSet: authority.leaseSet, predicates: [claimsPredicate()] },
           );
           const reason = dirty ? "dirty-purged" : params.reason;
@@ -256,7 +253,7 @@ export async function evictManagedWorktree(params: {
           return reason;
         },
       ).catch(async (error: unknown) => {
-        const refusal = removalDeferralReason(error);
+        const refusal = workspaceByteLimitDeferral(error) ?? removalDeferralReason(error);
         if (refusal && !hasSqliteWorkerOutcomeUnknown(error)) {
           await deferFailedWorktreeRemoval({
             env,
@@ -265,7 +262,7 @@ export async function evictManagedWorktree(params: {
             ...refusal,
             elapsedMs: Math.round(performance.now() - started),
             now: Date.now(),
-            previousAttempts: record.gcRetry?.attempts ?? 0,
+            previousRetry: record.gcRetry,
             claimToken: token,
             assertCurrent,
           });

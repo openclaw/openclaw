@@ -265,7 +265,6 @@ describe("QA held continuation", () => {
     const hold = server.holdNextContinuation(sessionId, controller.signal);
     try {
       const continuation = [...input, call, makeToolOutputWithCallId(call.call_id, "done")];
-      // An initial request and another session's continuation must not consume the hold.
       expect((await post(userInputs("Reply exactly: INITIAL-OK"))).status).toBe(200);
       expect((await post(continuation, "other-session")).status).toBe(200);
       const summary = await postJson(server, "/v1/responses", {
@@ -288,7 +287,6 @@ describe("QA held continuation", () => {
       expect(completed).toBe(false);
       hold.release();
       expect((await pending).status).toBe(200);
-      // The hold is one-shot; observing the same identity again proceeds naturally.
       expect((await post(continuation)).status).toBe(200);
     } finally {
       controller.abort();
@@ -307,7 +305,6 @@ describe("QA held continuation", () => {
     await expect(first.reached).rejects.toThrow("hold aborted");
     const next = server.holdNextContinuation("next-session", new AbortController().signal);
     first.cancel();
-    // A stale handle must not cancel the replacement hold; provider shutdown must.
     await cleanups.pop()?.();
     await expect(next.reached).rejects.toThrow("provider stopped");
     expect(() => server.holdNextContinuation("late-session", new AbortController().signal)).toThrow(

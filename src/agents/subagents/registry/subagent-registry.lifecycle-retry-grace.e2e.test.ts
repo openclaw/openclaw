@@ -4,14 +4,26 @@ import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { callGateway } from "../../../gateway/call.js";
-import { onAgentEvent } from "../../../infra/agent-events.js";
+import { emitAgentEvent, onAgentEvent } from "../../../infra/agent-events.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { describeWatchdogStop } from "../../../sessions/session-controller.watchdog-error.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import "../spawn/subagent-spawn-model.mocks.shared.js";
+import {
+  createAcpToolLifecycleTracker,
+  emitAcpLifecycleEnd,
+  emitAcpLifecycleError,
+  resolveAcpLifecycleEndFields,
+} from "../../command/acp-lifecycle.js";
+import {
+  formatAgentInternalEventsForPrompt,
+  type AgentInternalEvent,
+} from "../../internal-events.js";
+import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
 import { testing as deliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
@@ -52,7 +64,6 @@ let sessionStorePath: string;
 const callGatewayMock = vi.fn(async (request: GatewayRequest) => {
   const method = request.method;
   if (method === "agent.wait") {
-    // Keep wait unresolved from the RPC path so lifecycle fallback logic is exercised.
     return { status: "pending" };
   }
   if (method === "chat.history") {
@@ -104,8 +115,6 @@ vi.mock("../../../config/sessions.js", async () => ({
   updateSessionStore: vi.fn(),
 }));
 
-// The sqlite session accessor bypasses loadSessionStore, so serve session
-// entries (requester lookups included) from the same in-memory fixture.
 vi.mock("../../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../config/sessions/session-accessor.js")>()),
   loadSessionEntry: (scope: { sessionKey: string }) => sessionStore[scope.sessionKey],
@@ -196,7 +205,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // Failed assertions must also release the delivery owned by this test.
   releaseAgentCallGate?.();
   releaseAgentCallGate = undefined;
   try {
@@ -449,8 +457,6 @@ it("settles a yielded batch after racing sibling deliveries", async () => {
   });
 
   expect(await markYielded(requesterTurnRunId)).toBe(2);
-  // The beta completion owns the earlier controller source. Let that turn
-  // settle before the later yielded-batch followup can claim the mailbox.
   agentCallGates.delete(betaSessionKey);
   releaseAgentCallGate?.();
   await settleYieldedTurn(requesterTurnRunId, [
@@ -585,7 +591,6 @@ it("caps frozen output at 100KB and retains it after keep cleanup", async () => 
   await flushAsync();
   await agentCallWaits.settle();
 
-  // Cleanup evicts resident payloads; the public reader hydrates the retained result.
   const prepared = await mod.prepareSubagentRunsByRunIds([runId]);
   const retained = prepared.consume((runs) => runs.get(runId));
   expect(retained.ready).toBe(true);
@@ -612,7 +617,6 @@ it("records a bare aborted end event as cancellation after retry grace", async (
   expect(getAgentCalls()).toHaveLength(0);
   expect(findRun(runId)?.execution.status).toBe("running");
 
-  // The confirmed kill retires its row, so read its outcome from the last published row.
   let lastPublished: SubagentRunRecord | undefined;
   const stopRecording = subscribeSubagentRunChanges("projection", () => {
     lastPublished = structuredClone(mod.getSubagentRunByRunId(runId)) ?? lastPublished;
@@ -628,12 +632,145 @@ it("records a bare aborted end event as cancellation after retry grace", async (
     endedReason: "subagent-killed",
     execution: { outcome: { status: "error", error: "subagent run terminated" } },
   });
-  // The requester did not issue this kill, so it hears the stopped outcome exactly once.
   expect(getAgentCalls()).toHaveLength(1);
   expect(JSON.stringify(getAgentCalls()[0]?.params)).toContain(
     "ended without a result: 1 stopped, killed, or deleted before finishing",
   );
 });
+
+const STALL_TEXT = "the agent made no progress, so OpenClaw stopped it";
+const STOPPED_TEXT = "ended without a result: 1 stopped, killed, or deleted before finishing";
+
+it.each([
+  {
+    name: "stall",
+    reason: () => describeWatchdogStop([], undefined, undefined, false),
+    status: `${STOPPED_TEXT} (stall): ${STALL_TEXT}`,
+  },
+  {
+    name: "stall-backend-error",
+    reason: () => describeWatchdogStop([], undefined, undefined, false),
+    failure: new Error("backend rejected the stop"),
+    status: `${STOPPED_TEXT} (stall-backend-error): ${STALL_TEXT}`,
+  },
+  {
+    name: "stall-".padEnd(600, "x"),
+    reason: () => describeWatchdogStop([], undefined, undefined, false),
+    status: `${STOPPED_TEXT} (${"stall-".padEnd(300, "x")}): ${STALL_TEXT}`,
+  },
+  {
+    name: "closed-backend",
+    reason: () =>
+      describeWatchdogStop(
+        [],
+        { state: "closed", durationMs: 1 } as Parameters<typeof describeWatchdogStop>[1],
+        undefined,
+        false,
+      ),
+    status: `${STOPPED_TEXT} (closed-backend)`,
+  },
+  {
+    name: "user-stop",
+    reason: () => createAgentRunDirectAbortError("user-stop"),
+    status: `${STOPPED_TEXT} (user-stop)`,
+  },
+  {
+    name: "timeout",
+    reason: () => new DOMException("deadline", "TimeoutError"),
+    status: "timed out",
+  },
+] as {
+  name: string;
+  reason: () => Error;
+  failure?: Error;
+  status: string;
+}[])("tells the parent how an ACP run ended: $name", async ({ name, reason, failure, status }) => {
+  const { runId, childSessionKey } = await prepareRun(name, "Partial output");
+  const controller = new AbortController();
+  controller.abort(reason());
+  vi.mocked(emitAgentEvent).mockImplementationOnce((event) => {
+    lifecycleHandler?.({ ...event, seq: 1, ts: Date.now() } as Parameters<
+      NonNullable<typeof lifecycleHandler>
+    >[0]);
+  });
+  const context = {
+    runId,
+    sessionKey: childSessionKey,
+    toolTracker: createAcpToolLifecycleTracker(),
+  };
+  if (failure) {
+    emitAcpLifecycleError({ ...context, error: failure, abortSignal: controller.signal });
+  } else {
+    emitAcpLifecycleEnd({ ...context, endFields: resolveAcpLifecycleEndFields(controller.signal) });
+  }
+  await advanceAndFlush(30_000);
+  await waitForCalls(1);
+  expect(firstOutcome()?.statusLabel).toBe(status);
+  const parentParams = getAgentCalls()[0]?.params;
+  expect(JSON.stringify(parentParams)).not.toContain("backend rejected the stop");
+  expect(
+    formatAgentInternalEventsForPrompt(parentParams?.internalEvents as AgentInternalEvent[]),
+  ).toContain(status);
+  expect(getAgentCalls()).toHaveLength(1);
+});
+
+it.each([
+  { first: "old", second: "new", restart: false },
+  { first: "new", second: "old", restart: false },
+  { first: "old", second: "old", restart: false },
+  { first: "old", second: "old", restart: true },
+  { first: "old", second: "new", restart: true },
+  { first: "new", second: "old", restart: true },
+] as const)(
+  "tells the parent once when a stall is reported as $first, then as $second (restart: $restart)",
+  async ({ first, second, restart }) => {
+    const suffix = `stall-${first}-${second}-${restart}`;
+    const { runId, childSessionKey } = await prepareRun(suffix, "Partial");
+    agentCallGates.set(
+      childSessionKey,
+      new Promise<void>((resolve) => {
+        releaseAgentCallGate = resolve;
+      }),
+    );
+    const endedAt = Date.now();
+    const report = (text: "old" | "new", at: number) =>
+      emitLifecycleEvent(
+        runId,
+        {
+          phase: "end",
+          aborted: true,
+          stopReason: "aborted",
+          endedAt: at,
+          ...(text === "new" ? { error: STALL_TEXT } : {}),
+        },
+        { sessionKey: childSessionKey },
+      );
+    report(first, endedAt);
+    await waitForCalls(1);
+    if (restart) {
+      lifecycleHandler = undefined;
+      await mod.resetSubagentRegistryForTests({ persist: false });
+      await mod.initSubagentRegistry();
+      await mod.activateSubagentRegistry(() => ({}) as never);
+      await flushAsync();
+      expect(lifecycleHandler).toBeDefined();
+    }
+    expect(findRun(runId)).toMatchObject({
+      endedReason: "subagent-killed",
+      execution: { status: "terminal", endedAt },
+    });
+    for (const at of [endedAt - 1, endedAt, endedAt + 1_000]) {
+      report(second, at);
+      await advanceAndFlush(1_000);
+    }
+    agentCallGates.delete(childSessionKey);
+    releaseAgentCallGate?.();
+    await agentCallWaits.settle();
+    await advanceAndFlush(30 * 60_000);
+    expect(findRun(runId)?.delivery?.status).toBe(restart ? "pending" : undefined);
+    expect(getAgentCalls()).toHaveLength(1);
+  },
+);
 
 it.each([false, true])("settles provider timeout (recovered: %s)", async (recovered) => {
   const text = recovered ? "Final answer after recovery" : "Partial output before provider timeout";

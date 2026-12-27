@@ -1,4 +1,3 @@
-// Exercises restart-notice retries against the real SQLite outbound queue.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -105,7 +104,7 @@ function capturedCustody(stateDir: string, owner: string) {
   claimOpenClawStateOwnership(owner, { env: process.env });
   return captureDeliveryQueueStateContext(stateDir);
 }
-const notDispatched = (retryable: boolean) =>
+const notDispatched = (retryable: boolean | "when_connected") =>
   new PlatformMessageNotDispatchedError("synthetic transport failure", {
     cause: new Error("not dispatched"),
     retryable,
@@ -260,8 +259,6 @@ describe("restart sentinel notice recovery", () => {
         await successor(run, "finished");
       }
       await notify(run, "finished");
-      // Wording belongs to infra/update-run-notice.test.ts; this boundary proves that
-      // each milestone reaches only the configured recipient and is durable once.
       expect(sendBatch).toHaveBeenCalledTimes(permitted ? 4 : 0);
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
         destination === "owner" ? true : permitted ? undefined : false,
@@ -584,7 +581,7 @@ describe("restart sentinel notice recovery", () => {
     }
   });
 
-  it.each(["sent", "ambiguous", "exhausted"] as const)(
+  it.each(["sent", "ambiguous", "exhausted", "offline"] as const)(
     "settles restart notice %s delivery before publishing terminal hooks",
     async (outcome) => {
       const queueId = await enqueueNotice();
@@ -592,8 +589,11 @@ describe("restart sentinel notice recovery", () => {
       hooks.runMessageSent.mockImplementationOnce(async () => {
         statusesAtHook.push(queueStatus(queueId));
       });
+      const exhaustsBudget = outcome === "exhausted" || outcome === "offline";
       const failure = () =>
-        outcome === "ambiguous" ? new Error("platform outcome unknown") : notDispatched(true);
+        outcome === "ambiguous"
+          ? new Error("platform outcome unknown")
+          : notDispatched(outcome === "offline" ? "when_connected" : true);
       sendBatch.mockImplementationOnce(async (request: DeliveryRequest) => {
         await markAttempt(request);
         if (outcome !== "sent") {
@@ -605,7 +605,7 @@ describe("restart sentinel notice recovery", () => {
         );
         return { status: "sent", results: [{ channel: "whatsapp", messageId: "notice-1" }] };
       });
-      if (outcome === "exhausted") {
+      if (exhaustsBudget) {
         recover.mockImplementation(async (request) => {
           await markAttempt(request);
           throw failure();
@@ -613,7 +613,7 @@ describe("restart sentinel notice recovery", () => {
       }
       await deliverNotice(queueId);
       expect(sendBatch).toHaveBeenCalledOnce();
-      expect(recover).toHaveBeenCalledTimes(outcome === "exhausted" ? 44 : 0);
+      expect(recover).toHaveBeenCalledTimes(exhaustsBudget ? 44 : 0);
       expect(await queue.loadPendingDelivery(queueId)).toBeNull();
       expect(queueStatus(queueId)).toBe(outcome === "sent" ? "completed" : "failed");
       if (outcome === "sent") {

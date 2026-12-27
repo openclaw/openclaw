@@ -56,7 +56,6 @@ import type {
 
 const SAFETY_INTERVAL_MS = 15 * 60_000;
 
-/** One home owns resident queries and authoritative overflow discovery. */
 export class CodexCatalogIndex {
   private readonly rows = new Map<string, CodexCatalogIndexRow>();
   private readonly previews = new CodexCatalogPreviews();
@@ -216,7 +215,6 @@ export class CodexCatalogIndex {
   }
 
   private evict(threadId: string, row = this.rows.get(threadId)): void {
-    // Retention does not withdraw observations supported by an open native connection.
     this.rows.delete(threadId);
     if (row) {
       this.previews.release(row.preview);
@@ -255,7 +253,6 @@ export class CodexCatalogIndex {
           await this.reconcile();
           await this.reconcileNative();
         }
-        // A complete replacement walk also satisfies a pending snapshot refresh.
         this.needsNativeRefresh = false;
         this.initialized = true;
         this.startCurrency();
@@ -320,7 +317,6 @@ export class CodexCatalogIndex {
           this.startCurrency();
         }
       } catch (error) {
-        // Unknown stored keys cannot be certified by a replacement hydration.
         this.persistence.invalidate(error);
       }
       this.restored = true;
@@ -357,7 +353,6 @@ export class CodexCatalogIndex {
     return true;
   }
 
-  /** Full safety walks serve catalog demand; an idle resident index does not start one. */
   private refreshNativeIfDue(): void {
     if (!this.currencyTimer || Date.now() < this.nextNativeAt || this.safetyRefresh) {
       return;
@@ -381,7 +376,6 @@ export class CodexCatalogIndex {
             ),
           );
         });
-      // A failed walk must not restart on every busy catalog read.
       this.nextNativeAt = Date.now() + SAFETY_INTERVAL_MS;
     };
     this.safetyRefresh = refresh().finally(() => {
@@ -405,7 +399,6 @@ export class CodexCatalogIndex {
       if (!filesDue && !nativeDue) {
         return;
       }
-      // Consume only work admitted to this cycle; activity stays queued during a full walk.
       if (nativeDue) {
         this.nativeDirty = false;
       }
@@ -435,7 +428,6 @@ export class CodexCatalogIndex {
     }, 30_000);
     this.currencyTimer.unref();
     if (this.rolloutScanner) {
-      // Restored snapshots serve immediately; the initial delta scan runs separately.
       this.initialScan = setTimeout(() => {
         this.initialScan = undefined;
         void this.reconcile().catch((error: unknown) => this.report(error));
@@ -454,7 +446,6 @@ export class CodexCatalogIndex {
   }
 
   private observeFields(row: CodexCatalogIndexRow): void {
-    // Display observations are last-completion-wins; periodic reconciliation repairs races.
     const session = row.page.sessions[0];
     if (!session) {
       return;
@@ -530,8 +521,6 @@ export class CodexCatalogIndex {
         changed ||= this.rows.get(row.threadId) !== previous;
         frontier = this.rows.get(row.threadId) ?? frontier;
       }
-      // Recency-descending pages have a known prefix once a whole page is unchanged.
-      // Silent older metadata/membership changes belong to the full safety walk.
       if (
         incremental &&
         ((!changed && page.rows.length > 0) || sourceOrder >= CODEX_CATALOG_MAX_ROWS)
@@ -544,8 +533,6 @@ export class CodexCatalogIndex {
         this.assertCurrent();
       }
     }
-    // DB-only listing can omit local files when indexing is incomplete or the
-    // database is unavailable. Verified file absence and events own their removal.
     remaining?.forEach((row, id) => {
       if (this.rows.get(id) === row) {
         this.remove(id);
@@ -586,7 +573,6 @@ export class CodexCatalogIndex {
     try {
       this.assertCurrent();
     } catch {
-      // Retiring a view must not turn an acknowledged native mutation into failure.
       return;
     }
     this.nativeDirty = true;
@@ -642,7 +628,6 @@ export class CodexCatalogIndex {
       const fingerprint = resolveCodexCatalogRolloutFingerprint(row.rolloutPath, previous);
       this.put({
         ...row,
-        // Preserve notification order when tied turns' metadata reads finish out of order.
         ...(sourceOrder !== undefined ? { sourceOrder } : {}),
         ...(fingerprint ? { fingerprint } : {}),
       });
@@ -650,8 +635,6 @@ export class CodexCatalogIndex {
   }
 
   archive(threadId: string): void {
-    // A native acknowledgement is a fact about the captured home even if its
-    // serving configuration changed while the pinned action was running.
     if (this.closed) {
       return;
     }
@@ -718,14 +701,12 @@ export class CodexCatalogIndex {
     });
   }
 
-  /** Fence future publications before a replacement opens the same persisted home. */
   retire(): Promise<void> {
     this.closed = true;
     this.availability.fail(new Error("Codex resident catalog is closed"));
     this.liveStatus.invalidate();
     this.liveSettings.invalidate();
     this.unsubscribe();
-    // close() joins the running scan after retirement has fenced its publications.
     this.stopCurrency();
     return Promise.all([this.persistence.retire(), this.rolloutScanner?.close()]).then(() => {});
   }

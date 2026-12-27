@@ -1,5 +1,3 @@
-// Delivery queue media spool owns replayable copies of outbound attachments
-// whose producer-owned source may disappear before retry.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileStore } from "@openclaw/fs-safe/store";
@@ -50,7 +48,6 @@ function openSpoolStore(stateDir: string | undefined, maxBytes?: number) {
 }
 
 async function removeSpoolArtifact(relativePath: string, stateDir?: string): Promise<void> {
-  // Terminal cleanup retains its own task after the originating request loses authority.
   await runFsSafeStoreOperation({
     type: "remove-store-file",
     rootDir: resolveDeliveryQueueMediaDir(stateDir),
@@ -63,7 +60,6 @@ function resolveArtifactExtension(source: string): string {
   return ARTIFACT_EXT_RE.test(extension) ? extension.toLowerCase() : "";
 }
 
-/** Remote and data sources carry their own bytes; only local paths need queue custody. */
 function isSpoolableSource(source: string): boolean {
   return !isPassThroughRemoteMediaSource(source) && !/^data:/i.test(source);
 }
@@ -77,13 +73,10 @@ type StageQueueMediaResult =
     }
   | { status: "not-durable"; reason: "sensitive-media" };
 
-/**
- * Copies local media into queue custody and rewrites only the queue payloads.
- * The same loader and capability as the live send authorize every source.
- */
 export async function stageQueuePayloadMedia(
   params: {
     payloads: readonly ReplyPayload[];
+    forceDocument?: boolean;
     mediaAccess?: OutboundMediaAccess;
     maxBytes: number;
     stateDir?: string;
@@ -101,8 +94,6 @@ export async function stageQueuePayloadMedia(
   }
 
   const spoolRoot = path.resolve(resolveDeliveryQueueMediaDir(stateDir));
-  // Older queue readers skip these artifacts instead of collecting media whose
-  // authority-bound queue namespace they cannot inventory.
   const artifactPrefix =
     params.artifactFormat === "media-candidate-v1"
       ? "r1-"
@@ -124,8 +115,6 @@ export async function stageQueuePayloadMedia(
     }
   }
   const artifacts = [...artifactsBySource.values()];
-  // The SQLite stage row is visible before any artifact. GC either preserves it
-  // or expires it; enqueue then consumes it atomically or fails closed.
   const mediaStageId =
     artifacts.length > 0
       ? await createDeliveryQueueMediaRetention(
@@ -151,8 +140,7 @@ export async function stageQueuePayloadMedia(
       buildOutboundMediaLoadOptions({
         maxBytes: params.maxBytes,
         mediaAccess: params.mediaAccess,
-        // Candidate custody preserves paid originals, not a send-time downscale.
-        ...(params.artifactFormat === "media-candidate-v1" ? { optimizeImages: false } : {}),
+        optimizeImages: !params.forceDocument && params.artifactFormat !== "media-candidate-v1",
         mediaLocalRoots: params.mediaAccess?.localRoots,
         mediaReadFile: params.mediaAccess?.readFile,
       }),
@@ -160,7 +148,6 @@ export async function stageQueuePayloadMedia(
     const finalRelative = path.basename(stagedPath);
     const partRelative = `${finalRelative}${PART_SUFFIX}`;
     try {
-      // Queue rows only see the final name after the complete copy is published.
       await store.write(partRelative, media.buffer, { maxBytes: params.maxBytes });
       const root = await store.root();
       await root.move(partRelative, finalRelative, { overwrite: false });
@@ -184,7 +171,6 @@ export async function stageQueuePayloadMedia(
         staged.mediaUrl = await stageSource(payload.mediaUrl);
       }
       if (payload.mediaUrls) {
-        // Sequential copies keep cleanup complete when a later source fails.
         const stagedMediaUrls: string[] = [];
         for (const mediaUrl of payload.mediaUrls) {
           stagedMediaUrls.push(
@@ -210,7 +196,6 @@ export async function stageQueuePayloadMedia(
   };
 }
 
-/** Discards spool artifacts whose durable row is already gone. Never throws. */
 export async function releaseSpoolArtifacts(
   artifacts: readonly string[],
   stateDir?: string,
@@ -229,11 +214,6 @@ export async function releaseSpoolArtifacts(
   }
 }
 
-/**
- * Removes old unreferenced spool files. Pending-row references always win over
- * age; the grace covers the stage-before-row-commit crash window and bounds all
- * final and partial artifacts that never acquire a row.
- */
 export async function pruneOrphanedDeliveryQueueMedia(
   params?: { stateDir?: string; nowMs?: number },
   context?: DeliveryQueueStateContext,
@@ -258,7 +238,6 @@ export async function pruneOrphanedDeliveryQueueMedia(
   };
   const entries = await fs.readdir(spoolRoot, { withFileTypes: true }).catch(ignoreMissingPath);
   for (const entry of entries ?? []) {
-    // Unknown files and symlinks are not spool artifacts; never follow them.
     if (!entry.isFile() || !ARTIFACT_NAME_RE.test(entry.name)) {
       continue;
     }
@@ -280,7 +259,6 @@ export async function pruneOrphanedDeliveryQueueMedia(
       captured.workerContext.admission.databasePath,
       oldestDeliveryQueueMediaStageAdmission,
     );
-    // A crashed producer can leave an expiring stage without ever creating a file.
     if (oldest === undefined || (oldest !== null && oldest <= cutoffMs)) {
       await loadRetainedPaths();
     }

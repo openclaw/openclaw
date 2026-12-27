@@ -28,7 +28,6 @@ describe("message-channel", () => {
     for (const mode of ["cli", "backend", "probe", " CLI "]) {
       expect(channels.isEphemeralGatewayClient({ mode })).toBe(true);
     }
-    // "test" stays tracked: suites use test-mode clients as real-client stand-ins.
     for (const mode of ["ui", "webchat", "node", "test", "unknown", undefined]) {
       expect(channels.isEphemeralGatewayClient({ mode })).toBe(false);
     }

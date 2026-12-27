@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeAll, describe, expect, test, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveRequestClientIp } from "../plugin-sdk/webhook-ingress.js";
 import type { PluginHttpRouteRegistration } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { canonicalizePathVariant } from "./security-path.js";
 import {
@@ -247,7 +247,6 @@ describe("gateway plugin HTTP auth boundary", () => {
       [
         "/googlechat",
         async (req, res) => {
-          // The plugin passes no proxy list of its own: only the Gateway's attribution applies.
           seen.push(resolveRequestClientIp(req), getPluginRuntimeGatewayRequestScope()?.client);
           return respond(res, "ok");
         },
@@ -328,14 +327,12 @@ describe("gateway plugin HTTP auth boundary", () => {
 
   test("finishes an admitted gateway-auth plugin request after its credential rotates", async () => {
     let resolvedAuth = AUTH_TOKEN;
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const { handlePluginRequest } = pluginRoutes([
       [
         "/secure-hook",
         async (_req, res) => {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
           return respond(res, "finished");
         },
@@ -345,11 +342,10 @@ describe("gateway plugin HTTP auth boundary", () => {
     await withServer(
       async (request) => {
         const pending = request("/secure-hook", { authorization: "Bearer test-token" });
-        await entered.promise;
+        await gate.entered;
         resolvedAuth = { ...AUTH_TOKEN, token: "rotated-token" };
-        release.resolve();
+        gate.release();
         expectResponse(await pending, 200, "finished");
-        // Rotation applies to the next request.
         expectUnauthorizedResponse(
           await request("/secure-hook", { authorization: "Bearer test-token" }),
         );

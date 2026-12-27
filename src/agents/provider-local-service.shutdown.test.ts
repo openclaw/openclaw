@@ -61,7 +61,6 @@ function captureServicePid(healthUrl: string): number {
 }
 
 const serviceClosures = new Map<ChildProcess, Promise<void>>();
-// Retain the channel before the first spawn; Bun's channel registry holds it weakly.
 const serviceSpawnChannel = channel("child_process");
 const observeServiceSpawn = (message: unknown) => {
   if (
@@ -71,7 +70,6 @@ const observeServiceSpawn = (message: unknown) => {
     message.process instanceof ChildProcess
   ) {
     const child = message.process;
-    // Node publishes child_process from the constructor, before spawn assigns its PID.
     serviceClosures.set(
       child,
       new Promise<void>((resolve) => {
@@ -139,7 +137,6 @@ describe("provider local service shutdown", () => {
     }
   });
 
-  // Windows terminates SIGTERM targets directly, so it cannot exercise a gated signal handler.
   it.runIf(process.platform !== "win32")(
     "joins an idle stop before shutdown or same-key acquisition can finish",
     async () => {
@@ -195,6 +192,8 @@ describe("provider local service shutdown", () => {
           lease.release();
           await withTestTimeout(stopping.promise, 5_000, "Provider did not enter SIGTERM handler");
           expect(hasManagedProviderLocalServices()).toBe(true);
+          expect(hasManagedProviderLocalServices(new URL(healthUrl).origin)).toBe(true);
+          expect(hasManagedProviderLocalServices("http://unrelated.invalid")).toBe(false);
 
           const stopped = track(stopManagedProviderLocalServices(), "stop");
           const replacement = track(
@@ -256,7 +255,6 @@ describe("provider local service shutdown", () => {
     overlapping.release();
     replacement.release();
 
-    // The unreleased request belonged to the dead child, not this idle replacement.
     const recovered = await acquireService(target);
     expect(captureServicePid(healthUrl)).not.toBe(replacementPid);
     expect((await fetch(healthUrl, { signal })).status).toBe(200);
@@ -299,7 +297,6 @@ describe("provider local service shutdown", () => {
     if (!child) {
       throw new Error("Expected the owned child process");
     }
-    // Hold the platform's authoritative completion fact while the child really exits.
     let restoreObservation: () => void;
     if (process.platform === "win32") {
       const realEmit = child.emit.bind(child);
@@ -340,7 +337,6 @@ describe("provider local service shutdown", () => {
       void stopped.catch(() => {});
       if (closed) {
         try {
-          // Native close must finish before advancing the withheld observation's deadlines.
           await closed;
         } finally {
           await vi.runAllTimersAsync();
@@ -367,4 +363,83 @@ describe("provider local service shutdown", () => {
     expect(isPidAlive(replacementPid)).toBe(false);
     expect(hasManagedProviderLocalServices()).toBe(false);
   });
+
+  function denySignals(
+    denied: (pid: number, processSignal: string | number | undefined) => boolean,
+  ) {
+    const realKill = process.kill.bind(process);
+    return vi.spyOn(process, "kill").mockImplementation((pid, processSignal) => {
+      if (denied(pid, processSignal)) {
+        throw Object.assign(new Error(`kill ${pid}: operation not permitted`), { code: "EPERM" });
+      }
+      return realKill(pid, processSignal);
+    });
+  }
+
+  it.runIf(process.platform === "linux")(
+    "stops a detached service and its SIGTERM-resistant group member when group signals are denied",
+    async () => {
+      const port = await fixture.claimPort();
+      const memberPidPath = path.join(tempDirs.make("local-service-group-"), "member.pid");
+      let pid: number | undefined;
+      let memberPid: number | undefined;
+      const lease = await acquireService(
+        serviceTarget(
+          port,
+          "local-group-signal-denied",
+          `const {spawn}=require("node:child_process");const fs=require("node:fs");const http=require("node:http");const child=spawn(process.execPath,["-e",'process.on("SIGTERM",()=>{});setInterval(()=>{},1000);'],{stdio:"ignore"});fs.writeFileSync(${JSON.stringify(memberPidPath)},String(child.pid));http.createServer((req,res)=>res.end("ok")).listen(${port},"127.0.0.1");`,
+        ),
+      );
+      const kill = denySignals((signalled) => signalled < 0);
+      try {
+        pid = captureServicePid(`http://127.0.0.1:${port}/v1/models`);
+        memberPid = Number(await fs.readFile(memberPidPath, "utf8"));
+        lease.release();
+
+        await stopManagedProviderLocalServices();
+
+        expect(isPidAlive(pid)).toBe(false);
+        expect(isPidAlive(memberPid)).toBe(false);
+        expect(hasManagedProviderLocalServices()).toBe(false);
+      } finally {
+        kill.mockRestore();
+        killPidIfAlive(memberPid);
+        killPidIfAlive(pid);
+      }
+    },
+    20_000,
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "reuses a healthy service after a stop that could not signal it",
+    async () => {
+      const port = await fixture.claimPort();
+      const healthUrl = `http://127.0.0.1:${port}/v1/models`;
+      const target = serviceTarget(port, "local-stop-denied-reuse");
+      const lease = await acquireService(target);
+      const originalPid = captureServicePid(healthUrl);
+      const kill = denySignals(
+        (signalled, processSignal) =>
+          processSignal !== 0 && (signalled === originalPid || signalled === -originalPid),
+      );
+      try {
+        lease.release();
+        await expect(stopManagedProviderLocalServices()).rejects.toThrow(
+          `Local model service process tree ${originalPid} did not stop`,
+        );
+        expect(isPidAlive(originalPid)).toBe(true);
+
+        const reused = await acquireService(target);
+        expect(captureServicePid(healthUrl)).toBe(originalPid);
+        expect((await fetch(healthUrl)).ok).toBe(true);
+        reused.release();
+      } finally {
+        kill.mockRestore();
+      }
+      await stopManagedProviderLocalServices();
+      expect(isPidAlive(originalPid)).toBe(false);
+      expect(hasManagedProviderLocalServices()).toBe(false);
+    },
+    20_000,
+  );
 });

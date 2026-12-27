@@ -19,7 +19,11 @@ export function resolveModelAuthPolicy(
   }
   if (
     ctx.mode === "oauth" &&
-    GOOGLE_GENERATION_CAPABILITIES.some((capability) => capability === ctx.capability)
+    (ctx.capability === "embedding" ||
+      ctx.capability === "audio" ||
+      ctx.capability === "video" ||
+      ctx.capability === "decision" ||
+      GOOGLE_GENERATION_CAPABILITIES.some((capability) => capability === ctx.capability))
   ) {
     return {
       authRequirement: "api-key",

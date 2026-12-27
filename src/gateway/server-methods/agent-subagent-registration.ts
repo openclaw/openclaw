@@ -49,7 +49,6 @@ function resolveTrustedGroupMetadata(params: {
   inherited?: TrustedGroupMetadata;
 }): TrustedGroupMetadata {
   return {
-    // Group trust can be inherited from the parent run or recovered from conversation-shaped keys.
     groupId:
       params.stored.groupId ??
       params.inherited?.groupId ??
@@ -102,7 +101,6 @@ function requestGroupMatchesTrusted(params: {
 }): boolean {
   const requestGroupId = params.requestGroupId?.trim();
   if (!requestGroupId) {
-    // Missing group metadata is accepted so non-group channels keep the same send path.
     return true;
   }
   return Boolean(params.trustedGroupId && requestGroupId === params.trustedGroupId);
@@ -121,7 +119,6 @@ async function capturePluginSubagentSessionEffects(params: {
   assertCurrent: () => void;
 }): Promise<SubagentSessionEffects> {
   const { sessionId: admittedSessionId, storePath } = params.admitted;
-  // Admission may rotate the id after persistence; only its matching snapshot owns a revision.
   const expected =
     params.admitted.entry?.sessionId === admittedSessionId
       ? { lifecycleRevision: params.admitted.entry.lifecycleRevision }
@@ -208,8 +205,6 @@ export async function registerPluginSubagentRunFromGateway(params: {
   admittedSession?: AdmittedPluginSession;
 }): Promise<void> {
   const { childSessionKey } = params;
-  // A requester-bound run belongs to that requester. Without one, the woken session is
-  // its own root: Stop on another session (main included) never reaches its work.
   const independentWake = params.requester === undefined;
   const requesterSessionKey = params.requester?.sessionKey ?? childSessionKey;
   const {
@@ -231,9 +226,6 @@ export async function registerPluginSubagentRunFromGateway(params: {
     });
     params.assertCurrent();
   }
-  // Resume a yielded run with its original audience unless the follow-up names
-  // a requester and therefore owns a separate delivery. Recheck after sibling
-  // registration in case the pause publishes while admission is in flight.
   if (
     !params.requester &&
     (await adoptPausedSubagentRunForFollowUp({
@@ -259,15 +251,11 @@ export async function registerPluginSubagentRunFromGateway(params: {
       sessionEntry,
       controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
-      // A global session key carries no agent id, so launch would otherwise resolve the
-      // requester from config and record the default agent's identity and store locators,
-      // making the wake unreachable from its own agent's Stop. Keep the admitted owner.
       ...(independentWake ? { requesterAgentId: params.childAgentId } : {}),
       requesterOrigin: params.requester?.origin,
       requesterDisplayKey: requesterSessionKey,
       task: params.task,
       cleanup: "keep",
-      // Completion must use the admitted runtime's directory scope, including session workspaces.
       agentDir: params.agentDir,
       workspaceDir:
         resolveIngressWorkspaceOverrideForSessionRun({

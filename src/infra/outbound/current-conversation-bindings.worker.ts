@@ -42,7 +42,6 @@ function runBindingTransaction<T>(
   );
 }
 
-/** The caller holds the shared-state write transaction and current host admission. */
 function touchCurrentConversationBindingInDatabase(
   db: EngineConnection,
   input: CurrentConversationBindingTouch,
@@ -110,7 +109,6 @@ export const conversationBindingOperations = {
     input: readonly ConversationRef[],
     { stateOptions },
   ): ReadonlyArray<SessionBindingRecord | null> =>
-    // Worker-local reads cannot inherit the host's retained discovery snapshot.
     withExistingOpenClawStateDatabaseReadOnly(
       ({ db }) => inspectCurrentConversationBindingRecordsInDatabase(db, input),
       stateOptions(),

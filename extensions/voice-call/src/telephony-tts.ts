@@ -4,18 +4,15 @@ import { convertPcmToMulaw8k } from "openclaw/plugin-sdk/realtime-voice";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { VoiceCallTtsConfig } from "./config.js";
 
-/** Core runtime TTS API used by the telephony adapter. */
 export type TelephonyTtsRuntime = Pick<
   PluginRuntime["tts"],
   "prepareTtsRequest" | "textToSpeechTelephony"
 >;
 
-/** Provider facade used by Twilio/webhook code for telephony synthesis. */
 export type TelephonyTtsProvider = Awaited<ReturnType<typeof createTelephonyTtsProvider>>;
 
 export const TELEPHONY_DEFAULT_TTS_TIMEOUT_MS = 8000;
 
-/** Create a TTS provider that honors voice-call overrides and converts PCM to mulaw. */
 export async function createTelephonyTtsProvider(params: {
   coreConfig: OpenClawConfig;
   ttsOverride?: VoiceCallTtsConfig;
@@ -73,8 +70,6 @@ export async function createTelephonyTtsProvider(params: {
       }
 
       const format = result.outputFormat?.trim().toLowerCase();
-      // Bundled provider contracts: Azure/Gradium emit raw-8khz-8bit-mono-mulaw/ulaw_8000;
-      // ElevenLabs/OpenAI emit pcm_22050/pcm. An absent format is the shipped PCM default.
       const isRawMulaw = format === "raw-8khz-8bit-mono-mulaw" || format === "ulaw_8000";
       if (isRawMulaw && result.sampleRate === 8_000) {
         return result.audioBuffer;

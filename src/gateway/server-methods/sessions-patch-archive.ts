@@ -60,7 +60,6 @@ import {
 } from "./sessions-shared.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** Drain archive targets before entering a mutation lane; a failed target cannot undo another target's receipt. */
 export async function prepareSessionPatchArchives(
   params: Pick<
     SessionPatchArchiveParams,
@@ -194,8 +193,6 @@ async function prepareSessionPatchArchive(
     );
   }
   const selected = params.target.initialTarget;
-  // Planning is read-only. The source owner joins receipt publication without
-  // reserving the database writer; the mutation still rereads inside its FIFO.
   const source = await captureSessionEntrySourceAssertion({
     scope: {
       agentId: selected.agentId,
@@ -208,6 +205,9 @@ async function prepareSessionPatchArchive(
       ...archivePolicyFields,
       ...(params.target.fullPatch.expectedSidebarRoot !== undefined
         ? ["sidebarRoot" as const]
+        : []),
+      ...(params.target.fullPatch.expectedSidebarParentKey !== undefined
+        ? ["$sidebarParentKey" as const]
         : []),
       ...(params.target.fullPatch.expectedCategory !== undefined ? ["category" as const] : []),
     ],
@@ -325,6 +325,7 @@ async function prepareSessionPatchArchiveFromSource(
     cfg,
     context: params.context,
     entry: preview.entry,
+    previousEntry: entry,
     key: target.key,
     patch: target.fullPatch,
     sessionKey: canonicalKey,
@@ -386,7 +387,6 @@ async function prepareSessionPatchArchiveFromSource(
     });
     stoppingProcesses = true;
     try {
-      // An archived chat is hidden, so nothing would manage what it still runs.
       await stopSessionExecProcesses(
         entry?.sessionId ? [...sessionKeys, entry.sessionId] : sessionKeys,
         assertCurrent,
@@ -500,7 +500,6 @@ export function validateSessionPatchArchiveProjection(params: {
   );
 }
 
-/** Restore before opening admission; durable archive metadata delegates removal to GC. */
 export async function prepareSessionPatchArchiveTransition(params: {
   archived: boolean;
   existingCheckoutOnly: boolean;
@@ -540,7 +539,6 @@ export async function prepareSessionPatchArchiveTransition(params: {
           scope: params.scope,
           commitGuard,
           assertRestoreAllowed: (effect) => {
-            // The row writer consumes Undo after detached preparation. It cannot roll back Git.
             if (params.existingCheckoutOnly && effect === "recreate") {
               throw new SessionMutationAuthorizationChangedError(
                 errorShape(
@@ -563,7 +561,6 @@ export async function prepareSessionPatchArchiveTransition(params: {
   };
 }
 
-/** Times and prepares the checkout transition that Archive or Restore of this target needs. */
 export async function prepareTargetArchiveTransition(params: {
   target: PreparedPatchTarget;
   entry: SessionEntry | undefined;

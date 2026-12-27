@@ -1,5 +1,6 @@
 import { resolveStoredSessionOwnerAgentId } from "../../gateway/session-store-key.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { deleteTemplateScriptsInDatabase } from "../../templates/script-review.kernel.js";
 import { readSessionEntryStore } from "./session-accessor.sqlite-entry-store.js";
 import {
   assertPlannedLifecycleArtifactEntriesUnchanged,
@@ -50,7 +51,6 @@ export function prepareSessionAgentPurgeInDatabase(
       collectSessionStateIdsForEntry(expectedEntry),
     ),
   });
-  // Agent retirement selects entry references only. Historical windows remain under retention ownership.
   const deletePlans = entryRemovals.flatMap(({ expectedEntry: entry }) =>
     planSessionStateAfterEntryRemoval({
       archiveDirectory: input.archiveDirectory,
@@ -87,6 +87,7 @@ export function commitSessionAgentPurgeInDatabase(
   deletePlannedLifecycleArtifactEntries(database, input.entryRemovals);
   if (database.agentId === input.agentId) {
     deleteAgentToolUsageInDatabase(database.db);
+    deleteTemplateScriptsInDatabase(database.db);
   }
   return { archivedTranscripts, maintenancePlans: [applyMaintenance(database)] };
 }

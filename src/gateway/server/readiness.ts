@@ -33,7 +33,6 @@ type GatewayStartupStateDeps = {
 
 const DEFAULT_READINESS_CACHE_TTL_MS = 1_000;
 
-/** Startup waits for admission settlement; readiness retains its own agent policy. */
 export function createStartupChecker(
   deps: GatewayStartupStateDeps & { gatewayBootId?: string },
   getAgentDatabaseAdmissionRefusals?: () => readonly AgentDatabaseAdmissionRefusal[],
@@ -75,12 +74,6 @@ function shouldIgnoreReadinessFailure(
   if (health.reason === "unmanaged" || health.reason === "stale-socket") {
     return true;
   }
-  // Channel restarts spend time in backoff with running=false before the next
-  // lifecycle re-enters startup grace. Keep readiness green during that handoff
-  // window, but still surface hard failures once restart attempts are exhausted.
-  // A failed ingress start lands in the same backoff window, so it gets the same
-  // grace: the next start re-proves ingress, and once the ladder stops setting
-  // restartPending the account stays red instead of hiding dead inbound.
   const restartableReason =
     health.reason === "not-running" || health.reason === "ingress-unavailable";
   const inRestartHandoff =
@@ -241,7 +234,6 @@ export function createReadinessChecker(
         return {
           publish: () => {
             const current = getStartup();
-            // An unprepared refusal cannot become ready without observing the runtime.
             return read(undefined, undefined, current.status === "started" ? startup : current);
           },
         };

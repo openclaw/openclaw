@@ -30,7 +30,7 @@ import "../../../styles/session-panel-rail.css";
 import "./chat-session-panels.css";
 import "./chat-processes-panel.css";
 
-export type ChatProcessesPanelProps = SessionPanelProps & {
+type ChatProcessesPanelProps = SessionPanelProps & {
   mobile: boolean;
   showRequest?: () => ChatProcessShowRequest | undefined;
   onBackToDetails?: (instanceId: string, source: HTMLButtonElement) => void;
@@ -75,11 +75,9 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
     );
     const presentation = createProcessesPresentation(panel);
     const data = () => panel().snapshot;
-    // Full Processes keeps its failed-read empty/loading states; compact Details retains rows.
     const rows = () => (data().readError ? [] : data().rows);
     const visibleError = (loading: boolean) =>
       data().readError ? (loading ? null : data().readError) : data().error;
-    // Only local return targets/offsets reset on denied access; output remains with the data owner.
     const emptyNavigation = (): {
       listTop: number;
       selected: string | null;
@@ -101,7 +99,6 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
         Object.assign(draft, emptyNavigation());
       }
     }, emptyNavigation());
-    // Rendered selection observes denial transitions even while the detail is closed.
     const selected = () => navigation.selected;
     const open = (row: SessionProcessSummary) => {
       setNavigation((draft) => {
@@ -611,7 +608,6 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       </div>
     );
     const retry = () => void panel().refresh();
-    // Read fallbacks must not replace the retained content's navigation refs.
     const ReadFallback = (fallbackProps: {
       loading: boolean;
       retry: (button: HTMLButtonElement) => void;

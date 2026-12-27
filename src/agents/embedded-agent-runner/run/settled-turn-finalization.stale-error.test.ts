@@ -28,8 +28,6 @@ vi.mock("../../harness/selection.js", () => ({
 vi.mock("../../../plugin-sdk/session-transcript-runtime.js", () => ({
   appendAssistantMirrorMessageByIdentity: mocks.append,
 }));
-// This suite stubs persistence; resolve its synthetic paths without opening a
-// host database. The runner boundary suite uses the real resolver and SQLite.
 // mock-isolation: synthetic session targets must not open the host session database.
 vi.mock("../../run-session-target.js", () => ({
   resolveAgentRunSessionTarget: vi.fn(
@@ -131,7 +129,6 @@ describe("settled-turn finalization after an earlier tool failure", () => {
         skipPreparedUserTurnMessage: true,
         suppressNextUserMessagePersistence: true,
       });
-      // The unrecovered earlier failure must reach the summary's instruction.
       expect(preparedAttempt.prompt).toContain(TOOL_FAILURE_INSTRUCTION);
       expect(settledAttempt).toBe(attempt);
       expect(result.finalizationOutcome).toBe(outcome);

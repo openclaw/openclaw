@@ -4,7 +4,6 @@ import { roleName } from "./people-format.ts";
 import { unreadySandboxRoles } from "./people-roles.ts";
 import type { Role } from "./types.ts";
 
-/** The page's handoff of sandbox setup to the owner's agent, shared by every notice. */
 export type SandboxSetup = {
   status: () => "idle" | "asking" | "asked" | "failed";
   ask: (roles: readonly Role[]) => void;
@@ -23,7 +22,6 @@ function reason(role: Role): string {
     : roleText("sandboxImageMissing");
 }
 
-/** Says which roles cannot be granted until their sandbox is set up, and offers to ask OpenClaw. */
 export function SandboxRoleNotice(props: { roles: Role[]; setup?: SandboxSetup }) {
   const unready = () => unreadySandboxRoles(props.roles);
   const status = () => props.setup?.status() ?? "idle";

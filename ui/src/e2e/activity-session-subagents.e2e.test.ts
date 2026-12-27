@@ -15,6 +15,7 @@ suite.define(() => {
           key: "agent:main:planning",
           kind: "direct" as const,
           label: "Subagent speed options and selection",
+          hasAutomation: true,
           updatedAt: Date.now(),
         };
         const child = {
@@ -22,6 +23,14 @@ suite.define(() => {
           kind: "direct" as const,
           label: "Subagent: Verify release checks",
           spawnedBy: parent.key,
+          updatedAt: Date.now(),
+        };
+        const automation = {
+          key: "agent:main:daily",
+          kind: "direct" as const,
+          createdVia: "cron" as const,
+          label: "Subagent digest",
+          hasActiveRun: true,
           updatedAt: Date.now(),
         };
         const publication = {
@@ -38,19 +47,19 @@ suite.define(() => {
             "sessions.list": {
               cases: [
                 {
-                  match: { excludeSubagents: true, excludeSystem: true },
+                  match: { excludeSubagents: true, excludeSystem: true, excludeCron: true },
                   response: chatSessionListResponse([parent]),
                 },
                 {
                   match: { excludeSubagents: true },
-                  response: chatSessionListResponse([publication, parent]),
+                  response: chatSessionListResponse([publication, automation, parent]),
                 },
-                { response: chatSessionListResponse([publication, child, parent]) },
+                { response: chatSessionListResponse([publication, child, automation, parent]) },
               ],
             },
           },
         });
-        await page.goto(`${suite.server.baseUrl}activity`);
+        await page.goto(`${suite.server.baseUrl}activity?type=all`);
         const rows = page.locator("[data-activity-session]");
         await page.locator(`[data-activity-session="${parent.key}"]`).waitFor();
         await page
@@ -62,7 +71,7 @@ suite.define(() => {
         const activityRequests = async () =>
           (await gateway.getRequests("sessions.list"))
             .map((request) => asNullableRecord(request.params))
-            .filter((params) => params?.includePeople === true);
+            .filter((params) => params?.source === "activity");
 
         await page.locator("openclaw-activity-page").getByRole("searchbox").fill("Subagent");
         await expect
@@ -72,6 +81,7 @@ suite.define(() => {
             ),
           )
           .toBe(true);
+        expect((await activityRequests()).some((params) => params?.activeOnly === true)).toBe(true);
         const beforeRefresh = (await activityRequests()).length;
         await gateway.emitGatewayEvent("sessions.changed", {
           sessionKey: child.key,
@@ -84,7 +94,10 @@ suite.define(() => {
         expect(await rows.textContent()).toContain(parent.label);
         expect(
           (await activityRequests()).every(
-            (params) => params?.excludeSubagents === true && params?.excludeSystem === true,
+            (params) =>
+              params?.excludeSubagents === true &&
+              params.excludeSystem === true &&
+              params.excludeCron === true,
           ),
         ).toBe(true);
       },

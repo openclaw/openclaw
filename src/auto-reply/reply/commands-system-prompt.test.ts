@@ -2,9 +2,8 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.async.js";
 import { makeBootstrapWarn, resolveBootstrapContextForRun } from "../../agents/bootstrap-files.js";
-import type { resolveRuntimeChannelPromptContext } from "../../agents/runtime-capabilities.js";
+import { resolveAgentRuntimePrompt } from "../../agents/runtime-prompt.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
-import { buildSystemPromptParams } from "../../agents/system-prompt-params.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -24,29 +23,12 @@ const { createOpenClawCodingToolsAsyncMock, logWarnMock, makeBootstrapWarnMock }
   }),
 );
 
-// mock-isolation: Fix channel prompt facts without loading live channel plugin state.
-vi.mock("../../agents/runtime-capabilities.js", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  resolveRuntimeChannelPromptContext: vi.fn<typeof resolveRuntimeChannelPromptContext>(() => ({
-    runtimeChannel: "telegram",
-    runtimeCapabilities: ["voice"],
-    reactionGuidance: { level: "minimal", channel: "Telegram" },
-    messageToolHints: ["Use the message tool."],
+// mock-isolation: Keep host and channel discovery in the runtime prompt suite.
+vi.mock("../../agents/runtime-prompt.js", () => ({
+  resolveAgentRuntimePrompt: vi.fn(async () => ({
+    runtimeInfo: { host: "unknown", os: "unknown", arch: "unknown", node: process.version },
   })),
 }));
-
-// mock-isolation: Keep shell discovery independent of the host running the prompt fixture.
-vi.mock("../../agents/shell-utils.js", () => ({
-  resolveRuntimeShell: vi.fn(async () => "zsh"),
-}));
-
-// mock-isolation: Use a fixed machine label without reading host identity.
-vi.mock("../../infra/machine-name.js", () => ({
-  getMachineDisplayName: vi.fn(async () => "test-host"),
-}));
-
-// mock-isolation: Use a fixed OS label without reading the host platform.
-vi.mock("../../infra/os-summary.js", () => ({ resolveRuntimeOsLabel: vi.fn(() => "TestOS 1.0") }));
 
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const createLogger = (subsystem: string): SubsystemLogger => ({
@@ -87,18 +69,6 @@ vi.mock("../../skills/runtime/session-snapshot.js", async (importOriginal) => ({
   resolveReusableWorkspaceSkillSnapshot: vi.fn(() => ({
     snapshot: { prompt: "", skills: [], resolvedSkills: [] },
     shouldRefresh: false,
-  })),
-}));
-
-vi.mock("../../agents/model-selection.js", () => ({
-  resolveDefaultModelForAgent: vi.fn(() => ({ provider: "openai", model: "gpt-5" })),
-}));
-
-// mock-isolation: Keep host discovery outside command prompt fixtures.
-vi.mock("../../agents/system-prompt-params.js", () => ({
-  resolveSystemPromptRepoRoot: async () => undefined,
-  buildSystemPromptParams: vi.fn(() => ({
-    runtimeInfo: { host: "unknown", os: "unknown", arch: "unknown", node: process.version },
   })),
 }));
 
@@ -216,7 +186,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
     expect(vi.mocked(ensureSandboxWorkspaceForSession)).not.toHaveBeenCalled();
   });
 
-  it("records bootstrap exclusions for generated command prompts", async () => {
+  it("records bootstrap warnings for generated command prompts", async () => {
     await resolveCommandsSystemPromptBundle(makeParams());
 
     expect(vi.mocked(makeBootstrapWarn)).toHaveBeenCalledWith({
@@ -227,8 +197,8 @@ describe("resolveCommandsSystemPromptBundle", () => {
     const bootstrapParams = firstArg(vi.mocked(resolveBootstrapContextForRun));
     const warn = bootstrapParams.warn as ((message: string) => void) | undefined;
     expect(warn).toEqual(expect.any(Function));
-    warn?.("excluding automatic memory context");
-    expect(logWarnMock).toHaveBeenCalledWith("excluding automatic memory context");
+    warn?.("bootstrap context warning");
+    expect(logWarnMock).toHaveBeenCalledWith("bootstrap context warning");
   });
 
   it("prefers the target session entry for bootstrap and tool metadata", async () => {
@@ -250,11 +220,9 @@ describe("resolveCommandsSystemPromptBundle", () => {
       sessionId: "target-session",
       agentId: "target",
     });
-    expect(firstArg(vi.mocked(buildSystemPromptParams))).toMatchObject({
-      runtime: {
-        sessionKey: "agent:target:telegram:direct:target-session",
-        sessionId: "target-session",
-      },
+    expect(firstArg(vi.mocked(resolveAgentRuntimePrompt))).toMatchObject({
+      sessionKey: "agent:target:telegram:direct:target-session",
+      sessionId: "target-session",
     });
     expect(firstArg(vi.mocked(createOpenClawCodingToolsAsync))).toMatchObject({
       agentId: "target",

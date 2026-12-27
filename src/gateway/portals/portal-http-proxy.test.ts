@@ -81,7 +81,7 @@ function expectWaiting(result: HttpResult, port: number) {
   expect(result.headers["content-security-policy"]).not.toContain("unsafe-inline");
 }
 
-function cookieTarget(value: string, received: Array<string | undefined> = []) {
+function cookieTarget(value: string, received: Array<string | undefined>) {
   return (req: IncomingMessage, res: ServerResponse) => {
     received.push(req.headers.cookie);
     if (req.url === "/set") {
@@ -93,7 +93,6 @@ function cookieTarget(value: string, received: Array<string | undefined> = []) {
 
 function createWorkerStreamPair() {
   const [gatewayStream, workerStream] = duplexPair({ allowHalfOpen: false });
-  // WebSocket closure delivers EOF to its peer; Node 22's duplexPair does not forward destroy.
   gatewayStream.once("close", () => workerStream.push(null));
   workerStream.once("close", () => gatewayStream.push(null));
   return [gatewayStream, workerStream] as const;
@@ -458,7 +457,6 @@ describe("portal HTTP proxy", () => {
     expect(result.headers["x-app"]).toBe("kept");
     expect(result.headers["referrer-policy"]).toBe("no-referrer");
     expect(result.headers["x-target-hop"]).toBeUndefined();
-    // Node may add its own connection-local Keep-Alive header; the upstream value must not pass.
     expect(result.headers["keep-alive"]).not.toBe("upstream-secret=17");
     expectSafeHeaders(receivedHeaders, portal.publicUrl);
     expect(receivedHeaders).toMatchObject({
@@ -660,7 +658,6 @@ describe("portal HTTP proxy", () => {
         browserResponse.on("error", () => undefined);
         browserResponse.once("close", resolve);
       });
-      // Produce the body only after the proxy has delivered the upstream headers.
       if (completion === "complete") {
         appResponse!.end("data: started\n\n");
       } else if (completion === "abort") {
@@ -721,7 +718,6 @@ describe("portal HTTP proxy", () => {
 
   it("reaches IPv6-only targets through the localhost dual-stack dial", async () => {
     mockIpv4OnlyLocalhostLookup();
-    // Keep IPv4 unclaimed by sibling fixtures while the target binds only ::1.
     const claim = await acquireTestPortBlock({ offsets: [0] });
     const v6Port = claim.port;
     const v6Target = createServer((req, res) => {
@@ -749,7 +745,6 @@ describe("portal HTTP proxy", () => {
       targetPort: target.port,
       target: kind === "worker" ? workerTarget() : undefined,
     });
-    // A later upgrade needs a new worker stream, not the earlier HTTP connection.
     expect(await authenticatedCall(portal)).toMatchObject({ status: 200, body: "target" });
     targetWebSocketSetCookie = "socket=ready; Domain=target.example; Path=/; HttpOnly";
     const { socket: ws, setCookies: upgradeCookies } = await openWebSocket(
@@ -761,7 +756,6 @@ describe("portal HTTP proxy", () => {
         "X-Forwarded-Proto": "https",
       },
       (req) => {
-        // ws installs its own Connection header after user headers.
         req.setHeader("Connection", "Upgrade, x-remove-me");
         req.end();
       },

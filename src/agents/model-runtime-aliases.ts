@@ -1,6 +1,3 @@
-/**
- * Resolves CLI runtime aliases to provider/model auth labels and execution ids.
- */
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
@@ -28,12 +25,10 @@ import {
 
 const RETIRED_MODEL_PICKER_PROVIDERS = new Set(["codex", "codex-cli"]);
 
-/** True for retired provider ids that should stay out of model selection surfaces. */
 export function isRetiredModelPickerProvider(provider: string): boolean {
   return RETIRED_MODEL_PICKER_PROVIDERS.has(normalizeProviderId(provider));
 }
 
-/** Creates a provider visibility predicate for model picker rendering. */
 export function createModelPickerVisibleProviderPredicate(
   params: { config?: OpenClawConfig; env?: NodeJS.ProcessEnv; includeSetupRegistry?: boolean } = {},
 ): (provider: string) => boolean {
@@ -50,7 +45,6 @@ export function createModelPickerVisibleProviderPredicate(
   };
 }
 
-/** True for CLI runtime provider ids such as `claude-cli` and `google-gemini-cli`. */
 export function isCliRuntimeProvider(
   provider: string,
   params: { config?: OpenClawConfig } = {},
@@ -143,14 +137,8 @@ export function areRuntimeModelRefsEquivalent(
   );
 }
 
-/** Route a `<cli-runtime>/<model>` row shares with a canonical row config pins to that runtime. */
 export type CliRuntimeTwinRoute = { key: string; runtime: string; alias: boolean };
 
-/**
- * Resolves an entry's twin route during owner-scoped preparation; model-id equivalence is plugin
- * policy, so reads must not recompute it. A runtime chosen only by a session override has no
- * twin: choosing that canonical row can reset to a different configured route.
- */
 export function resolveCliRuntimeTwinRoute(
   entry: { provider: string; id: string },
   scope: {
@@ -182,11 +170,6 @@ export function resolveCliRuntimeTwinRoute(
   return { key: `${canonical}/${modelId}\0${runtime}`, runtime, alias: aliasOf !== undefined };
 }
 
-/**
- * Drops CLI runtime rows whose canonical twin is listed on the same runtime, so one model and
- * route appear once. An alias stays when a selection policy (the agent's manual policy or a
- * Gateway role) allows it but not its canonical twin.
- */
 export function omitCliRuntimeAliasTwins<
   T extends { provider: string; id: string; agentRuntime?: { id: string } },
 >(
@@ -273,8 +256,6 @@ function resolveCliRuntimeFromAuthProfile(
   const configuredProfiles = params.cfg?.auth?.profiles ?? {};
   const { agentId, preparedAuthDirectories, readPreparedAuthStore } = params;
   const env = preparedAuthDirectories?.env ?? process.env;
-  // Login and auth-order commands own the credential store, not config metadata.
-  // Reuse its published snapshot without reopening SQLite on a request path.
   const store =
     params.preparedAuthStore ??
     (readPreparedAuthStore && agentId && preparedAuthDirectories
@@ -327,8 +308,6 @@ function resolveCliRuntimeFromAuthProfile(
     (selection.order.length === 0 ||
       selection.order.some((profileId) => store?.profiles[profileId] !== undefined))
   ) {
-    // Keep empty orders and existing stored profiles authoritative. Only an order
-    // of missing profiles may use the canonical stale-profile repair below.
     return undefined;
   }
 

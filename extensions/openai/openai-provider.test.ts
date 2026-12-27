@@ -110,8 +110,6 @@ describe("buildOpenAIProvider", () => {
       Record<string, unknown>
     >;
     expect(openaiModels.length).toBeGreaterThan(0);
-    // Transport selection is runtime-owned; a manifest row pinning api/baseUrl
-    // would bypass route policy.
     for (const entry of openaiModels) {
       expect(entry.api, `catalog row ${String(entry.id)} must not pin api`).toBeUndefined();
       expect(entry.baseUrl, `catalog row ${String(entry.id)} must not pin baseUrl`).toBeUndefined();
@@ -314,6 +312,108 @@ describe("buildOpenAIProvider", () => {
       });
       expect(fetchGuard).not.toHaveBeenCalled();
       expect(result.outcomes).toEqual([{ provider: "openai", status: "unavailable" }]);
+    },
+  );
+
+  it("enriches only the listed GPT-6.3 Astra ID when the account supplies no metadata", async () => {
+    const { provider } = await runCatalogWithFetchGuard({
+      auth: { mode: "api_key", apiKey: "openai-test-astra", source: "env" },
+      fetchGuard: async ({ url }) => ({
+        response: Response.json(
+          url.endsWith("/v1/models")
+            ? { data: [{ id: "gpt-6.3-astra" }, { id: "gpt-6.3-astra-test" }] }
+            : { models: [] },
+        ),
+        finalUrl: url,
+        release: async () => {},
+      }),
+    });
+    expect(provider.models[0]?.compat).not.toHaveProperty("supportedReasoningEfforts");
+    expect(provider.models[0]).not.toHaveProperty("contextWindows");
+    expect(provider.models).toMatchObject([
+      {
+        id: "gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
+        contextWindow: 1_050_000,
+        contextTokens: 272_000,
+        maxTokens: 128_000,
+        input: ["text", "image"],
+        compat: {
+          supportedServiceTiers: ["default", "priority"],
+          supportsTopP: false,
+          cachesInstructions: false,
+        },
+      },
+      { id: "gpt-6.3-astra-test", name: "gpt-6.3-astra-test", input: ["text"] },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps a subscription audio denial across duplicates (grant first: %s)",
+    async (grantFirst) => {
+      const slug = "synthetic-duplicate";
+      const grant = { slug, input_modalities: ["text", "audio"] };
+      const denial = { slug, input_modalities: ["text"] };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-duplicate-${grantFirst}`,
+          profileId: "openai:duplicate",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({ models: grantFirst ? [grant, denial] : [denial, grant] }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.outcomes).toMatchObject([{ modelAudioInput: { byModel: { [slug]: false } } }]);
+      expect(result.provider.models.map((model) => model.input)).toEqual([["text"]]);
+    },
+  );
+
+  it.each([false, true])(
+    "preserves non-chat subscription rows (non-chat first: %s)",
+    async (first) => {
+      const voice = {
+        slug: "voice-only",
+        input_modalities: ["text", "audio"],
+        output_modalities: ["audio"],
+      };
+      const weak = { slug: voice.slug, input_modalities: ["text", "audio"] };
+      const chat = {
+        ...weak,
+        slug: "chat",
+        output_modalities: ["text"],
+        capabilities: { chat: true },
+      };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-nonchat-${first}`,
+          profileId: "openai:audio",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({
+            models: [
+              ...(first ? [voice, weak] : [weak, voice]),
+              { ...voice, slug: "single" },
+              chat,
+            ],
+          }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.provider.models).toMatchObject([
+        { id: voice.slug, inference: { chat: false }, input: ["text"] },
+        { id: "single", inference: { chat: false }, input: ["text"] },
+        { id: "chat", input: ["text", "audio"] },
+      ]);
+      expect(result.outcomes).toMatchObject([
+        { modelAudioInput: { byModel: { [voice.slug]: false, single: false, chat: true } } },
+      ]);
     },
   );
 

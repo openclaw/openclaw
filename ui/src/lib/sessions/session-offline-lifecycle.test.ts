@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import { resolveBaseSessionMutationRequiredScope } from "../../../../src/shared/session-method-scopes-base.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import {
   createGatewayStoreTestStore,
@@ -12,6 +11,7 @@ import {
 import { projectSidebarAgentVisibility } from "../../components/app-sidebar-session-archive-visibility.ts";
 import { createSessionDataHost } from "../../components/session-data-controller.test-support.ts";
 import { SessionDataOwner } from "../../components/session-data.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
 import { showToast } from "../toast.ts";
@@ -93,9 +93,7 @@ async function setup(archived = false, scopes = ["operator.admin"], metadata = f
         throw new Error(metadata ? "label already in use: Taken" : "Lifecycle denied");
       }
       if (!row) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Session changed before patch. Retry.",
+        throw gatewayRequestError("INVALID_REQUEST", "Session changed before patch. Retry.", {
           details: { reason: "session-changed" },
         });
       }
@@ -113,9 +111,7 @@ async function setup(archived = false, scopes = ["operator.admin"], metadata = f
         throw new Error("Lifecycle denied");
       }
       if (!row && missingReject) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Session changed before deletion. Retry.",
+        throw gatewayRequestError("INVALID_REQUEST", "Session changed before deletion. Retry.", {
           details: { reason: "session-changed" },
         });
       }
@@ -549,7 +545,6 @@ it("releases a dispatched archive when transport replacement rejects the old req
   await dispatched.promise;
   expect(h.row()?.archived).toBe(true);
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
-  // GatewayProtocolClient.stop flushes every pending request before replacement.
   vi.spyOn(h.current(), "stop").mockImplementationOnce(() =>
     reply.reject(new Error("gateway client stopped")),
   );
@@ -682,7 +677,6 @@ it.each([false, true])("retains offline metadata on replacement=%s", async (repl
   });
   expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   expect(h.patches()).toHaveLength(0);
-  // A consequential field cannot hitch a ride with an otherwise safe label.
   await expect(h.patchMetadata({ label: "Unsafe", pinned: true })).resolves.toBeNull();
   if (replace) {
     h.replace();
@@ -783,7 +777,6 @@ it("keeps the last icon choice when it overlaps an earlier appearance reset", as
   ]);
   await vi.waitFor(() => expect(h.row()?.icon).toBe("star"));
   expect(h.gateway.snapshot.deferredIntentCount).toBe(0);
-  // A leaked optimistic claim would mask this later authoritative value.
   h.setServerFields({ icon: "moon", color: "red", updatedAt: 50 });
   await h.sessions.refresh({ agentId: "main", force: true });
   expect(h.row()).toMatchObject({ icon: "moon", color: "red" });

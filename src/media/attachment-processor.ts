@@ -20,7 +20,6 @@ export async function prepareMediaAttachment(
   signal?: AbortSignal,
 ): Promise<PreparedAttachment> {
   signal?.throwIfAborted();
-  // Attachments forbid interior whitespace; oversized encoded input cannot become admissible.
   const size =
     Math.floor((input.base64.length * 3) / 4) -
     (input.base64.endsWith("==") ? 2 : input.base64.endsWith("=") ? 1 : 0);

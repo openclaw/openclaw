@@ -1,9 +1,5 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 
-// Correlates hook authorization with execute: session fields differ across
-// that boundary in production and provider tool-call ids are not globally
-// unique, so the hook mints a UUID returned via adjusted params (handed
-// through unchanged by core); model-supplied values are always overwritten.
 export const AUTHORIZATION_NONCE_PARAM = "authorizationNonce";
 
 type PendingRequest = {
@@ -13,8 +9,6 @@ type PendingRequest = {
   reason: string;
 };
 
-// Approval callbacks are not awaited by core. Join their writes across broker
-// instances before reading SQLite; this tracks work, never authorization.
 const pendingWrites = new Map<string, { request: PendingRequest; completion: Promise<void> }>();
 
 function matchesRequest(candidate: PendingRequest, request: PendingRequest): boolean {
@@ -67,10 +61,6 @@ export async function consumePendingAuthorization<T extends PendingRequest>(
     : await consumeUniquePendingAuthorization(store, request);
 }
 
-// Fallback when the nonce param was dropped: before_tool_call results merge
-// last-writer-wins, so another plugin returning params can strip the nonce.
-// A single unambiguous match on caller identity is safe to honor; anything
-// ambiguous fails closed.
 async function consumeUniquePendingAuthorization<T extends PendingRequest>(
   store: PluginStateKeyedStore<T>,
   request: PendingRequest,

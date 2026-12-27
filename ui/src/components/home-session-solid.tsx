@@ -26,6 +26,7 @@ import { LoadingState } from "./solid/loading-state.tsx";
 registerEnglishCatalog(registerAssistantContextEnglish);
 
 type Props = {
+  active?: boolean;
   sessionKey: string;
   agentId: string;
   homeDock?: boolean;
@@ -39,8 +40,52 @@ function HomeSelectionTargetRegistration(props: { resolveSelection: HomeSelectio
   return null;
 }
 
-/** The real Home conversation; its surrounding dock owns placement and focus. */
+function PluginSelectionButton(props: {
+  host: () => HTMLElement;
+  onAttach: (text: string) => void;
+}) {
+  const [selectionAvailable, setSelectionAvailable] = createSignal(false);
+  const externalSelection = () => {
+    const selected = window.getSelection();
+    return selected && !selected.isCollapsed && !props.host().contains(selected.anchorNode)
+      ? selected
+      : null;
+  };
+  const updateSelectionAvailability = () => setSelectionAvailable(Boolean(externalSelection()));
+  onSettled(() => {
+    const stop = listen(document, "selectionchange", updateSelectionAvailability);
+    updateSelectionAvailability();
+    return stop;
+  });
+  const attachSelection = (event: MouseEvent) => {
+    event.preventDefault();
+    const selected = externalSelection();
+    if (!selected) {
+      return;
+    }
+    props.onAttach(selected.toString());
+  };
+  return (
+    <button
+      type="button"
+      class="oc-icon-button oc-icon-button--28 rail-header__action"
+      aria-label={t("assistantPanel.attachSelection")}
+      disabled={!selectionAvailable()}
+      title={t("assistantPanel.attachSelectionTooltip")}
+      onMouseDown={attachSelection}
+      onClick={(event) => {
+        if (event.detail === 0) {
+          attachSelection(event);
+        }
+      }}
+    >
+      <Icon name="messageSquare" />
+    </button>
+  );
+}
+
 export function HomeSession(input: Partial<Props>) {
+  const active = () => input.active ?? true;
   const sessionKey = () => input.sessionKey ?? "";
   const agentId = () => input.agentId ?? "";
   const defaultWorkContext: ChatWorkContext = { page: "chat" };
@@ -66,12 +111,10 @@ export function HomeSession(input: Partial<Props>) {
         })
       : true;
   });
-  // Reset the context controls when the dock switches between Home and a plugin.
   const [includeContext, setIncludeContext] = createSignal(() => {
     void input.homeDock;
     return true;
   });
-  const [selectionAvailable, setSelectionAvailable] = createSignal(false);
   const scope = createMemo(() =>
     JSON.stringify([
       app.gateway.connection.gatewayUrl,
@@ -95,26 +138,7 @@ export function HomeSession(input: Partial<Props>) {
     selection: selection() || undefined,
   }));
   const owner = () => JSON.stringify([app.gateway.connection.gatewayUrl, agentId(), sessionKey()]);
-  const externalSelection = () => {
-    const selected = window.getSelection();
-    return selected && !selected.isCollapsed && !host.contains(selected.anchorNode)
-      ? selected
-      : null;
-  };
-  const updateSelectionAvailability = () => setSelectionAvailable(Boolean(externalSelection()));
-  onSettled(() => {
-    const stop = listen(document, "selectionchange", updateSelectionAvailability);
-    updateSelectionAvailability();
-    return stop;
-  });
-  const attachSelection = (event: MouseEvent) => {
-    // Capture on the explicit action before focus clears the selection.
-    event.preventDefault();
-    const selected = externalSelection();
-    if (!selected) {
-      return;
-    }
-    const text = selected.toString();
+  const attachSelectionText = (text: string) => {
     if (text.trim()) {
       setSelection(truncateUtf16Safe(text, 640));
       setIncludeContext(true);
@@ -122,61 +146,51 @@ export function HomeSession(input: Partial<Props>) {
   };
   return (
     <openclaw-home-session ref={(element) => (host = element)}>
-      <div class="assistant-panel-context">
-        <Show when={!input.workContextAttachment}>
-          <Show
-            when={includeContext()}
-            fallback={
-              <button type="button" class="btn btn--sm" onClick={() => setIncludeContext(true)}>
-                {t("assistantPanel.includeContext")}
-              </button>
-            }
-          >
-            <details>
-              <summary>
-                {t("assistantPanel.context", { context: context().title || context().page })}
-              </summary>
-              <pre>{formatChatWorkContext(context())}</pre>
-            </details>
+      <Show when={!input.homeDock || selection()}>
+        <div class="assistant-panel-context">
+          <Show when={!input.homeDock}>
+            <Show when={!input.workContextAttachment}>
+              <Show
+                when={includeContext()}
+                fallback={
+                  <button type="button" class="btn btn--sm" onClick={() => setIncludeContext(true)}>
+                    {t("assistantPanel.includeContext")}
+                  </button>
+                }
+              >
+                <details>
+                  <summary>
+                    {t("assistantPanel.context", { context: context().title || context().page })}
+                  </summary>
+                  <pre>{formatChatWorkContext(context())}</pre>
+                </details>
+                <button
+                  type="button"
+                  class="oc-icon-button oc-icon-button--28 rail-header__action"
+                  aria-label={t("assistantPanel.removeContext")}
+                  onClick={() => setIncludeContext(false)}
+                >
+                  <Icon name="x" />
+                </button>
+              </Show>
+            </Show>
+            <PluginSelectionButton host={() => host} onAttach={attachSelectionText} />
+          </Show>
+          <Show when={selection()}>
             <button
               type="button"
-              class="oc-icon-button oc-icon-button--28 rail-header__action"
-              aria-label={t("assistantPanel.removeContext")}
-              onClick={() => setIncludeContext(false)}
+              class="btn btn--sm"
+              aria-label={t("assistantPanel.removeSelection")}
+              onClick={() => setSelection("")}
             >
-              <Icon name="x" />
+              {t("assistantPanel.selection")} <Icon name="x" />
             </button>
           </Show>
-        </Show>
-        <button
-          type="button"
-          class="oc-icon-button oc-icon-button--28 rail-header__action"
-          aria-label={t("assistantPanel.attachSelection")}
-          disabled={!selectionAvailable()}
-          title={t("assistantPanel.attachSelectionTooltip")}
-          onMouseDown={attachSelection}
-          onClick={(event) => {
-            if (event.detail === 0) {
-              attachSelection(event);
-            }
-          }}
-        >
-          <Icon name="messageSquare" />
-        </button>
-        <Show when={selection()}>
-          <button
-            type="button"
-            class="btn btn--sm"
-            aria-label={t("assistantPanel.removeSelection")}
-            onClick={() => setSelection("")}
-          >
-            {t("assistantPanel.selection")} <Icon name="x" />
-          </button>
-        </Show>
-      </div>
+        </div>
+      </Show>
       <Loading fallback={<LoadingState />}>
         <Show when={available()} fallback={<HomeSessionUnavailable agentId={agentId()} />}>
-          <Show when={input.homeDock}>
+          <Show when={input.homeDock && active()}>
             <HomeSelectionTargetRegistration
               resolveSelection={(sourceNode) => {
                 const target = pane;
@@ -188,6 +202,7 @@ export function HomeSession(input: Partial<Props>) {
                 }
                 return (annotation) => {
                   if (
+                    !active() ||
                     target.composerElement?.disabled !== false ||
                     !target.stageSelectionComment(annotation)
                   ) {
@@ -209,7 +224,9 @@ export function HomeSession(input: Partial<Props>) {
                 prop:sessionKey={sessionKey()}
                 prop:agentId={agentId()}
                 prop:inputRegion="dock"
-                prop:active={true}
+                prop:active={active()}
+                prop:presented={active()}
+                prop:visuallyPresented={active()}
                 prop:compact={true}
                 prop:viewport={{ narrow: true }}
                 prop:workContext={

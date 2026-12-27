@@ -1,4 +1,3 @@
-/** Doctor-owned migration from workspace TOOLS.md into the AGENTS.md Tools section. */
 import { isUtf8 } from "node:buffer";
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
@@ -156,7 +155,6 @@ function addsPosixReaders(
   source: PosixFilePermissions,
   destination: PosixFilePermissions,
 ): boolean {
-  // Owner and group membership take precedence over other bits, including denied owner reads.
   for (const uid of new Set([source.uid, destination.uid, undefined])) {
     for (const sourceGroup of [false, true]) {
       for (const destinationGroup of [false, true]) {
@@ -221,8 +219,6 @@ async function readMigrationFileSnapshot(
   ) {
     throw new Error(`${path.basename(filePath)} changed while opening it for migration`);
   }
-  // Both the merged file and archive must preserve the source bytes; decoding
-  // with replacement would corrupt content before the source is unlinked.
   if (!isUtf8(file.buffer)) {
     throw new Error(
       `File is not valid UTF-8: ${filePath}; preserve its bytes and convert a copy to UTF-8 before retrying`,
@@ -368,7 +364,6 @@ export async function collectToolsMdMigrationFindings(
           const agentsPath = path.join(target.workspaceDir, DEFAULT_AGENTS_FILENAME);
           const agentsContent = (await readMigrationFileSnapshot(agentsPath, true)).content;
           const mergedChars = mergeToolsMdIntoAgentsMd(agentsContent, source.content).length;
-          /** One finding per agent whose own bootstrap budget cannot hold the merged file. */
           for (const agentId of target.agentIds) {
             const bootstrapMaxChars = resolveBootstrapMaxChars(cfg, agentId);
             if (mergedChars <= bootstrapMaxChars) {
@@ -398,7 +393,6 @@ export async function collectToolsMdMigrationFindings(
   return findings;
 }
 
-/** Read-only: whether `maybeMigrateToolsMd` with repair would migrate a workspace's TOOLS.md. */
 export async function checkToolsMdMigrationPending(
   cfg: OpenClawConfig,
 ): Promise<DoctorMaintenancePending> {
@@ -502,7 +496,6 @@ export async function maybeMigrateToolsMd(params: {
             await using handle = await fs.open(tempPath, "wx", 0o600);
             await handle.writeFile(merged, "utf8");
             if (process.platform !== "win32" && stat) {
-              // Changing the owner must not grant the new UID the staging file's owner-read bit.
               await handle.chmod(0o000);
               await handle.chown(stat.uid, stat.gid);
             }
@@ -518,8 +511,6 @@ export async function maybeMigrateToolsMd(params: {
             }
             await handle.sync();
           }
-          // Doctor is a single-operator flow. This final snapshot catches edits before
-          // commit without retaining the retired cross-process claim protocol.
           const current = await readMigrationFileSnapshot(agentsPath, true);
           if (
             current.content !== agentsContent ||
@@ -544,14 +535,11 @@ export async function maybeMigrateToolsMd(params: {
           throw new Error("AGENTS.md changed after TOOLS.md migration was written");
         }
       }
-      // Fence an earlier AGENTS rename before the durable source unlink, including reruns.
       await syncDirectoryIfSupported(target.workspaceDir);
       const current = await readMigrationFileSnapshot(source.path);
       if (sha256Hex(current.content) !== source.sha256) {
         throw new Error("TOOLS.md changed during migration");
       }
-      // The original bytes are durable in both the archive and merged AGENTS.md;
-      // the single-operator migration deliberately has no concurrent-writer claim.
       const currentStat = syncFs.lstatSync(source.path);
       if (
         !current.stat ||

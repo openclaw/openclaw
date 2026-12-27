@@ -1,4 +1,3 @@
-// Inspect authored manifests: invalid rows must not disappear before the naming check.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";

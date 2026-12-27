@@ -131,7 +131,6 @@ function observationHarness(
     (closing ??= (async () => {
       stdout.end();
       stderr.end();
-      // The outcome owns output errors; cleanup joins EOF and the decoder's final callback.
       await Promise.allSettled([finished(stdout), finished(stderr), consumption.drain()]);
       journal.resolve();
       exit.resolve({ code: 0, signal: null });
@@ -190,7 +189,6 @@ it("retains only bounded startup metadata from split stderr on a successful work
   harness.stderr.write(JSON.stringify({ ...phase, content: "private tool output" }) + "\n");
   harness.stderr.write(JSON.stringify({ ...phase, phase: "private tool output" }) + "\n");
   harness.stderr.write("x".repeat(1024) + "\n");
-  // Preparation has more than 32 records; readiness must still reach durable node logs.
   for (let index = 0; index < 40; index++) {
     harness.stderr.write(JSON.stringify({ ...phase, phase: "skills-lock-ready" }) + "\n");
   }
@@ -217,7 +215,6 @@ describe("node worker output framing", () => {
     await harness.send(encodeResult("first"));
     await harness.stopped;
     await expect(harness.drainOutput()).rejects.toBe(failure);
-    // Rejection handlers must settle before checking that child exit still owns completion.
     await nextEventLoopTurn();
     expect(harness.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
     expect(settled).not.toHaveBeenCalled();

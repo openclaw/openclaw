@@ -41,7 +41,6 @@ export async function isPanelSelectOpen(page: Page, id: string): Promise<boolean
   return false;
 }
 
-// The focused frame chain follows the actual click through transformed and cross-origin frames.
 export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | undefined> {
   for (let frame = page.mainFrame(); ;) {
     const handle: JSHandle<SelectElement | null> = await frame.evaluateHandle(() => {
@@ -55,8 +54,6 @@ export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | und
       if (active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement) {
         return active;
       }
-      // Authored base-select pickers already paint in the page. A closed or inline list
-      // never needs a second picker, even if a click leaves focus on that select.
       return active instanceof HTMLSelectElement &&
         active.matches(":open") &&
         getComputedStyle(active, "::picker(select)").appearance !== "base-select"
@@ -110,7 +107,6 @@ export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | und
   }
 }
 
-// An unaddressed dismissal consumes a click or Escape only while the native menu is open.
 export async function finishPanelSelect(
   page: Page,
   id: string | null,
@@ -126,8 +122,6 @@ export async function finishPanelSelect(
   }
   menus.delete(page);
   const closeNativePopup = async () => {
-    // CDP Escape does not close the macOS popup. Blurring the control dismisses it;
-    // restore focus only if the page did not move it during the blur event.
     return await menu.element
       .evaluate((select) => {
         if (select instanceof HTMLSelectElement && select.matches(":focus:open")) {
@@ -140,7 +134,6 @@ export async function finishPanelSelect(
         return false;
       })
       .catch((error: unknown) => {
-        // A navigation destroys the previous document and dismisses its popup.
         if (
           menu.frame.isDetached() ||
           page.isClosed() ||
@@ -155,7 +148,6 @@ export async function finishPanelSelect(
       });
   };
   try {
-    // Preserve the option the user actually saw if the site reorders or replaces its options.
     if (index !== null) {
       try {
         const option = await menu.options.evaluateHandle(
@@ -187,7 +179,6 @@ export async function finishPanelSelect(
           await option.dispose();
         }
       } catch (error) {
-        // Keep the original choice error if dismissing the popup also fails.
         await closeNativePopup().catch(() => {});
         throw error;
       }

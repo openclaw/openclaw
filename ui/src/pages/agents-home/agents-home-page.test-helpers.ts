@@ -179,7 +179,6 @@ export function createPage(options: PageOptions = {}) {
       return { plugins: [], diagnostics: [], mutationAllowed: true };
     }
     if (method === "templates.add.apply") {
-      // The Gateway answers with the id it chose; here the requested one is always free.
       const agentId = "agentId" in args ? String(args.agentId) : "";
       await options.applyWait;
       const acknowledged = "acknowledgeClawHubRisk" in args && args.acknowledgeClawHubRisk === true;
@@ -192,7 +191,6 @@ export function createPage(options: PageOptions = {}) {
             warning: options.clawHubTrustWarning ?? "Review this ClawHub release before adding it.",
           },
         });
-        // A correlated Gateway answer, not a lost request.
         retainGatewayResponsePayload(refusal, undefined);
         throw refusal;
       }

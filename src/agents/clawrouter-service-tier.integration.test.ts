@@ -125,6 +125,8 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
                       model("alias/tier-fixture", tierCards(["default", "priority"])),
                       model("openai/key-limited", tierCards(["default", "priority", "ultrafast"])),
                       model("openai/standard-key", tierCards(["default", "priority"])),
+                      model("openai/gpt-6.3-astra"),
+                      model("openai/gpt-4.1-mini"),
                       model("openai/default-only", tierCards(["default"])),
                       model("openai/unknown-tiers"),
                       model("openai/malformed-tiers", ["priority", null, {}]),
@@ -164,7 +166,7 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
             });
             const payload = requests.at(-1)?.body;
             if (
-              mode === "reject-tier" ||
+              (mode === "reject-tier" && payload?.service_tier !== "default") ||
               (payload?.model === "openai/key-limited" && payload.service_tier === "ultrafast") ||
               (payload?.model === "openai/standard-key" && payload.service_tier === "priority")
             ) {
@@ -240,19 +242,13 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     clearLiveCatalogCacheForTests();
   });
 
-  function prepare(
-    params: {
-      fallbackActive?: boolean;
-      configured?: Record<string, unknown>;
-      override?: Record<string, unknown>;
-      id?: string;
-      api?:
-        | "openai-responses"
-        | "openai-completions"
-        | "anthropic-messages"
-        | "google-generative-ai";
-    } = {},
-  ) {
+  function prepare(params: {
+    fallbackActive?: boolean;
+    configured?: Record<string, unknown>;
+    override?: Record<string, unknown>;
+    id?: string;
+    api?: "openai-responses" | "openai-completions" | "anthropic-messages" | "google-generative-ai";
+  }) {
     const id = params.id ?? "openai/tier-fixture";
     const row = discovered.models.find((candidate) => candidate.id === id);
     if (!row) {
@@ -380,6 +376,20 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     },
   );
 
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["openai/gpt-6.3-astra", {}, "low"],
+    ["openai/gpt-6.3-astra", { textVerbosity: "high" }, "high"],
+    ["openai/gpt-6.3-astra", { text_verbosity: null }, undefined],
+    ["openai/gpt-4.1-mini", { textVerbosity: "high" }, undefined],
+    ["anthropic/tier-fixture", { textVerbosity: "high" }, undefined],
+  ])("sends %s with configured %o at text verbosity %s", async (id, configured, verbosity) => {
+    const result = await call({ id, configured });
+    expect(result.stopReason).toBe("stop");
+    const body = requests.at(-1)?.body;
+    expect(body?.model).toBe(id);
+    expect((body?.text as { verbosity?: string } | undefined)?.verbosity).toBe(verbosity);
+  });
+
   it("advertises exact catalog tiers through the picker light-policy owner", () => {
     expect(catalogRequests).toEqual([
       { path: "/v1/catalog", authorization: "Bearer synthetic-catalog-key" },
@@ -461,14 +471,11 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     ]);
   });
 
-  it("preserves a direct Fast request even when the key only permits Standard", async () => {
+  it("uses Standard immediately when the key no longer permits Fast", async () => {
     const before = requests.length;
     const result = await call({ id: "openai/standard-key", override: { fastMode: true } });
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain("allowed tiers: default");
-    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
-      "priority",
-    ]);
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([undefined]);
   });
 
   it("uses Standard on fallback when it is the only permitted speed", async () => {
@@ -483,19 +490,37 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual(["default"]);
   });
 
-  it("rejects explicit Ultrafast when the model catalog does not declare it", async () => {
+  it("uses Fast for a direct Ultrafast request when the key permits Fast but not Ultrafast", async () => {
     const before = requests.length;
-    const result = await call({ override: { fastMode: "ultrafast" } });
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain(
-      "does not advertise ultrafast; supported tiers: default, flex, priority",
-    );
-    expect(requests).toHaveLength(before);
+    const result = await call({ id: "openai/key-limited", override: { fastMode: "ultrafast" } });
+    expect(result.stopReason).toBe("stop");
+    expect(requests.slice(before).map((request) => request.body.service_tier)).toEqual([
+      "priority",
+    ]);
   });
 
-  it("surfaces a disallowed requested tier with allowed tiers and never silently downgrades", async () => {
-    const request = await rejectedCall("reject-tier", { override: { fastMode: true } });
-    expect(request.body.service_tier).toBe("priority");
+  it("retries a stale Fast grant at Standard without changing the request or next turn", async () => {
+    const before = requests.length;
+    const params = { override: { fastMode: true } };
+    mode = "reject-tier";
+    try {
+      const result = await call(params);
+      expect(result.stopReason).toBe("stop");
+      expect(result.content).toMatchObject([{ type: "text", text: "fixture answer" }]);
+    } finally {
+      mode = "complete";
+    }
+    const first = requests[before]!;
+    expect(first.body.service_tier).toBe("priority");
+    expect(requests.slice(before + 1)).toEqual([
+      { ...first, body: { ...first.body, service_tier: "default" } },
+    ]);
+    expect((await call(params)).stopReason).toBe("stop");
+    expect(requests.at(-1)?.body.service_tier).toBe("priority");
+  });
+
+  it("does not promote a rejected Flex tier", async () => {
+    await rejectedCall("reject-tier", { configured: { serviceTier: "flex" } });
   });
 
   it.each([true, "ultrafast"] as const)(

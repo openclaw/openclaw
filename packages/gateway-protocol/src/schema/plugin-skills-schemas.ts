@@ -6,7 +6,6 @@ import { stringLiteralUnion } from "./string-literal-union.js";
 const name = Type.String({ minLength: 1, maxLength: 256 });
 const filePath = Type.String({ minLength: 1, maxLength: 512 });
 
-/** Paths select files inside a declared skill; omitted means its SKILL.md entry. */
 export const PluginsSkillsReadParamsSchema = Type.Union([
   closedObject({
     source: Type.Literal("installed"),
@@ -36,7 +35,6 @@ export const PluginsSkillsReadResultSchema = closedObject({
   version: Type.Optional(name),
   files: Type.Array(PluginSkillFileSchema, { maxItems: SKILL_LIBRARY_MAX_FILES }),
   directories: Type.Array(filePath, { maxItems: SKILL_LIBRARY_MAX_FILES * 2 }),
-  /** False means directory enumeration failed, not merely that a binary cannot render. */
   inventoryComplete: Type.Boolean(),
 });
 export type PluginsSkillsReadParams = Static<typeof PluginsSkillsReadParamsSchema>;

@@ -72,7 +72,6 @@ it("records one undoable change when two clients apply the same draft", async ()
 });
 
 it("applies a multi-file draft as one change that a single undo reverts", async () => {
-  // A Doctor export: a draft directory with a support file and no recorded reason.
   const draftDir = path.join(resolveWorkshopDraftsDir({}, "main"), "deploy-proposal-1");
   await fs.mkdir(path.join(draftDir, "references"), { recursive: true });
   await fs.writeFile(path.join(draftDir, "SKILL.md"), skillFile("deploy", "Run make ship."));
@@ -142,8 +141,6 @@ it("keeps the live skill whole when a later draft file cannot be written", async
     filePath: "references/notes.md",
     content: "notes\n",
   });
-  // SKILL.md is valid, but references/notes.md is a file in the live skill, so the nested
-  // support file cannot be written after it.
   const draftDir = path.join(resolveWorkshopDraftsDir({}, "main"), "deploy-proposal-3");
   await fs.mkdir(path.join(draftDir, "references", "notes.md"), { recursive: true });
   await fs.writeFile(path.join(draftDir, "SKILL.md"), skillFile("deploy", "Run make ship."));

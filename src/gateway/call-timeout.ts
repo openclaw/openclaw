@@ -49,7 +49,6 @@ export function modelRunWaitOptions(
   let acceptedRequestId: string | undefined;
   return {
     client: {
-      // The caller owns the deadline, even if a healthy peer sends no socket ticks.
       tickWatchTimeoutMs: timeoutMs,
       onEvent: (event: EventFrame) => {
         if (

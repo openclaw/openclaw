@@ -72,8 +72,6 @@ async function sendWithDeliveryResults(
           }
         : undefined,
     );
-    // Injected send dependencies can return only their final result. Native sends
-    // already report each accepted activity before a later send can fail.
     if (!childReported) {
       acceptedResults.push(result);
       if (onDeliveryResult) {
@@ -83,7 +81,6 @@ async function sendWithDeliveryResults(
     return result;
   } catch (error) {
     const partial = isChannelPartialDeliveryError(error) ? error : undefined;
-    // A native partial receipt already includes this send's progress observations.
     const earlierResults = partial ? acceptedResults.slice(0, acceptedBeforeSend) : acceptedResults;
     if (earlierResults.length === 0) {
       throw error;
@@ -113,8 +110,6 @@ function resolveMSTeamsThreadTarget(to: string, threadId?: string | number | nul
     to.startsWith("19:") ||
     graphChannelId.startsWith("19:") ||
     graphChannelId.includes("@thread");
-  // Keep the resolved root on the target so proactive lookup and Connector
-  // delivery use this turn's thread, not the latest stored conversation root.
   if (!normalizedThreadId || /(?:^|;)messageid=/iu.test(to) || !isConversationTarget) {
     return to;
   }

@@ -29,7 +29,6 @@ function freezeLocalUserIngress(facts: GatewayLocalUserIngressFacts): GatewayLoc
   return ingress;
 }
 
-/** The creation owner supplies these facts only after checking its live agent caller. */
 export function prepareGatewayAgentToolIngress(params: {
   agentId: string;
   representedProfileId?: string;
@@ -56,14 +55,12 @@ export function prepareGatewayAgentToolIngress(params: {
   );
 }
 
-/** Only prepared host ingress supplies facts; copied or public lookalikes carry none. */
 export function readGatewayLocalUserIngressFacts(
   ingress: GatewayLocalUserIngress | undefined,
 ): GatewayLocalUserIngressFacts | undefined {
   return ingress && preparedIngress.has(ingress) ? ingress.facts : undefined;
 }
 
-/** Collected turns retain attribution only when every source supplies the same attach facts. */
 export function combineGatewayLocalUserIngress(
   sources: readonly (GatewayLocalUserIngress | undefined)[],
 ): GatewayLocalUserIngress | undefined {
@@ -98,7 +95,6 @@ function safeDisplayLabel(value: string | null | undefined): string | undefined 
     : undefined;
 }
 
-/** Prepare attribution once from authenticated connection facts; credentials never become people. */
 export function prepareGatewayLocalUserIngress(params: {
   authMethod?: GatewayAuthResult["method"];
   authenticatedUserExpected: boolean;

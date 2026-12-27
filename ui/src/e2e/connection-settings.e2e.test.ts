@@ -165,7 +165,6 @@ suite.define(() => {
       await gateway.waitForRequest("connect", { after: connectsBeforeRetry });
       expect(await button(connection, "Reconnecting…").isDisabled()).toBe(true);
 
-      // Leave the original handshake unanswered while connecting to the replacement target.
       const socketCount = await gateway.getSocketCount();
       const replacementUrl = "ws://127.0.0.1:19998";
       await field(connection, "Gateway URL").fill(replacementUrl);

@@ -83,7 +83,6 @@ export function registerTerminalSubagentSessionEventTest({
     } satisfies Parameters<typeof controller.completeSubagentRun>[0];
 
     await withOperatorSessionSubscriber(async (ws) => {
-      // Establish the seeded row before testing its terminal update rather than discovery.
       expect(
         await rpcReq(ws, "sessions.describe", { key: entry.childSessionKey, agentId: "main" }),
       ).toMatchObject({

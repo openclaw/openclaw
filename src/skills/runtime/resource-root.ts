@@ -30,7 +30,6 @@ export function prepareSkillReadRoot(
   });
 }
 
-/** Keep the admitted raw tail, including symlink/.. traversal and literal ~ names. */
 function relativeSkillReadPath(directoryPath: string, filePath: string): string | undefined {
   if (!isPathInside(directoryPath, filePath)) {
     return undefined;
@@ -46,7 +45,6 @@ function relativeSkillReadPath(directoryPath: string, filePath: string): string 
   return path.relative(directoryPath, filePath) === "" ? "." : undefined;
 }
 
-/** Capture caller-owned workspace aliases before any selected directory can be replaced. */
 export function createSkillReadPathResolver(
   roots: readonly SkillReadRoot[],
   workspaceRoots: readonly string[],
@@ -89,7 +87,6 @@ export function createSkillReadPathResolver(
   };
 }
 
-/** Legacy SDK snapshots need the same directory admission as discovery-owned snapshots. */
 export function captureSkillReadRoot(directoryPath: string): SkillReadRoot {
   try {
     const directory = `${directoryPath}${path.sep}.`;
@@ -108,7 +105,6 @@ export function captureSkillReadRoot(directoryPath: string): SkillReadRoot {
   }
 }
 
-/** Reconstitute the admitted physical root in the process that will open the file. */
 export async function openSkillReadRoot(admission: SkillReadRoot) {
   if ("error" in admission.identity) {
     throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);

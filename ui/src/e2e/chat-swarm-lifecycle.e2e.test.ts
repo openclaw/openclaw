@@ -231,7 +231,6 @@ suite.define(() => {
           ),
           message("next", "user", "Now look at the next change.", 7, "next"),
         ];
-        // Child retention can expire independently of durable tool results.
         const retiredParent = {
           updatedAt: 1,
           key: sessionKey,
@@ -261,7 +260,6 @@ suite.define(() => {
         await page.reload();
         await pane.getByText("Now look at the next change.", { exact: true }).waitFor();
         expect(await swarm.count()).toBe(0);
-        // Open retained work, then any aggregates; standalone launches need no second group.
         await pane.locator(".chat-work-group .chat-activity-group__summary").click();
         const closedGroups = pane.locator(
           '.chat-activity-group:not(.chat-work-group) > .chat-activity-group__summary[aria-expanded="false"]',
@@ -269,7 +267,6 @@ suite.define(() => {
         while (await closedGroups.count()) {
           await closedGroups.first().click();
         }
-        // Launches share one lifecycle row; the hidden wait becomes a row per outcome.
         const tools = pane.locator(".chat-tool-msg-summary");
         await expect.poll(() => tools.count()).toBe(2);
         await tools
@@ -277,7 +274,6 @@ suite.define(() => {
           .locator(".chat-tool-row__toggle")
           .click({ position: { x: 4, y: 4 } });
         if (viewport.count > 1) {
-          // The shared row opens to one row per launch; each keeps its own receipt.
           await tools
             .nth(1)
             .locator(".chat-tool-row__toggle")
@@ -291,9 +287,7 @@ suite.define(() => {
         );
         expect(await pane.locator('[data-test-id="chat-delegation"]').count()).toBe(0);
         expect(await pane.locator(".chat-thread .chat-subagent-activity").count()).toBe(0);
-        // The retained tool stays with the completed request, before the next user turn.
         const next = pane.getByText("Now look at the next change.", { exact: true });
-        // Expanded results can push the next turn past the mounted transcript window on a phone.
         const thread = pane.locator(".chat-thread");
         await waitForTranscriptScrollIdle(thread);
         await thread.hover({ position: { x: 16, y: 16 } });

@@ -1,6 +1,3 @@
-/**
- * Resolves MCP transport command, environment, and timeout configuration.
- */
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
@@ -9,6 +6,8 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
+import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
+import type { McpConfig } from "../config/types.mcp.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { resolveHttpMcpServerLaunchConfig, type HttpMcpTransportType } from "./mcp-http.js";
@@ -19,9 +18,6 @@ import {
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
 
-// Resolves raw MCP server config into the transport shape used by bundle MCP
-// runtime startup. Stdio is preferred when launch config is valid; otherwise
-// HTTP/SSE transports are attempted with normalized timeout fields.
 type ResolvedBaseMcpTransportConfig = {
   description: string;
   connectionTimeoutMs: number;
@@ -54,8 +50,6 @@ type ResolvedMcpTransportConfig = ResolvedStdioMcpTransportConfig | ResolvedHttp
 const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_WARNED_DROPPED_STDIO_ENV_KEYS = 4096;
-// Warning state spans repeated MCP transport resolutions in one gateway process;
-// bounding it means evicted server/env pairs can re-warn instead of growing unbounded.
 const warnedDroppedStdioEnvKeys = createDedupeCache({
   ttlMs: 0,
   maxSize: MAX_WARNED_DROPPED_STDIO_ENV_KEYS,
@@ -82,7 +76,25 @@ export function resolveMcpRequestTimeoutMs(
   );
 }
 
-/** Resolve one MCP server's launch transport config, or null when unsupported. */
+export function resolveMcpTraceparentOrigin(
+  mcp: McpConfig | undefined,
+  name: string,
+): string | undefined {
+  const origins = mcp?.traceparentOrigins;
+  const servers = mcp?.servers;
+  if (!origins || !servers || !Object.hasOwn(origins, name) || !Object.hasOwn(servers, name)) {
+    return undefined;
+  }
+  const allowed = parseMcpTraceparentOrigin(origins[name]);
+  if (!allowed) {
+    return undefined;
+  }
+  const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
+  return declared?.kind === "http" && new URL(declared.url).origin === allowed
+    ? allowed
+    : undefined;
+}
+
 export function resolveMcpTransportConfig(
   serverName: string,
   rawServer: unknown,
@@ -110,8 +122,6 @@ export function resolveMcpTransportConfig(
       : undefined,
   );
   if (stdioLaunch.ok) {
-    // A command-bearing server is always treated as stdio even when HTTP-ish
-    // aliases are present, matching existing MCP config precedence.
     return {
       kind: "stdio",
       transportType: "stdio",

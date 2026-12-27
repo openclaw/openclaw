@@ -10,7 +10,7 @@ import {
 } from "../../../auto-reply/reply/message-injection-authority.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import type { UserMessage } from "../../../llm/types.js";
-import { hasPromptImageInput } from "../../../media/prompt-image-input.js";
+import { promptAnswerMediaKind } from "../../../media/prompt-image-input.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../../sessions/session-controller.backend-contracts.js";
 import { runBestEffortCallback } from "../../embedded-agent-subscribe.callback.js";
 import {
@@ -28,13 +28,9 @@ import type {
   EmbeddedAgentQueueMessageOptions,
   EmbeddedAgentQueueMessageResult,
 } from "../run-state.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import type { EmbeddedAttemptSteeringAdmission } from "./attempt-steering-admission.js";
 
-type SteeringClosure = Pick<
-  EmbeddedAttemptSteeringAdmission,
-  "closedSignal" | "withdrawnYieldMail"
->;
+type SteeringClosure = Pick<EmbeddedAttemptSteeringAdmission, "closedSignal" | "withdrawnMail">;
 
 type EmbeddedAgentActiveSessionSteerTarget = {
   agent?: Partial<
@@ -44,7 +40,6 @@ type EmbeddedAgentActiveSessionSteerTarget = {
   subscribe: AgentSession["subscribe"];
 };
 
-/** Control only the queued input held by this exact active session. */
 export function createPendingSteerToolControl(
   activeSession: Pick<AgentSession, "agent">,
   isCurrent: () => boolean,
@@ -60,7 +55,6 @@ export function createPendingSteerToolControl(
       if (!isPending(queueIdentity, queuedFollowup)) {
         return undefined;
       }
-      // No running tool means a model request: the steer still waits, for the next model turn.
       const { interruptible, blocked } = activeSession.agent.getToolInterruptionStatus();
       return {
         status: blocked.length || !interruptible.length ? "blocked" : "available",
@@ -94,14 +88,10 @@ function notifyQueueObserver(callback: (() => void) | undefined): void {
   runBestEffortCallback({ callback: () => callback?.(), label: "queued steering", log });
 }
 
-/**
- * Removes one pending steered user message from both the runtime queue and its
- * exact identity-owned display entry.
- */
 async function cancelQueuedSteeringMessage(
   activeSession: EmbeddedAgentActiveSessionSteerTarget,
   queueIdentity: string,
-  withdrawnYieldMail?: UserMessage[],
+  withdrawnMail?: UserMessage[],
 ): Promise<boolean> {
   const cancelSteeringMessage = activeSession.agent?.cancelSteeringMessage;
   if (!cancelSteeringMessage) {
@@ -119,21 +109,14 @@ async function cancelQueuedSteeringMessage(
       log.warn("failed to retire queued steering display entry during cancellation");
     }
   } catch (error) {
-    // Runtime ownership is already retired; a display cleanup failure must not
-    // leave the same user turn eligible for both the old queue and its replay.
     log.warn(`failed to retire queued steering display entry: ${String(error)}`);
   }
   if (message.role === "user") {
-    withdrawnYieldMail?.push(message);
+    withdrawnMail?.push(message);
   }
   return true;
 }
 
-/**
- * Tracks one steer until commit or terminal cleanup. Admission-only receipts
- * resolve after enqueue, but retain exact-message cleanup until the run ends.
- * Only explicit delivery deadlines withdraw input before the receiving run ends.
- */
 async function steerWithTranscriptLifecycle(
   activeSession: EmbeddedAgentActiveSessionSteerTarget,
   text: string,
@@ -186,7 +169,7 @@ async function steerWithTranscriptLifecycle(
       notifyQueueObserver(unsubscribePersistenceFailure);
       abortSignal?.removeEventListener("abort", onAbort);
       closedSignal?.removeEventListener("abort", onClosed);
-      notifyQueueObserver(onQueueSettled);
+      notifyQueueObserver(() => onQueueSettled?.(err, closedSignal?.reason));
       if (err !== undefined) {
         reject(toErrorObject(err, "Non-Error rejection"));
         return;
@@ -198,21 +181,17 @@ async function steerWithTranscriptLifecycle(
       runtimeReason: MessageInjectionRuntimeReason,
     ) => {
       acceptanceOpen = false;
-      // Cancellation is best-effort but must finish before rejecting so callers
-      // do not return while a stale queued message can leak into the next turn.
-      const yieldMail =
+      // The sender already has its receipt; a yield or compaction restart saves this mail.
+      const mail =
         runtimeReason === "steering_closed" &&
         accepted &&
         waitForTranscriptCommit === false &&
-        admission?.closedSignal.reason === SESSIONS_YIELD_ABORT_REASON &&
         userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
-          ? admission.withdrawnYieldMail
+          ? admission?.withdrawnMail
           : undefined;
-      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, yieldMail).then(
+      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, mail).then(
         async (removed) => {
           if (!removed) {
-            // Queue installation precedes admission cleanup. A missing message
-            // cannot prove withdrawal until that independent admission settles.
             await steering.catch((error: unknown) => {
               accepted ||= hasAcceptedSteeringCustody(error);
             });
@@ -277,8 +256,6 @@ async function steerWithTranscriptLifecycle(
       if (type === "agent_settled" || type === "agent_handoff") {
         const handedOff = type === "agent_handoff";
         const message = `active session ${handedOff ? "handed off" : "ended"} before queued steering message was committed to the transcript`;
-        // Terminal state closes admission and owns exact queue cleanup even when
-        // steer() enqueued synchronously but its Promise has not settled yet.
         rejectAfterCancellation(message, handedOff ? "session_handoff" : "session_ended");
       }
     });
@@ -337,6 +314,7 @@ async function steerWithTranscriptLifecycle(
       currentInboundContext,
       prepareInjection,
       onAccepted,
+      options.steeringTiming,
     );
     void steering.then(
       () => {
@@ -351,9 +329,6 @@ async function steerWithTranscriptLifecycle(
             "source_cancelled",
           );
         } else if (waitForTranscriptCommit !== true && acceptanceOpen) {
-          // The caller now owns an admission receipt. Only the receiving run
-          // owns later consumption or withdrawal; do not retain a global failure
-          // listener or the completed caller's abort signal after this point.
           clearTimeout(timer);
           unsubscribePersistenceFailure();
           abortSignal?.removeEventListener("abort", onAbort);
@@ -383,8 +358,6 @@ async function steerWithTranscriptLifecycle(
       );
     }
     abortSignal?.addEventListener("abort", onAbort, { once: true });
-    // Receiving-run closure still owns withdrawal after admission-only callers
-    // have returned and released their own cancellation signal.
     closedSignal?.addEventListener("abort", onClosed, { once: true });
     if (closedSignal?.aborted) {
       onClosed();
@@ -424,12 +397,12 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
 ): Promise<void | EmbeddedAgentQueueMessageResult> {
   const isInboundUserMessage = options?.isInboundUserMessage === true;
   const mayAnswerPendingQuestion = options?.allowPendingUserInputAnswer !== false;
-  const isPlainTextAnswer = !hasPromptImageInput(options);
-  if (isInboundUserMessage && mayAnswerPendingQuestion && !isPlainTextAnswer) {
+  const mediaKind = promptAnswerMediaKind(options);
+  if (isInboundUserMessage && mayAnswerPendingQuestion && mediaKind) {
     try {
       await cancelPendingAgentQuestionForSession({
         sessionKey,
-        resolvedBy: "image-reply",
+        resolvedBy: `${mediaKind}-reply`,
         authority: resolveQuestionAuthority(canInject, authority),
       });
     } catch (error) {
@@ -439,15 +412,13 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
       if (error instanceof Error && error.name === "QuestionDispatchRefusedError") {
         throw error;
       }
-      log.warn(`failed to cancel ask_user before image steering: ${String(error)}`);
+      log.warn(`failed to cancel ask_user before media steering: ${String(error)}`);
     }
   }
-  // Non-user steering must install its transcript listener synchronously; an
-  // unnecessary await here lets callers emit before subscribe() runs.
   if (
     isInboundUserMessage &&
     mayAnswerPendingQuestion &&
-    isPlainTextAnswer &&
+    !mediaKind &&
     (await claimEmbeddedPendingUserInputAnswer(text, options, sessionKey, canInject, authority))
   ) {
     onAccepted?.();
@@ -468,6 +439,7 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
         options?.currentInboundContext,
         prepareInjection,
         onAccepted,
+        options?.steeringTiming,
       );
     } catch (error) {
       if (!hasAcceptedSteeringCustody(error)) {
@@ -496,7 +468,6 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
   }
 }
 
-// Attempt claims allow legacy steering and preserve supplied run or source-bound authority.
 export async function claimEmbeddedPendingUserInputAnswer(
   text: string,
   options: EmbeddedAgentQueueMessageOptions | undefined,
@@ -507,7 +478,7 @@ export async function claimEmbeddedPendingUserInputAnswer(
   if (
     options?.isInboundUserMessage !== true ||
     options.allowPendingUserInputAnswer === false ||
-    hasPromptImageInput(options)
+    promptAnswerMediaKind(options)
   ) {
     return false;
   }

@@ -132,7 +132,6 @@ it("prints the fallback schema when the root config is malformed", async () => {
     const stateDir = path.join(home, "selected-state");
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
     const malformed = "{\n  gateway: { port: 18789 },\n";
-    // An unresolved engine must not make schema inspection open this as SQLite.
     const unopened = "not a SQLite database";
     await fs.writeFile(configPath, malformed);
     await fs.mkdir(path.dirname(databasePath), { recursive: true });
@@ -342,7 +341,7 @@ it("keeps `config schema` stdout parseable at debug log level", async () => {
   });
 });
 
-it("gives a manual recovery path for malformed config", async () => {
+it("distinguishes a removable prefix from a syntax error in config validation", async () => {
   await withCliHome(async (home) => {
     const configPath = path.join(home, "openclaw.json");
     const validate = () =>
@@ -354,18 +353,26 @@ it("gives a manual recovery path for malformed config", async () => {
           inheritEnvironment: false,
         },
       );
-    await fs.writeFile(configPath, '{gateway: {mode: "local"}');
+    const valid = '{gateway: {mode: "local", port: 19783}}';
+    await fs.writeFile(`${configPath}.last-good`, valid);
+    await fs.writeFile(configPath, '{gateway: {mode: "local" port: 19783}}');
     const failed = validate();
     expect(failed.status, failed.stderr).toBe(1);
-    expect(JSON.parse(failed.stdout)).toMatchObject({
+    const result = JSON.parse(failed.stdout);
+    expect(result).toMatchObject({
       valid: false,
       repairHint: expect.stringMatching(/edit.*config file/i),
       issues: [{ path: "<root>", message: expect.stringContaining("JSON5") }],
     });
-    await fs.appendFile(configPath, "}");
+    expect(result.repairHint).toContain(".last-good");
+    expect(result.repairHint).not.toContain("doctor --fix");
+    await fs.copyFile(`${configPath}.last-good`, configPath);
     const corrected = validate();
     expect(corrected.status, corrected.stderr).toBe(0);
     expect(JSON.parse(corrected.stdout)).toMatchObject({ valid: true });
+
+    await fs.writeFile(configPath, `stray text\n${valid}`);
+    expect(JSON.parse(validate().stdout).repairHint).toContain("doctor --fix");
   });
 });
 

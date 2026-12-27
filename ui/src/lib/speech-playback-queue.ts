@@ -4,10 +4,6 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { speechPlaybackBlob } from "./speech-playback.runtime.ts";
 import type { SpeechSegment } from "./speech-playback.ts";
 
-/**
- * Synthesis loop behind GatewaySpeechPlayback.speak, loaded on first use to keep it out of boot.
- * The playback class still owns the audio element, cancellation and generation checks.
- */
 export async function synthesizeAndPlay(params: {
   client: GatewayBrowserClient;
   method: "tts.speak" | "talk.speak";
@@ -30,7 +26,7 @@ export async function synthesizeAndPlay(params: {
       const chunk = chunks.shift();
       if (chunk !== undefined) {
         if (chunk.signal?.aborted) {
-          continue; // The producer withdrew this segment.
+          continue;
         }
         const signal = chunk.signal
           ? AbortSignal.any([params.signal, chunk.signal])
@@ -69,7 +65,6 @@ export async function synthesizeAndPlay(params: {
         return;
       }
       if (response.signal?.aborted) {
-        // The producer withdrew this clip while it waited behind the one playing.
         pending = synthesizeNext();
         void pending.catch(() => undefined);
         continue;
@@ -77,7 +72,6 @@ export async function synthesizeAndPlay(params: {
       const playing = params.play(speechPlaybackBlob(response.result));
       if (reader) {
         pending = synthesizeNext();
-        // A prefetched result can reject before the current clip finishes.
         void pending.catch(() => undefined);
       }
       await playing;
@@ -86,7 +80,6 @@ export async function synthesizeAndPlay(params: {
       }
     }
   } finally {
-    // Unblock an outstanding read without cancelling the producer's stream.
     reader?.releaseLock();
   }
 }

@@ -1,4 +1,3 @@
-// Covers gateway port availability and diagnostics behavior.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import net from "node:net";
@@ -185,7 +184,6 @@ describe("ports helpers", () => {
       log: vi.fn(),
       exit: vi.fn() as unknown as (code: number) => never,
     };
-    // Avoid slow OS port inspection; this test only cares about messaging + exit behavior.
     await handlePortError(new PortInUseError(1234, "details"), 1234, "context", runtime).catch(
       () => {},
     );
@@ -586,7 +584,6 @@ describeUnix("inspectPortUsage", () => {
           "LISTEN 0 128 127.0.0.1:1878 0.0.0.0:*",
           'LISTEN 0 128 127.0.0.1:8080 0.0.0.0:* users:(("app",pid=100,fd=3))',
           'LISTEN 0 128 127.0.0.1:1879 0.0.0.0:* users:(("other",pid=456,fd=7))',
-          // A valid prefix neighbor must be rejected independently of the invalid port below.
           'LISTEN 0 128 127.0.0.1:18789 0.0.0.0:* users:(("prefix",pid=444,fd=8))',
           'LISTEN 0 128 127.0.0.1:187890 0.0.0.0:* users:(("other",pid=222,fd=13))',
           'ESTAB 0 0 127.0.0.1:1878 127.0.0.1:50123 users:(("LISTEN :1",pid=333,fd=14))',

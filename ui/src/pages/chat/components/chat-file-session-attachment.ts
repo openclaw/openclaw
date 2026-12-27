@@ -29,7 +29,6 @@ export type FileSessionAttachmentProps = {
   attachmentRuntime: AttachmentSidebarRuntime;
 };
 
-/** The viewer supplies original downloads; the composer owns admission and draft payloads. */
 export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
   type AttachmentRequest = {
     controller: AbortController;
@@ -118,7 +117,6 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
     !value.attachmentChat?.suggestionComposer &&
     uploadsEnabled(value.attachmentChat?.uploadConfig) &&
     Boolean(value.attachmentChat?.onAttachmentsChange);
-  // Native property callbacks supply raw next props before Solid publishes the new frame.
   const retire = (next?: FileSessionAttachmentProps) => {
     if (!request || (next && sameIdentity(request.identity, readIdentity(next)) && enabled(next))) {
       return;
@@ -184,8 +182,6 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
     );
     const completion = (async () => {
       try {
-        // The editor owns unsaved text. Clean files use their authorized original bytes,
-        // never the possibly truncated or decoded preview.
         const file = currentScope.content;
         const draft = file?.kind === "file" ? readFileDraft(file) : undefined;
         const result =

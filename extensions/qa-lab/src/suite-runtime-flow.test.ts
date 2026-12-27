@@ -1,4 +1,3 @@
-// Qa Lab tests cover suite runtime flow plugin behavior.
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -346,7 +345,6 @@ describe("qa suite runtime flow", () => {
       makeQaSuiteTestScenario("gateway-sentinel-evidence", { config: {} }),
     );
 
-    // Scenario-level details feed keyword classifiers and stay unchanged.
     expect(result.details).toBe("[public:silent] timed out after 60000ms");
     expect(result.steps.map((resultStep) => resultStep.details)).toEqual([
       undefined,

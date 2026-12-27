@@ -32,7 +32,6 @@ function labelScanParams(params: SessionTranscriptLabelParams) {
   return {
     cfg: params.cfg,
     env,
-    // Frozen migration identity plus loaded build/codec and the exact target/profile.
     cleanScanIdentity: (target: { agentId: string; storePath: string }) => [
       "session-transcript-labels:v1",
       VERSION,
@@ -44,12 +43,11 @@ function labelScanParams(params: SessionTranscriptLabelParams) {
       target.agentId,
       target.storePath,
       params.shouldRepair,
-      params.integrityCheck ?? "quick",
+      params.integrityCheck ?? null,
     ],
   };
 }
 
-/** The surgical row updates the repair writes for one session, from its read snapshot. */
 function planSessionTranscriptLabelRepair(
   reader: ReadOnlySqliteTranscriptReader,
   sessionId: string,
@@ -70,10 +68,6 @@ function planSessionTranscriptLabelRepair(
   };
 }
 
-/**
- * Read-only: whether {@link noteSessionTranscriptLabelHealth} would rewrite a session. A
- * session with a malformed sibling row is refused by the repair, so it is not work.
- */
 export async function checkSessionTranscriptLabelRepairPending(
   params: SessionTranscriptLabelParams,
 ): Promise<DoctorMaintenancePending> {
@@ -136,14 +130,13 @@ export async function noteSessionTranscriptLabelHealth(
           runOpenClawAgentWriteTransaction(
             (writeDatabase) => {
               assertSqliteTranscriptDigestUnchanged(writeDatabase, sessionId, readResult.snapshot);
-              // Surgical per-row update: preserves seq, created_at, and sessions row.
               updateSqliteTranscriptEventJsonInTransaction(writeDatabase, sessionId, updates);
             },
             databaseOptions,
             {
               operationLabel: "doctor.session-transcript-labels",
               repairAdmission: {
-                integrityCheck: params.integrityCheck ?? "quick",
+                integrityCheck: params.integrityCheck,
                 integrityTables: [
                   "transcript_events",
                   "transcript_rewrite_watermarks",
@@ -165,7 +158,6 @@ export async function noteSessionTranscriptLabelHealth(
           );
         }
       }
-      // Findings and repairs are not a clean scan, even when the repair succeeded.
       return false;
     },
   );
