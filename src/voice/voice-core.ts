@@ -141,40 +141,58 @@ async function askModel(params: {
       return null;
     }
     try {
-      const apiKey = requireApiKey(prepared.auth, prepared.model.provider);
-      const message = await completeWithPreparedSimpleCompletionModel({
-        model: prepared.model,
-        auth: { ...prepared.auth, apiKey },
-        context: {
-          systemPrompt: VOICE_SYSTEM,
-          messages: [{ role: "user", content: params.userText, timestamp: Date.now() }],
-        },
-        cfg: params.cfg,
-        agentId: params.agentId,
-        options: {
-          maxTokens: params.maxTokens,
-          temperature: 0.35,
-          // Ohne das verbraucht ein denkendes Modell das ganze Budget fuer
-          // Zwischenschritte und liefert leeren Text (gesehen bei clowy-lora).
-          reasoning: "off",
-          strictReasoningTags: true,
-          signal: controller.signal,
-        },
-      });
-      const text = sanitizeAssistantVisibleText(
-        message.content
-          .filter((block) => block.type === "text")
-          .map((block) => (typeof block.text === "string" ? block.text.trim() : ""))
-          .filter(Boolean)
-          .join("\n"),
-      ).trim();
-      if (text.length === 0) {
-        log.warn(
-          `voice pass returned no text (${message.content.length} blocks, stopReason=${message.stopReason ?? "?"})`,
-        );
+      const attempt = async (reasoning: "off" | undefined, maxTokens: number): Promise<string> => {
+        const apiKey = requireApiKey(prepared.auth, prepared.model.provider);
+        const message = await completeWithPreparedSimpleCompletionModel({
+          model: prepared.model,
+          auth: { ...prepared.auth, apiKey },
+          context: {
+            systemPrompt: VOICE_SYSTEM,
+            messages: [{ role: "user", content: params.userText, timestamp: Date.now() }],
+          },
+          cfg: params.cfg,
+          agentId: params.agentId,
+          options: {
+            maxTokens,
+            temperature: 0.35,
+            // Ohne das verbraucht ein denkendes Modell das ganze Budget fuer
+            // Zwischenschritte und liefert leeren Text (gesehen bei clowy-lora).
+            ...(reasoning ? { reasoning } : {}),
+            strictReasoningTags: true,
+            signal: controller.signal,
+          },
+        });
+        const text = sanitizeAssistantVisibleText(
+          message.content
+            .filter((block) => block.type === "text")
+            .map((block) => (typeof block.text === "string" ? block.text.trim() : ""))
+            .filter(Boolean)
+            .join("\n"),
+        ).trim();
+        if (text.length === 0) {
+          log.info(
+            `voice attempt without text (reasoning=${reasoning ?? "model default"}, maxTokens=${maxTokens}, stopReason=${message.stopReason ?? "?"})`,
+          );
+        }
+        return text;
+      };
+
+      // Manche Modelle liefern mit abgeschaltetem Reasoning leeren Text,
+      // andere brauchen schlicht mehr Budget: zweiter Versuch mit Modelldefault.
+      // Gemessen an ergo: eine 300-Zeichen-Vorlage braucht gut 300 Output-Token,
+      // mit Nachdenken mehr. Ein zu kleines Budget endet in stopReason=length
+      // ohne jeden Textblock.
+      const baseTokens = Math.max(600, Math.ceil(params.userText.length * 1.5));
+      const first = await attempt("off", baseTokens);
+      if (first.length > 0) {
+        return first;
+      }
+      const retry = await attempt(undefined, baseTokens * 2);
+      if (retry.length === 0) {
+        log.warn("voice pass returned no text after two attempts");
         return null;
       }
-      return text;
+      return retry;
     } finally {
       await prepared[Symbol.asyncDispose]();
     }
