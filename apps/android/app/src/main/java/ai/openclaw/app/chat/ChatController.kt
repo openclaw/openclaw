@@ -531,6 +531,7 @@ class ChatController internal constructor(
     val message: ChatMessage,
     val toolCallId: String,
     val order: Long = 0,
+    val offset: Int = 0,
   )
 
   internal data class StreamingAssistant(
@@ -548,6 +549,7 @@ class ChatController internal constructor(
     val run: ChatRunOwner,
     val readerKey: String,
     val notes: List<StreamingNote> = emptyList(),
+    val transcriptId: String? = null,
   )
 
   private data class RunLifecycleOwner(
@@ -1234,6 +1236,7 @@ class ChatController internal constructor(
     disableSwarmProgress()
     synchronized(gatewayScopeApplyLock) {
       if (retireRunState) {
+        refreshingRepliesState.value = emptyList()
         restoreRunStateOnReconnect = false
         clearPendingRuns()
         clearLiveRunUi()
@@ -3276,7 +3279,10 @@ class ChatController internal constructor(
         clearHistoryWindow()
         clearSideAnswers()
         val changed = _sessionKey.value != key || _sessionOwnerAgentId.value != owner
-        if (changed) chatSelectionGeneration.update { it + 1 }
+        if (changed) {
+          chatSelectionGeneration.update { it + 1 }
+          refreshingRepliesState.value = emptyList()
+        }
         val previousAgent = resolveAgentIdForSessionKey(_sessionKey.value)
         _sessionKey.value = key
         _sessionOwnerAgentId.value = owner
@@ -5083,6 +5089,9 @@ class ChatController internal constructor(
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 val notes = streamingAssistantState.value?.visibleNotes.orEmpty()
+                if (history.sessionId != null && refreshingRepliesState.value.isNotEmpty()) {
+                  refreshingRepliesState.update { replies -> replies.filter { it.transcriptId == null || it.transcriptId == history.sessionId } }
+                }
                 val finishing = refreshingRepliesState.value.filter { it.run.owner == currentChatComposerRoutingOwner() }
                 val saved = withStreamingNotes(history.messages, notes + finishing.flatMap { it.notes }, includePending = false)
                 historyWindow =
@@ -5143,6 +5152,11 @@ class ChatController internal constructor(
                 val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(saved, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
                 _messages.value = nextMessages
+                if (finishing.isNotEmpty()) {
+                  refreshingRepliesState.update { replies ->
+                    replies.filterNot { reply -> reply in finishing && reply.notes.isNotEmpty() && reply.notes.all { note -> nextMessages.any { it.id == note.message.id } } }
+                  }
+                }
                 val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
                 val completionSettled =
                   markCompletedTranscript &&
@@ -7190,7 +7204,7 @@ class ChatController internal constructor(
                     ?.values
                     .orEmpty()
                     .toList()
-                if (terminalHasAssistantMessage || notes.isNotEmpty()) ReplyRefresh(run, localRunKey(runId), notes) else null
+                if (terminalHasAssistantMessage || notes.isNotEmpty()) ReplyRefresh(run, localRunKey(runId), notes, _sessionId.value) else null
               }
             } else {
               null
@@ -7397,6 +7411,7 @@ class ChatController internal constructor(
     }
     if (eventKey == _sessionKey.value && (reason == "reset" || phase == "reset")) {
       synchronized(gatewayScopeApplyLock) {
+        refreshingRepliesState.value = emptyList()
         val history = historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.history
         if (history != null && (history.deltaCursor != null || history.olderCursor != null || history.newerCursor != null)) {
           refreshHistoryForRecovery(reopenWindow = true)
@@ -7573,7 +7588,7 @@ class ChatController internal constructor(
             val run = liveRunOwner(lifecycleRunId)
             val notes = cliStreams[run]?.notes?.values
             if (phase == "end" && run != null && !notes.isNullOrEmpty()) {
-              refreshCurrentHistoryBestEffort(finalReply = ReplyRefresh(run, localRunKey(lifecycleRunId), notes.toList()))
+              refreshCurrentHistoryBestEffort(finalReply = ReplyRefresh(run, localRunKey(lifecycleRunId), notes.toList(), _sessionId.value))
             }
             clearPendingRun(lifecycleRunId)
           } else {
@@ -7853,7 +7868,7 @@ class ChatController internal constructor(
         runId = owner?.runId,
         phase = "commentary",
       )
-    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note, toolCallId, nextNoteOrder++))
+    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note, toolCallId, nextNoteOrder++, prefix.length + live.text.takeWhile { it.isWhitespace() }.length))
     val sealed = live.copy(text = "", notes = notes, sealedPrefix = prefix + live.text)
     cliStreams[checkNotNull(owner)] = sealed
     publishStream(if (streamingAssistantState.value?.owner == owner) sealed else streamingAssistantState.value)
@@ -8528,9 +8543,7 @@ class ChatController internal constructor(
         refresh()
         if (finalReply != null && finalReply.notes.isNotEmpty()) {
           withTimeoutOrNull(pendingRunTimeoutMs) {
-            _messages.first { rows ->
-              currentChatComposerRoutingOwner() != finalReply.run.owner || finalReply.notes.all { note -> rows.any { it.id == note.message.id } }
-            }
+            refreshingRepliesState.first { finalReply !in it }
           }
         }
       }
@@ -10241,25 +10254,26 @@ internal fun withStreamingNotes(
   if (notes.isEmpty()) return messages
   val pending = notes.distinctBy { it.message.id }.sortedBy { it.order }.toMutableList()
   val result = messages.toMutableList()
+  val segments = mutableMapOf<List<ChatController.StreamingNote>, MutableList<Int>>()
   messages.forEachIndexed { index, source ->
     if (source.role != "assistant" || source.content.none { !it.text.isNullOrBlank() }) return@forEachIndexed
     // Native history can put the call in a separate row. The local transcript can omit it entirely.
     val next = messages.getOrNull(index + 1)?.takeIf { it.role == "assistant" && it.content.none { part -> !part.text.isNullOrBlank() } }
     val toolRow = if (source.content.any { it.toolActivity != null }) source else next
     val calls = toolRow?.content.orEmpty().mapNotNull { it.toolActivity?.toolCallId }
-    val match =
-      pending.firstOrNull { note ->
-        val run = note.message.runId ?: return@firstOrNull false
-        if (source.runId != null && source.runId != run) return@firstOrNull false
+    val candidates =
+      pending.filter { note ->
+        val run = note.message.runId ?: return@filter false
+        if (source.runId != null && source.runId != run) return@filter false
         val key = source.idempotencyKey
         val belongs =
           when {
             calls.isNotEmpty() -> note.toolCallId in calls && (toolRow?.runId == null || toolRow.runId == run)
             source.phase == "final_answer" -> false
-            key != null -> key.startsWith("cli-assistant:$run:interim:") || key.startsWith("cli-assistant:$run:narration:")
+            key != null -> key.startsWith("cli-assistant:$run:interim:") || key == "cli-assistant:$run:narration:${note.offset}"
             else -> source.runId == run
           }
-        if (!belongs) return@firstOrNull false
+        if (!belongs) return@filter false
         val full =
           note.message.content
             .single()
@@ -10270,9 +10284,22 @@ internal fun withStreamingNotes(
           val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
           text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
         }
-      } ?: return@forEachIndexed
-    pending.remove(match)
-    result[index] = source.copy(id = match.message.id)
+      }
+    if (candidates.isNotEmpty()) segments.getOrPut(candidates) { mutableListOf() }.add(index)
+  }
+  // A bounded page may contain only the last of several equal interim replies.
+  // Keep their live placement until the transcript disambiguates them.
+  val deferred = mutableSetOf<String>()
+  for ((candidates, indices) in segments.entries.sortedBy { it.key.size }) {
+    val available = candidates.filter { it in pending }
+    if (indices.size != available.size) {
+      if (indices.size < available.size) indices.forEach { deferred.add(messages[it].id) }
+      continue
+    }
+    for ((index, match) in indices.zip(available)) {
+      pending.remove(match)
+      result[index] = messages[index].copy(id = match.message.id)
+    }
   }
   if (!includePending) return result
   for ((afterId, note) in pending.asReversed()) {
@@ -10281,7 +10308,7 @@ internal fun withStreamingNotes(
     val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
     result.add(index, note)
   }
-  return result
+  return if (deferred.isEmpty()) result else result.filterNot { it.id in deferred }
 }
 
 internal fun mergeOptimisticMessages(

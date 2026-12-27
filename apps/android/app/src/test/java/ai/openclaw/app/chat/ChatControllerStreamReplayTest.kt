@@ -375,6 +375,46 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun partialHistoryDoesNotMoveRepeatedNotesAndResetRetiresThem() =
+    runTest {
+      withPendingRunReplay("anthropic", "claude-cli") {
+        assertTrue(send("a"))
+
+        fun say(text: String) =
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${owner.sessionKey}","runId":"a","stream":"assistant","data":{"itemId":"cli-assistant:a","text":${JsonPrimitive(text)}}}""",
+          )
+        say("Checking.")
+        tool("a", "one")
+        assertTrue(send("b"))
+        say("Checking.\n\nChecking.")
+        tool("a", "two")
+        val notes = checkNotNull(controller.streamingAssistant.value).visibleNotes
+        val ids = notes.map { it.message.id }
+        val later = notes.last().message.copy(id = "later", idempotencyKey = "cli-assistant:a:interim:s:later")
+        val earlier = later.copy(id = "earlier", idempotencyKey = "cli-assistant:a:interim:s:earlier")
+        assertEquals(listOf(later), withStreamingNotes(listOf(later), notes, includePending = false))
+        assertEquals(ids, withStreamingNotes(listOf(later), notes).map { it.id })
+        assertEquals(ids, withStreamingNotes(listOf(earlier, later), notes).map { it.id })
+        val second = later.copy(idempotencyKey = "cli-assistant:a:narration:11")
+        assertEquals(ids[1], withStreamingNotes(listOf(second), notes, includePending = false).single().id)
+        terminal("a", "lifecycle-end")
+        runCurrent()
+        assertEquals(
+          notes,
+          controller.refreshingReplies.value
+            .single()
+            .notes,
+        )
+        controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"${owner.sessionKey}","agentId":"main","reason":"reset"}""")
+        runCurrent()
+        assertTrue(controller.refreshingReplies.value.isEmpty())
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun toolBoundariesAreSpecificToClaudeAndKeepTheirOrderUntilHistoryArrives() =
     runTest {
       for (provider in listOf("gemini-cli", "claude-cli", "anthropic")) {
