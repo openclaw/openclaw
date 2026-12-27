@@ -472,8 +472,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const shellConfig = resolveConfigPath(process.env);
-  const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
-  const freshShellConfig = resolveConfigPath(resolveStartupEnv(freshShellEnv));
+  const freshShellEnv = resolveStartupEnv({
+    ...process.env,
+    OPENCLAW_CONFIG_PATH: undefined,
+    OPENCLAW_PROXY_URL: undefined,
+  });
+  const freshShellConfig = resolveConfigPath(freshShellEnv);
 
   const recordedRuntime =
     opts.runtime === undefined &&
@@ -545,12 +549,17 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const currentProxyUrl = explicitProxy
     ? opts.shellProxyUrl
     : resolveEnvironmentValue(installEnv, "OPENCLAW_PROXY_URL");
+  const proxyFromDotEnv =
+    systemd &&
+    !explicitProxy &&
+    currentProxyUrl !== undefined &&
+    currentProxyUrl === freshShellEnv.OPENCLAW_PROXY_URL;
   const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
   const proxyUrl = currentProxyUrl ?? savedProxy;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      OPENCLAW_PROXY_URL: keepProxyFile ? undefined : proxyUrl,
+      OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:
         resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
@@ -677,7 +686,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             environment,
             environmentValueSources: {
               ...Object.fromEntries(installedCaSources),
-              ...(explicitProxy && !keepProxyFile
+              ...((explicitProxy || proxyFromDotEnv) && !keepProxyFile
                 ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
                 : {}),
               ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH

@@ -922,6 +922,22 @@ describe("runNodeDaemonInstall", () => {
     },
   );
 
+  it("leaves a Linux proxy supplied by gateway.env out of the launcher", async () => {
+    useLinuxPlatform();
+    const home = launcherDirs.make("openclaw-node-proxy-");
+    const dir = path.join(home, ".config", "openclaw");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "gateway.env"), "OPENCLAW_PROXY_URL=http://gateway.local\n");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_PROXY_URL", "http://gateway.local");
+
+    await runNodeDaemonInstall({ force: true });
+
+    expect(installedPlan().environment?.OPENCLAW_PROXY_URL).toBeUndefined();
+  });
+
   it.each([
     ["darwin", "http://gateway.local"],
     ["win32", "http://gateway.local"],
