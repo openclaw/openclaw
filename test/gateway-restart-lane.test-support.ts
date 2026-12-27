@@ -30,12 +30,16 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 type Lane = { lane: string; activeCount: number; queuedCount: number; maxConcurrent: number };
 
-function readLaneMarker(input: unknown) {
-  // The system prompt lists every scheduled job, including its marker. A restart
-  // reminder or a tool result can follow the user turn we need to identify.
+function readUserLaneMarker(input: unknown) {
   for (const item of (Array.isArray(input) ? input : []).toReversed()) {
-    if (isRecord(item) && item.role === "user") {
-      const match = /\bLANE_(CRON|RESUME)_(\d+)\b/.exec(JSON.stringify(item.content));
+    if (!isRecord(item) || item.role !== "user" || !Array.isArray(item.content)) {
+      continue;
+    }
+    for (const part of item.content) {
+      if (!isRecord(part) || part.type !== "input_text" || typeof part.text !== "string") {
+        continue;
+      }
+      const match = /\bLANE_(CRON|RESUME)_(\d+)\b/.exec(part.text);
       if (match) {
         return { cron: match[1] === "CRON", id: Number(match[2]) };
       }
@@ -83,7 +87,7 @@ export async function measureRestartLaneFlood(options: {
       restartProviderServer(
         failure,
         async (_request, response, body) => {
-          const marker = readLaneMarker(body.input);
+          const marker = readUserLaneMarker(body.input);
           const tools = restartToolNames(body);
           const responseId = ++ordinal;
           if (!marker || tools.length === 0) {
