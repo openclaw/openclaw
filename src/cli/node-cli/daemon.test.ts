@@ -406,6 +406,15 @@ describe("runNodeDaemonInstall", () => {
     expect(plan.env.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
+  it("keeps the relative config path supplied by the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
+  });
+
   it("restores the PowerShell config path even if the node update fails", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const config = path.resolve("custom", "node.json");
@@ -538,6 +547,10 @@ describe("runNodeDaemonInstall", () => {
     ],
     ["a relative config path has no working directory", () => ({ command: relativeService() })],
     [
+      "the same relative path has no confirmed service directory",
+      () => ({ shell: "./node.json", command: relativeService() }),
+    ],
+    [
       "a drop-in clears the working directory of a relative config path",
       () => ({ command: relativeService("/srv/base", null) }),
     ],
@@ -601,7 +614,7 @@ describe("runNodeDaemonInstall", () => {
       ...command,
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
   });
 
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
