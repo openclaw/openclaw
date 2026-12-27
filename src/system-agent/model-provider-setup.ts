@@ -3,6 +3,7 @@ import {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import { listAgentIds } from "../agents/agent-roster.js";
+import { resolveExplicitAuthOrderSelection } from "../agents/auth-profiles/explicit-order.js";
 import { resolveDefaultTokenProfileId } from "../agents/auth-profiles/identity.js";
 import { resolveProviderConfigSecretInput } from "../agents/model-auth-provider-config.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
@@ -181,23 +182,36 @@ function providerSteps(input: string): string {
     }
     const binding = stored ? keyBinding(config, stored) : undefined;
     const shared = binding !== undefined && config && listAgentIds(config).length > 1;
-    if (shared || typeof binding === "string") {
+    const { order } = resolveExplicitAuthOrderSelection({
+      storeOrder: undefined,
+      configuredOrder: config?.auth?.order,
+      providerKey: id,
+      providerAuthKey: providerId,
+    });
+    const profiles = config?.auth?.profiles;
+    const manual = profiles?.[resolveDefaultTokenProfileId(providerId)];
+    const storedLookup = { ...lookup, storedCredential: true };
+    const [account, another] = Object.values(profiles ?? {}).filter(
+      (profile) => resolveProviderIdForAuth(profile.provider, storedLookup) === providerId,
+    );
+    const token =
+      account?.mode === "token" &&
+      binding === undefined &&
+      !auth &&
+      choices.find((choice) => choice.methodId === "setup-token");
+    if (
+      shared ||
+      typeof binding === "string" ||
+      order !== undefined ||
+      another ||
+      (manual && manual !== account) ||
+      (account && account.mode !== "api_key" && !token)
+    ) {
       const scope = shared ? "Gateway config sets this credential for all agents. " : "";
-      return `${scope}Check the account and sign-in method in Settings → Models. Select Add account on the provider row to see sign-in options. ${REPLACE_KEY}`;
+      return `${scope}Check the account and sign-in method in Settings → Models. On the Gateway host, view the agent’s profile order with \`openclaw models auth order get --provider ${providerId} --agent AGENT_ID\`. Select Add account on the provider row to see sign-in options. ${REPLACE_KEY}`;
     }
-    const manual = config?.auth?.profiles?.[resolveDefaultTokenProfileId(providerId)];
-    const sameProvider = manual && normalizeProviderId(manual.provider) === providerId;
-    if (manual && (!sameProvider || manual.mode !== "api_key")) {
-      if (binding !== undefined || auth === "api-key") {
-        return `This provider has a key setting and a saved sign-in. Check which account the selected agent uses before changing either. ${REPLACE_KEY}`;
-      }
-      const token =
-        manual.mode === "token" &&
-        sameProvider &&
-        choices.find((choice) => choice.methodId === "setup-token");
-      return token
-        ? `The wizard can create a separate profile for a new sign-in. ${signInSteps([token])} To replace a token you pasted, check the agent and token profile on the Gateway host with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\`. Have the operator stop the Gateway and wait for it to release the state directory. Use the matching IDs in \`openclaw models auth paste-token --provider ${providerId} --agent AGENT_ID --profile-id PROFILE_ID\`. Then start the Gateway again.`
-        : "The default manual profile belongs to another sign-in. Check this agent’s accounts in Settings → Models before adding a key.";
+    if (token) {
+      return `The wizard can create a separate profile for a new sign-in. ${signInSteps([token])} To replace a pasted token, first find its ID on the Gateway host with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\`. Confirm the agent uses that profile before making changes. Have the operator stop the Gateway and wait for it to release the state directory. Use the matching IDs in \`openclaw models auth paste-token --provider ${providerId} --agent AGENT_ID --profile-id PROFILE_ID\`. Then start the Gateway again.`;
     }
     const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
     const reference =

@@ -221,41 +221,62 @@ it.each([true, false])(
   },
 );
 
-it("does not assume a manual token wins over a bound account", async () => {
-  await using cache = createPluginCache();
-  const provider = "anthropic";
-  const manual = resolveDefaultTokenProfileId(provider);
-  const bound = "anthropic:work";
-  const cfg = applyAuthProfileConfig(
-    {
-      models: {
-        providers: {
-          [provider]: { baseUrl: "https://models.example.test/v1", models: [], apiKey: bound },
+it.each(["binding", "config order", "agent order"])(
+  "does not assume a manual token wins over an API key selected by %s",
+  async (selection) => {
+    await using cache = createPluginCache();
+    const provider = "anthropic";
+    const manual = resolveDefaultTokenProfileId(provider);
+    const bound = "anthropic:work";
+    const order = { [provider]: [bound] };
+    const cfg = applyAuthProfileConfig(
+      {
+        auth: {
+          order: selection === "config order" ? order : undefined,
+          profiles: selection === "agent order" ? { [bound]: { provider, mode: "api_key" } } : {},
+        },
+        models:
+          selection === "binding"
+            ? {
+                providers: {
+                  [provider]: {
+                    baseUrl: "https://models.example.test/v1",
+                    models: [],
+                    apiKey: bound,
+                  },
+                },
+              }
+            : undefined,
+      },
+      { provider, profileId: manual, mode: "token" },
+    );
+    const selected = await resolveApiKeyForProviderCore({
+      cfg,
+      provider,
+      store: {
+        version: 1,
+        order: selection === "agent order" ? order : undefined,
+        profiles: {
+          [manual]: { type: "token", provider, token: "synthetic-token" },
+          [bound]: { type: "api_key", provider, key: "synthetic-bound" },
         },
       },
-    },
-    { provider, profileId: manual, mode: "token" },
-  );
-  const selected = await resolveApiKeyForProviderCore({
-    cfg,
-    provider,
-    store: {
-      version: 1,
-      profiles: {
-        [manual]: { type: "token", provider, token: "synthetic-token" },
-        [bound]: { type: "api_key", provider, key: "synthetic-bound" },
-      },
-    },
-  });
-  expect(selected.profileId).toBe(bound);
-  withPluginCache(cache, () => {
-    setRuntimeConfigSnapshot(cfg, cfg);
-    const message = formatModelProviderSetup(provider);
-    expect(message).toContain("Settings → Models");
-    expect(message).toContain("Replace");
-    expect(message).not.toMatch(/paste-|setup-token|SecretRef|anthropic:|synthetic-/u);
-  });
-});
+    });
+    expect(selected.profileId).toBe(bound);
+    withPluginCache(cache, () => {
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const message = formatModelProviderSetup(provider);
+      expect(message).toContain("Settings → Models");
+      expect(message).toContain("Replace");
+      if (selection !== "binding") {
+        expect(message).toContain("models auth order get --provider anthropic --agent AGENT_ID");
+      }
+      expect(message).not.toMatch(
+        /stop the Gateway|paste-|setup-token|SecretRef|anthropic:|synthetic-/u,
+      );
+    });
+  },
+);
 
 it("retains both account sign-ins for an existing OAuth connection", async () => {
   await using cache = createPluginCache();
