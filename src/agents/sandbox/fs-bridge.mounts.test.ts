@@ -62,7 +62,23 @@ describe("sandbox effective filesystem mounts", () => {
               writable: false,
             },
           ],
-          runCommand: async () => ({ stdout: Buffer.from("/data/docs\n") }),
+          runCommand: async (script, options) => {
+            if (!script.includes(" -ef ")) {
+              return { stdout: Buffer.from("/data/docs\n") };
+            }
+            const args = (options?.args ?? []).map((arg) =>
+              arg
+                .replace(/^\/data(?=\/|$)/u, source)
+                .replace(/^\/mirror(?=\/|$)/u, mirror)
+                .replace(/^\/outer(?=\/|$)/u, path.join(workspace, "enclosing")),
+            );
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...args],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
         });
         const resolve = () =>
           guard.resolveDirectoryReadPolicyPath({
@@ -91,7 +107,23 @@ describe("sandbox effective filesystem mounts", () => {
               writable: false,
             },
           ],
-          runCommand: async () => ({ stdout: Buffer.from("/data/docs\n") }),
+          runCommand: async (script, options) => {
+            if (!script.includes(" -ef ")) {
+              return { stdout: Buffer.from("/data/docs\n") };
+            }
+            const args = (options?.args ?? []).map((arg) =>
+              arg
+                .replace(/^\/data(?=\/|$)/u, source)
+                .replace(/^\/mirror(?=\/|$)/u, mirror)
+                .replace(/^\/outer(?=\/|$)/u, path.join(workspace, "enclosing")),
+            );
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...args],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
         });
         await expect(
           outer.resolveDirectoryReadPolicyPath({
@@ -116,6 +148,7 @@ describe("sandbox effective filesystem mounts", () => {
         const docs = path.join(source, "docs");
         const guest = path.join(source, "guest");
         const missing = path.join(source, "missing-host");
+        let failCommand = false;
         const file = path.join(source, "ordinary-file");
         const decoy = path.join(source, "decoy");
         await fs.writeFile(file, "plain", { mode: 0o644 });
@@ -131,6 +164,9 @@ describe("sandbox effective filesystem mounts", () => {
             { hostRoot: source, containerRoot: decoy, source: "bind", writable: false },
           ],
           runCommand: async (script, options) => {
+            if (failCommand && script.includes(" -ef ")) {
+              throw new Error("guest command failed: private path");
+            }
             if (uncertain && script.includes(" -ef ")) {
               return { stdout: Buffer.from("?") };
             }
@@ -149,7 +185,13 @@ describe("sandbox effective filesystem mounts", () => {
             relativePath: "docs",
             writable: true,
           });
+        await fs.mkdir(missing);
         await expect(resolve()).resolves.toBe(docs);
+        await fs.rmdir(missing);
+        await expect(resolve()).resolves.toBe(docs);
+        failCommand = true;
+        await expect(resolve()).rejects.toThrow(/^Cannot verify directory identity$/);
+        failCommand = false;
         await fs.symlink(docs, guest);
         await expect(resolve()).resolves.toMatchObject({
           policyPath: docs,
@@ -220,6 +262,16 @@ describe("sandbox effective filesystem mounts", () => {
         }),
       });
       mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/data\n"));
+      mockedExecDockerRaw.mockImplementationOnce(async (args) => {
+        const candidates = args.slice(8);
+        // Probe the visible nested bind once, not the shadowed projection from /mirror.
+        expect(candidates.filter((name) => name === "/mirror/shared")).toHaveLength(1);
+        return dockerExecResult(
+          candidates
+            .map((name) => (name === "/data" || name === "/workspace/shared" ? "y" : "n"))
+            .join(""),
+        );
+      });
       await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "/data" })).resolves.toEqual({
         policyPath: "/data",
         pinnedPath: "/data",

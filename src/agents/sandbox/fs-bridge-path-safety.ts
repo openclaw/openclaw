@@ -74,11 +74,6 @@ type RunCommand = (
   },
 ) => Promise<{ stdout: Buffer }>;
 
-async function backingDirectoryKey(directory: string): Promise<string | undefined> {
-  const stat = await fs.promises.stat(directory, { bigint: true });
-  return stat.isDirectory() && stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : undefined;
-}
-
 export class SandboxFsPathGuard {
   private readonly mountsByContainer: Array<SandboxFsMount & { canonicalHostRoot: string }>;
   private readonly runCommand: RunCommand;
@@ -265,15 +260,8 @@ export class SandboxFsPathGuard {
         paths.add(candidate);
       }
     }
-    if (paths.size) {
-      try {
-        await this.addEquivalentDirectoryPaths(identity, paths);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
-        }
-        await this.verifyAttachedDirectoryPaths(identity, paths, physical, signal);
-      }
+    if (paths.size && this.mountsByContainer.length > 1) {
+      await this.verifyAttachedDirectoryPaths(identity, paths, physical, signal);
     }
     const policyPath = paths.has(physical) ? physical : paths.values().next().value;
     if (!policyPath) {
@@ -308,24 +296,30 @@ export class SandboxFsPathGuard {
       }
     }
     const candidates = [...projections];
-    const result = await this.runCommand(
-      [
-        "set -eu",
-        'target="$1"; shift',
-        '[ -d "$target" ] && [ "$target" -ef "$target" ] || exit 1',
-        'for candidate in "$@"; do',
-        '  if [ "$candidate" -ef "$target" ]; then printf y',
-        '  elif [ -e "$candidate" ]; then printf n',
-        "  else",
-        "    parent=${candidate%/*}",
-        '    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
-        '    [ -f "${parent:-/}" ] || { [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ]; } || exit 1',
-        "    printf n",
-        "  fi",
-        "done",
-      ].join("\n"),
-      { args: [physical, ...candidates], signal },
-    );
+    let result;
+    try {
+      result = await this.runCommand(
+        [
+          "set -eu",
+          'target="$1"; shift',
+          '[ -d "$target" ] && [ "$target" -ef "$target" ] || exit 1',
+          'for candidate in "$@"; do',
+          '  if [ "$candidate" -ef "$target" ]; then printf y',
+          '  elif [ -e "$candidate" ]; then printf n',
+          "  else",
+          "    parent=${candidate%/*}",
+          '    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
+          '    [ -f "${parent:-/}" ] || { [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ]; } || exit 1',
+          "    printf n",
+          "  fi",
+          "done",
+        ].join("\n"),
+        { args: [physical, ...candidates], signal },
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new Error("Cannot verify directory identity", { cause: error });
+    }
     const matches = result.stdout.toString("utf8");
     if (matches[0] !== "y" || matches.length !== candidates.length || /[^yn]/u.test(matches)) {
       throw new Error("Cannot verify directory identity");
@@ -335,55 +329,6 @@ export class SandboxFsPathGuard {
     paths.clear();
     for (const [index, candidate] of candidates.entries()) {
       if (matches[index] === "y") {
-        paths.add(candidate);
-      }
-    }
-  }
-
-  private async addEquivalentDirectoryPaths(identity: string, paths: Set<string>) {
-    const otherRoots = this.mountsByContainer.filter(
-      (m) => !isPathInside(m.canonicalHostRoot, identity),
-    );
-    if (!otherRoots.length) {
-      return;
-    }
-    // A bind can expose an ancestor via a different realpath. Verify both
-    // that ancestor and the final directory, without granting new access.
-    const ancestors = new Map<string, string>();
-    let cursor = identity;
-    let targetKey: string | undefined;
-    // Enclosing binds may have no shared pathname prefix. Only compare
-    // ancestor metadata here; admission still requires a visible mount below.
-    for (;;) {
-      const key = await backingDirectoryKey(cursor);
-      if (cursor === identity) {
-        targetKey = key;
-      }
-      if (key) {
-        ancestors.set(key, path.relative(cursor, identity));
-      }
-      const parent = path.dirname(cursor);
-      if (parent === cursor) {
-        break;
-      }
-      cursor = parent;
-    }
-    if (!targetKey) {
-      throw new Error("Cannot verify directory identity");
-    }
-    for (const mount of otherRoots) {
-      const key = await backingDirectoryKey(mount.canonicalHostRoot);
-      const relative = key && ancestors.get(key);
-      if (relative === undefined) {
-        continue;
-      }
-      const candidate = path.posix.join(mount.containerRoot, ...relative.split(path.sep));
-      const mapped = this.mapCanonicalEndpoint(candidate, true);
-      if (
-        mapped.mount === mount &&
-        mapped.canonicalHostPath &&
-        (await backingDirectoryKey(mapped.canonicalHostPath)) === targetKey
-      ) {
         paths.add(candidate);
       }
     }

@@ -328,6 +328,22 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
   });
 
+  it("never synthesizes a slash grant for a bridge without directory admission", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({ runShellCommand, resolveDirectoryReadPolicyPath: undefined });
+    const sandbox = codexFsSandboxContext({
+      entries: [{ path: globPath("/workspace/reports/*/"), access: "read" }],
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports/week", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(runShellCommand).not.toHaveBeenCalled();
+  });
+
   it("allows the parent but keeps descendant glob denials decisive", async () => {
     const runShellCommand = vi.fn(async () => ({
       code: 0,

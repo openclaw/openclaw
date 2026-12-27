@@ -607,8 +607,12 @@ export class CodexSandboxExecSession {
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
   ): Promise<DirectoryEntry[] | null> {
-    assertDirectoryReadAccess(fsSandboxPolicy, filePath);
     const fsBridge = this.execServer.fsBridge;
+    if (fsBridge.resolveDirectoryReadPolicyPath) {
+      assertDirectoryReadAccess(fsSandboxPolicy, filePath);
+    } else {
+      assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
+    }
     const readPolicy = await authorizeDirectoryReadPath(fsBridge, fsSandboxPolicy, filePath);
     if (!readPolicy) {
       return null;
