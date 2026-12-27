@@ -125,8 +125,8 @@ export type HarnessToolLoopback = Readonly<{
   toolNames: readonly string[];
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
-  /** Calls started on this server so far. */
-  getToolCallCount?: () => number;
+  /** Calls that ran so far. Leaves out unknown tools and blocked calls. */
+  getExecutedToolCallCount?: () => number;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -398,6 +398,7 @@ export async function openHarnessToolLoopback(params: {
     };
     const finalSourceReply = new AbortController();
     let possibleSends = 0;
+    let executedToolCalls = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
@@ -412,6 +413,7 @@ export async function openHarnessToolLoopback(params: {
         const { toolName, args } = call;
         const result = "result" in call ? call.result : undefined;
         const isError = call.outcome !== "completed";
+        executedToolCalls += call.outcome === "blocked" ? 0 : 1;
         const settled = call.outcome !== "cancelled" && call.outcome !== "unknown";
         const resultContentSource =
           call.outcome === "blocked"
@@ -486,7 +488,7 @@ export async function openHarnessToolLoopback(params: {
       toolNames,
       ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
-      getToolCallCount: () => facts.toolCallCount,
+      getExecutedToolCallCount: () => executedToolCalls,
       close: () =>
         (closed ??= (async () => {
           try {
