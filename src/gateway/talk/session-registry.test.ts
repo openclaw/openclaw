@@ -98,6 +98,38 @@ it("joins a late transcription relay on the same connection while early cleanup 
     }
   }));
 
+it.each(["realtime-relay", "browser-control", "transcription-relay"])(
+  "joins a late %s cleanup after the early provider close rejects",
+  (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const lateGate = createDeferred();
+      const early = vi.fn(() => {
+        throw new Error("provider close failed");
+      });
+      const late = vi.fn(() => lateGate.promise);
+      const close = prepareClose([{ connId: "late-after-reject" }], log);
+      register("late-after-reject", kind, early);
+      close.beginProviderClose();
+      expect(early).toHaveBeenCalledOnce();
+      register("late-after-reject", kind, late);
+      const draining = close.drain();
+      try {
+        expect(late).toHaveBeenCalledOnce();
+        const state = await Promise.race([
+          draining.then(
+            () => "settled",
+            () => "rejected",
+          ),
+          new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+        ]);
+        expect(state).toBe("pending");
+      } finally {
+        lateGate.resolve();
+      }
+      await expect(draining).rejects.toThrow("Talk provider cleanup did not complete");
+    }),
+);
+
 it("starts the Talk persistence grace period at close, not at early provider cleanup", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const gate = createDeferred();

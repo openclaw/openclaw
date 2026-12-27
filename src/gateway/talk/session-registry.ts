@@ -103,13 +103,14 @@ export function registerTalkConnectionCleanup(
   const previous = cleanups.get(kind);
   // Provider cleanup snapshots the relays before awaiting their closes. Keep a fresh
   // registration for the final scan if another relay arrives during that wait,
-  // without dropping the pending close the early scan already owns.
+  // without dropping the pending close the early scan already owns. A failed early
+  // close stays reported through the early scan's settlement; a relay admitted after
+  // that failure still needs its own cleanup joined by the final scan.
   if (
-    !previous?.failed &&
-    (!previous?.pending ||
-      kind === "realtime-relay" ||
-      kind === "browser-control" ||
-      kind === "transcription-relay")
+    !previous?.pending ||
+    kind === "realtime-relay" ||
+    kind === "browser-control" ||
+    kind === "transcription-relay"
   ) {
     cleanups.set(kind, { run: cleanup, failed: false });
   }
