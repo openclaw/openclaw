@@ -106,20 +106,18 @@ export async function getPageTextViaPlaywright(
               if (timedOut && !opts.signal?.aborted) {
                 throw deadlineError();
               }
-              const detail =
-                error instanceof Error ? (error.message.split("\n", 1)[0]?.trim() ?? "") : "";
+              const primary =
+                error instanceof Error
+                  ? (error.message.split("\nCall log:", 1)[0]?.trim() ?? "")
+                  : "";
+              const detail = primary.replaceAll("\n", " ");
               if (
                 opts.selector &&
-                (/\b(?:unsupported|unexpected) token\b.*\bwhile parsing (?:css )?selector\b/i.test(
-                  detail,
+                (/\b(?:unsupported|unexpected) token\b[\s\S]*\bwhile parsing (?:css )?selector\b/i.test(
+                  primary,
                 ) ||
-                  // Playwright's top-level CSS list check (e.g. a numeric or string
-                  // list entry like `123, #timeout`) reports only this generic
-                  // diagnostic, echoing the exact selector. Require that echo plus
-                  // the parser's escape advice so a browser failure whose call log
-                  // merely mentions the selector is not reclassified as bad input.
-                  detail.includes(
-                    `while parsing css selector "${opts.selector}". Did you mean to CSS.escape it?`,
+                  /^(?:[^\n:]+:\s*)?Error while parsing css selector "[\s\S]*"\. Did you mean to CSS\.escape it\?$/.test(
+                    primary,
                   ))
               ) {
                 const separator = /[.!?]$/.test(detail) ? " " : ". ";

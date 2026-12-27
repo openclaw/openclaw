@@ -119,6 +119,16 @@ it.each([
     'locator.innerText: Error while parsing css selector "123, #timeout". ' +
       "Did you mean to CSS.escape it?",
   ],
+  [
+    "css=123, #timeout",
+    'locator.innerText: Error while parsing css selector "123, #timeout". ' +
+      "Did you mean to CSS.escape it?",
+  ],
+  [
+    "123,\n#timeout",
+    'locator.innerText: Error while parsing css selector "123,\n#timeout". ' +
+      "Did you mean to CSS.escape it?",
+  ],
 ])("returns a selector syntax error for %s as a coded input error", async (selector, detail) => {
   const syntaxError = new Error(`${detail}\nCall log:\n  - waiting for ${selector} >> nth=0`);
   installTextPage(
@@ -134,7 +144,7 @@ it.each([
   expect(error).toMatchObject({
     code: "ACT_OPERATION_FAILED",
     message:
-      `Invalid selector ${JSON.stringify(selector)}: ${detail} Fix the ` +
+      `Invalid selector ${JSON.stringify(selector)}: ${detail.replaceAll("\n", " ")} Fix the ` +
       "selector syntax or take a fresh snapshot to pick another selector.",
   });
 });
