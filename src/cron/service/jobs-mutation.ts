@@ -169,6 +169,7 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
+    delete nextJob.state.learningEmptyThrottles;
     if (movesOneShot(job, nextJob)) {
       nextJob.state.consecutiveErrors = 0;
     }

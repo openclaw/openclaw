@@ -11,7 +11,7 @@ export type LearningProgress = {
   report?: string;
   advanced?: boolean;
   saved?: boolean;
-  conflictingFailure?: boolean;
+  priorRetryAt?: number | null;
   throughputRetryAt?: number | null;
   remaining?: number;
   incomplete?: number;
@@ -19,6 +19,15 @@ export type LearningProgress = {
 export const learningProgress = new AsyncContext<LearningProgress>(
   Symbol.for("openclaw.learningProgress"),
 );
+
+export function beginLearningCandidate() {
+  const progress = learningProgress.getStore();
+  if (progress) {
+    progress.priorRetryAt =
+      progress.priorRetryAt === undefined ? 0 : (progress.throughputRetryAt ?? null);
+    progress.throughputRetryAt = undefined;
+  }
+}
 
 export const conversationReadActivity = new WeakMap<
   object,

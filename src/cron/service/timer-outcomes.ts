@@ -501,7 +501,10 @@ export function applyJobResult(
       const due =
         typeof learningLimit === "number"
           ? learningLimit
-          : result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
+          : result.admissionDeferredReason === "active-hours" &&
+              previousScheduleState.pacedNextRunAtMs !== undefined
+            ? Math.max(result.endedAt, previousScheduleState.pacedNextRunAtMs)
+            : result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(
           job.activeHours,

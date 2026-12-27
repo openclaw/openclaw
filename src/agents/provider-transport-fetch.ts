@@ -214,21 +214,16 @@ export async function observeLearningResponse(response: Response) {
   if (!progress) {
     return;
   }
-  if (response.ok) {
-    progress.conflictingFailure = false;
-    progress.throughputRetryAt = undefined;
-    return;
-  }
   if (response.status !== 429) {
-    progress.conflictingFailure = true;
+    progress.priorRetryAt = response.ok ? 0 : null;
     progress.throughputRetryAt = undefined;
     return;
   }
-  if (progress.conflictingFailure || progress.throughputRetryAt === null) {
+  if (progress.priorRetryAt === null || progress.throughputRetryAt === null) {
     progress.throughputRetryAt = null;
     return;
   }
-  const previous = progress.throughputRetryAt ?? 0;
+  const previous = progress.throughputRetryAt ?? progress.priorRetryAt ?? 0;
   progress.throughputRetryAt = null;
   const now = Date.now();
   const headers = response.headers;

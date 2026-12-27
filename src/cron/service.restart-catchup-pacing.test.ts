@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { keepsLearning, learningProgress } from "../agents/knowledge-scribe-scope.js";
+import {
+  beginLearningCandidate,
+  keepsLearning,
+  learningProgress,
+} from "../agents/knowledge-scribe-scope.js";
 import { observeLearningResponse } from "../agents/provider-transport-fetch.js";
 import {
   cronTestDeps,
@@ -124,10 +128,13 @@ describe("CronService restart catch-up with dynamic cadence", () => {
             progress.saved = true;
           }
         }
+        beginLearningCandidate();
         await throttle(
           undefined,
           runs === 1 ? { "retry-after": "95" } : { "retry-after": "0", "retry-after-ms": "0" },
         );
+        beginLearningCandidate();
+        await throttle();
         return {
           status: "error",
           provider: "openai",
@@ -187,6 +194,9 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       const { storePath } = await makeStorePath();
       const cron = restartService(storePath, {
         runIsolatedAgentJob: async () => {
+          beginLearningCandidate();
+          await throttle();
+          beginLearningCandidate();
           if (kind === "no-retry") {
             await throttle(undefined, { "x-should-retry": "false" });
           } else {

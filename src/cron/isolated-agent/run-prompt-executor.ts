@@ -16,7 +16,7 @@ import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import {
   keepsLearning,
-  learningProgress,
+  beginLearningCandidate,
   scheduledKnowledgeScribeBindings,
 } from "../../agents/knowledge-scribe-scope.js";
 import {
@@ -298,10 +298,7 @@ export function createCronPromptExecutor(
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
       runCandidate: async (providerOverride, modelOverride, runOptions) => {
-        const learning = learningProgress.getStore();
-        if (learning?.throughputRetryAt !== undefined) {
-          learning.throughputRetryAt = null;
-        }
+        beginLearningCandidate();
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
