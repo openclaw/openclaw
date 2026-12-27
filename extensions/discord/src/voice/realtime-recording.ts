@@ -175,7 +175,8 @@ export class DiscordRealtimeRecording {
     this.bytes += bytes;
     const stored = createDeferred<void>();
     for (const input of candidates) {
-      input.participantWrite = stored.promise;
+      // A missing final can leave an older input in the candidate list.
+      input.participantWrite ??= stored.promise;
     }
     if (this.latestInput) {
       this.latestInput.participantWrite = stored.promise;
