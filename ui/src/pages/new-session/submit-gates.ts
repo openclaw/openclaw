@@ -1,6 +1,5 @@
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { registerPermissionPickerEnglish } from "../../i18n/locales/en-permission-picker.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import {
   readSessionMethodAccess,
@@ -25,7 +24,6 @@ import type {
 import { readNewSessionTerminalStartAccess } from "./terminal-start.ts";
 
 registerNewSessionSetupEnglish();
-registerPermissionPickerEnglish();
 
 type SilentSubmitGate = "submitting" | "empty-draft";
 type ReasonedSubmitGate =
@@ -341,8 +339,8 @@ export function resolveNewSessionSubmitBlock(
     const runtime = place.modelControl.resolveAgentRuntime()?.nativePermissionsLabel;
     if (runtime) {
       const mode = t(`chat.permissionControls.modes.${draft.permissionMode}.label`);
-      const reason = t("chat.permissionControls.nativePermissions", { runtime });
-      return { gate: "permission-mode", reason: `${mode}. ${reason}` };
+      const reason = t("newSession.permissionModeUnavailable", { mode, runtime });
+      return { gate: "permission-mode", reason };
     }
   }
   if (place.agents().length === 0) {
