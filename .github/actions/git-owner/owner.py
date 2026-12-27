@@ -509,6 +509,7 @@ def checkout_harness(sha):
         "scripts/ci-build-manifest.mjs",
         "scripts/ci-resolve-runner-profile.sh",
         "scripts/lib/ci-blacksmith-capacity.mjs",
+        "scripts/lib/ci-runner-routing.mjs",
         "scripts/ci-adaptive-priors.mjs",
         "scripts/lib/actions-artifact-archive.mjs",
         "scripts/lib/plain-gh.mjs",

@@ -2545,7 +2545,8 @@ describe("ci workflow guards", () => {
             ([key]) =>
               !key.startsWith("hybrid_hosted_") &&
               key !== "check_additional_matrix" &&
-              key !== "reuse_control_ui_i18n_setup",
+              key !== "reuse_control_ui_i18n_setup" &&
+              key !== "runners",
           ),
         );
       expect(coverage(qualification.outputs)).toEqual(coverage(ordinaryPush.outputs));
@@ -3983,4 +3984,41 @@ describe("ci workflow guards", () => {
       "sudo -n apt-get install -y --no-install-recommends dbus gnome-keyring libglib2.0-bin",
     );
   });
+});
+
+it("places reused preflight outputs on the first-attempt or retry runner", () => {
+  const workflow = readCiWorkflow();
+  const { outputs, status, output } = runCiManifestFixture({
+    bundledPlanner: true,
+    eventName: "push",
+    runnerBackend: "hybrid",
+    nodeRunnerBackend: "runson",
+    nodeTestShards: [
+      { shardName: "retry-probe", checkName: "retry-probe", runner: "runson-c8i-8xlarge" },
+    ],
+    scopeEnv: { GITHUB_RUN_ID: "42" },
+  });
+  expect(status, output).toBe(0);
+  const matrix = expectDefined(
+    readJsonOutput(outputs, "checks_node_core_nondist_matrix").include[0],
+    "planned Node row",
+  );
+  const place = (jobName: string, runAttempt: number) =>
+    evaluateWorkflowExpression(workflow.jobs[jobName]["runs-on"], {
+      eventName: "push",
+      repository: "openclaw/openclaw",
+      runnerBackend: "hybrid",
+      runAttempt,
+      preflightOutputs: outputs,
+      runnerMap: expectDefined(outputs.runners, "runner map"),
+      matrix,
+    });
+  expect(place("build-artifacts", 1)).toBe("blacksmith-4vcpu-ubuntu-2404");
+  expect(place("checks-node-core-test-nondist-shard", 1)).toBe(
+    "runs-on=42-retry-probe/family=c8i.8xlarge/cpu=32/ram=64/spot=true/retry=false/image=ubuntu24-full-x64/volume=80gb",
+  );
+  for (const runAttempt of [2, 3]) {
+    expect(place("build-artifacts", runAttempt)).toBe("ubuntu-24.04");
+    expect(place("checks-node-core-test-nondist-shard", runAttempt)).toBe("ubuntu-24.04");
+  }
 });

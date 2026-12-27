@@ -790,7 +790,9 @@ describe("ci workflow guards", () => {
       expect(gateway.status, gateway.output).toBe(0);
       expect(native.outputs.run_ios_build).toBe("false");
       expect(native.outputs.run_android_job).toBe("false");
-      expect(gateway.outputs).toEqual(native.outputs);
+      const selection = (outputs: Record<string, string>) =>
+        Object.fromEntries(Object.entries(outputs).filter(([key]) => key !== "runners"));
+      expect(selection(gateway.outputs)).toEqual(selection(native.outputs));
       expect(
         Object.keys(readCiWorkflow().jobs).filter((name) =>
           /(?:ios|android)-release-e2e/u.test(readCiWorkflow().jobs[name].uses ?? ""),

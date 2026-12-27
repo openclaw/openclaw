@@ -11,6 +11,7 @@ import { runInNewContext } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect } from "vitest";
 import { parse } from "yaml";
+import { createCiRunnerMap } from "../../scripts/lib/ci-runner-routing.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
 
@@ -130,6 +131,8 @@ type WorkflowContext = Strings<"action" | "actor" | "authorAssociation" | "maint
     fileHashes?: Record<string, string>;
     matrix?: Record<string, unknown>;
     preflightOutputs?: Record<string, string>;
+    runnerMap?: string;
+    jobIndex?: number;
     additionalNeeds?: Record<
       string,
       {
@@ -180,6 +183,40 @@ export function evaluateWorkflowExpression(
         property?.includes("-") ? `[${JSON.stringify(property)}]` : token,
     );
   const effectiveRunnerBackend = (context.runnerBackend ?? context.runnerProfile) || "blacksmith";
+  const preflightOutputs: Record<string, string> = {
+    frozen_target: String(context.frozenTarget ?? false),
+    hosted_runner_profile_contract: String(context.hostedRunnerProfileContract ?? true),
+    run_check: String(context.runCheck ?? true),
+    effective_runner_backend: effectiveRunnerBackend,
+    placement_runner_backend: effectiveRunnerBackend === "boat" ? "hybrid" : effectiveRunnerBackend,
+    runner_profile: context.runnerProfile ?? context.runnerBackend ?? "blacksmith",
+    node_runner_backend: context.runnerProfile ?? context.runnerBackend ?? "blacksmith",
+    ...context.preflightOutputs,
+  };
+  const matrixRow = { include: [context.matrix ?? {}] };
+  const runnerMap = createCiRunnerMap(
+    {
+      eventName: context.eventName,
+      repository: context.repository,
+      headRepository:
+        context.eventName === "pull_request" ? (context.headRepository ?? context.repository) : "",
+      ref: context.ref ?? "refs/heads/main",
+      runId: String(context.runId ?? ""),
+      dispatchId: context.dispatchId ?? "",
+      releaseRunnerGroup: context.releaseRunnerGroup ?? "",
+      releaseGate: context.releaseGate ?? false,
+      outputs: preflightOutputs,
+    },
+    {
+      checks_node_core_nondist_matrix: matrixRow,
+      node_worker_seed_matrix: matrixRow,
+      node_shared_matrix: matrixRow,
+      checks_fast_core_matrix: matrixRow,
+      check_matrix: matrixRow,
+      check_additional_matrix: matrixRow,
+      ui_e2e_matrix: matrixRow,
+    },
+  );
   const globals = {
     always: () => true,
     success: () => !context.failed && !context.cancelled,
@@ -257,6 +294,7 @@ export function evaluateWorkflowExpression(
     env: context.env ?? {},
     secrets: context.secrets ?? {},
     matrix: context.matrix ?? {},
+    strategy: { "job-index": context.jobIndex ?? 0 },
     runner: {
       os: context.runnerOs ?? "",
       arch: context.runnerArch ?? "",
@@ -297,15 +335,8 @@ export function evaluateWorkflowExpression(
       preflight: {
         result: context.preflightResult ?? context.jobResults?.preflight ?? "success",
         outputs: {
-          frozen_target: String(context.frozenTarget ?? false),
-          hosted_runner_profile_contract: String(context.hostedRunnerProfileContract ?? true),
-          run_check: String(context.runCheck ?? true),
-          effective_runner_backend: effectiveRunnerBackend,
-          placement_runner_backend:
-            effectiveRunnerBackend === "boat" ? "hybrid" : effectiveRunnerBackend,
-          runner_profile: context.runnerProfile ?? context.runnerBackend ?? "blacksmith",
-          node_runner_backend: context.runnerProfile ?? context.runnerBackend ?? "blacksmith",
-          ...context.preflightOutputs,
+          ...preflightOutputs,
+          runners: context.runnerMap ?? JSON.stringify(runnerMap),
         },
       },
       "pr-failure-report": {
