@@ -78,10 +78,10 @@ describe("config write metadata stamping", () => {
       { meta: { lastTouchedVersion: "2026.12.21" } },
       undefined,
     ],
-  ] as const)("marks memory search as explicit for %s", (_name, previous, marker) => {
+  ] as const)("marks memory search as explicit for %s", (_name, previous, expected) => {
     expect(
       stampConfigWriteMetadata({}, undefined, previous).meta?.migrations?.explicitMemoryProvider,
-    ).toBe(marker);
+    ).toBe(expected);
   });
 
   it("keeps an unversioned existing config unstamped until a primary is configured", () => {
