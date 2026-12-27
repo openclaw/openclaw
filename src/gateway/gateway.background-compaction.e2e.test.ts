@@ -621,6 +621,16 @@ it("keeps a summary over a restart only after its notes are saved", async () => 
   held.shift()?.();
   await waitForSessionMaintenance(key);
   expect(stored(key)?.idleSummary).toBeDefined();
+  await chat.restart();
+  promptCacheKeepWarmState.held.clear();
+  requests.length = 0;
+  await send(key, "Asked after the restart", ABOVE_TRIGGER);
+  await until(() => expect(requests).toEqual(["answer", "notes"]));
+  await waitForSessionMaintenance(key);
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer"]);
+  expect(compactions(key)).toBe(1);
 }, 180_000);
 
 it("saves notes that a restart stopped before it replaces the history", async () => {
@@ -1013,6 +1023,7 @@ it("saves notes that a restart stopped beside an idle summary before it replaces
   await until(() => expect(held).toHaveLength(1));
   expect(stored(key)?.idleSummary).toBeUndefined();
   notes = "write";
+  vi.useRealTimers();
   await chat.restart();
   promptCacheKeepWarmState.held.clear();
   requests.length = 0;

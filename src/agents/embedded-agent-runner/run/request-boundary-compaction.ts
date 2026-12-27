@@ -527,7 +527,7 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (idle.notesDue) {
+          if (idle.notesDue === true || (active && idle.notesDue)) {
             await runBoundaryMemoryCheckpoint();
           }
           heldSummaryTried = true;

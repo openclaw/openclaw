@@ -54,7 +54,7 @@ function storedIdleSummary(
 
 /** Saves a held summary on its session row, so a Gateway restart keeps it. */
 export function persistIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row && !idle.notesDue
+  return idle.row && idle.notesDue !== true
     ? write(idle.row, { idleSummary: storedIdleSummary(idle) })
     : Promise.resolve();
 }
@@ -94,7 +94,7 @@ function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
 export function restoreHeldIdleSummary(params: {
   key: string;
   target: SessionTranscriptTargetBinding | undefined;
-  entry: { idleSummary?: unknown; memoryFlush?: SessionEntry["memoryFlush"] } | undefined;
+  entry: { idleSummary?: unknown } | undefined;
   row: SessionRow;
   config: OpenClawConfig | undefined;
 }): PromptCacheIdleCompaction | undefined {
@@ -121,11 +121,7 @@ export function restoreHeldIdleSummary(params: {
   if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
     return undefined;
   }
-  const idle: PromptCacheIdleCompaction = {
-    ...stored,
-    row,
-    ...(entry?.memoryFlush?.kind === "failed" ? { notesDue: true } : {}),
-  };
+  const idle: PromptCacheIdleCompaction = { ...stored, row, notesDue: "restored" };
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);

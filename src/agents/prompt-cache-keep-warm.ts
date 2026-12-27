@@ -1523,7 +1523,7 @@ async function writeEarlySummary(
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
     if (own && observed.heldCurrent && held.result.tokensBefore >= trigger - 2 * lead) {
-      return held.notesDue === true;
+      return held.notesDue !== undefined;
     }
   }
   onAttempt(source.entryId, false);
