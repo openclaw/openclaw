@@ -640,8 +640,19 @@ describe("mirror path exclusions", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "allows a distinct missing literal name in an empty case-sensitive directory",
+    "reports ambiguity when an empty destination has no case sample",
     async () => {
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "treats separately listed hardlinked case variants as distinct entries",
+    async () => {
+      await writeFiles(source, { NOTE: "inode" });
+      await fs.link(path.join(source, "NOTE"), path.join(source, "note"));
       await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
     },
   );

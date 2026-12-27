@@ -564,6 +564,22 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it("keeps the actionable explanation for ambiguous creation aliases", async () => {
+  let error: unknown;
+  try {
+    await write("hookſ/file.txt", "x", true);
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain(
+    "Sandbox boundary checks failed; cannot write files: /sandbox/hookſ/file.txt (ambiguous: OpenShell mirror creation alias lookup was inconclusive; choose a different destination name or use remote mode)",
+  );
+  const causeMessage = (error as { cause?: Error }).cause?.message ?? "";
+  expect(causeMessage).toContain("creation alias lookup was inconclusive");
+  expect(causeMessage).not.toContain(workspaceDir);
+});
+
 it("preserves fs-safe size-limit details in read error causes", async () => {
   await seedLocal("large.txt", "123456789012");
   let error: unknown;

@@ -33,7 +33,7 @@ function normalizeMirrorExcludedName(name: string, literalNames: boolean): strin
 const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
 
 export const MIRROR_ALIAS_LOOKUP_INCONCLUSIVE =
-  "OpenShell mirror creation alias lookup was inconclusive; use a destination directory with a case-varying sibling or remote mode";
+  "OpenShell mirror creation alias lookup was inconclusive; choose a different destination name or use remote mode";
 
 function mirrorAliasFold(name: string): string {
   return name.normalize("NFC").replace(MIRROR_ALIAS_FOLD_IGNORED, "").toUpperCase();
@@ -52,6 +52,7 @@ async function observeMirrorDirectoryCase(directory: string): Promise<boolean | 
   } catch {
     return undefined;
   }
+  const listed = new Set(names);
   for (const entry of names) {
     const variants = mirrorCaseVariants(entry);
     if (variants.length === 0) {
@@ -62,6 +63,9 @@ async function observeMirrorDirectoryCase(directory: string): Promise<boolean | 
       continue;
     }
     for (const variant of variants) {
+      if (listed.has(variant)) {
+        return false;
+      }
       let alternateStats: Awaited<ReturnType<typeof statShadowEntry>>;
       try {
         alternateStats = await statShadowEntry(path.join(directory, variant));
@@ -78,29 +82,11 @@ async function observeMirrorDirectoryCase(directory: string): Promise<boolean | 
 }
 
 async function mirrorAliasCaseObservation(existingDirectory: string): Promise<boolean> {
-  let current = existingDirectory;
-  for (;;) {
-    const observed = await observeMirrorDirectoryCase(current);
-    if (observed !== undefined) {
-      return observed;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
-    }
-    let currentStats: Awaited<ReturnType<typeof statShadowEntry>>;
-    let parentStats: Awaited<ReturnType<typeof statShadowEntry>>;
-    try {
-      currentStats = await statShadowEntry(current);
-      parentStats = await statShadowEntry(parent);
-    } catch {
-      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
-    }
-    if (!currentStats || !parentStats || currentStats.dev !== parentStats.dev) {
-      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
-    }
-    current = parent;
+  const observed = await observeMirrorDirectoryCase(existingDirectory);
+  if (observed !== undefined) {
+    return observed;
   }
+  throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
 }
 
 function hasKnownMirrorIdentity(

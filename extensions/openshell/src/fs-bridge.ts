@@ -605,7 +605,10 @@ function safeFsSafeDiagnostic(error: unknown): string | undefined {
 
 function toSandboxMutationError(error: unknown, action: string, containerPath: string): Error {
   const reason = mirrorRefusalReason(error);
-  const diagnostic = safeFsSafeDiagnostic(error);
+  const diagnostic =
+    error instanceof Error && error.message === MIRROR_ALIAS_LOOKUP_INCONCLUSIVE
+      ? error.message
+      : safeFsSafeDiagnostic(error);
   const detail = diagnostic ? `${reason}: ${diagnostic}` : reason;
   return Object.assign(
     new Error(`Sandbox boundary checks failed; cannot ${action}: ${containerPath} (${detail})`, {
