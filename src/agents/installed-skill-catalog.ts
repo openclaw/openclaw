@@ -17,7 +17,10 @@ export type InstalledSkill = CodeModeSkill & {
   resourceRoot?: Promise<{
     read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
   }>;
-  readSearchContent?: (maxBytes: number, signal?: AbortSignal) => Promise<string>;
+  readSearchContent?: (
+    maxBytes: number,
+    signal?: AbortSignal,
+  ) => Promise<string | { content: string; truncated: boolean }>;
 };
 
 const MAX_QUERY_CHARS = 1_000;
@@ -175,11 +178,15 @@ async function readSearchBody(
     return body;
   }
   if (skill.readSearchContent) {
-    const content = await skill.readSearchContent(maxBytes, signal);
+    const result = await skill.readSearchContent(maxBytes, signal);
+    const content = typeof result === "string" ? result : result.content;
     if (Buffer.byteLength(content) > maxBytes) {
       throw new Error("Skill search reader exceeded its byte budget.");
     }
-    return { document: prepareTextLexicalDocument(content), truncated: false };
+    return {
+      document: prepareTextLexicalDocument(content),
+      truncated: typeof result !== "string" && result.truncated,
+    };
   }
   if (skill.reader) {
     return undefined;

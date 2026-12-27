@@ -301,36 +301,75 @@ it("reads deferred plugin files once while choosing different names for each wor
   expect(winners.find(({ skill }) => skill.name === "blue-guide")?.skill.description).toBe("Moved");
 });
 
-it("reads shared skill roots once per scan while retaining workspace entries and fresh content", async () => {
-  const root = temporary.make("skills-scan-shared-roots-");
-  const sharedDir = path.join(root, "shared");
-  const sharedFile = path.join(sharedDir, "guide", "SKILL.md");
-  const dirs = await workspaces(root);
-  const requests = dirs.map((workspaceDir, index) =>
-    selected(workspaceDir, [
-      { dir: sharedDir, source: "openclaw-managed", tier: "managed", order: index + 1 },
-      { dir: path.join(workspaceDir, "skills"), source: "openclaw-workspace", tier: "workspace" },
-    ]),
-  );
-  const opened = vi.spyOn(boundaryFileRead, "openRootFileSync");
-  for (const description of ["Original", "Edited"]) {
-    await write(sharedDir, "guide", description);
-    opened.mockClear();
-    const results = await scan(requests);
-    const expected = dirs.map((_, index) => [
-      ["guide", description, index + 1],
-      [...localFact(index), undefined],
-    ]);
-    expect(
-      results.map(({ sources }) =>
-        sources.entries.map((entry) => [...facts(entry), entry.sourceOrder]),
-      ),
-    ).toEqual(expected);
-    expect(opened.mock.calls.filter(([params]) => params.absolutePath === sharedFile)).toHaveLength(
-      1,
+it.each(["directory", "file"] as const)(
+  "reads shared %s skills once per scan while retaining workspace entries and scoped resources",
+  async (scope) => {
+    const root = temporary.make("skills-scan-shared-roots-");
+    const sharedDir = path.join(root, "shared");
+    const sharedFile = path.join(sharedDir, "guide", "SKILL.md");
+    const sharedRoot = {
+      dir: scope === "file" ? sharedFile : sharedDir,
+      source: "openclaw-managed",
+      tier: "managed" as const,
+      ...(scope === "file" ? { markdown: true as const } : {}),
+    };
+    const dirs = await workspaces(root);
+    const requests = dirs.map((workspaceDir, index) =>
+      selected(workspaceDir, [
+        { ...sharedRoot, order: index + 1 },
+        { dir: path.join(workspaceDir, "skills"), source: "openclaw-workspace", tier: "workspace" },
+      ]),
     );
-  }
-});
+    const opened = vi.spyOn(boundaryFileRead, "openRootFileSync");
+    const readdir = vi.spyOn(fs, "readdir");
+    let previousDigests: Array<string | undefined> | undefined;
+    for (const description of ["Original", "Edited"]) {
+      await write(sharedDir, "guide", description);
+      opened.mockClear();
+      readdir.mockClear();
+      const results = await scan(requests);
+      const expected = dirs.map((_, index) => [
+        ["guide", description, index + 1],
+        [...localFact(index), undefined],
+      ]);
+      expect(
+        results.map(({ sources }) =>
+          sources.entries.map((entry) => [...facts(entry), entry.sourceOrder]),
+        ),
+      ).toEqual(expected);
+      expect(
+        opened.mock.calls.filter(([params]) => params.absolutePath === sharedFile),
+      ).toHaveLength(1);
+      const treeReads = readdir.mock.calls.filter(([dir]) => dir === path.dirname(sharedFile));
+      const digests = results.map((result) => result.syncedContentDigest);
+      expect(digests).toEqual([expect.any(String), expect.any(String)]);
+      if (previousDigests) {
+        expect(digests).not.toEqual(previousDigests);
+      }
+      await fs.writeFile(path.join(sharedDir, "guide", "helper.txt"), description);
+      const refreshed = await scan(requests);
+      expect(refreshed.map((result) => result.fingerprint)).toEqual(
+        results.map((result) => result.fingerprint),
+      );
+      previousDigests = refreshed.map((result) => result.syncedContentDigest);
+      if (scope === "file") {
+        expect(previousDigests).toEqual(digests);
+        expect(refreshed.map((result) => result.syncedContentStamp)).toEqual(
+          results.map((result) => result.syncedContentStamp),
+        );
+      } else {
+        expect(previousDigests).not.toEqual(digests);
+      }
+      expect(treeReads).toHaveLength(scope === "file" ? 0 : 1);
+    }
+    if (process.platform !== "win32") {
+      await fs.chmod(sharedFile, 0o744);
+      expect((await scan(requests)).map((result) => result.syncedContentDigest)).not.toEqual(
+        previousDigests,
+      );
+    }
+  },
+);
 
 it("keeps shared-root file limits and hardlink policies separate within a scan", async () => {
   const root = temporary.make("skills-scan-root-policy-");
