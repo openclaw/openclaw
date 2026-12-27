@@ -299,7 +299,7 @@ export function finalizeCronRunsInWorker(
               : undefined;
             const eventPlan = { outcomeIndex, job };
             const checkAt = job.state.nextRunAtMs;
-            let recoverTriggeredCronRetry = false;
+            let triggeredCronRetryAfterMs: number | undefined;
             if (
               receipt &&
               currentJob === job &&
@@ -343,7 +343,7 @@ export function finalizeCronRunsInWorker(
                   .orderBy("cursor_id", "desc")
                   .limit(1),
               );
-              recoverTriggeredCronRetry =
+              if (
                 previous?.status === "error" &&
                 previous.request_run_id === null &&
                 previous.config_revision === receipt.configRevision &&
@@ -351,7 +351,11 @@ export function finalizeCronRunsInWorker(
                 previous.started_at_ms >= (job.state.scheduleActivatedAtMs ?? 0) &&
                 previous.started_at_ms < completed.startedAt &&
                 previous.finished_at_ms !== null &&
-                previous.finished_at_ms <= completed.startedAt;
+                previous.finished_at_ms <= completed.startedAt &&
+                job.updatedAtMs === previous.finished_at_ms
+              ) {
+                triggeredCronRetryAfterMs = previous.finished_at_ms;
+              }
             }
             const expiredSlot =
               completed.activeJobMarker?.scheduleMutated === true &&
@@ -375,7 +379,7 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
-                recoverTriggeredCronRetry,
+                triggeredCronRetryAfterMs,
               },
             );
             const resume = job.state.restartResume;

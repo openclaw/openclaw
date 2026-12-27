@@ -102,7 +102,7 @@ export function applyJobResult(
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
-    recoverTriggeredCronRetry?: boolean;
+    triggeredCronRetryAfterMs?: number;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
     replacedOneShot?: boolean;
@@ -535,11 +535,11 @@ export function applyJobResult(
     } else if (opts.scheduleMode === "preserve") {
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;
-      if (opts.recoverTriggeredCronRetry && completionStatus === "succeeded") {
+      if (opts.triggeredCronRetryAfterMs !== undefined && completionStatus === "succeeded") {
         const naturalNext =
           nextRunAtMs === undefined
             ? undefined
-            : computeNaturalNext(true, Math.min(result.endedAt, nextRunAtMs - 1));
+            : computeNaturalNext(true, opts.triggeredCronRetryAfterMs);
         if (naturalNext !== undefined && nextRunAtMs !== undefined && nextRunAtMs < naturalNext) {
           const nextAfterCompletion = computeNaturalNext(true);
           job.state.nextRunAtMs =
@@ -825,7 +825,7 @@ export function applyOutcomeToAuthoritativeJob(
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     triggerStateRetired?: boolean;
-    recoverTriggeredCronRetry?: boolean;
+    triggeredCronRetryAfterMs?: number;
     request?: {
       preserveCadence: boolean;
       scheduleOwnershipAtMs: number;
@@ -914,8 +914,8 @@ export function applyOutcomeToAuthoritativeJob(
         ? "preserve"
         : "advance",
     scheduleOwnership,
-    recoverTriggeredCronRetry:
-      triggerOwnership === "current" && opts.recoverTriggeredCronRetry === true,
+    triggeredCronRetryAfterMs:
+      triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
