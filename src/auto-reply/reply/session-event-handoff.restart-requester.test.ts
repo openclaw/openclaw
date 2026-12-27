@@ -100,6 +100,7 @@ it.for([
             expect.objectContaining({
               ...route,
               text: "Resumed after gateway restart.",
+              idempotencyKey: expect.stringMatching(/^main-session-restart-recovery:resumed:/),
               replyToId: restartRequester?.replyToId,
             }),
           );
