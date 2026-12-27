@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { recordRequesterDelivery } from "../agents/subagents/registry/subagent-delivery-state.js";
 import { settleRequesterTurnAfterSessionSpawns } from "../agents/subagents/registry/subagent-registry-requester-yield.js";
+import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
@@ -475,6 +477,116 @@ it("waits for the final answer when the agent ends its turn without yielding", a
       "openclaw-agent-finished-run-early",
       "openclaw-agent-finished-run-other",
       "openclaw-agent-finished-run-result",
+    ]);
+  } finally {
+    for (const runId of runIds) {
+      clearAgentRunContext(runId);
+    }
+  }
+});
+
+it("notifies the parent final answer when in_progress child results were already consumed", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const sessionKey = "agent:research:main";
+  const delivery = createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}) as OpenClawConfig),
+  ]);
+  const runIds = ["run-all-consumed", "run-mixed-consumed", "run-later-final"] as const;
+  for (const runId of runIds) {
+    clearAgentRunContext(runId);
+  }
+  const deliveringRecord = (
+    runId: string,
+    turnRunId: string,
+    consumed: boolean,
+  ): SubagentRunRecord => {
+    const entry: SubagentRunRecord = {
+      runId,
+      requesterTurnRunId: turnRunId,
+      childSessionKey: `agent:research:subagent:${runId}`,
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "research",
+      requesterDisplayKey: "main",
+      task: "research options",
+      cleanup: "keep",
+      createdAt: 1_000,
+      execution: { status: "terminal", endedAt: 2_000 },
+      expectsCompletionMessage: true,
+      completion: { required: true },
+      delivery: { status: "in_progress", queueId: `queue-${runId}` },
+    };
+    if (consumed) {
+      recordRequesterDelivery(entry, { state: "consumed", runId: turnRunId, at: Date.now() });
+    }
+    return entry;
+  };
+  const settleTurn = async (
+    turnRunId: string,
+    children: readonly SubagentRunRecord[],
+  ): Promise<boolean> => {
+    registerAgentRunContext(turnRunId, { sessionKey });
+    const runs = new Map(children.map((entry) => [entry.runId, entry]));
+    return settleRequesterTurnAfterSessionSpawns({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "research",
+      requesterTurnRunId: turnRunId,
+      requesterYielded: false,
+      acceptedSessionSpawns: children.map((entry) => ({
+        runId: entry.runId,
+        childSessionKey: entry.childSessionKey,
+        expectsCompletionMessage: true,
+      })),
+      runs,
+      transfer: async (transferParams) => {
+        const drafts = transferParams.entries.map((item) => structuredClone(item));
+        transferParams.mutate(drafts);
+        transferParams.finish(drafts);
+      },
+      schedule: vi.fn(),
+    });
+  };
+  const emitFinal = (runId: string, text: string) => {
+    delivery.handleEvent(
+      "chat",
+      {
+        state: "final",
+        runId,
+        sessionKey,
+        message: { role: "assistant", content: [{ type: "text", text }] },
+      },
+      {
+        agentId: "research",
+        sessionKeys: [sessionKey],
+        notificationRun: captureNotificationRunFacts(runId),
+      },
+    );
+  };
+  try {
+    expect(
+      await settleTurn("run-all-consumed", [
+        deliveringRecord("child-all-a", "run-all-consumed", true),
+        deliveringRecord("child-all-b", "run-all-consumed", true),
+      ]),
+    ).toBe(true);
+    expect(captureNotificationRunFacts("run-all-consumed")?.taskContinues).toBeUndefined();
+    emitFinal("run-all-consumed", "All helper findings are already in.");
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+
+    expect(
+      await settleTurn("run-mixed-consumed", [
+        deliveringRecord("child-mix-a", "run-mixed-consumed", true),
+        deliveringRecord("child-mix-b", "run-mixed-consumed", false),
+      ]),
+    ).toBe(true);
+    expect(captureNotificationRunFacts("run-mixed-consumed")?.taskContinues).toBe(true);
+    emitFinal("run-mixed-consumed", "Still waiting on one helper.");
+
+    registerAgentRunContext("run-later-final", { sessionKey });
+    emitFinal("run-later-final", "Combined final answer.");
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+    expect(mocks.send.mock.calls.map(([call]) => call.payload.tag)).toEqual([
+      "openclaw-agent-finished-run-all-consumed",
+      "openclaw-agent-finished-run-later-final",
     ]);
   } finally {
     for (const runId of runIds) {

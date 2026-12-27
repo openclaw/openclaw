@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -7,10 +8,13 @@ import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-s
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { listSessionPendingInputs } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { clearAgentRunContext, getAgentRunContext } from "../infra/agent-run-registry.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
+import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
+import * as pushWeb from "../infra/push-web.js";
 import * as mediaStore from "../media/store.js";
 import {
   captureGatewayRootWorkReleaseObserver,
@@ -23,30 +27,71 @@ import {
   waitForAgentCommandCall,
 } from "./agent-command.test-helpers.js";
 import { openTrackedWs, pairDeviceIdentity } from "./device-authz.test-helpers.js";
+import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { resolveEventNotificationIntent } from "./notification-intent.js";
 import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { createRegistry } from "./server.e2e-registry-helpers.js";
-import { startGatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
-import { installConnectedSessionStoreGatewaySuite } from "./test-helpers.connected-session-store.js";
 import {
   agentCommandMock,
+  connectOk,
   connectReq,
   installGatewayTestHooks,
   prepareGatewayReplyRuntimeForTest,
   rpcReq,
+  startServerWithClient,
   testState,
   writeSessionStore,
 } from "./test-helpers.js";
 
 installGatewayTestHooks({ scope: "suite" });
 
-const gatewaySuite = installConnectedSessionStoreGatewaySuite("openclaw-gw-session-", {
-  client: { id: "gateway-client", version: "1.0.0", platform: "test", mode: "backend" },
+type SuiteKernel = Awaited<
+  ReturnType<(typeof import("./server-kernel.js"))["createGatewayKernel"]>
+>;
+
+let suiteStarted: Awaited<ReturnType<typeof startServerWithClient>> | undefined;
+let suiteKernel: SuiteKernel | undefined;
+let suiteSessionStoreDir: string | undefined;
+let suiteSessionStorePath: string | undefined;
+
+beforeAll(async () => {
+  suiteKernel = await captureGatewayKernel(async () => {
+    suiteStarted = await startServerWithClient();
+  });
+  await connectOk(expectDefined(suiteStarted, "started gateway suite server").ws, {
+    client: { id: "gateway-client", version: "1.0.0", platform: "test", mode: "backend" },
+  });
+  suiteSessionStoreDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-session-"));
+  suiteSessionStorePath = path.join(suiteSessionStoreDir, "sessions.json");
 });
+
+afterAll(async () => {
+  suiteStarted?.ws.close();
+  await suiteStarted?.server.close();
+  if (suiteSessionStoreDir) {
+    await fs.rm(suiteSessionStoreDir, { recursive: true, force: true });
+  }
+});
+
+const gatewaySuite = {
+  get kernel() {
+    return expectDefined(suiteKernel, "suite gateway kernel");
+  },
+  get sessionStorePath() {
+    return expectDefined(suiteSessionStorePath, "suite session store path");
+  },
+  get ws() {
+    return expectDefined(suiteStarted, "suite gateway server").ws;
+  },
+  get port() {
+    return expectDefined(suiteStarted, "suite gateway server").port;
+  },
+};
 
 const BASE_IMAGE_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X3mIAAAAASUVORK5CYII=";
@@ -175,121 +220,227 @@ describe("gateway server agent", () => {
     });
   });
 
+  async function expectFinalWebPushNotification(
+    runId: string,
+    sessionKey: string,
+    notificationRun: ReturnType<typeof captureNotificationRunFacts>,
+    shouldNotify: boolean,
+  ) {
+    const intent = resolveEventNotificationIntent(
+      "chat",
+      {
+        state: "final",
+        runId,
+        sessionKey,
+        message: { role: "assistant", content: [{ type: "text", text: "Final answer." }] },
+      },
+      { agentId: "main", sessionKeys: [sessionKey], notificationRun },
+    );
+    expect(intent?.category).toBe("agent-finished");
+    expect(intent?.tag).toBe(
+      `openclaw-agent-finished-${expectDefined(
+        normalizeWebPushDisplayLabel(runId),
+        "web push display label",
+      )}`,
+    );
+    const bindings = vi.spyOn(pushWeb, "getWebPushEventBindings").mockResolvedValue(undefined);
+    try {
+      const destination = createWebPushNotificationDestination(() => ({}) as OpenClawConfig);
+      const delivered = await destination.deliver(expectDefined(intent, "notification intent"));
+      expect(intent?.sessionKeys).toEqual([sessionKey]);
+      if (shouldNotify) {
+        expect(bindings).toHaveBeenCalledTimes(1);
+      } else {
+        expect(delivered).toBe(false);
+        expect(bindings).not.toHaveBeenCalled();
+      }
+    } finally {
+      bindings.mockRestore();
+    }
+  }
+
   test.each([
     {
       name: "ordinary main-session RPC on subagent lane without deliver",
       fields: { lane: "subagent" },
       taskContinues: undefined,
+      shouldNotify: true,
     },
     {
       name: "ordinary main-session RPC on subagent lane with deliver false",
       fields: { lane: "subagent", deliver: false },
       taskContinues: undefined,
+      shouldNotify: true,
     },
     {
       name: "ordinary agent without lane",
       fields: {},
       taskContinues: undefined,
+      shouldNotify: true,
     },
     {
       name: "direct-delivery run on subagent lane",
       fields: { lane: "subagent", deliver: true, bestEffortDeliver: true },
       taskContinues: undefined,
+      shouldNotify: true,
     },
-  ])("agent admission run context for $name", async ({ name, fields, taskContinues }) => {
-    const runId = `idem-admission-rpc-${name.replace(/[^a-z]+/g, "-")}`;
-    let captured = false;
-    let admittedFactsTaskContinues: boolean | undefined;
-    let observedTaskContinues: boolean | undefined;
-    agentCommandMock.mockImplementationOnce(async () => {
-      captured = true;
-      const context = getAgentRunContext(runId);
-      observedTaskContinues = context?.taskContinues;
-      admittedFactsTaskContinues = captureNotificationRunFacts(runId)?.taskContinues;
-      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
-    });
-    try {
-      await acceptedAgent(runId, { sessionKey: `agent:main:${runId}`, ...fields });
-      expect(captured).toBe(true);
-      expect(observedTaskContinues).toBe(taskContinues);
-      expect(admittedFactsTaskContinues).toBe(taskContinues);
-    } finally {
-      clearAgentRunContext(runId);
-    }
-  });
+  ])(
+    "agent admission run context for $name",
+    async ({ name, fields, taskContinues, shouldNotify }) => {
+      const runId = `idem-admission-rpc-${name.replace(/[^a-z]+/g, "-")}`;
+      const sessionKey = `agent:main:${runId}`;
+      let captured = false;
+      let notificationRun: ReturnType<typeof captureNotificationRunFacts>;
+      let admittedFactsTaskContinues: boolean | undefined;
+      let observedTaskContinues: boolean | undefined;
+      agentCommandMock.mockImplementationOnce(async () => {
+        captured = true;
+        const context = getAgentRunContext(runId);
+        observedTaskContinues = context?.taskContinues;
+        notificationRun = captureNotificationRunFacts(runId);
+        admittedFactsTaskContinues = notificationRun?.taskContinues;
+        return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+      });
+      try {
+        await acceptedAgent(runId, { sessionKey, ...fields });
+        expect(captured).toBe(true);
+        expect(observedTaskContinues).toBe(taskContinues);
+        expect(admittedFactsTaskContinues).toBe(taskContinues);
+        await expectFinalWebPushNotification(runId, sessionKey, notificationRun, shouldNotify);
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    },
+  );
 
   describe("native subagent admission run context", () => {
-    let kernel: Awaited<ReturnType<(typeof import("./server-kernel.js"))["createGatewayKernel"]>>;
-    let harness: Awaited<ReturnType<typeof startGatewayServerHarness>> | undefined;
-    let acquisition: Promise<Awaited<ReturnType<typeof startGatewayServerHarness>>> | undefined;
-
-    beforeAll(async () => {
-      kernel = await captureGatewayKernel(async () => {
-        acquisition = startGatewayServerHarness();
-        harness = await acquisition;
-      });
-    });
-
     beforeEach(async () => {
       await prepareGatewayReplyRuntimeForTest();
       await setTestSessionStore({});
     });
 
-    afterAll(async () => {
-      await acquisition?.catch(() => undefined);
-      await harness?.close();
-    });
+    async function dispatchNativeAgent(
+      runId: string,
+      sessionKey: string,
+      fields: Record<string, unknown>,
+    ) {
+      const kernel = gatewaySuite.kernel;
+      const dispatched = await kernel.connectionWork.track(() =>
+        dispatchGatewayMethodInProcess(
+          "agent",
+          {
+            sessionKey,
+            message: "native subagent task",
+            idempotencyKey: runId,
+            ...fields,
+          },
+          {
+            agentRunTracking: "native_subagent",
+            resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext,
+          },
+        ),
+      );
+      expect(dispatched).toMatchObject({ status: "accepted" });
+      await waitForAgentCommandCall(runId);
+    }
 
     test.each([
       {
         name: "worker-originated native helper without lane and deliver false",
+        sessionKind: "subagent",
         fields: { deliver: false },
         taskContinues: true,
+        shouldNotify: false,
       },
       {
         name: "native helper on subagent lane with deliver false",
+        sessionKind: "subagent",
         fields: { lane: "subagent", deliver: false },
         taskContinues: true,
+        shouldNotify: false,
+      },
+      {
+        name: "placed visible dashboard worker with deliver false and visible effects",
+        sessionKind: "dashboard",
+        fields: { deliver: false, sessionEffects: "visible" },
+        taskContinues: undefined,
+        shouldNotify: true,
+      },
+      {
+        name: "visible dashboard worker on subagent lane with deliver false and visible effects",
+        sessionKind: "dashboard",
+        fields: { lane: "subagent", deliver: false, sessionEffects: "visible" },
+        taskContinues: undefined,
+        shouldNotify: true,
       },
       {
         name: "native direct-delivery helper in its bound thread",
+        sessionKind: "subagent",
         fields: { deliver: true, bestEffortDeliver: true },
         taskContinues: undefined,
+        shouldNotify: true,
       },
-    ])("$name", async ({ name, fields, taskContinues }) => {
+    ])("$name", async ({ name, sessionKind, fields, taskContinues, shouldNotify }) => {
       const runId = `idem-native-admission-${name.replace(/[^a-z]+/g, "-")}`;
+      const sessionKey = `agent:main:${sessionKind}:${runId}`;
       let captured = false;
+      let notificationRun: ReturnType<typeof captureNotificationRunFacts>;
       let admittedFactsTaskContinues: boolean | undefined;
       let observedTaskContinues: boolean | undefined;
       agentCommandMock.mockImplementationOnce(async () => {
         captured = true;
         observedTaskContinues = getAgentRunContext(runId)?.taskContinues;
-        admittedFactsTaskContinues = captureNotificationRunFacts(runId)?.taskContinues;
+        notificationRun = captureNotificationRunFacts(runId);
+        admittedFactsTaskContinues = notificationRun?.taskContinues;
         return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
       });
       try {
-        const dispatched = await kernel.connectionWork.track(() =>
-          dispatchGatewayMethodInProcess(
-            "agent",
-            {
-              sessionKey: `agent:main:subagent:${runId}`,
-              message: "native subagent task",
-              idempotencyKey: runId,
-              ...fields,
-            },
-            {
-              agentRunTracking: "native_subagent",
-              resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext,
-            },
-          ),
-        );
-        expect(dispatched).toMatchObject({ status: "accepted" });
-        await waitForAgentCommandCall(runId);
+        await dispatchNativeAgent(runId, sessionKey, fields);
         expect(captured).toBe(true);
         expect(observedTaskContinues).toBe(taskContinues);
         expect(admittedFactsTaskContinues).toBe(taskContinues);
+        await expectFinalWebPushNotification(runId, sessionKey, notificationRun, shouldNotify);
       } finally {
         clearAgentRunContext(runId);
+      }
+    });
+
+    test("keeps hidden helper suppression separate from visible workers on the same native launch path", async () => {
+      const helperRunId = "idem-native-same-path-hidden";
+      const workerRunId = "idem-native-same-path-visible";
+      const helperKey = `agent:main:subagent:${helperRunId}`;
+      const workerKey = `agent:main:dashboard:cloud-${"0123456789abcdef".repeat(2)}`;
+      let helperFacts: ReturnType<typeof captureNotificationRunFacts>;
+      let workerFacts: ReturnType<typeof captureNotificationRunFacts>;
+      agentCommandMock.mockImplementationOnce(async () => {
+        helperFacts = captureNotificationRunFacts(helperRunId);
+        return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+      });
+      agentCommandMock.mockImplementationOnce(async () => {
+        workerFacts = captureNotificationRunFacts(workerRunId);
+        return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+      });
+      try {
+        await dispatchNativeAgent(helperRunId, helperKey, { deliver: false });
+        await dispatchNativeAgent(workerRunId, workerKey, {
+          deliver: false,
+          sessionEffects: "visible",
+        });
+        await expectFinalWebPushNotification(
+          helperRunId,
+          helperKey,
+          expectDefined(helperFacts, "captured helper run facts"),
+          false,
+        );
+        await expectFinalWebPushNotification(
+          workerRunId,
+          workerKey,
+          expectDefined(workerFacts, "captured worker run facts"),
+          true,
+        );
+      } finally {
+        clearAgentRunContext(helperRunId);
+        clearAgentRunContext(workerRunId);
       }
     });
   });

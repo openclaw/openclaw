@@ -18,6 +18,7 @@ import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
+  hasConsumedRequesterInput,
   hasQueuedSubagentCompletion,
   isSubagentRetirementSettled,
   isTerminalDiscardedSubagentRun,
@@ -652,11 +653,13 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     finish: (members) => {
       const entries = children(members);
       settledResultOnItsWay = entries.some(
-        ({ completionTarget, execution, delivery }) =>
-          completionTarget !== "parent" &&
-          (execution.status !== "terminal" ||
-            delivery?.status === "pending" ||
-            delivery?.status === "in_progress"),
+        (entry) =>
+          entry.completionTarget !== "parent" &&
+          owesRequesterCompletion(entry) &&
+          !hasConsumedRequesterInput(entry) &&
+          (entry.execution.status !== "terminal" ||
+            entry.delivery?.status === "pending" ||
+            entry.delivery?.status === "in_progress"),
       );
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });

@@ -18,6 +18,7 @@ import {
   finalizeRequesterFinalAttachment,
   registerRequesterFinalAttachment,
 } from "../requester-final-attachment.js";
+import { hasConsumedRequesterInput, recordRequesterDelivery } from "./subagent-delivery-state.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
@@ -655,6 +656,214 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       expect(settled).toBe(true);
       expect(runs.get(discarded.runId)?.delivery?.status).toBe("discarded");
       expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(true);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  async function consumeInRegistry(
+    runIds: readonly string[],
+    runs: Map<string, SubagentRunRecord>,
+  ) {
+    await mutateSubagentRuns(
+      runIds,
+      (rows) => {
+        const postimages = new Map<string, SubagentRunRecord | null>();
+        for (const runId of runIds) {
+          const current = rows.get(runId);
+          if (current) {
+            const next = structuredClone(current);
+            recordRequesterDelivery(next, {
+              state: "consumed",
+              runId: REQUESTER_TURN,
+              at: Date.now(),
+            });
+            postimages.set(runId, next);
+          }
+        }
+        return { value: undefined, postimages };
+      },
+      { runs },
+    );
+  }
+
+  async function retireInRegistry(runIds: readonly string[], runs: Map<string, SubagentRunRecord>) {
+    await mutateSubagentRuns(
+      runIds,
+      (rows) => {
+        const postimages = new Map<string, SubagentRunRecord | null>();
+        for (const runId of runIds) {
+          const current = rows.get(runId);
+          if (current) {
+            const next = structuredClone(current);
+            next.suppressCompletionDelivery = true;
+            postimages.set(runId, next);
+          }
+        }
+        return { value: undefined, postimages };
+      },
+      { runs },
+    );
+  }
+
+  function deliveringRun(runId: string): SubagentRunRecord {
+    return {
+      ...makeRun(runId, false),
+      requesterTurnRunId: REQUESTER_TURN,
+      delivery: { status: "in_progress", queueId: `queue-${runId}` },
+    };
+  }
+
+  it("does not mark a turn when an in_progress child result was already consumed by the requester", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const child = deliveringRun("consumed-in-progress");
+      const runs = runMap(child);
+      await consumeInRegistry([child.runId], runs);
+      expect(await settleRuns([child], { runs, requesterYielded: false })).toBe(true);
+      const persisted = loadSubagentRegistryFromSqlite().get(child.runId);
+      expect(persisted?.delivery?.status).toBe("in_progress");
+      expect(persisted && hasConsumedRequesterInput(persisted)).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("still marks taskContinues while an in_progress child result has not been consumed", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const child = deliveringRun("unconsumed-in-progress");
+      const runs = runMap(child);
+      expect(await settleRuns([child], { runs, requesterYielded: false })).toBe(true);
+      const persisted = loadSubagentRegistryFromSqlite().get(child.runId);
+      expect(persisted?.delivery?.status).toBe("in_progress");
+      expect(persisted && hasConsumedRequesterInput(persisted)).toBe(false);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(true);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("does not mark a turn for a selected child whose obligation is already retired", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const child: SubagentRunRecord = {
+        ...deliveringRun("pre-retired-delivering"),
+        requesterTurnYielded: true,
+        suppressCompletionDelivery: true,
+      };
+      const runs = runMap(child);
+      expect(await settleRuns([child], { runs, requesterYielded: true })).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it.each(["after selection before transfer write", "during transfer prepare window"] as const)(
+    "does not mark a turn when its only child obligation is retired %s",
+    async (stage) => {
+      clearAgentRunContext(REQUESTER_TURN);
+      registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+      try {
+        const child = runningRun(`retire-only-${stage.includes("during") ? "in" : "pre"}`, {
+          requesterTurnRunId: REQUESTER_TURN,
+        });
+        const runs = runMap(child);
+        const commit = createRequesterInitialTransferFixture(runs);
+        let retired = false;
+        const retireNow = async () => {
+          retired = true;
+          await retireInRegistry([child.runId], runs);
+        };
+        const settled = await settleRuns([child], {
+          runs,
+          requesterYielded: false,
+          transfer:
+            stage === "during transfer prepare window"
+              ? (p) =>
+                  commit({
+                    ...p,
+                    prepare: async () => {
+                      await p.prepare?.();
+                      await retireNow();
+                    },
+                  })
+              : async (p) => {
+                  await retireNow();
+                  await commit(p);
+                },
+        });
+        expect(retired).toBe(true);
+        expect(settled).toBe(true);
+        expect(loadSubagentRegistryFromSqlite().get(child.runId)?.suppressCompletionDelivery).toBe(
+          true,
+        );
+        expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+      } finally {
+        clearAgentRunContext(REQUESTER_TURN);
+      }
+    },
+  );
+
+  it("does not mark a turn when its only child is consumed during the transfer prepare window", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const child = deliveringRun("consumed-during-prepare");
+      const runs = runMap(child);
+      const commit = createRequesterInitialTransferFixture(runs);
+      const settled = await settleRuns([child], {
+        runs,
+        requesterYielded: false,
+        transfer: (p) =>
+          commit({
+            ...p,
+            prepare: async () => {
+              await p.prepare?.();
+              await consumeInRegistry([child.runId], runs);
+            },
+          }),
+      });
+      expect(settled).toBe(true);
+      const persisted = loadSubagentRegistryFromSqlite().get(child.runId);
+      expect(persisted?.delivery?.status).toBe("in_progress");
+      expect(persisted && hasConsumedRequesterInput(persisted)).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("marks a turn when one of two in_progress children still has an unconsumed result", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const consumed = deliveringRun("partial-consumed");
+      const pending = deliveringRun("partial-unconsumed");
+      const runs = runMap(consumed, pending);
+      await consumeInRegistry([consumed.runId], runs);
+      expect(await settleRuns([consumed, pending], { runs, requesterYielded: false })).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(true);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("does not mark a turn when every in_progress child result has been consumed", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const first = deliveringRun("all-consumed-a");
+      const second = deliveringRun("all-consumed-b");
+      const runs = runMap(first, second);
+      await consumeInRegistry([first.runId, second.runId], runs);
+      expect(await settleRuns([first, second], { runs, requesterYielded: false })).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
     } finally {
       clearAgentRunContext(REQUESTER_TURN);
     }
