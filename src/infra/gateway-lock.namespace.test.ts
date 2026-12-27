@@ -598,7 +598,7 @@ describe("gateway lock namespaces", () => {
     { owner: "live under another user", tgid: 42, startTime: 111, reclaim: false },
     { owner: "hidden by unreadable procfs", reclaim: false },
   ])("checks a PID it may not signal: $owner", async ({ tgid, startTime, reclaim }) => {
-    const env = await makeEnv();
+    const env = { ...(await makeEnv()), OPENCLAW_PROFILE: "work" };
     const processNamespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const kill = process.kill.bind(process);
@@ -646,7 +646,7 @@ describe("gateway lock namespaces", () => {
     }
     await expect(acquireForTest(env)).rejects.toThrow(
       startTime === undefined
-        ? /PID 42 is still the holder.*openclaw gateway recover-lock/u
+        ? /PID 42 is still the holder.*openclaw --profile work gateway recover-lock/u
         : "The holder 42 is alive on this host, stop it first",
     );
     expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(record);

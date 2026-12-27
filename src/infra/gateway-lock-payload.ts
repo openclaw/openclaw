@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { z } from "zod";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { isContainerEnvironment } from "./container-environment.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
@@ -82,6 +83,7 @@ export function describeGatewayLockHolder(
   holder: GatewayLockHolder,
   lockPath?: string,
   localState?: "live" | "unknown" | "unconfirmed" | "unverifiable",
+  env: NodeJS.ProcessEnv = process.env,
 ) {
   const namespace = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
   const heartbeatAt = (lockPath ? readLockHeartbeat(lockPath) : undefined) ?? holder.heartbeatAt;
@@ -93,7 +95,7 @@ export function describeGatewayLockHolder(
       : localState === "unknown"
         ? "Stop the holder before retrying"
         : localState === "unconfirmed"
-          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID. If it is OpenClaw, stop it before retrying. If it is another program and no Gateway uses this state on this host or in a container sharing it, run \`openclaw gateway recover-lock\``
+          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID. If it is OpenClaw, stop it before retrying. If it is another program and no Gateway uses this state on this host or in a container sharing it, run \`${formatRecoveryCommand("openclaw gateway recover-lock", env)}\` with the same state directory`
           : localState === "unverifiable"
             ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
             : "Run this command inside the Gateway container or with a shared PID namespace";

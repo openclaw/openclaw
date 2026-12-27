@@ -398,7 +398,12 @@ async function assertHistoricalLockOwnerStopped(
     throw new GatewayStateOwnerContentionError(
       databasePath,
       undefined,
-      describeGatewayLockHolder(payload, lockPath, owner === "alive" ? "live" : "unconfirmed"),
+      describeGatewayLockHolder(
+        payload,
+        lockPath,
+        owner === "alive" ? "live" : "unconfirmed",
+        opts.env,
+      ),
       { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
       lockPath === paths.stateLockPath && owner === "alive"
         ? "verified-compatibility"

@@ -123,7 +123,9 @@ it.each([
   });
   await withMockedPlatform("linux", async () => {
     expect(liveness(42)).toEqual([alive, dead]);
+    vi.mocked(fsSync.readFileSync).mockClear();
     expect(await isPidDefinitelyDeadAsync(42)).toBe(dead);
+    expect(fsSync.readFileSync).not.toHaveBeenCalled();
   });
 });
 
