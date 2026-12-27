@@ -13,7 +13,7 @@ import { createTimeout } from "../../lib/reactive/timers.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
-import { DeviceRequest } from "./device-request.tsx";
+import { DeviceRequest, type PendingDevice } from "./device-request.tsx";
 import { InviteForm } from "./invite-form.tsx";
 import { createMembershipInvite } from "./invites.ts";
 import { MemberDevices } from "./member-devices.tsx";
@@ -171,6 +171,7 @@ function KitMisuse(props: { advice: string }) {
 
 export function MembershipPanel(props: {
   inventory: Membership;
+  pendingDevice?: PendingDevice | null;
   host: AccessHost;
   params?: AccessParams;
   motion: PeopleMotion;
@@ -320,8 +321,15 @@ export function MembershipPanel(props: {
           {notice()}
         </p>
       </Show>
-      <Show when={!props.params?.member && !request()}>
-        <DeviceRequest host={props.host} inventory={props.inventory} disabled={disabled()} />
+      <Show when={!props.params?.member && !request() && props.pendingDevice}>
+        {(device) => (
+          <DeviceRequest
+            device={device()}
+            inventory={props.inventory}
+            disabled={disabled()}
+            onReview={() => void props.host.reviewDevice().then(props.refresh, props.refresh)}
+          />
+        )}
       </Show>
       <Show when={owner() && !props.params?.member && !request() && ownerDevices().length}>
         <section class="ocid-access__section">

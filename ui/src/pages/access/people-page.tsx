@@ -10,11 +10,13 @@ import {
   usesMembership,
   type Membership,
 } from "../../lib/openclaw-id/membership.ts";
+import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { quickjsExecutorPatch } from "./code-mode-switch.ts";
+import { readPendingDevice, type PendingDevice } from "./device-request.tsx";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -78,10 +80,14 @@ function memberRole(status: StatusResult): string {
   return status.connection?.kind === "member" ? status.connection.role : "";
 }
 
+const MEMBER_REFRESH_MS = 10_000;
+
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = () => props.host;
   const motion = createPeopleMotion();
-  const [state, setState] = createSignal<(StatusResult & { inventory?: Membership }) | null>(null);
+  const [state, setState] = createSignal<
+    (StatusResult & { inventory?: Membership; pendingDevice?: PendingDevice | null }) | null
+  >(null);
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
   const [fingerprints, setFingerprints] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -110,13 +116,18 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "member" ||
           summary.connection?.kind === "owner")
       ) {
-        const inventory = await readMembership(
-          gateway,
-          summary.link,
-          summary.connection?.kind === "member" ? (summary.connection.accountId ?? "") : undefined,
-        );
+        const [inventory, pendingDevice] = await Promise.all([
+          readMembership(
+            gateway,
+            summary.link,
+            summary.connection?.kind === "member"
+              ? (summary.connection.accountId ?? "")
+              : undefined,
+          ),
+          readPendingDevice(gateway),
+        ]);
         if (isCurrent()) {
-          setState({ ...summary, inventory });
+          setState({ ...summary, inventory, pendingDevice });
           setReadError(null);
         }
         return;
@@ -179,6 +190,11 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       disposed = true;
       observer?.dispose();
     };
+  });
+
+  // The Gateway tells only owners when people or requests change.
+  useVisiblePoll(MEMBER_REFRESH_MS, () => void observer?.refresh(), {
+    enabled: () => latest(state)?.inventory?.role === "member",
   });
 
   const run = async <T,>(
@@ -525,6 +541,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           >
             <MembershipPanel
               inventory={inventory()}
+              pendingDevice={latest(state)?.pendingDevice}
               params={props.params}
               host={host()}
               motion={motion}

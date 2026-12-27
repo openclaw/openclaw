@@ -110,7 +110,8 @@ suite.define(() => {
           if (!member) {
             await gateway.emitGatewayEvent("openclawId.people.changed", {});
           }
-          await section.waitFor();
+          // A member's page looks every 10 seconds.
+          await section.waitFor({ timeout: 20_000 });
           for (const width of [400, 820, 1280]) {
             await page.setViewportSize({ width, height: 900 });
             expect(await surface.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -129,7 +130,7 @@ suite.define(() => {
           if (!member) {
             await gateway.emitGatewayEvent("openclawId.people.changed", {});
           }
-          await section.waitFor({ state: "detached" });
+          await section.waitFor({ state: "detached", timeout: 20_000 });
         },
       );
     },
