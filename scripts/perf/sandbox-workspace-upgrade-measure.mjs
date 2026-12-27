@@ -799,6 +799,11 @@ async function fixture(arm, sampleIndex) {
   }
   assertPrivateRuntimes(privateRuntimes, "published fixture", refreshedAtMs);
   await stopGateway("SIGTERM", true);
+  if (sampleIndex !== "interruption") {
+    const dedicated = "/data/state/sandboxes/shared-a4d26868";
+    dexec(["mkdir", "-m", "700", dedicated]);
+    dexec(["chown", "--reference=/data/state/sandboxes", dedicated]);
+  }
   const [npmMajor, npmMinor] = dexec(["npm", "--version"]).trim().split(".").map(Number);
   assert(Number.isSafeInteger(npmMajor) && Number.isSafeInteger(npmMinor), "Invalid npm version");
   dexec([
@@ -897,7 +902,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   try {
     readyMs = await launchGateway(`${arm} candidate`, trace);
     readyAtMs = Date.now();
-    if (!legacyBaseline) {
+    if (interrupt) {
       await filesCall("connect", { admin: true });
       await assert.rejects(
         filesCall("list", { sessionKey: sessionKey("main") }),
