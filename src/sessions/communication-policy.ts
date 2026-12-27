@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export type {
   EffectiveSessionCommunicationPolicy,
+  SessionCommunicationMode,
   SessionCommunicationPolicy,
 } from "../../packages/gateway-protocol/src/session-communication.js";
 

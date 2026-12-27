@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { captureCreatorCommunication } from "../../config/sessions/session-entry-provenance.js";
 import { runSessionRegistryMaintenanceForStore } from "../../config/sessions/session-registry-maintenance.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -739,7 +740,7 @@ describe("sessions_send communication boundary", () => {
             sessionId: creator.entry!.sessionId,
             requesterSenderIsOwner: false,
             spawnDepth: 1,
-            communication: { [direction]: "ask" },
+            ...captureCreatorCommunication(creator.entry),
           },
           permissionMode: "full",
           fullAccessConsentSessionId: name,
@@ -808,6 +809,43 @@ describe("sessions_send communication boundary", () => {
       expect(approvers()).toEqual([]);
       await delivered(created("ask", "ask"));
       expect(approvers()).toEqual(["agent:main:created"]);
+    },
+  );
+  it.each([
+    ["ask", "always", ["agent:main:middle"]],
+    [undefined, "always", ["agent:main:oldest"]],
+    ["always", "always", ["agent:main:oldest"]],
+  ] as const)(
+    "asks the session that set the saved limit when the middle session had %s",
+    async (own, relaxed, approvers) => {
+      const session = (
+        name: string,
+        creator: CommunicationEndpoint | undefined,
+        mode: "ask" | "always" | undefined,
+      ) =>
+        endpoint(name, {
+          ...(creator
+            ? {
+                createdIndependently: true as const,
+                $creatorSession: {
+                  sessionKey: creator.sessionKey,
+                  sessionId: creator.entry!.sessionId,
+                  requesterSenderIsOwner: false,
+                  spawnDepth: 1,
+                  ...captureCreatorCommunication(creator.entry),
+                },
+              }
+            : {}),
+          ...(mode ? { communication: { send: mode } } : {}),
+        });
+      const oldest = session("oldest", undefined, "ask");
+      const newest = session("newest", session("middle", oldest, own), undefined);
+      session("middle", oldest, relaxed);
+      session("oldest", undefined, "always");
+      await delivered(operation(newest));
+      expect(
+        state.approve.mock.calls.map(([{ approval }]) => approval.endpoint.sessionKey),
+      ).toEqual(approvers);
     },
   );
   it("does not request fresh consent during durable delivery recovery", async () => {

@@ -26,7 +26,7 @@ import { buildSessionParentLink } from "../config/sessions/session-entry-lineage
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import {
   buildSessionCreationStamp,
-  inheritSessionCommunication,
+  captureCreatorCommunication,
 } from "../config/sessions/session-entry-provenance.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
@@ -838,7 +838,7 @@ async function createGatewaySessionInScope(
                 ...creation,
                 creatorSession: creatorSession && {
                   ...creatorSession,
-                  ...inheritSessionCommunication(currentParentSessionEntry),
+                  ...captureCreatorCommunication(currentParentSessionEntry),
                 },
                 sandbox: creationSandbox,
                 incognito,

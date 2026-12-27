@@ -197,7 +197,33 @@ export type SessionCreatorSource = {
   requesterSenderIsOwner: boolean;
   spawnDepth: number;
   communication?: SessionCommunicationPolicy;
+  communicationSetBy?: { send?: string; receive?: string };
 };
+
+export function captureCreatorCommunication(
+  creator:
+    | {
+        communication?: SessionCommunicationPolicy;
+        $creatorSession?: SessionCreatorSource;
+      }
+    | undefined,
+): Pick<SessionCreatorSource, "communication" | "communicationSetBy"> {
+  const { communication } = inheritSessionCommunication(creator);
+  if (!communication) {
+    return {};
+  }
+  const older = creator?.$creatorSession;
+  const setBy: NonNullable<SessionCreatorSource["communicationSetBy"]> = {};
+  for (const direction of ["send", "receive"] as const) {
+    if (older && communication[direction] !== creator?.communication?.[direction]) {
+      setBy[direction] = older.communicationSetBy?.[direction] ?? older.sessionKey;
+    }
+  }
+  return {
+    communication,
+    ...(setBy.send || setBy.receive ? { communicationSetBy: setBy } : {}),
+  };
+}
 
 export function inheritSessionCommunication(
   source:

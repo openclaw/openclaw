@@ -35,8 +35,9 @@ inherit it. Changes apply to new messages, not ones already accepted.
 Messages to or from a session that an agent creates also follow the creating session's
 settings, both the current ones and those it had at creation. To replace the ones from
 creation, set the direction on the new session. For `ask`, whoever can answer in the
-creating session decides. If the creating
-session is deleted, the new session can't exchange messages with other sessions.
+session that set it decides. If the creating session is deleted, the new session and any
+created from it can't exchange messages with other sessions. To continue, start a new
+session yourself.
 
 These settings do not replace `tools.sessions.visibility`, human sharing, or
 `sendPolicy`.

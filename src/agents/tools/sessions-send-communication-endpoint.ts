@@ -16,7 +16,7 @@ import {
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
 import {
   resolveSessionCommunicationPolicy,
-  type SessionCommunicationPolicy,
+  type SessionCommunicationMode,
 } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
@@ -38,7 +38,12 @@ export async function readSessionCommunicationLineage(
   let child = root;
   let policyChild = root;
   let automationPolicy = false;
-  let carriedPolicy: SessionCommunicationPolicy = {};
+  const createdLimits: Array<{
+    direction: "send" | "receive";
+    mode: SessionCommunicationMode;
+    setBy: string;
+    creator: CommunicationEndpoint;
+  }> = [];
   while (true) {
     if (options.includeScheduled && isCronSessionKey(child.sessionKey)) {
       automationPolicy = true;
@@ -125,7 +130,7 @@ export async function readSessionCommunicationLineage(
     }
     if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
       throw new Error(
-        `Session ${endpoint.sessionKey} cannot exchange messages: a session it was created from was deleted or replaced. Create a new session to continue.`,
+        `Session ${endpoint.sessionKey} cannot exchange messages: a session it was created from was deleted or replaced. Sessions created from this one have the same limit. To continue, the user can start a new session, or create one from a session that can still exchange messages.`,
       );
     }
     if (options.includeScheduled && (policyChild !== child || scope.runId || !spawner)) {
@@ -134,20 +139,13 @@ export async function readSessionCommunicationLineage(
     if (child.entry?.$creatorSession && !child.entry.spawnedBy) {
       child.policyDefaults = explicitOnlyDefaults;
       const { communication: own, $creatorSession: creator } = child.entry;
-      const older = parent.entry?.spawnedBy
-        ? undefined
-        : parent.entry?.$creatorSession?.communication;
-      const saved = carriedPolicy;
-      const here: SessionCommunicationPolicy = {};
-      carriedPolicy = {};
       for (const direction of ["send", "receive"] as const) {
-        const mode =
-          saved[direction] ?? (own?.[direction] ? undefined : creator.communication?.[direction]);
+        const mode = own?.[direction] ? undefined : creator.communication?.[direction];
         if (mode) {
-          (mode === older?.[direction] ? carriedPolicy : here)[direction] = mode;
+          const setBy = creator.communicationSetBy?.[direction] ?? creator.sessionKey;
+          createdLimits.push({ direction, mode, setBy, creator: parent });
         }
       }
-      parent.createdPolicy = here;
     }
     if (automationPolicy) {
       parent.policyDefaults = currentDefaults;
@@ -161,6 +159,13 @@ export async function readSessionCommunicationLineage(
     }
     child = parent;
     policyChild = parent;
+  }
+  for (const { direction, mode, setBy, creator } of createdLimits) {
+    const holder = chain.find((item) => item.sessionKey === setBy) ?? creator;
+    const known = holder.createdPolicy?.[direction];
+    if (known !== "never" && (known !== "ask" || mode === "never")) {
+      holder.createdPolicy = { ...holder.createdPolicy, [direction]: mode };
+    }
   }
   return chain;
 }
