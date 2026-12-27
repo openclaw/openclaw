@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
@@ -97,6 +98,7 @@ function startTurn(
     direct?: boolean;
     turnKind?: "direct";
     backendKind?: "embedded" | "cli";
+    messageInjectionV2?: Injection;
     replyContract?: Pick<
       ReplyBackendHandle,
       "toolAuthorityFingerprint" | "terminalReplyExpectation"
@@ -127,7 +129,13 @@ function startTurn(
     ...params.replyContract,
     ...(params.injection === "legacy"
       ? { messageInjection: { isAvailable: () => true, queueMessage } }
-      : { messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage } }),
+      : {
+          messageInjectionV2: params.messageInjectionV2 ?? {
+            version: 2,
+            isAvailable: () => true,
+            queueMessage,
+          },
+        }),
   } satisfies ReplyBackendHandle;
   operation.attachBackend(backend);
   if (params.nativeCommitSupport !== undefined) {
@@ -387,6 +395,73 @@ it("keeps a clicked message steering until the runtime reads it after the runnin
   expect(await sent).toEqual({ status: "accepted" });
   await input.injection?.settled;
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
+});
+
+it.each([
+  { withdrawn: "before", written: [], result: { status: "queued", reason: "unavailable" } },
+  { withdrawn: "after", written: ["Use the blue label"], result: { status: "accepted" } },
+])("returns a steer withdrawn $withdrawn the CLI write", async ({ withdrawn, written, result }) => {
+  const preparing = createDeferredCore();
+  const proceed = createDeferredCore();
+  const writing = createDeferredCore();
+  const read = createDeferredCore();
+  const lines: string[] = [];
+  const { input } = startTurn({
+    backendKind: "cli",
+    messageInjectionV2: createSteeredCliMessageInjection({
+      getInjection: () => ({
+        isAvailable: () => true,
+        queueMessage: async (text, withCurrent) => {
+          await withCurrent(() => lines.push(text));
+          writing.resolve();
+          await read.promise;
+        },
+      }),
+      signal: new AbortController().signal,
+      context: {
+        params: { runId: "steer-run", cwd: process.cwd(), workspaceDir: process.cwd() },
+        backendResolved: { id: "claude-cli" },
+        beforeModelRequest: async (request) => {
+          preparing.resolve();
+          await proceed.promise;
+          return request;
+        },
+      },
+    }),
+  });
+  const source = createQueueTestRun({ prompt: "Use the blue label" });
+  bindSessionControllerSource(input, source);
+  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    timing: "after-tool",
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  const sent = sendSessionControllerSteer(input, () => {});
+  await preparing.promise;
+  const { withdrawal } = expectDefined(input.injection, "pending steer");
+  if (withdrawn === "before") {
+    withdrawal.abort();
+    proceed.resolve();
+  } else {
+    proceed.resolve();
+    await writing.promise;
+    withdrawal.abort();
+  }
+  read.resolve();
+  expect(await sent).toEqual(result);
+  await input.injection?.settled;
+  expect(lines).toEqual(written);
+  if (withdrawn === "before") {
+    expect(input).toMatchObject({ phase: "waiting", custody: { enqueued: true } });
+  } else {
+    expectNoInput(input);
+  }
 });
 
 describe("submitSessionControllerSteer", () => {

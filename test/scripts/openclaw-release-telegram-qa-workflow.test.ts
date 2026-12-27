@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -706,6 +706,57 @@ describe("release Telegram QA workflow", () => {
       'for path in \\\n            "$temp_root/workspace" \\\n            "${OPENCLAW_HOME:?}"',
     );
   });
+
+  it.runIf(process.platform === "linux").each(["absent", "existing", "symlink"] as const)(
+    "restores only existing SUT log ownership: %s",
+    (kind) => {
+      const launcher = sutScript("LAUNCHER");
+      const start = launcher.indexOf('workspace="${temp_root}/workspace"');
+      const end = launcher.indexOf("for path in \\\n", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const root = tempDirs.make("openclaw-telegram-log-owner-");
+      const workspace = join(root, "workspace");
+      const logs = join(workspace, "logs");
+      mkdirSync(workspace);
+      writeFileSync(join(workspace, "fixture"), "scenario fixture");
+      if (kind === "existing") {
+        mkdirSync(logs);
+        writeFileSync(join(logs, "run.log"), "existing log");
+      } else if (kind === "symlink") {
+        symlinkSync(tempDirs.make("openclaw-telegram-log-target-"), logs);
+      }
+      const result = spawnSync(
+        "/bin/bash",
+        ["-ceu", `chown() { printf '%s\\0' "$@"; }\n${launcher.slice(start, end)}`],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            temp_root: root,
+            RUNNER_UID: "1001",
+            SUT_UID: "2001",
+            SUT_GID: "2002",
+          },
+        },
+      );
+      const owners = result.stdout.split("\0").filter(Boolean);
+      expect(owners.slice(0, 3)).toEqual(["-R", "1001:2002", workspace]);
+      expect(result.stderr).toBe("");
+      if (kind === "symlink") {
+        expect(result.status).not.toBe(0);
+        expect(owners).toHaveLength(3);
+        return;
+      }
+      expect(result.status, result.stderr).toBe(0);
+      expect(owners.slice(3)).toEqual(kind === "existing" ? ["-R", "2001:2002", logs] : []);
+      expect(readFileSync(join(workspace, "fixture"), "utf8")).toBe("scenario fixture");
+      expect(existsSync(logs)).toBe(kind === "existing");
+      if (kind === "existing") {
+        expect(readFileSync(join(logs, "run.log"), "utf8")).toBe("existing log");
+      }
+    },
+  );
 
   it("lets the SUT create suite locks without exposing the runner-owned config", () => {
     const createSut = sutScript();
