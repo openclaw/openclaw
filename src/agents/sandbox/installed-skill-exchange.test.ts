@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { withPluginExecCall } from "../plugin-session-exec.js";
 import type {
   SandboxBackendHandle,
@@ -113,6 +114,33 @@ it("supervises a selected installation through literal argv, half-close and proc
     token: 1,
   });
   await expect(lateRead!()).rejects.toThrow();
+});
+
+it("retains command directories when the supervisor cannot confirm process-tree exit", async () => {
+  const supervisor = getProcessSupervisor();
+  const acquire = supervisor.acquireScopeCleanup.bind(supervisor);
+  const cause = new Error("Process-tree exit is uncertain");
+  const spy = vi.spyOn(supervisor, "acquireScopeCleanup").mockImplementation((key, options) => {
+    const settle = acquire(key, options);
+    return async () => {
+      await settle();
+      throw cause;
+    };
+  });
+  try {
+    const { run, finalizeExec } = fixture("process.stdout.write('done\\n');");
+    const pending = run(options, async (exchange) => {
+      expect(await exchange.readFrame()).toBe("done");
+      return await exchange.finish();
+    });
+    await expect(pending).rejects.toMatchObject({
+      message: expect.stringContaining("directories were retained"),
+      cause,
+    });
+    expect(finalizeExec).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("checks the exact selected installation before preparing the command", async () => {

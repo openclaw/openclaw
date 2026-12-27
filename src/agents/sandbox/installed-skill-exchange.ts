@@ -99,7 +99,14 @@ export function bindInstalledSkillExchange(
     let cleanup: Promise<void> | undefined;
     const settle = (completed: boolean) =>
       (cleanup ??= (async () => {
-        await finishScope();
+        try {
+          await finishScope();
+        } catch (cause) {
+          throw new Error(
+            "Sandbox command cleanup could not confirm process-tree exit. Its command directories were retained. Confirm the command has stopped before removing them.",
+            { cause },
+          );
+        }
         await backend.finalizeExec?.({
           status: completed ? "completed" : "failed",
           exitCode: code,

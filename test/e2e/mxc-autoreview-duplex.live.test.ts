@@ -32,7 +32,7 @@ const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
 const base = "function discount(total) {\n  // inclusive threshold\n  return total >= 100;\n}\n";
 
-it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
+it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true)(
   "runs the installed Rust guest through Windows MXC with caller model and cancellation policy",
   async () => {
     expect(process.platform).toBe("win32");

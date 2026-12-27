@@ -302,7 +302,7 @@ it.each([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
   ["test/e2e/mxc-protected-skill.live.test.ts", "OPENCLAW_E2E_MXC"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
-  ["test/e2e/mxc-autoreview-duplex.live.test.ts", "OPENCLAW_E2E_MXC"],
+  ["test/e2e/mxc-autoreview-duplex.live.test.ts", "OPENCLAW_E2E_MXC_AUTOREVIEW"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
@@ -338,6 +338,18 @@ it.each([
     expectedFiles,
     { [optInEnv]: "1" },
   );
+});
+
+it("can qualify Windows MXC without selecting the paired Auto Review guest", () => {
+  const protectedSkill = "test/e2e/mxc-protected-skill.live.test.ts";
+  const paired = "test/e2e/mxc-autoreview-duplex.live.test.ts";
+  const payload = report(1, 2, reportFile(protectedSkill, "passed"), reportFile(paired, "skipped"));
+  const files = [protectedSkill, paired];
+  expectReport(payload, undefined, files, { OPENCLAW_E2E_MXC: "1" });
+  expectReport(payload, `selected live test files had no passing assertions: ${paired}`, files, {
+    OPENCLAW_E2E_MXC: "1",
+    OPENCLAW_E2E_MXC_AUTOREVIEW: "yes",
+  });
 });
 
 it("does not count disabled opt-in sentinel assertions as live shard proof", () => {
