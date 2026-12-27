@@ -59,6 +59,7 @@ type PendingSubscription = GatewaySessionMessageSubscriptionOptions & {
   historyResult?: GatewaySessionInitialHistoryResult;
   sent?: boolean;
   shareUntil?: number;
+  earlyTimeout?: boolean;
   deadline?: number;
 };
 
@@ -326,6 +327,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (narration || !entry.mode) &&
         (!includeLiveToolOutput || entry.includeLiveToolOutput);
       if (
+        waiter.earlyTimeout ||
         (signal && entry.earlyApproval?.signal === signal) ||
         (interrupted && entry.admission === "uncertain") ||
         ((opening || joining) && !renewal && isSentTimeout(error))
@@ -358,14 +360,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
   }
 
-  abandon(
-    subscription: GatewaySessionMessageSubscription,
-    retainFailedCleanup?: RetainFailedCleanup,
-  ): void {
+  abandon(subscription: GatewaySessionMessageSubscription, retain?: RetainFailedCleanup): void {
     const owner = sessionMessageSubscriptionOwners.get(subscription);
     if (owner?.coordinator === this) {
       this.#finishRelease(owner.entry, subscription);
-      void this.#cleanup(owner.entry, retainFailedCleanup).catch(() => undefined);
+      void this.#cleanup(owner.entry, retain, true, owner.signal).catch(() => undefined);
     }
   }
 
@@ -373,8 +372,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     entry: SessionMessageSubscriptionEntry,
     retainFailedCleanup?: RetainFailedCleanup,
     recovery = true,
+    departed?: AbortSignal,
   ) {
-    const reset = entry.cleanupRequired;
+    const reset = entry.cleanupRequired || (departed && departed === entry.earlyApproval?.signal);
     if (reset && entry.pending.size) {
       entry.cleanupRequired = { retainFailedCleanup };
       return Promise.resolve();
@@ -445,10 +445,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     if (!owner || owner.coordinator !== this) {
       return Promise.resolve();
     }
-    if (owner.signal && owner.entry.earlyApproval?.signal === owner.signal) {
-      this.#finishRelease(owner.entry, subscription);
-      owner.entry.cleanupRequired = {};
-      return this.#cleanup(owner.entry);
+    const { entry, signal } = owner;
+    if (signal && entry.earlyApproval?.signal === signal && entry.handles.size > 1) {
+      this.#finishRelease(entry, subscription);
+      return this.#cleanup(entry, undefined, true, signal);
     }
     return this.#release(owner.entry, subscription);
   }
@@ -520,6 +520,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       )
       .finally(() => {
         if (entry.release === tracked) {
+          entry.releasing = undefined;
           entry.release = null;
         }
       });
@@ -752,6 +753,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.includeLiveToolOutput === includeLiveToolOutput
     ) {
       return early.request.catch((error: unknown) => {
+        owner.earlyTimeout = isSentTimeout(error);
         if (this.#retired || signal.aborted || !entry.pending.has(owner)) {
           throw error;
         }
