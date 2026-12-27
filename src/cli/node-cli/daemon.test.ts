@@ -450,6 +450,16 @@ describe("runNodeDaemonInstall", () => {
       }),
     ],
     [
+      "a wrapper and a config path the wrapper may replace",
+      () => ({
+        programArguments: ["/opt/wrap/openclaw-node", "node", "run"],
+        environment: {
+          OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node",
+          OPENCLAW_CONFIG_PATH: "/srv/node/seed.json",
+        },
+      }),
+    ],
+    [
       "a wrapper named only in its launch arguments",
       () => ({
         programArguments: [
@@ -929,10 +939,10 @@ describe("runNodeDaemonInstall", () => {
       );
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
-      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      programArguments: [NODE_RUNTIME_PATH, "/opt/openclaw/dist/index.js", "node", "run"],
       environment: env(service),
       managedDefinition: {
-        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        programArguments: [NODE_RUNTIME_PATH, "/opt/openclaw/dist/index.js", "node", "run"],
         environment: env(),
       },
     });

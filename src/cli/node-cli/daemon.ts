@@ -167,9 +167,8 @@ function formatNodeServiceConfigMismatch(
     (args) => classifyNodeRunLauncher(args)?.kind,
   );
   if (
-    !serviceEnv.OPENCLAW_CONFIG_PATH?.trim() &&
-    (managed.environment?.OPENCLAW_WRAPPER?.trim() ||
-      launchers.some((kind) => kind && kind !== "standalone"))
+    managed.environment?.OPENCLAW_WRAPPER?.trim() ||
+    launchers.some((kind) => kind && kind !== "standalone")
   ) {
     return undefined;
   }
