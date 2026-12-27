@@ -684,12 +684,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     params.job &&
     params.resolveCronAgent &&
     !params.quietTrigger &&
-    !(
-      params.evt.status === "skipped" &&
-      params.evt.triggerFired &&
-      params.evt.failureNotificationDelivery
-    ) &&
-    (!params.admissionDeferredReason || params.evt.triggerFired === true) &&
+    !params.admissionDeferredReason &&
     ((params.evt.status === "skipped" &&
       !(
         params.runNotStarted &&
@@ -729,8 +724,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       const guidance =
         [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
         (params.runNotStarted
-          ? "The main task did not start. Check Automation history before using Run now. If an automatic retry is pending, wait for it."
-          : "Check Automation history to see why the run was skipped before using Run now.");
+          ? "The main task did not start. Check Automation history for the recorded outcome."
+          : "Check Automation history for the recorded reason.");
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
@@ -779,7 +774,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   }
 
   if (completionWebhookUrl && (completionSummary || params.evt.completionStatus === "failed")) {
-    const payload = buildCronFinishedWebhookPayload(redactedWebhookEvent, params.job);
+    const { failureGuidance: _guidance, ...completionEvent } = redactedWebhookEvent;
+    const payload = buildCronFinishedWebhookPayload(completionEvent, params.job);
     void runWithGatewayIndependentRootWorkContinuation(
       () =>
         postCronWebhook({

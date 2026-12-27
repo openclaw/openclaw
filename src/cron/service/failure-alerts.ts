@@ -669,12 +669,13 @@ function buildFailureAlertPayload(params: {
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
-          ...(refusal ? [automationRefusalGuidance(refusal)] : []),
-          ...(params.status === "skipped" && params.failureGuidance && !params.error?.trim()
-            ? []
-            : [
-                `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
-              ]),
+          ...(refusal
+            ? [automationRefusalGuidance(refusal)]
+            : params.status === "skipped" && params.failureGuidance && !params.error?.trim()
+              ? []
+              : [
+                  `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+                ]),
         ]
       : params.localProviderUnavailable
         ? [

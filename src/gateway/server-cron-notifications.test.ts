@@ -269,12 +269,11 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expected: /reauthorize it/i,
     },
     {
-      name: "configured skip alert owns delivery",
+      name: "non-deferred skip with a configured alert",
       status: "skipped",
       triggerFired: true,
-      deferred: "active-hours",
       alert: true,
-      notice: false,
+      notice: true,
     },
     {
       name: "invalid saved definition",
@@ -285,12 +284,10 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     },
     {
       name: "runner window closed",
-
       status: "skipped",
       triggerFired: true,
       deferred: "active-hours",
-      notice: true,
-      expected: /outside this automation's active hours.*trigger ran/is,
+      notice: false,
     },
     {
       name: "resumed window closed",
@@ -307,8 +304,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       status: "skipped",
       deferred: "busy",
       triggerFired: true,
-      notice: true,
-      expected: /busy.*trigger ran.*repeat/is,
+      notice: false,
     },
     {
       name: "temporary access check",
@@ -367,9 +363,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce();
         expect(getActiveGatewayRootWorkCount()).toBe(0);
       });
-      expect(webhookRequestBody()).toMatchObject(evt);
+      const { failureGuidance: _guidance, ...completion } = evt;
+      expect(webhookRequestBody()).toMatchObject(completion);
+      expect(webhookRequestBody()).not.toHaveProperty("failureGuidance");
       expect(mocks.commitCronConversationResult).toHaveBeenCalledTimes(notice ? 1 : 0);
       if (notice) {
+        expect(mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text).not.toMatch(
+          /then run it again|resolve the cause|check automation history before using run now/i,
+        );
         expect(
           mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text,
         ).not.toContain("model.invalid");
