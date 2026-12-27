@@ -239,6 +239,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -1158,6 +1159,7 @@ internal fun ChatScreen(
     },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    onOpenSession = { key -> viewModel.switchChatSession(key) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
@@ -1937,6 +1939,7 @@ private fun ChatMessageList(
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
+  onOpenSession: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -1960,6 +1963,9 @@ private fun ChatMessageList(
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
   val anchors = rememberChatReaderAnchors(readerKey)
+  val systemLinks = LocalUriHandler.current
+  val openSession by rememberUpdatedState(onOpenSession)
+  val uriHandler = remember(systemLinks) { sessionLinkUriHandler(systemLinks) { key -> openSession(key) } }
   val reply =
     key(fullMessageOwner, selectionGeneration) {
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
@@ -2042,7 +2048,7 @@ private fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalUriHandler provides uriHandler) {
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,

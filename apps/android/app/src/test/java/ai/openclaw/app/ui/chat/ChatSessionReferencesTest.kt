@@ -1,10 +1,17 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatSessionEntry
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
@@ -55,6 +62,38 @@ class ChatSessionReferencesTest {
       "[Fix &#91;UI\\] \\#4](/ui/chat?session=agent:main:a%26b) ",
       sessionReferenceLink("Fix [UI] #4", "agent:main:a&b", "/ui/"),
     )
+  }
+
+  @Test
+  fun readsTheSessionOutOfItsLink() {
+    for (key in listOf("agent:main:dashboard:a-b", "discord:android", "agent:main:a b&c")) {
+      assertEquals(key, sessionReferenceKey(sessionReferenceLink("Plan", key, "/ui").substringAfter("](").substringBeforeLast(")")))
+    }
+    for (link in listOf("https://example.com/chat?session=a", "/chat/main/plan", "/settings?session=a", "/chat?session=", "/chat?session=%zz", "javascript:alert(1)", "")) {
+      assertNull(link, sessionReferenceKey(link))
+    }
+  }
+
+  @Test
+  fun tappedSessionLinkOpensInTheAppAndOthersInTheBrowser() {
+    val opened = mutableListOf<String>()
+    val browser =
+      object : UriHandler {
+        override fun openUri(uri: String) {
+          opened += "browser $uri"
+        }
+      }
+    composeRule.setContent {
+      CompositionLocalProvider(LocalUriHandler provides sessionLinkUriHandler(browser) { opened += "app $it" }) {
+        Column {
+          ChatMarkdown("See [Plan](/chat?session=agent:main:a)", Color.White)
+          ChatMarkdown("Read [Docs](https://example.com/)", Color.White)
+        }
+      }
+    }
+    composeRule.onNodeWithText("See Plan").performFirstLinkClick()
+    composeRule.onNodeWithText("Read Docs").performFirstLinkClick()
+    composeRule.runOnIdle { assertEquals(listOf("app agent:main:a", "browser https://example.com/"), opened) }
   }
 
   @Test

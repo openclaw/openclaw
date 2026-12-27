@@ -11,9 +11,12 @@ import ai.openclaw.app.ui.resolveSessionBrowserEntries
 import ai.openclaw.app.ui.sessionPresentationTitle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.UriHandler
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|\z))[^\n#\]]){0,63})?\z""")
+private val sessionReferenceUrl = Regex("""(?:/[^?#]*)?/chat\?session=([^&#]+)""")
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 
 internal fun sessionReferenceQuery(input: String): String? {
@@ -34,6 +37,17 @@ internal fun sessionReferenceLink(
       .replace("\\(", "&#40;")
   val key = URLEncoder.encode(sessionKey, "UTF-8").replace("%3A", ":")
   return "[$label](${basePath.trimEnd('/')}/chat?session=$key) "
+}
+
+/** The session key in a link like the ones [sessionReferenceLink] makes, or null for every other link. */
+internal fun sessionReferenceKey(destination: String): String? = sessionReferenceUrl.matchEntire(destination)?.let { runCatching { URLDecoder.decode(it.groupValues[1], "UTF-8") }.getOrNull() }
+
+/** Opens session links in the app and every other link in [browser]. */
+internal fun sessionLinkUriHandler(
+  browser: UriHandler,
+  openSession: (String) -> Unit,
+) = object : UriHandler {
+  override fun openUri(uri: String) = sessionReferenceKey(uri)?.let(openSession) ?: browser.openUri(uri)
 }
 
 internal fun matchingSessionReferences(

@@ -605,7 +605,7 @@ private fun AnnotatedString.Builder.appendLinkNode(
       color = styles.linkColor,
       textDecoration = TextDecoration.Underline,
     )
-  if (destination.isEmpty() || !isSafeMarkdownLinkDestination(destination)) {
+  if (sessionReferenceKey(destination) == null && !isSafeMarkdownLinkDestination(destination)) {
     // Drop unsafe schemes while preserving visible link text.
     appendInlineNode(link.firstChild, styles)
     return
