@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
+import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   applyVoicePass,
@@ -197,6 +198,24 @@ describe("applyVoicePass", () => {
       },
     );
     expect(payload.text).toBe("Hallo.");
+    expect(called).toBe(false);
+  });
+
+  it("keeps failure replies verbatim", async () => {
+    const payload: { text?: string } = { text: "Fehler: Verbindung zum Anbieter verloren." };
+    setReplyPayloadMetadata(payload as never, { runFailureReply: true });
+    let called = false;
+    const out = await applyVoicePass(
+      { payload, kind: "final", sessionKey: "agent:main:x" },
+      {
+        cfg,
+        askModel: async () => {
+          called = true;
+          return "Kurz gesagt ist etwas schiefgelaufen.";
+        },
+      },
+    );
+    expect(out.text).toBe("Fehler: Verbindung zum Anbieter verloren.");
     expect(called).toBe(false);
   });
 

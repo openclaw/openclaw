@@ -1,7 +1,11 @@
 import { requireApiKey } from "../agents/model-auth-runtime-shared.js";
 import { completeWithPreparedSimpleCompletionModel } from "../agents/simple-completion-execution.js";
 import { acquireSimpleCompletionModelForAgent } from "../agents/simple-completion-runtime.js";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadConfig } from "../config/io.runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -252,6 +256,9 @@ export async function applyVoicePass(
   if (params.kind !== "final") return params.payload;
   const text = typeof params.payload.text === "string" ? params.payload.text : "";
   if (!text.trim()) return params.payload;
+  // Fehlerantworten bleiben wortgleich: sie tragen Diagnose, die niemand umschreiben darf.
+  const metadata = getReplyPayloadMetadata(params.payload);
+  if (metadata?.runFailureReply || metadata?.terminalProviderError) return params.payload;
 
   let shaped: string | null = null;
   try {
