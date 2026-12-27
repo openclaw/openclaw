@@ -88,12 +88,19 @@ describe("routed transcript prewarm", () => {
     };
     writeSnapshotFixture(writer, key, snapshot);
     await writer.flush();
-    await prewarmChatSnapshot(key);
+    const warming = prewarmChatSnapshot(key);
+    const fresh = snapshots.waitForPrewarmedChatSnapshot(key, false);
+    const reload = snapshots.waitForPrewarmedChatSnapshot(key, true);
+    const fallback = snapshots.waitForPrewarmedChatSnapshot(key);
+    await Promise.all([warming, fresh]);
+    expect(snapshots.waitForPrewarmedChatSnapshot(key, false)).toBeUndefined();
     const admission = snapshots.waitForPrewarmedChatSnapshot(key);
     expect(Boolean(admission)).toBe(scenario.loads > 0);
+    expect(snapshots.waitForPrewarmedChatSnapshot(key, true)).toBe(admission);
     module.reject(new Error("Stopped at the module boundary"));
-    await admission;
+    await Promise.all([admission, reload, fallback]);
     expect(load).toHaveBeenCalledTimes(scenario.loads);
+    expect(writer.readReady(key)).toEqual(snapshot);
     expect(await writer.read(key)).toEqual(snapshot);
   });
 

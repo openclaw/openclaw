@@ -180,6 +180,19 @@ struct ChatViewModelReconnectBurstTests {
         #expect(!didNotify)
     }
 
+    @Test @MainActor func `ticks check health only while the chat is unhealthy`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.handleTransportEvent(.health(ok: true))
+        await vm.handleTransportEvent(.tick)?.value
+        #expect(!transport.requests.contains("health"))
+
+        vm.handleTransportEvent(.health(ok: false))
+        await vm.handleTransportEvent(.tick)?.value
+        #expect(transport.requests.contains("health"))
+    }
+
     @Test @MainActor func `flapping reconnects recover history before one catalog refresh`() async {
         let transport = ReconnectBurstTransport()
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)

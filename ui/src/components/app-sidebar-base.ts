@@ -229,6 +229,7 @@ export abstract class AppSidebarBase {
   }
   readonly subscribe = this.listeners.subscribe;
   invalidate(): void {
+    this.context.unreadBadge?.report(this);
     if (!this.finishUpdate) {
       this.complete = new Promise((resolve) => {
         this.finishUpdate = resolve;
