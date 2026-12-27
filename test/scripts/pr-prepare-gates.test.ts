@@ -317,21 +317,35 @@ it("rejects multiple tree entries for one path before publishing the first blob"
   expect(f.exists("gh-called")).toBe(false);
 });
 
-it.each(["addition", "deletion"])(
-  "stops before publication when %s encoding fails after writing output",
-  (kind) => {
+it.each([
+  ["addition", "base64"],
+  ["deletion", "jq"],
+  ["addition", "diff"],
+  ["deletion", "diff"],
+] as const)(
+  "stops before publication when %s %s fails after writing output",
+  (kind, stage) => {
     const { repoDir, headSha } = makeRetryRepo();
     commitFile(repoDir, "file.txt", "contents");
     let base = headSha;
-    if (kind === "deletion") {
+    const deletion = kind === "deletion";
+    if (deletion) {
       base = fixtureGit(repoDir, ["rev-parse", "HEAD"]);
       fixtureGit(repoDir, ["rm", "file.txt"]);
       fixtureGit(repoDir, ["commit", "-qm", "delete"]);
     }
-    const encoder = kind === "addition" ? "base64" : "jq";
     const result = runGatesBash(
       [
-        `${encoder}() { command ${encoder} "$@"; echo encoding-failed >&2; return 1; }`,
+        ...(stage === "diff"
+          ? [
+              "pr_git() {",
+              '  command git "$@" || return 1',
+              `  if [[ "$1" == diff && "$4" == --diff-filter=${deletion ? "D" : "AM"} ]]; then`,
+              "    echo fixture-failure >&2; return 1",
+              "  fi",
+              "}",
+            ]
+          : [`${stage}() { command ${stage} "$@"; echo fixture-failure >&2; return 1; }`]),
         "revalidate_pr_publication() { return 0; }",
         "pr_gh_plain() { touch .local/gh-called; return 99; }",
         `graphql_push_to_fork example/repo topic ${base} 42 '{}' HEAD || exit $?`,
@@ -340,13 +354,18 @@ it.each(["addition", "deletion"])(
     );
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("encoding-failed");
+    expect(result.stderr).toContain("fixture-failure");
     expect(existsSync(join(repoDir, ".local/gh-called"))).toBe(false);
   },
 );
 
-it("submits committed blobs above 5 MiB and surfaces transport refusals", () => {
-  const { repoDir, headSha } = makeRetryRepo();
+it("batches ordered deletions with empty and large committed blobs before transport", () => {
+  const { repoDir } = makeRetryRepo();
+  writeFileSync(join(repoDir, "old file.txt"), "");
+  fixtureGit(repoDir, ["add", "old file.txt"]);
+  commitFile(repoDir, "first.txt", "");
+  const headSha = fixtureGit(repoDir, ["rev-parse", "HEAD"]);
+  fixtureGit(repoDir, ["rm", "first.txt", "old file.txt"]);
   const contents = "x".repeat(5 * 1024 * 1024 + 1);
   writeFileSync(join(repoDir, "empty file.txt"), "");
   fixtureGit(repoDir, ["add", "empty file.txt"]);
@@ -354,6 +373,7 @@ it("submits committed blobs above 5 MiB and surfaces transport refusals", () => 
   writeFileSync(join(repoDir, "large.txt"), "uncommitted");
   const result = runGatesBash(
     [
+      'jq() { printf x >> .local/jq-calls; command jq "$@"; }',
       "revalidate_pr_publication() { return 0; }",
       'pr_gh_plain() { cp "$4" .local/payload.json; echo "transport refused" >&2; return 1; }',
       `graphql_push_to_fork example/repo topic ${headSha} 42 '{}' HEAD`,
@@ -366,6 +386,8 @@ it("submits committed blobs above 5 MiB and surfaces transport refusals", () => 
     readFileSync(join(repoDir, ".local/payload.json"), "utf8"),
   ).variables;
   expect(input.expectedHeadOid).toBe(headSha);
+  expect(input.fileChanges.deletions).toEqual([{ path: "first.txt" }, { path: "old file.txt" }]);
+  expect(readFileSync(join(repoDir, ".local/jq-calls")).length).toBeLessThanOrEqual(4);
   expect(input.fileChanges.additions).toEqual([
     { path: "empty file.txt", contents: "" },
     { path: "large.txt", contents: Buffer.from(contents).toString("base64") },
