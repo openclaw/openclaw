@@ -51,6 +51,17 @@ function seedBootRecord(overrides: Partial<BootRecord> = {}): BootRecord {
   localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
   return record;
 }
+function createRecoveryTestClient() {
+  return createTestGatewayClient(async (method) => {
+    if (method === "agents.list") {
+      return makeBootRoster();
+    }
+    if (method === "sessions.list") {
+      return { sessions: [] };
+    }
+    return { valid: true, config: {} };
+  });
+}
 function expectDefaults(
   runtime: ReturnType<typeof createApplication>,
   scope = "per-sender",
@@ -302,4 +313,113 @@ describe("warm boot profile validation", () => {
       expect(clearSnapshots).toHaveBeenCalledTimes(clears);
     },
   );
+
+  it("retires each last confirmed account across same-credential A to B to C reconnects", () => {
+    window.history.replaceState({}, "", "/chat");
+    const { scope } = seedBootRecord({ recoveryScope: "account-a", profileId: "account-a" });
+    const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+    const client = createRecoveryTestClient();
+    const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
+    let account = "account-a";
+    const publish = captureGatewayConnection(() => ({
+      client,
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { method: "token", recoveryScope: account },
+      },
+      selfUser: { id: account },
+    }));
+    const runtime = bootstrapApplication();
+    publish("connected");
+    expect(runtime.warmBoot).toBe(true);
+    publish("reconnecting");
+    account = "account-b";
+    publish("connected");
+    expect(runtime.warmBoot).toBe(false);
+    expect(clearSnapshots).toHaveBeenCalledTimes(1);
+    expect(clearSnapshots).toHaveBeenCalledWith(
+      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
+    );
+    publish("connected");
+    publish("reconnecting");
+    publish("connected");
+    expect(clearSnapshots).toHaveBeenCalledTimes(1);
+    publish("reconnecting");
+    account = "account-c";
+    publish("connected");
+    expect(clearSnapshots).toHaveBeenCalledTimes(2);
+    expect(clearSnapshots).toHaveBeenNthCalledWith(
+      2,
+      `scope:${JSON.stringify([scope, "account-b"])}\u0000`,
+    );
+    publish("reconnecting");
+    publish("connected");
+    expect(clearSnapshots).toHaveBeenCalledTimes(2);
+    expect(retireClient).not.toHaveBeenCalled();
+  });
+
+  it("tracks a cold-start owner and waits for the replacement profile without retiring it twice", () => {
+    window.history.replaceState({}, "", "/chat");
+    const scope = gatewayCredentialScope(loadSettings().gatewayUrl);
+    const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+    const client = createRecoveryTestClient();
+    const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
+    let account = "account-a";
+    let profile: string | undefined = "profile-a";
+    const publish = captureGatewayConnection(() => ({
+      client,
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { method: "token", recoveryScope: account },
+      },
+      selfUser: profile === undefined ? undefined : { id: profile },
+    }));
+    bootstrapApplication();
+    publish("connected");
+    publish("reconnecting");
+    account = "account-b";
+    profile = undefined;
+    publish("connected");
+    expect(clearSnapshots).toHaveBeenCalledTimes(1);
+    expect(clearSnapshots).toHaveBeenCalledWith(
+      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
+    );
+    profile = "profile-b";
+    publish("connected");
+    publish("reconnecting");
+    publish("connected");
+    expect(clearSnapshots).toHaveBeenCalledTimes(1);
+    expect(retireClient).not.toHaveBeenCalled();
+  });
+
+  it("does not retire the live client when a profile changes within the same scope", () => {
+    window.history.replaceState({}, "", "/chat");
+    const { scope } = seedBootRecord({ recoveryScope: "shared-scope", profileId: "profile-a" });
+    const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+    const client = createRecoveryTestClient();
+    const retireClient = vi.spyOn(client, "retireOfflineRecoveryScope");
+    let profile = "profile-a";
+    const publish = captureGatewayConnection(() => ({
+      client,
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { method: "token", recoveryScope: "shared-scope" },
+      },
+      selfUser: { id: profile },
+    }));
+    bootstrapApplication();
+    publish("connected");
+    publish("reconnecting");
+    profile = "profile-b";
+    publish("connected");
+    publish("connected");
+    expect(clearSnapshots).toHaveBeenCalledTimes(1);
+    expect(clearSnapshots).toHaveBeenCalledWith(
+      `scope:${JSON.stringify([scope, "shared-scope"])}\u0000`,
+    );
+    expect(retireClient).not.toHaveBeenCalled();
+  });
 });

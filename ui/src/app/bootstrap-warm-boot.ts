@@ -20,12 +20,17 @@ export function subscribeWarmBootConnection(
   record: BootRecord | null,
   onRejected: () => void,
 ): () => void {
-  const bootConnectionRevision = gateway.connectionRevision;
-  let pendingBootProfileId = record?.profileId;
+  let connectionRevision = gateway.connectionRevision;
+  let pendingBoot = Boolean(record);
+  let confirmedProfileId = record?.profileId;
   let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
+  let retiringOwner: typeof admittedOwner;
   const stopRetirement = subscribeBootRecordChanges(
     ({ scope, external, replacement, retiredOwner }) => {
+      if (!external && sameBootRecordOwner(retiringOwner, retiredOwner)) {
+        return;
+      }
       if (scope === undefined || scope === gatewayCredentialScope(gateway.connection.gatewayUrl)) {
         const snapshot = gateway.snapshot;
         const liveScope = snapshot.hello?.auth?.recoveryScope;
@@ -47,7 +52,7 @@ export function subscribeWarmBootConnection(
         ) {
           return;
         }
-        pendingBootProfileId = undefined;
+        pendingBoot = false;
         admittedOwner = undefined;
         if (
           external ||
@@ -68,15 +73,18 @@ export function subscribeWarmBootConnection(
     },
   );
   const stopConnection = gateway.subscribe((snapshot) => {
-    if (gateway.connectionRevision !== bootConnectionRevision) {
+    if (gateway.connectionRevision !== connectionRevision) {
       if (admittedOwner) {
         onRejected();
       }
-      pendingBootProfileId = undefined;
+      connectionRevision = gateway.connectionRevision;
+      pendingBoot = false;
+      confirmedProfileId = undefined;
+      retainedScope = undefined;
       admittedOwner = undefined;
     }
     if (
-      pendingBootProfileId !== undefined &&
+      pendingBoot &&
       (snapshot.lastErrorAuthReason ||
         (snapshot.lastErrorCode !== null && snapshot.lastErrorCode !== "GATEWAY_BUSY"))
     ) {
@@ -84,26 +92,37 @@ export function subscribeWarmBootConnection(
       if (admittedOwner) {
         clearBootRecords(gatewayCredentialScope(gateway.connection.gatewayUrl), admittedOwner);
       }
-      pendingBootProfileId = undefined;
+      pendingBoot = false;
     }
-    if (snapshot.phase !== "connected" || pendingBootProfileId === undefined) {
+    if (snapshot.phase !== "connected") {
       return;
     }
-    const scopeMismatch =
-      retainedScope !== undefined && snapshot.hello?.auth?.recoveryScope !== retainedScope;
+    const liveScope = snapshot.hello?.auth?.recoveryScope;
+    const profileId = snapshot.selfUser === undefined ? undefined : (snapshot.selfUser?.id ?? null);
+    const scopeMismatch = retainedScope !== undefined && liveScope !== retainedScope;
     const profileMismatch =
-      retainedScope === undefined && pendingBootProfileId !== (snapshot.selfUser?.id ?? null);
-    pendingBootProfileId = undefined;
+      confirmedProfileId !== undefined &&
+      profileId !== undefined &&
+      confirmedProfileId !== profileId;
+    pendingBoot = false;
+    if (scopeMismatch || profileId !== undefined) {
+      confirmedProfileId = profileId;
+    }
     if (profileMismatch || scopeMismatch) {
       onRejected();
-      if (admittedOwner) {
-        void clearWarmBootState(
-          gatewayCredentialScope(gateway.connection.gatewayUrl),
-          admittedOwner,
-        );
+      const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
+      retiringOwner = retainedScope ? { recoveryScope: retainedScope } : admittedOwner;
+      if (retiringOwner) {
+        void clearWarmBootState(scope, retiringOwner);
+        if (admittedOwner && !sameBootRecordOwner(admittedOwner, retiringOwner)) {
+          retiringOwner = admittedOwner;
+          clearBootRecords(scope, retiringOwner);
+        }
+        retiringOwner = undefined;
       }
+      admittedOwner = undefined;
     }
-    retainedScope = snapshot.hello?.auth?.recoveryScope;
+    retainedScope = liveScope;
   });
   return () => {
     stopRetirement();
