@@ -283,6 +283,61 @@ describe("inherited auth-profile usage persistence", () => {
     expect(isProfileInCooldown(saved, PRIMARY_ID, undefined, "checked")).toBe(false);
   });
 
+  it("settles the checked model after sibling traffic without losing newer usage", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const setup = async () => {
+      writeMainStore({
+        version: 1,
+        profiles: { [PRIMARY_ID]: { type: "api_key", provider: "openai", key: "synthetic-key" } },
+      });
+      const store = ensureAuthProfileStore(mainAgentDir);
+      const target = { store, profileId: PRIMARY_ID, agentDir: mainAgentDir };
+      const limit = (modelId: string, retryAfterMs: number) =>
+        markAuthProfileFailure({ ...target, modelId, reason: "rate_limit", retryAfterMs });
+      await limit("checked", 60_000);
+      const probe = prepareAuthProfileModelProbe({
+        ...target,
+        store: ensureAuthProfileStore(mainAgentDir),
+        modelId: "checked",
+      });
+      assert("settle" in probe, "expected the selected model cooldown to be recoverable");
+      return { probe, target, limit };
+    };
+    const saved = () => loadPersistedAuthProfileStore(mainAgentDir)!;
+    const cooling = (modelId: string) =>
+      isProfileInCooldown(saved(), PRIMARY_ID, undefined, modelId);
+
+    const active = await setup();
+    clock.mockReturnValue(start + 1_000);
+    await markAuthProfileSuccess({ ...active.target, provider: "openai", modelId: "sibling" });
+    await active.limit("limited", 120_000);
+    expect([cooling("checked"), cooling("limited")]).toEqual([true, true]);
+    await active.probe.settle();
+    expect([cooling("checked"), cooling("limited")]).toEqual([false, true]);
+    expect(saved().usageStats?.[PRIMARY_ID]?.lastUsed).toBe(start + 1_000);
+
+    clock.mockReturnValue(start);
+    const relimited = await setup();
+    await relimited.limit("checked", 180_000);
+    await expect(relimited.probe.settle()).rejects.toThrow("changed during the check");
+    expect(cooling("checked")).toBe(true);
+
+    const blocked = await setup();
+    await markAuthProfileBlockedUntil({
+      ...blocked.target,
+      blockedUntil: start + 180_000,
+      source: "wham",
+    });
+    await expect(blocked.probe.settle()).rejects.toThrow("changed during the check");
+    expect(cooling("checked")).toBe(true);
+
+    const expired = await setup();
+    clock.mockReturnValue(start + 61_000);
+    await expired.probe.settle();
+    expect(cooling("checked")).toBe(false);
+  });
+
   it("retains shared provider floors after an owner reload without cooling sibling models", async () => {
     const profileId = "anthropic:limited";
     const modelId = "checked";

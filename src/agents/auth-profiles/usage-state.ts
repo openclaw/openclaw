@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
@@ -227,6 +228,23 @@ export function isBlockedWindowActiveForModel(
   return (
     !isBlockScopedToDifferentModel(stats, forModel) &&
     isActiveUnusableWindow(stats.blockedUntil, now)
+  );
+}
+
+export function hasSameModelCooldown(
+  left: ProfileUsageStats | undefined,
+  right: ProfileUsageStats | undefined,
+  modelId: string,
+): boolean {
+  const [before, after] = [left, right].map((stats) =>
+    stats ? readModelCooldowns(stats).find((entry) => entry.model === modelId) : undefined,
+  );
+  return (
+    before !== undefined &&
+    after !== undefined &&
+    before.at === after.at &&
+    before.reason === after.reason &&
+    isDeepStrictEqual(before.reset, after.reset)
   );
 }
 

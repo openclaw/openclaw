@@ -63,6 +63,7 @@ import {
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
+  hasSameModelCooldown,
   projectVerifiedModelCooldownRecovery,
   releaseModelCooldown,
   resolveInlineProviderApiKeyUsageId,
@@ -173,7 +174,8 @@ export function prepareAuthProfileModelProbe(params: {
 }) {
   const { store, profileId, modelId, agentDir } = params;
   const stats = store.usageStats?.[profileId];
-  const recovered = projectVerifiedModelCooldownRecovery(stats, modelId);
+  const preparedAt = Date.now();
+  const recovered = projectVerifiedModelCooldownRecovery(stats, modelId, preparedAt);
   const profile = store.profiles[profileId];
   const fingerprint = (apiKey?: string) =>
     fingerprintResolvedProviderAuth({ mode: "token", source: profileId, apiKey });
@@ -209,13 +211,14 @@ export function prepareAuthProfileModelProbe(params: {
             stored?.type === "oauth" &&
             hasOAuthIdentity(credential) &&
             isSafeToCopyOAuthIdentity(credential, stored);
-          if (
-            (!refreshed && !isDeepStrictEqual(stored, credential)) ||
-            !isDeepStrictEqual(current.usageStats?.[profileId], stats)
-          ) {
+          const latest = current.usageStats?.[profileId];
+          const settled = hasSameModelCooldown(stats, latest, modelId)
+            ? projectVerifiedModelCooldownRecovery(latest, modelId, preparedAt)
+            : undefined;
+          if ((!refreshed && !isDeepStrictEqual(stored, credential)) || !settled) {
             throw new Error("The checked account or its cooldown changed during the check.");
           }
-          current.usageStats = { ...current.usageStats, [profileId]: recovered };
+          current.usageStats = { ...current.usageStats, [profileId]: settled };
           return true;
         },
       });
