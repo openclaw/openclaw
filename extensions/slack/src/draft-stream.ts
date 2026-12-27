@@ -260,7 +260,8 @@ export function createSlackDraftStream(params: {
   };
 
   const retainMessage = (external?: { channelId: string; messageId: string }) => {
-    const message: SlackDraftMessage | undefined = external ?? streamMessage;
+    const message: SlackDraftMessage | undefined =
+      external ?? (streamState.stopped ? undefined : streamMessage);
     if (!message) {
       return undefined;
     }

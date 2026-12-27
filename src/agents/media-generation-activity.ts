@@ -105,7 +105,7 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
   if (!delivered) {
     live.failure = generated
       ? `${title}: the result may not have reached you. Send a message to ask for it again.`
-      : `${title}: failed`;
+      : `${title} failed. Send a message to try again.`;
   }
   if (live.runs.size === 0 && live.failure === undefined) {
     live.draft.retire();

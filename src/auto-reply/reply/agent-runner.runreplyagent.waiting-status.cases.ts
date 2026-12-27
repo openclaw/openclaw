@@ -350,7 +350,9 @@ export function registerWaitingStatusCases({
         expect(draft.push.mock.calls.at(-1)).toEqual([{ ...item, phase: "end", status: "failed" }]);
         expect(draft.retire).not.toHaveBeenCalled();
         if (fail) {
-          expect(fail.mock.calls).toEqual([["Image generation: failed"]]);
+          expect(fail.mock.calls).toEqual([
+            ["Image generation failed. Send a message to try again."],
+          ]);
         }
       }
     },

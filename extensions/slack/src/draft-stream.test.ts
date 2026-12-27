@@ -206,6 +206,16 @@ describe("createSlackDraftStream", () => {
     expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222", "111.222"]);
   });
 
+  it("does not retain a message Slack no longer accepts edits for", async () => {
+    const { stream, edit, editRendered } = createDraftStreamHarness();
+    await publish(stream, "Running the suite");
+    const lost = new Error("message_not_found");
+    edit.mockRejectedValue(lost);
+    editRendered.mockRejectedValue(lost);
+    await publish(stream, "Waiting for the tests");
+    expect(stream.retainMessage()).toBeUndefined();
+  });
+
   it("uses the enterprise event client for draft writes", async () => {
     const client = {} as NonNullable<DraftStreamParams["eventScope"]>["client"];
     const eventScope = { teamId: "T_TEST", client };
