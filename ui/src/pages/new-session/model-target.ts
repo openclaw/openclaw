@@ -99,6 +99,7 @@ export function resolveDraftModelControls(params: {
   metadata: NewSessionModelMetadata;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
+  recoverEffortLevels?: boolean;
 }) {
   const { model, selection, metadata, agent, defaults } = params;
   const policy = metadata.modelSelectionPolicy;
@@ -124,12 +125,13 @@ export function resolveDraftModelControls(params: {
     policy?.restricted ? undefined : defaults,
     metadata.catalog,
   ] as const;
-  const thinkingProfile = resolveThinkingDisplayProfile(...thinkingArgs);
+  const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
+  const thinkingProfile = params.recoverEffortLevels
+    ? resolveThinkingDisplayProfile(...thinkingArgs)
+    : submissionProfile;
   const submittable = model
     ? undefined
-    : resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels?.map((level) =>
-        normalizeThinkingOptionValue(level.id),
-      );
+    : submissionProfile?.thinkingLevels?.map((level) => normalizeThinkingOptionValue(level.id));
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -170,7 +172,6 @@ export function resolveDraftModelControls(params: {
       ),
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
-    thinkingDefaultsResolved: true,
     thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
   };
 }

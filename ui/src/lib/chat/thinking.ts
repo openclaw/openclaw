@@ -230,7 +230,6 @@ export function resolveCurrentThinkingLevel(
 export function resolveChatThinkingSelectState(params: {
   catalog: readonly ModelCatalogEntry[];
   defaults?: SessionsListResult["defaults"];
-  resolvedDefaults?: boolean;
   session?: ChatThinkingTarget;
   sessionKey: string;
   sessionsResult: SessionsListResult | null;
@@ -246,10 +245,7 @@ export function resolveChatThinkingSelectState(params: {
       ? (normalizeThinkLevel(persisted) ?? persisted.trim())
       : "";
   const defaults = params.defaults ?? params.sessionsResult?.defaults;
-  const resolveProfile = params.resolvedDefaults
-    ? resolveThinkingProfileForSession
-    : resolveThinkingDisplayProfile;
-  const profile = resolveProfile(session, defaults, params.catalog);
+  const profile = resolveThinkingProfileForSession(session, defaults, params.catalog);
   const seen = new Set<string>();
   const options: ChatThinkingSelectState["options"] = [];
   let ultra: ChatThinkingSelectState["options"][number] | undefined;

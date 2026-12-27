@@ -1371,3 +1371,21 @@ it("repairs a saved model that the catalog omits", async () => {
     expect.objectContaining({ model: "", thinkingLevel: "" }),
   );
 });
+
+it.each([
+  { recoverEffortLevels: false, expected: ["off", "minimal", "low", "medium", "high", "ultra"] },
+  { recoverEffortLevels: true, expected: ["low", "medium", "high", "ultra"] },
+])("recovers effort levels only when the caller asks %j", ({ recoverEffortLevels, expected }) => {
+  const { thinkingDefaults } = modelTarget.resolveDraftModelControls({
+    model: "",
+    selection: { contextWindow: "", thinkingLevel: "" },
+    metadata: {
+      ...modelTarget.createEmptyDraftModelMetadata(),
+      hasSnapshot: true,
+      catalog: [recoveredSol],
+    },
+    agent: startupRoster,
+    recoverEffortLevels,
+  });
+  expect(thinkingDefaults.thinkingLevels?.map(({ id }) => id)).toEqual(expected);
+});

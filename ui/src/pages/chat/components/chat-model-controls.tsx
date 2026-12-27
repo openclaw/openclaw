@@ -486,7 +486,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const thinking = resolveChatThinkingSelectState({
       catalog: props.modelCatalog,
       defaults: props.thinkingDefaults,
-      resolvedDefaults: props.thinkingDefaultsResolved,
       session: props.thinkingSession,
       sessionKey: props.sessionKey,
       sessionsResult: props.sessionsResult,

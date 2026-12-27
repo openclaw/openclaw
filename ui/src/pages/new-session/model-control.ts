@@ -691,6 +691,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       metadata: this.metadataState,
       agent: options.agent,
       defaults: sourceResult?.defaults,
+      recoverEffortLevels: true,
     });
     const client = snapshot?.client;
     const scope = this.metadataScope;
