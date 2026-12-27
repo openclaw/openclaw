@@ -99,7 +99,7 @@ This is **operator-owned storage**, not necessarily on-device: the agent databas
 
 ## Decision assistance
 
-Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Use the Labs switch or set:
+Decision assistance enables [group participation](/concepts/decision-models#group-participation) and filters optional lookups in the built-in OpenClaw runtime. Use the Labs switch or set:
 
 ```json5
 {
@@ -123,7 +123,7 @@ Turning the switch off stops later evaluations. One already sent may finish, and
 
 ### Conversational tool filtering
 
-Before the primary model request, the filter asks the Decision model whether the latest message needs tools. If it clearly does not, OpenClaw omits optional tools for that turn. It never grants a denied tool or removes a required one, and the next turn starts from the normal tool set.
+When a plugin can look up context before a reply, the Decision model can skip that optional lookup for a message like “Thanks.” The assistant can still call any tool the turn allows. Tool restrictions and approvals still apply.
 
 <Warning>
 **Upgrade behavior:** a saved `decisionAssistance: true` also opts in to automatic Decision features added later. To stop them, turn the switch off or clear the agent’s Decision model.
@@ -138,9 +138,9 @@ Before the primary model request, the filter asks the Decision model whether the
 | Current request plus retained exchanges | 6,000 UTF-16 code units             |
 | That text plus hook text                | 8,000 UTF-16 code units             |
 | Time budget (not configurable)          | 500 ms                              |
-| Threshold to omit optional tools        | Both answers below 0.35 probability |
+| Threshold to skip optional lookups      | Both answers below 0.35 probability |
 
-The two answers cover whether the request refers to missing context and whether it needs tools. A timeout, error, uncertain answer, or oversized request keeps the normal tools. A slow cold start of a local model can exceed the budget. The estimate can be wrong, so an action request can occasionally lose optional tools.
+The two answers cover whether the request refers to missing context and whether it needs tools. A timeout, error, uncertain answer, or oversized request leaves optional lookups enabled. A slow cold start of a local model can exceed the budget.
 
 The filter skips continuations, internal events, queued steering, pending tool work, and turns where a hook sets `toolsAllow`. With DEBUG logging for the embedded runner, a record shows each decision, its latency, and tool counts, without conversation content or credentials.
 

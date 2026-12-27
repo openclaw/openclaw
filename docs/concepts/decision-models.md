@@ -35,7 +35,7 @@ chooses the provider for explicit evaluation and supported consumers. The core
 Selection does not start background work or replace the chat model.
 Automatic experimental consumers additionally require explicit
 [Decision assistance opt-in](/concepts/experimental-features#decision-assistance).
-The built-in OpenClaw runtime uses that opt-in for conversational tool filtering
+The built-in OpenClaw runtime uses that opt-in for filtering optional lookups
 with bounded recent conversation. The selected Decision provider receives that
 secondary evidence; see the [privacy and fallback contract](/concepts/experimental-features#conversational-tool-filtering).
 Explicit `decision_evaluate` remains independent of Labs.
@@ -439,7 +439,7 @@ authority and contract errors reject the SDK call. Input and route checks can
 return `unavailable` before profile evaluation. A failed profile check rejects
 the SDK call.
 Never turn cancellation into fallback work. If the profile is incompatible, built-in
-group participation and tool filtering skip their optional assessment. The primary
+group participation and optional lookup filtering skip their optional assessment. The primary
 model keeps its ordinary reply instructions and tool access.
 See the [SDK contract](/plugins/sdk-overview/capabilities#decision-models-contract-version-1)
 for the complete lifecycle and error behavior.

@@ -138,11 +138,10 @@ This handler runs after ordinary hooks and tool restrictions settle, not in the
 ordinary phase. Embedded, CLI, Copilot, and Codex runtimes support it. A runtime
 that cannot prove the authority skips the handler.
 
-Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment: the
-Decision tool prefilter can narrow the tools before the hook runs. Before reading
-plugin-private data for a tool, check
-`ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)` and return early if
-the route is absent.
+Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment.
+Decision assistance can withhold tools from this hook while keeping them available
+to the assistant. Before reading plugin-private data, return early if
+`ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)` is absent.
 
 `toolAuthority` is valid only during this dispatch:
 
