@@ -86,7 +86,7 @@ npx -y openclaw@latest node install --force
 
 Pairing, the Gateway address, the name, session hosting, saved Cloudflare Access credentials, the `NODE_EXTRA_CA_CERTS` file path, and the `NODE_USE_SYSTEM_CA` setting are kept. To use another CA file or change the system CA setting, set that variable when you run the command. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
 
-The node keeps its saved `OPENCLAW_PROXY_URL` when you reinstall. On Linux, the saved value takes precedence over `.env` and `gateway.env`. On macOS and Windows, a proxy set in those files can replace the saved value. To choose a different proxy, set `OPENCLAW_PROXY_URL` in your shell when you reinstall.
+If you use a proxy, the node keeps its saved `OPENCLAW_PROXY_URL` unless your shell, `.env` or `gateway.env` supplies a new value. On Linux, set `OPENCLAW_PROXY_URL` in your shell when you reinstall to keep that choice across later changes to those files. For an older installation, set it once on the first reinstall if the files specify a different proxy.
 
 To stop using the [proxy](/security/network-proxy), first remove `proxy.proxyUrl` from config and `OPENCLAW_PROXY_URL` from the state directory's `.env` if present. If you use the default state directory, also remove `OPENCLAW_PROXY_URL` from `~/.config/openclaw/gateway.env` if present. Then clear the service's saved value with `OPENCLAW_PROXY_URL= npx -y openclaw@latest node install --force`.
 

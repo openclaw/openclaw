@@ -649,16 +649,18 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", "linux"],
-    ["clears the saved URL", "inline", "", undefined, "inline", "linux"],
-    ["leaves the file alone", "file", undefined, undefined, undefined, "linux"],
-    ["replaces the file URL", "file", "http://new.local", "http://new.local", "file", "linux"],
-    ["clears the URL in the file", "file", "", undefined, "file", "linux"],
-    ["rotates a LaunchAgent copy", "file", undefined, "http://gateway.local", "file", "darwin"],
-    ["honors Windows casing", "inline", undefined, "http://gateway.local", "inline", "win32"],
+    ["rotates inline URL", "inline", undefined, "http://gateway.local", undefined, "linux", false],
+    ["rotates file URL", "file", undefined, "http://gateway.local", undefined, "linux", false],
+    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", "linux", true],
+    ["clears the saved URL", "inline", "", undefined, "inline", "linux", true],
+    ["leaves the file alone", "file", undefined, undefined, undefined, "linux", true],
+    ["replaces file URL", "file", "http://new.local", "http://new.local", "file", "linux", false],
+    ["clears the URL in the file", "file", "", undefined, "file", "linux", true],
+    ["rotates macOS URL", "file", undefined, "http://gateway.local", "file", "darwin", false],
+    ["Windows casing", "inline", undefined, "http://gateway.local", "inline", "win32", false],
   ] as const)(
     "node proxy on reinstall: %s",
-    async (_case, source, shell, expected, expectedSource, platform) => {
+    async (_case, source, shell, expected, expectedSource, platform, managed) => {
       vi.spyOn(process, "platform", "get").mockReturnValue(platform);
       vi.stubEnv(
         platform === "win32" ? "OpenClaw_Proxy_Url" : "OPENCLAW_PROXY_URL",
@@ -666,7 +668,10 @@ describe("runNodeDaemonInstall", () => {
       );
       mocks.service.readCommand.mockResolvedValue({
         programArguments: [NODE_RUNTIME_PATH, "node", "run"],
-        environment: { OPENCLAW_PROXY_URL: "http://proxy.local" },
+        environment: {
+          OPENCLAW_PROXY_URL: "http://proxy.local",
+          ...(managed ? { OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_PROXY_URL" } : {}),
+        },
         environmentValueSources: { OPENCLAW_PROXY_URL: source },
       });
 
@@ -676,6 +681,9 @@ describe("runNodeDaemonInstall", () => {
       expect(plan.environment?.OPENCLAW_PROXY_URL).toBe(expected);
       if (platform === "linux") {
         expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
+        expect(plan.environment?.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe(
+          (shell ?? managed) ? "OPENCLAW_PROXY_URL" : undefined,
+        );
       }
     },
   );

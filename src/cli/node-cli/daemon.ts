@@ -43,6 +43,7 @@ import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import {
   hasEnvironmentFileSource,
   omitProcessLocalServiceEnv,
+  readManagedServiceEnvKeysFromEnvironment,
 } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
@@ -416,15 +417,21 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
   const systemd = process.platform === "linux";
-  const currentProxyUrl = systemd
+  const savedProxy = installedEnv.OPENCLAW_PROXY_URL;
+  const explicitProxy =
+    systemd &&
+    (opts.shellProxyUrl !== undefined ||
+      (savedProxy !== undefined &&
+        readManagedServiceEnvKeysFromEnvironment(installedEnv).has("OPENCLAW_PROXY_URL")));
+  const currentProxyUrl = explicitProxy
     ? opts.shellProxyUrl
     : resolveEnvironmentValue(installEnv, "OPENCLAW_PROXY_URL");
   const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
-  const proxyUrl = currentProxyUrl ?? installedEnv.OPENCLAW_PROXY_URL;
+  const proxyUrl = currentProxyUrl ?? savedProxy;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      OPENCLAW_PROXY_URL: keepProxyFile ? undefined : (proxyUrl ?? installEnv.OPENCLAW_PROXY_URL),
+      OPENCLAW_PROXY_URL: keepProxyFile ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:
         resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
@@ -435,6 +442,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     runtime,
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
+  if (explicitProxy && proxyUrl?.trim()) {
+    environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS = "OPENCLAW_PROXY_URL";
+  }
   if (gatewayTarget?.kind === "openclaw-id") {
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
@@ -539,7 +549,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             environment,
             environmentValueSources: {
               ...Object.fromEntries(installedCaSources),
-              ...(!keepProxyFile && proxyUrl !== undefined
+              ...(!keepProxyFile && proxyUrl !== undefined && (explicitProxy || !systemd)
                 ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
                 : {}),
               ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
