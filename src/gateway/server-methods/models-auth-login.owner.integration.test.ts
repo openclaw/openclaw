@@ -119,15 +119,21 @@ it("discovers plugins.load.paths using the selected read-only config and honors 
   });
   expect(existsSync(resolveOpenClawStateSqlitePath(state.env))).toBe(false);
 
-  for (const policy of [
-    { entries: { [provider]: { enabled: false } } },
-    { allow: ["another-plugin"] },
-  ]) {
-    await state.writeConfig({ ...cfg, plugins: { ...cfg.plugins, ...policy } });
-    await expect(
-      readGatewayLoginParams({ provider }, "login", new AbortController().signal),
-    ).rejects.toThrow("No Gateway-compatible login");
-  }
+  await state.writeConfig({
+    ...cfg,
+    plugins: { ...cfg.plugins, entries: { [provider]: { enabled: false } } },
+  });
+  await expect(
+    readGatewayLoginParams({ provider }, "login", new AbortController().signal),
+  ).rejects.toThrow("No Gateway-compatible login");
+
+  await state.writeConfig({ ...cfg, plugins: { ...cfg.plugins, allow: ["another-plugin"] } });
+  await expect(
+    readGatewayLoginParams({ provider }, "login", new AbortController().signal),
+  ).rejects.toThrow(
+    `Provider "${provider}" is installed but blocked by \`plugins.allow\`.` +
+      ` Add "${provider}" to \`plugins.allow\``,
+  );
   expect(existsSync(resolveOpenClawStateSqlitePath(state.env))).toBe(false);
 });
 
