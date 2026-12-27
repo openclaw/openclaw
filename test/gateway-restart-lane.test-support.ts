@@ -6,6 +6,8 @@ import { constants, existsSync } from "node:fs";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { AUTOMATIONS_TOOL_NAME } from "../src/agents/tools/automations-tool-name.js";
 import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import type { CostUsageSummary } from "../src/infra/session-cost-usage.types.js";
@@ -27,6 +29,24 @@ import { withinTest } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 type Lane = { lane: string; activeCount: number; queuedCount: number; maxConcurrent: number };
+
+function readUserLaneMarker(input: unknown) {
+  for (const item of (Array.isArray(input) ? input : []).toReversed()) {
+    if (!isRecord(item) || item.role !== "user" || !Array.isArray(item.content)) {
+      continue;
+    }
+    for (const part of item.content) {
+      if (!isRecord(part) || part.type !== "input_text" || typeof part.text !== "string") {
+        continue;
+      }
+      const match = /\bLANE_(CRON|RESUME)_(\d+)\b/.exec(part.text);
+      if (match) {
+        return { cron: match[1] === "CRON", id: Number(match[2]) };
+      }
+    }
+  }
+  return undefined;
+}
 
 /** Real graceful restart, public cron RPCs, deterministic external model service. */
 export async function measureRestartLaneFlood(options: {
@@ -68,12 +88,10 @@ export async function measureRestartLaneFlood(options: {
       restartProviderServer(
         failure,
         async (_request, response, body) => {
-          const text = JSON.stringify(body.input);
-          const cron = /LANE_CRON_(\d+)/.exec(text);
-          const chat = /LANE_RESUME_(\d+)/.exec(text);
-          const id = Number((cron ?? chat)?.[1]);
+          const marker = readUserLaneMarker(body.input);
+          const tools = restartToolNames(body);
           const responseId = ++ordinal;
-          if ((!cron && !chat) || restartToolNames(body).length === 0) {
+          if (!marker || tools.length === 0) {
             if (body.stream === false) {
               writeRestartJsonText(response, "Synthetic lane session", String(responseId));
             } else {
@@ -85,6 +103,7 @@ export async function measureRestartLaneFlood(options: {
             }
             return;
           }
+          const { cron, id } = marker;
           const kind = cron ? "cron" : resumed ? "resume" : "initial";
           if (kind !== "cron" || !declared.has(id)) {
             calls.push({
@@ -101,7 +120,9 @@ export async function measureRestartLaneFlood(options: {
             return;
           }
           if (kind === "resume") {
-            assert(text.includes("The Gateway restarted while you were working."));
+            assert(
+              JSON.stringify(body.input).includes("The Gateway restarted while you were working."),
+            );
             firstResumed.resolve();
             await release.promise;
             await delay(serviceMs, undefined, { signal: options.signal });
@@ -109,8 +130,9 @@ export async function measureRestartLaneFlood(options: {
           }
           if (kind === "cron" && !declared.has(id)) {
             declared.add(id);
-            const tools = restartToolNames(body);
-            const toolName = tools.includes("cron") ? "cron" : "dispatch_action";
+            const toolName = tools.includes(AUTOMATIONS_TOOL_NAME)
+              ? AUTOMATIONS_TOOL_NAME
+              : "dispatch_action";
             assert(tools.includes(toolName), "Scheduled run must expose its result tool");
             const args = {
               action: "record_result",
@@ -121,7 +143,7 @@ export async function measureRestartLaneFlood(options: {
               response,
               `cron-${id}`,
               toolName,
-              toolName === "cron" ? args : { id: "cron", args },
+              toolName === AUTOMATIONS_TOOL_NAME ? args : { id: AUTOMATIONS_TOOL_NAME, args },
               responseId,
             );
             return;
@@ -149,7 +171,7 @@ export async function measureRestartLaneFlood(options: {
     plugins: { enabled: false },
     cron: { enabled: true },
     hooks: { enabled: false },
-    tools: { allow: ["cron"], codeMode: { enabled: false } },
+    tools: { allow: [AUTOMATIONS_TOOL_NAME], codeMode: { enabled: false } },
     diagnostics: { enabled: true },
   };
   const instance = await createOpenClawTestInstance({
