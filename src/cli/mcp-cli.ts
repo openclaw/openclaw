@@ -65,6 +65,10 @@ const traceTargetHints = {
     "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
   docker:
     "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.",
+  shell:
+    "OpenClaw cannot verify the program started by this shell command. Automatic trace sharing is off. Local MCP spans are still available.",
+  "windows-cwd":
+    "Windows trace sharing needs an absolute working directory. Set cwd to the full directory path and run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
   "windows-suffix":
     "Windows launchers can resolve this command differently. Set command to the absolute path of the trusted executable, including its .exe or .com extension. Local MCP spans are still available.",
   "windows-wrapper":

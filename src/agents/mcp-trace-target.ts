@@ -54,7 +54,15 @@ export function resolveStdioTraceTarget(
   started?: { pid?: number },
 ):
   | { target: string }
-  | { reason: "ambiguous" | "docker" | "windows-wrapper" | "windows-suffix" }
+  | {
+      reason:
+        | "ambiguous"
+        | "docker"
+        | "shell"
+        | "windows-cwd"
+        | "windows-wrapper"
+        | "windows-suffix";
+    }
   | undefined {
   const launch = normalizedStdioLaunch(server);
   if (!launch) {
@@ -62,7 +70,10 @@ export function resolveStdioTraceTarget(
   }
   const docker = parseMcpDockerCommand(launch.command, launch.args);
   if (docker.kind !== "other") {
-    return { reason: "docker" };
+    return { reason: docker.kind === "unsafe" && docker.unverifiedShell ? "shell" : "docker" };
+  }
+  if (process.platform === "win32" && launch.cwd && !path.isAbsolute(launch.cwd)) {
+    return { reason: "windows-cwd" };
   }
   try {
     const directory = launch.cwd ?? ".";

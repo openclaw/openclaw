@@ -177,6 +177,31 @@ describe("resolveMcpTransportConfig", () => {
     });
   });
 
+  it("withholds a Windows grant when the Job helper can apply a relative cwd twice", () => {
+    const root = dirs.make("mcp-job-");
+    const first = path.join(root, "tools");
+    const second = path.join(first, "tools");
+    fs.mkdirSync(second, { recursive: true });
+    for (const dir of [first, second]) {
+      fs.writeFileSync(path.join(dir, "server.exe"), "", { mode: 0o755 });
+    }
+    const command = "." + path.sep + "server.exe";
+    const probe = { cwd: "tools", command };
+    using current = vi.spyOn(process, "cwd");
+    current.mockReturnValue(root);
+    withMockedWindowsPlatform(() => {
+      expect(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+      expect(mcpStdioTraceTarget("probe", probe, {}, { pid: process.pid })).toBeUndefined();
+      const absolute = { cwd: first, command };
+      const target = mcpStdioTraceTarget("probe", absolute);
+      expect(target).toMatch(/^stdio:/);
+      const config = { servers: { probe: absolute }, traceContextTargets: { probe: target! } };
+      expect(
+        resolveMcpTraceTarget(config, "probe", absolute, {}, { pid: process.pid })?.target,
+      ).toBe("stdio");
+    });
+  });
+
   it("uses the configured Windows cwd before resolving a junction for consent", () => {
     const deploy = dirs.make("mcp-deploy-");
     const releases = dirs.make("mcp-releases-");

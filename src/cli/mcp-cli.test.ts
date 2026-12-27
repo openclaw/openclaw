@@ -1050,6 +1050,27 @@ it.runIf(Boolean(process.versions.bun))(
   },
 );
 
+it("asks for an absolute working directory for Windows trace sharing", async () => {
+  await writeMcpServers({ local: { command: process.execPath, cwd: "tools" } });
+  const failure = await withMockedPlatform("win32", () =>
+    readJsonFailure("show", "local", "--trace-target"),
+  );
+  expect(failure).toMatchObject({
+    error: {
+      message: expect.stringMatching(/Windows.*absolute working directory.*local MCP spans/i),
+    },
+  });
+});
+
+it("does not call an unclassified shell launch a Docker container", async () => {
+  await writeMcpServers({ local: { command: "sh", args: ["-c", "exec ./docker-tools"] } });
+  const failure = await readJsonFailure("show", "local", "--trace-target");
+  expect(failure).toMatchObject({
+    error: { message: expect.stringMatching(/shell.*local MCP spans/i) },
+  });
+  expect(JSON.stringify(failure)).not.toMatch(/docker|doctor/i);
+});
+
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
     error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },
