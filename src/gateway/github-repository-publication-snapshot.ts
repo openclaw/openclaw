@@ -32,7 +32,7 @@ const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const [cwd, baseCommit, output] = process.argv.slice(1);
 const publicationGitTimeoutMs = Number(process.argv[4] ?? 60000);
-if (!Number.isSafeInteger(publicationGitTimeoutMs) || publicationGitTimeoutMs < 1 || publicationGitTimeoutMs > 2147000000) throw Error("Invalid Git timeout");
+if (!Number.isSafeInteger(publicationGitTimeoutMs) || publicationGitTimeoutMs < 1 || publicationGitTimeoutMs > 2147000000) throw new Error("Invalid Git timeout");
 const maxFile = ${MAX_RECONCILIATION_FILE_BYTES};
 const maxTotal = ${MAX_RECONCILIATION_TOTAL_BYTES};
 const maxEntries = ${MAX_RECONCILIATION_ENTRIES};

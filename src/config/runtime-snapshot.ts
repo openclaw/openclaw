@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/number-coercion.js";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { prepareRuntimePluginsConfig } from "../plugins/config-state.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";

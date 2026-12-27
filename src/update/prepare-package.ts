@@ -13,6 +13,7 @@ import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
 import type { PrepareResult } from "./prepare-git.js";
+import { requireTimeLeft } from "./prepare-timeout.js";
 
 export async function preparePackage(params: {
   spec: string;
@@ -31,13 +32,7 @@ export async function preparePackage(params: {
   const env: NodeJS.ProcessEnv = withNodeRuntimePath(params.env ?? process.env, params.node);
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   applyNpmFreshnessBypassEnv(env, new Date(), { npmConfigCwd: params.staging });
-  const remaining = () => {
-    const ms = deadline - Date.now();
-    if (ms <= 0) {
-      throw new Error("Update preparation exceeded its deadline.");
-    }
-    return ms;
-  };
+  const remaining = () => requireTimeLeft(deadline, "Update preparation exceeded its deadline.");
   const run = async (argv: string[], cwd: string, commandEnv = env) => {
     const result = await runCommandWithTimeout(argv, {
       cwd,
@@ -157,20 +152,20 @@ export async function preparePackage(params: {
       }
       const spec = `file:${path.resolve(archivePath)}`;
       const dependencies = { openclaw: spec };
-      await fs.writeFile(
-        path.join(prefix, "package.json"),
-        JSON.stringify({ private: true, dependencies, allowScripts: { [spec]: true } }),
-      );
-      await fs.writeFile(
-        path.join(prefix, "package-lock.json"),
-        JSON.stringify({
-          lockfileVersion: 3,
-          packages: {
-            "": { dependencies },
-            "node_modules/openclaw": { ...manifest, resolved: spec },
-          },
-        }),
-      );
+      const writeJson = (name: string, value: unknown) =>
+        fs.writeFile(path.join(prefix, name), JSON.stringify(value));
+      await writeJson("package.json", {
+        private: true,
+        dependencies,
+        allowScripts: { [spec]: true },
+      });
+      await writeJson("package-lock.json", {
+        lockfileVersion: 3,
+        packages: {
+          "": { dependencies },
+          "node_modules/openclaw": { ...manifest, resolved: spec },
+        },
+      });
       await runNpm(
         [
           "install",

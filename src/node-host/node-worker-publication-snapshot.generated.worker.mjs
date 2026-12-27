@@ -17,7 +17,7 @@ if (
   publicationGitTimeoutMs < 1 ||
   publicationGitTimeoutMs > 2147000000
 )
-  throw Error("Invalid Git timeout");
+  throw new Error("Invalid Git timeout");
 const maxFile = 67108864;
 const maxTotal = 805306368;
 const maxEntries = 500000;

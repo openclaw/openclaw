@@ -8,7 +8,7 @@ import { WORKSPACE_QUIESCENCE_WINDOWS_LEASE_JS } from "./workspace-quiescence-wi
 
 const PROBE_TIMEOUTS_JS = String.raw`const probeSettingsArg = process.argv.at(-1);
 const probeSettings = probeSettingsArg?.startsWith("--probe-ms=") ? probeSettingsArg.slice(11).split(",").map(Number) : [30000, 2000, 5000];
-if (probeSettings.length !== 3 || !probeSettings.every(n => Number.isSafeInteger(n) && n > 0 && n <= 2147000000)) throw Error("Invalid workspace probe timeouts");
+if (probeSettings.length !== 3 || !probeSettings.every(n => Number.isSafeInteger(n) && n > 0 && n <= 2147000000)) throw new Error("Invalid workspace probe timeouts");
 const [processProbeBudgetMs, processProbeAttemptMs, workspaceLockWaitMs] = probeSettings;`;
 
 const QUIESCENCE_CONTEXT_JS = String.raw`${PROBE_TIMEOUTS_JS}

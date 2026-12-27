@@ -14,7 +14,7 @@ const gitNullPath = process.platform === "win32" ? "NUL" : "/dev/null";
 const { spawnSync } = require("node:child_process");
 const paths = JSON.parse(fs.readFileSync(0, "utf8"));
 const publicationGitTimeoutMs = Number(process.argv[2] ?? 60000);
-if (!Number.isSafeInteger(publicationGitTimeoutMs) || publicationGitTimeoutMs < 1 || publicationGitTimeoutMs > 2147000000) throw Error("Invalid Git timeout");
+if (!Number.isSafeInteger(publicationGitTimeoutMs) || publicationGitTimeoutMs < 1 || publicationGitTimeoutMs > 2147000000) throw new Error("Invalid Git timeout");
 const cwd = process.cwd();
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];

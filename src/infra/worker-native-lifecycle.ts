@@ -8,7 +8,7 @@ import {
   type WorkerOptions,
 } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { captureTimeoutEnvironmentData } from "../../packages/normalization-core/src/number-coercion.js";
+import { captureTimeoutEnvironmentData } from "../../packages/normalization-core/src/timeout-defaults.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createAttachmentBrokerHost } from "../process/spawn-broker/host.js";
 import { attachBrokerNativeResource } from "../process/spawn-broker/resource-client.js";

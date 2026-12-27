@@ -11,6 +11,8 @@ import { createSystemPackageOwnershipInspection } from "../infra/update-system-p
 import { runCommandWithTimeout } from "../process/exec.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 
+const runnerTimeoutMs = () => resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS);
+
 export async function retireStandaloneGitWrapper(params: {
   previousRoot: string;
   replacementRoot?: string;
@@ -28,11 +30,7 @@ export async function retireStandaloneGitWrapper(params: {
   const { previousRoot, replacementRoot } = params;
   const git = await fs.stat(path.join(previousRoot, ".git")).catch(() => null);
   const checkoutRoot = git?.isFile()
-    ? await resolveGitReleaseCheckout(
-        previousRoot,
-        previousRoot,
-        resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
-      )
+    ? await resolveGitReleaseCheckout(previousRoot, previousRoot, runnerTimeoutMs())
     : previousRoot;
   const launcher = pathApi.join(
     replacementRoot ? pathApi.dirname(replacementRoot) : resolveGitReleasePrefix(),
@@ -95,9 +93,7 @@ export async function retireStandaloneGitWrapper(params: {
     if (!matchesWindows && !matchesPosix) {
       continue;
     }
-    await createSystemPackageOwnershipInspection(
-      resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
-    ).assertEntryUnowned(wrapperPath);
+    await createSystemPackageOwnershipInspection(runnerTimeoutMs()).assertEntryUnowned(wrapperPath);
     try {
       const currentFile = await readRegularFile({ filePath: wrapperPath, maxBytes: 4096 });
       const current = await fs.lstat(wrapperPath, { bigint: true });

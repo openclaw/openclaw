@@ -9,7 +9,6 @@ import { runWithSignalExitAbort } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
-  requestUpdateDowngradeConfirmation,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
@@ -28,7 +27,6 @@ import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
-import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
@@ -45,7 +43,7 @@ import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
 import { markForwarding } from "./attach-launcher.js";
-import { updateSystemServicePackage } from "./cli-system-service.js";
+import { confirmPackageDowngrade, updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
@@ -54,13 +52,13 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
+import { prepareTimeoutMs, requireTimeLeft } from "./prepare-timeout.js";
+import { prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
-const updateRunDeadlineMs = () =>
-  resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS) + 30 * 60_000;
+const updateRunDeadlineMs = () => prepareTimeoutMs() + 30 * 60_000;
 const UPDATE_TIMEOUT_MESSAGE =
   "The update did not finish in time. Run `openclaw update status` to see it.";
 
@@ -70,13 +68,8 @@ function remainingUpdateBudget(deadline: ReleaseUpdateDeadline): number {
   return Math.max(0, deadline.at - Date.now());
 }
 
-function requireUpdateBudget(deadline: ReleaseUpdateDeadline): number {
-  const remaining = remainingUpdateBudget(deadline);
-  if (remaining === 0) {
-    throw deadline.expired;
-  }
-  return remaining;
-}
+const requireUpdateBudget = ({ at, expired }: ReleaseUpdateDeadline) =>
+  requireTimeLeft(at, expired);
 
 async function callGatewayBeforeDeadline<T>(
   deadline: ReleaseUpdateDeadline,
@@ -340,27 +333,20 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
-        const decision = await requestUpdateDowngradeConfirmation({
-          json: opts.json,
-          currentVersion: VERSION,
-          targetVersion: selected.version,
-          tag: opts.tag ?? selected.version,
-        });
-        if (decision !== "confirmed") {
-          const reason = decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required";
-          if (opts.json) {
-            defaultRuntime.writeJson({ status: "skipped", reason });
-          } else if (decision === "cancelled") {
-            defaultRuntime.log("Update cancelled.");
-          } else {
-            defaultRuntime.error(
-              "Downgrade confirmation required.\nDowngrading can break configuration. Re-run in a TTY to confirm.",
-            );
-          }
-          process.exitCode = decision === "cancelled" ? 0 : 1;
-          return;
+      const decision = await confirmPackageDowngrade(opts, selected.version);
+      if (decision !== "confirmed") {
+        const reason = decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required";
+        if (opts.json) {
+          defaultRuntime.writeJson({ status: "skipped", reason });
+        } else if (decision === "cancelled") {
+          defaultRuntime.log("Update cancelled.");
+        } else {
+          defaultRuntime.error(
+            "Downgrade confirmation required.\nDowngrading can break configuration. Re-run in a TTY to confirm.",
+          );
         }
+        process.exitCode = decision === "cancelled" ? 0 : 1;
+        return;
       }
     }
   }
@@ -421,7 +407,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   try {
     record = request
       ? await followRun(request.runId, request.connection, logProgress, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, hooks);
+      : await updateWithoutGateway(opts, pin, deadline, installStatus, hooks);
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
@@ -749,6 +735,7 @@ async function followRun(
 
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
+  pin: string | undefined,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   hooks: Pick<Parameters<typeof prepareUpdate>[0], "onProgress" | "admitTarget" | "restoreChannel">,
@@ -758,7 +745,6 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await hooks.admitTarget?.(false);
   }
-  const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
     before: pin ? {} : { version: VERSION },

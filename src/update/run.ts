@@ -58,8 +58,9 @@ import {
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
-import { prepareGit, type PrepareResult } from "./prepare-git.js";
+import { prepareGit } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
+import { prepareTimeoutMs } from "./prepare-timeout.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
@@ -86,8 +87,6 @@ import {
   resolveTargetKind,
   type UpdateTarget,
 } from "./target.js";
-
-export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
   return mutateConfigFileWithRetry({
@@ -124,8 +123,7 @@ export async function prepareUpdate(params: {
   onProgress?: (record: UpdateRunRecord) => void;
   signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
-  const timeoutMs =
-    params.timeoutMs ?? resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS);
+  const timeoutMs = params.timeoutMs ?? prepareTimeoutMs();
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
@@ -192,8 +190,10 @@ export async function prepareUpdate(params: {
   };
   const timedOut = () =>
     fail("timeout", "The update timed out. No new version was activated. Run the update again.");
-  const resolveCandidate = (options: Parameters<typeof resolveTarget>[0]) =>
-    resolveTarget(options).catch((error: unknown) => {
+  const resolveCandidate = (
+    options: Omit<Parameters<typeof resolveTarget>[0], "channel" | "timeoutMs">,
+  ) =>
+    resolveTarget({ ...options, channel, timeoutMs: remainingMs() }).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
         ? error
         : new UpdatePreMutationError("no-target", `No update target: ${formatErrorMessage(error)}`);
@@ -224,10 +224,8 @@ export async function prepareUpdate(params: {
       if (pin) {
         target = await resolveCandidate({
           kind: "git",
-          channel,
           checkout: params.runningRoot,
           ...(sha ? { sha } : { tag: pin.ref }),
-          timeoutMs: remainingMs(),
         });
         owner = await readGitPinInstallation(params.runningRoot, env);
         const version = owner ? owner.version : params.runningVersion;
@@ -386,12 +384,10 @@ export async function prepareUpdate(params: {
       }
       target ??= await resolveCandidate({
         kind: firstSwitch ? "git" : targetKind,
-        channel,
         checkout: gitCheckout,
         tag,
         sha:
           sha ?? (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
-        timeoutMs: remainingMs(),
         staging: staging.path,
         npm: nodeNpm,
         onReplaySkipped: async (detail) => {
@@ -464,20 +460,12 @@ export async function prepareUpdate(params: {
         }
       }
       const build = { staging: staging.path, node, env, timeoutMs: remainingMs(), onStep };
-      const prepared: PrepareResult =
+      const prepared =
         target.kind === "git"
-          ? await prepareGit({
-              ...build,
-              checkout: target.checkout,
-              runningRoot,
-              sha: target.sha,
-              replayedRoot: target.replayedRoot,
-              nodeEngine: target.engines?.node,
-            })
+          ? await prepareGit({ ...target, ...build, runningRoot, nodeEngine: target.engines?.node })
           : await preparePackage({
+              ...target,
               ...build,
-              spec: target.spec,
-              archivePath: target.archivePath,
               npm: nodeNpm ? [nodeNpm.command] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {

@@ -15,7 +15,7 @@ if (
   publicationGitTimeoutMs < 1 ||
   publicationGitTimeoutMs > 2147000000
 )
-  throw Error("Invalid Git timeout");
+  throw new Error("Invalid Git timeout");
 const cwd = process.cwd();
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];

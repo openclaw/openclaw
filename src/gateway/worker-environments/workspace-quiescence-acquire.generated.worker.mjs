@@ -13,7 +13,7 @@ process.argv.splice(1, 1);
     probeSettings.length !== 3 ||
     !probeSettings.every((n) => Number.isSafeInteger(n) && n > 0 && n <= 2147000000)
   )
-    throw Error("Invalid workspace probe timeouts");
+    throw new Error("Invalid workspace probe timeouts");
   const [processProbeBudgetMs, processProbeAttemptMs, workspaceLockWaitMs] = probeSettings;
   const crypto = require("node:crypto");
   const fs = require("node:fs");
