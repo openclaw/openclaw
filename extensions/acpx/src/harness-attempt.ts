@@ -32,7 +32,6 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
-  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -61,11 +60,12 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
-import { SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -111,26 +111,14 @@ const ACP_TOOL_NARRATION =
 const LIQUID_ENDRAW = "{% ENDRAW %}";
 const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
 const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
-const isAcpSilentText = (text: string) =>
-  prepareAgentRunTerminalReply({ rawText: plainSilentLine(text) }).terminalReply.disposition ===
-  "silent";
-const FINAL_OPEN = /^\s*<final>/i;
 function mayBecomeAcpSilentText(text: string): boolean {
-  const candidate = plainSilentLine(text)
-    .replace(FINAL_OPEN, "")
-    .replace(/<\/final>\s*$/i, "")
-    .trimStart()
-    .toUpperCase();
-  if ("<FINAL>".startsWith(candidate)) {
-    return true;
-  }
+  const candidate = plainSilentLine(text).trimStart().toUpperCase();
   if (candidate.length <= SILENT_REPLY_TOKEN.length) {
     return SILENT_REPLY_TOKEN.startsWith(candidate);
   }
   const tail = candidate.slice(SILENT_REPLY_TOKEN.length).replace(/^[ \t]+/u, "");
   return (
-    candidate.startsWith(SILENT_REPLY_TOKEN) &&
-    (!tail.trim() || LIQUID_ENDRAW.startsWith(tail) || "</FINAL>".startsWith(tail))
+    candidate.startsWith(SILENT_REPLY_TOKEN) && (!tail.trim() || LIQUID_ENDRAW.startsWith(tail))
   );
 }
 
@@ -160,6 +148,9 @@ const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
 const AGY_EXHAUSTED_START = `${AGY_EXECUTOR_PREFIX}A response attempt was discarded due to a generation error\n${AGY_EXHAUSTED_LINE}`;
+const untaggedAgyText = (text: string) =>
+  stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
+const UNFINISHED_TAG = /<\/?[\w:]*$/;
 const AGY_CODED_START = /^[A-Z][A-Z_]*(?: \(|$)/;
 // The second line may still be streaming, so any prefix of it counts.
 const matchAgyNotice = (text: string) => {
@@ -201,12 +192,9 @@ const continuesAgyError = (segment: string, next: string) => {
   const chunk = next.trim();
   const splitsCode = before.startsWith(AGY_EXECUTOR_PREFIX) && /[A-Z_]$/.test(segment);
   const silent =
-    isAcpSilentText(next) ||
-    FINAL_OPEN.test(next) ||
-    (/^[A-Z_]/.test(chunk) &&
-      !splitsCode &&
-      chunk === chunk.toUpperCase() &&
-      mayBecomeAcpSilentText(next));
+    untaggedAgyText(next) !== next ||
+    isSilentReplyText(plainSilentLine(next)) ||
+    (chunk && !splitsCode && chunk === chunk.toUpperCase() && mayBecomeAcpSilentText(next));
   return (
     !silent &&
     body !== undefined &&
@@ -672,7 +660,6 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
-  let interacted = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -692,6 +679,8 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
+  const isSilentSegment = (value: string) =>
+    isSilentReplyText(plainSilentLine(antigravity ? untaggedAgyText(value) : value));
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -710,10 +699,10 @@ export async function runAcpHarnessAttempt(params: {
       return joined;
     }
     const visible = joined.slice(0, notice.index).trimEnd();
-    return isAcpSilentText(visible) ? "" : visible;
+    return isSilentSegment(visible) ? "" : visible;
   };
   const finishSegment = () => {
-    if (isAcpSilentText(segmentText)) {
+    if (isSilentSegment(segmentText)) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
       text = joinedText();
@@ -844,7 +833,6 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
           submitting = true;
-          interacted = true;
         },
       });
       if (deadline) {
@@ -1692,7 +1680,6 @@ export async function runAcpHarnessAttempt(params: {
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       replaySafe = false;
-      interacted = true;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
       // is its command line, so neither title may pass as an OpenClaw tool.
@@ -1832,7 +1819,6 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
-        interacted = true;
         return awaitUser(() => elicit(request, context));
       },
       ...(images.length
@@ -1956,7 +1942,11 @@ export async function runAcpHarnessAttempt(params: {
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
-              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+              segmentMayBeSilent = mayBecomeAcpSilentText(
+                antigravity
+                  ? untaggedAgyText(segmentText).replace(UNFINISHED_TAG, "")
+                  : segmentText,
+              );
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
@@ -2033,7 +2023,7 @@ export async function runAcpHarnessAttempt(params: {
         preToolFallbackText = "";
       }
       text = reply.slice(0, notice.index).trimEnd();
-      if (isAcpSilentText(text)) {
+      if (isSilentSegment(text)) {
         sawSilentSegment = true;
         text = "";
       }
@@ -2059,7 +2049,7 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const [, , , code, httpStatus, message] = backend;
+      const [, wrappedStatus, , code, httpStatus, message] = backend;
       const status = Number(httpStatus);
       const summary = `${params.label} backend error: ${code} (code ${httpStatus})`;
       // Fallback reads the error text too, so another error quoted there must not set the reason.
@@ -2067,8 +2057,10 @@ export async function runAcpHarnessAttempt(params: {
       const ownMessage =
         quoteStart < 0 ? message : message.slice(0, quoteStart).replace(/[\s:]+$/, "");
       return {
+        // The executor has given up on a wrapped error, so leave the retry to the shared policy.
         retry:
           mayRetry &&
+          !wrappedStatus &&
           (status === 429 ||
             status >= 500 ||
             (status === 404 &&
@@ -2105,22 +2097,13 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       requestTextStart = text.length;
       requestToolStart = toolUpdates.size;
-      const hostCallStart = loopback?.getExecutedToolCallCount?.() ?? 0;
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
       delete turn.attachments;
       outcome = await consumeAcpTurnStream(stream);
       assertActive();
       finishSegment();
-      const answered =
-        prepareAgentRunTerminalReply({ rawText: text.slice(requestTextStart) }).terminalReply
-          .disposition === "visible" ||
-        toolUpdates.size > requestToolStart ||
-        (loopback?.getExecutedToolCallCount?.() ?? 0) > hostCallStart ||
-        outcome.terminalStatus === "cancelled" ||
-        promptStop.signal.aborted;
-      // A silent or empty continuation does not settle the error it was sent for.
-      backendError = takeBackendError(false) ?? (answered ? undefined : backendError);
+      backendError = takeBackendError(false);
     }
     decideSteerGate("closed");
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
@@ -2345,7 +2328,7 @@ export async function runAcpHarnessAttempt(params: {
   const toolMetas = [...toolUpdates.values()];
   const replayMetadata = {
     hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-    replaySafe: replaySafe || (backendFailed && !interacted && toolUpdates.size === 0),
+    replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
   };
   if (
     retriesExhausted &&
