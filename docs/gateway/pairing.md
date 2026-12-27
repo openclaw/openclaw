@@ -95,7 +95,7 @@ A local connection that carries `Forwarded`, `X-Forwarded-*` or `X-Real-IP` head
 
 <a id="silent-pairing-supersede-cleanup" />
 
-Clients that start with a fresh state directory each time, such as containers, pair as a new device on every run. When one of them pairs, the Gateway removes older disconnected local pairings with the same client and name. It never removes browser, desktop app, remote or manually approved pairings. Remove those with `openclaw devices remove <deviceId>`.
+Clients that start with a fresh state directory each time, such as containers, pair as a new device on every run. When one of them pairs, the Gateway removes older disconnected local pairings with the same client and name. It never removes browser, desktop app, remote or manually approved pairings, or pairings that saved automations run on. Remove those with `openclaw devices remove <deviceId>`.
 
 ## SSH-verified device auto-approval (default)
 
