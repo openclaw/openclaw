@@ -9,14 +9,14 @@ import type {
 const hookRunnerMocks = vi.hoisted(() => ({
   hasHooks: vi.fn<HookRunner["hasHooks"]>(),
   runBeforeReset: vi.fn<HookRunner["runBeforeReset"]>(),
-  loadTranscriptEvents: vi.fn<() => Promise<unknown[]>>(),
+  readAgentHookHistoryTail:
+    vi.fn<() => Promise<{ messages: unknown[]; totalMessages: number }>>(),
 }));
 
-vi.mock("../../config/sessions/session-accessor.js", () => {
-  return {
-    loadTranscriptEvents: hookRunnerMocks.loadTranscriptEvents,
-  };
-});
+vi.mock("../../gateway/agent-hook-history-reader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../gateway/agent-hook-history-reader.js")>()),
+  readAgentHookHistoryTail: hookRunnerMocks.readAgentHookHistoryTail,
+}));
 
 vi.mock("../../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: () =>
@@ -75,10 +75,10 @@ describe("emitResetCommandHooks", () => {
   beforeEach(() => {
     hookRunnerMocks.hasHooks.mockReset();
     hookRunnerMocks.runBeforeReset.mockReset();
-    hookRunnerMocks.loadTranscriptEvents.mockReset();
+    hookRunnerMocks.readAgentHookHistoryTail.mockReset();
     hookRunnerMocks.hasHooks.mockImplementation((hookName) => hookName === "before_reset");
     hookRunnerMocks.runBeforeReset.mockResolvedValue(undefined);
-    hookRunnerMocks.loadTranscriptEvents.mockResolvedValue([]);
+    hookRunnerMocks.readAgentHookHistoryTail.mockResolvedValue({ messages: [], totalMessages: 0 });
   });
 
   afterEach(() => {
@@ -95,14 +95,11 @@ describe("emitResetCommandHooks", () => {
     expect(ctx?.workspaceDir).toBe("/tmp/openclaw-workspace");
   });
 
-  it("loads marker-backed before_reset transcripts by session identity", async () => {
-    hookRunnerMocks.loadTranscriptEvents.mockResolvedValueOnce([
-      {
-        type: "message",
-        id: "m1",
-        message: { role: "user", content: "Recovered from archive" },
-      },
-    ]);
+  it("reads the recent before_reset messages by session identity", async () => {
+    hookRunnerMocks.readAgentHookHistoryTail.mockResolvedValueOnce({
+      messages: [{ role: "user", content: "Recovered from archive" }],
+      totalMessages: 600_000,
+    });
     const command = {
       surface: "telegram",
       senderId: "vac",
@@ -128,7 +125,7 @@ describe("emitResetCommandHooks", () => {
 
     await vi.waitFor(() => expect(hookRunnerMocks.runBeforeReset).toHaveBeenCalledTimes(1));
     const [event, ctx] = firstBeforeResetCall();
-    expect(hookRunnerMocks.loadTranscriptEvents).toHaveBeenCalledWith({
+    expect(hookRunnerMocks.readAgentHookHistoryTail).toHaveBeenCalledWith({
       agentId: "main",
       sessionId: "prev-session",
       sessionKey: "agent:main:telegram:group:-1003826723328:topic:8428",
@@ -140,67 +137,6 @@ describe("emitResetCommandHooks", () => {
     expect(ctx.sessionId).toBe("prev-session");
   });
 
-  it("keeps leaf-controlled side branches out of before_reset hooks", async () => {
-    hookRunnerMocks.loadTranscriptEvents.mockResolvedValueOnce([
-      {
-        type: "message",
-        id: "active-root",
-        parentId: null,
-        message: { role: "user", content: "active root" },
-      },
-      {
-        type: "message",
-        id: "side-entry",
-        parentId: "active-root",
-        message: { role: "assistant", content: "side delivery" },
-      },
-      {
-        type: "leaf",
-        id: "active-leaf",
-        parentId: "side-entry",
-        targetId: "active-root",
-      },
-      {
-        type: "message",
-        id: "active-tail",
-        parentId: "active-root",
-        message: { role: "assistant", content: "active tail" },
-      },
-      {
-        type: "metadata",
-        id: "opaque-after-active-tail",
-        parentId: "side-entry",
-      },
-    ]);
-
-    await emitResetCommandHooks({
-      action: "new",
-      ctx: {} as HandleCommandsParams["ctx"],
-      cfg: {} as HandleCommandsParams["cfg"],
-      command: {
-        surface: "discord",
-        senderId: "rai",
-        channel: "discord",
-        from: "discord:rai",
-        to: "discord:bot",
-        resetHookTriggered: false,
-      } as HandleCommandsParams["command"],
-      sessionKey: "agent:main:main",
-      storePath: "/tmp/openclaw-agent.sqlite",
-      previousSessionEntry: {
-        sessionId: "prev-session",
-        sessionFile: "sqlite:main:prev-session:/tmp/openclaw-agent.sqlite",
-      } as HandleCommandsParams["previousSessionEntry"],
-      workspaceDir: "/tmp/openclaw-workspace",
-    });
-
-    await vi.waitFor(() => expect(hookRunnerMocks.runBeforeReset).toHaveBeenCalledTimes(1));
-    const [event] = firstBeforeResetCall();
-    expect(event.messages).toEqual([
-      { role: "user", content: "active root" },
-      { role: "assistant", content: "active tail" },
-    ]);
-  });
 });
 
 const loadCommandHandlersMock = vi.hoisted((): ReturnType<typeof vi.fn<() => CommandHandler[]>> =>

@@ -2,6 +2,7 @@ import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
+import { agentHookHistoryContextField } from "../../gateway/agent-hook-history-reader.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
@@ -50,6 +51,7 @@ export async function prepareCliTurnHookContext(
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),
       ...(execRequestOwners ? { execRequestOwners } : {}),
+      ...agentHookHistoryContextField(run.sessionTarget),
     },
   };
 }

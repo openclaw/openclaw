@@ -324,6 +324,8 @@ it("reads the chat start through the history reader once per session", async () 
       : { messages: [], totalMessages: 500 },
   );
   const history = { available: true as const, readPage };
+  expect(await readMemoryIndexCutoff(tail, history, 1_000, "session-b", true)).toBe(50);
+  expect(readPage).not.toHaveBeenCalled();
   expect(await readMemoryIndexCutoff(tail, history, 1_000, "session-a")).toBe(3);
   expect(await readMemoryIndexCutoff(tail.slice(40), history, 1_000, "session-a")).toBe(3);
   expect(

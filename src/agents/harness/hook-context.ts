@@ -3,6 +3,7 @@ import {
   agentHookHistoryContextField,
   type AgentHookHistoryTarget,
 } from "../../gateway/agent-hook-history-reader.js";
+import { carriedAgentHookHistorySourceField } from "../../plugins/agent-hook-history.js";
 import { buildAgentHookContextIdentityFields } from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import {
@@ -82,6 +83,8 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
       ...params,
       approvalReviewerDeviceId: params.requesterDeviceId,
     }),
-    ...agentHookHistoryContextField(params.historyTarget),
+    ...(params.historyTarget
+      ? agentHookHistoryContextField(params.historyTarget)
+      : carriedAgentHookHistorySourceField(params)),
   };
 }

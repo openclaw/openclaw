@@ -206,33 +206,43 @@ function resolveDeveloperInstructions(
       }) ?? "");
 }
 
+type CompactionHookHistoryParams = {
+  messages?: AgentMessage[];
+  ctx: AgentHarnessHookContext;
+  signal?: AbortSignal;
+  isActive?: () => boolean;
+};
+
 async function readCompactionHookHistory(
-  params: { messages?: AgentMessage[]; ctx: AgentHarnessHookContext },
+  params: CompactionHookHistoryParams,
   maxMessages?: number,
-): Promise<{ messages?: unknown[]; messageCount: number }> {
+): Promise<{ messages?: unknown[]; messageCount: number } | undefined> {
   if (params.messages || !params.ctx.historyTarget) {
     return { messages: params.messages, messageCount: params.messages?.length ?? -1 };
   }
+  let history: { messages?: unknown[]; messageCount: number };
   try {
-    const tail = await readAgentHookHistoryTail(params.ctx.historyTarget, undefined, maxMessages);
-    return { messages: tail.messages, messageCount: tail.totalMessages };
+    const tail = await readAgentHookHistoryTail(params.ctx.historyTarget, params.signal, maxMessages);
+    history = { messages: tail.messages, messageCount: tail.totalMessages };
   } catch (error) {
     log.warn(`compaction hook history read failed: ${String(error)}`);
-    return { messageCount: -1 };
+    history = { messageCount: -1 };
   }
+  return params.signal?.aborted || params.isActive?.() === false ? undefined : history;
 }
 
-export async function runAgentHarnessBeforeCompactionHook(params: {
-  sessionFile: string;
-  messages?: AgentMessage[];
-  ctx: AgentHarnessHookContext;
-}): Promise<void> {
+export async function runAgentHarnessBeforeCompactionHook(
+  params: CompactionHookHistoryParams & { sessionFile: string },
+): Promise<void> {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("before_compaction")) {
     return;
   }
   try {
     const history = await readCompactionHookHistory(params);
+    if (!history) {
+      return;
+    }
     await hookRunner.runBeforeCompaction(
       {
         messageCount: history.messageCount,
@@ -246,18 +256,18 @@ export async function runAgentHarnessBeforeCompactionHook(params: {
   }
 }
 
-export async function runAgentHarnessAfterCompactionHook(params: {
-  sessionFile: string;
-  messages?: AgentMessage[];
-  ctx: AgentHarnessHookContext;
-  compactedCount: number;
-}): Promise<void> {
+export async function runAgentHarnessAfterCompactionHook(
+  params: CompactionHookHistoryParams & { sessionFile: string; compactedCount: number },
+): Promise<void> {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("after_compaction")) {
     return;
   }
   try {
     const history = await readCompactionHookHistory(params, 1);
+    if (!history) {
+      return;
+    }
     await hookRunner.runAfterCompaction(
       {
         messageCount: history.messageCount,

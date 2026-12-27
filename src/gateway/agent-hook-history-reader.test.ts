@@ -1,81 +1,100 @@
-import { expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterAll, expect, it } from "vitest";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { projectAgentHookHistoryContext } from "../plugins/agent-hook-history.js";
 import type { PluginHookAgentContext } from "../plugins/hook-agent-context.types.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { agentHookHistoryContextField, readAgentHookHistoryTail } from "./agent-hook-history-reader.js";
 
-const transcript = Array.from({ length: 23 }, (_, index) => ({
-  role: "user",
-  content: index === 7 ? "x".repeat(4096) : `m${index}`,
-}));
+const tempDirs = useSessionStoreTempDirs(afterAll, "openclaw-hook-history-");
 
-vi.mock("../config/sessions/session-actor-transcript-read.js", () => ({
-  captureSessionActorTranscriptRead: () => undefined,
-}));
-vi.mock("../config/sessions/session-cold-storage.js", () => ({
-  restoreSessionColdTranscript: async () => undefined,
-}));
-vi.mock("../config/sessions/session-accessor.js", () => ({
-  waitForSessionTranscriptProjection: async () => undefined,
-}));
-vi.mock("./session-transcript-readers.js", () => ({
-  readSessionTranscriptBoundedMessageTailPageAsync: async (
-    _scope: unknown,
-    options: { maxMessages: number; maxBytes: number; offset: number },
-  ) => {
-    const end = transcript.length - options.offset;
-    const range = transcript.slice(Math.max(0, end - options.maxMessages), end);
-    let bytes = 0;
-    let contiguous: number | undefined;
-    const selected: typeof range = [];
-    for (let index = range.length - 1; index >= 0; index -= 1) {
-      const size = JSON.stringify(range[index]).length;
-      if (bytes + size > options.maxBytes) {
-        contiguous ??= selected.length;
-        continue;
-      }
-      bytes += size;
-      selected.unshift(range[index]!);
-    }
-    return {
-      events: selected.map((message) => ({ event: { type: "message", message } })),
-      newestContiguousEventCount: contiguous ?? selected.length,
-      scannedMessages: range.length,
-      totalMessages: transcript.length,
-    };
-  },
-}));
+async function storedChat(events: Array<Record<string, unknown>>) {
+  const storePath = path.join(tempDirs.make(), "sessions.json");
+  await fs.mkdir(path.dirname(storePath), { recursive: true });
+  const target = { agentId: "main", sessionId: "chat", sessionKey: "agent:main:main", storePath };
+  await replaceSessionEntry(
+    { storePath, sessionKey: target.sessionKey },
+    { sessionId: target.sessionId, updatedAt: Date.now() },
+  );
+  await replaceTranscriptEvents(target, events);
+  return target;
+}
 
-const { agentHookHistoryContextField } = await import("./agent-hook-history-reader.js");
-const { projectAgentHookHistoryContext } = await import("../plugins/agent-hook-history.js");
+function chain(messages: Array<{ role: string; content: string }>) {
+  return messages.map((message, index) => ({
+    type: "message",
+    id: `m${index}`,
+    parentId: index === 0 ? null : `m${index - 1}`,
+    timestamp: new Date(index).toISOString(),
+    message,
+  }));
+}
 
-it("walks the whole history oldest-first per page without gaps, skipping only oversized messages", async () => {
-  const target = {
-    agentId: "main",
-    sessionId: "session",
-    sessionKey: "agent:main:main",
-    storePath: "/tmp/sessions.json",
-  };
+const contents = (messages: readonly unknown[]) =>
+  messages.map((message) => Reflect.get(Object(message), "content"));
+
+it("walks the whole stored chat oldest-first per page, flagging only the oversized message", async () => {
+  const messages = Array.from({ length: 23 }, (_, index) => ({
+    role: "user",
+    content: index === 7 ? "x".repeat(4096) : `m${index}`,
+  }));
+  const target = await storedChat(chain(messages));
   const context: PluginHookAgentContext = {
     sessionKey: target.sessionKey,
     ...agentHookHistoryContextField(target),
   };
-  const { history: source } = projectAgentHookHistoryContext(
+  const { history } = projectAgentHookHistoryContext(
     "agent_end",
     { conversationAccessAllowed: true },
     context,
   ).context;
-  if (!source?.available) {
+  if (!history?.available) {
     throw new Error("history reader missing");
   }
   const read: unknown[] = [];
   const skipped: number[] = [];
   let before: number | undefined = 0;
   while (before !== undefined) {
-    const page = await source.readPage({ before, maxMessages: 5, maxBytes: 1024 });
+    const page: Awaited<ReturnType<typeof history.readPage>> = await history.readPage({
+      before,
+      maxMessages: 5,
+      maxBytes: 1024,
+    });
     read.unshift(...page.messages);
     if (page.skippedOversized) {
       skipped.push(before);
     }
     before = page.nextBefore;
   }
-  expect(read).toEqual(transcript.filter((_, index) => index !== 7));
-  expect(skipped).toEqual([transcript.length - 8]);
+  expect(contents(read)).toEqual(
+    messages.filter((_, index) => index !== 7).map((message) => message.content),
+  );
+  expect(skipped).toEqual([messages.length - 8]);
+});
+
+it("reads the active branch tail and keeps a newest message larger than the hook limit", async () => {
+  const huge = "y".repeat(6 * 1024 * 1024);
+  const target = await storedChat([
+    ...chain([{ role: "user", content: "active root" }]),
+    {
+      type: "message",
+      id: "side",
+      parentId: "m0",
+      timestamp: new Date(1).toISOString(),
+      message: { role: "assistant", content: "side delivery" },
+    },
+    { type: "leaf", id: "leaf", parentId: "side", targetId: "m0" },
+    {
+      type: "message",
+      id: "tail",
+      parentId: "m0",
+      timestamp: new Date(2).toISOString(),
+      message: { role: "assistant", content: huge },
+    },
+  ]);
+  const tail = await readAgentHookHistoryTail(target);
+  expect(contents(tail.messages)).toEqual(["active root", huge]);
+  expect(tail.totalMessages).toBe(2);
 });

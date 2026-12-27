@@ -101,7 +101,7 @@ it("gives history hooks a bounded tail, and the reader and its source only with 
   expect(source.readPage).toHaveBeenCalledOnce();
   await expect(
     kept?.available ? kept.readPage({ maxMessages: 1, maxBytes: 4096 }) : Promise.resolve(),
-  ).rejects.toThrow("no longer active");
+  ).rejects.toThrow("only while its handler runs");
 });
 
 it("keeps the whole agent_end turn, the newest earlier message and a leading summary", () => {

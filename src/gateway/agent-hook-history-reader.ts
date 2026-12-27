@@ -10,7 +10,6 @@ import {
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import {
   agentHookHistorySourceField,
-  MAX_AGENT_HOOK_HISTORY_BYTES,
   MAX_AGENT_HOOK_HISTORY_MESSAGES,
   type AgentHookHistorySource,
 } from "../plugins/agent-hook-history.js";
@@ -112,7 +111,7 @@ export async function readAgentHookHistoryTail(
   }
   const page = await createAgentHookHistorySource(resolved, signal).readPage({
     maxMessages,
-    maxBytes: MAX_AGENT_HOOK_HISTORY_BYTES,
+    maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
   });
   return { messages: [...page.messages], totalMessages: page.totalMessages };
 }

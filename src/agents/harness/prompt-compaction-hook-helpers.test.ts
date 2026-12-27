@@ -420,4 +420,29 @@ describe("compaction hooks without caller messages", () => {
     });
     expect(after.mock.calls[0]?.[0]).toMatchObject({ messageCount: 600_000 });
   });
+
+  it("skips the hook when its owner ends during the history read", async () => {
+    let release!: () => void;
+    historyTail.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ messages: [{ role: "user" }], totalMessages: 5 });
+        }),
+    );
+    const before = vi.fn();
+    installHooks({ hookName: "before_compaction", handler: before, conversationAccessAllowed: true });
+    const owner = new AbortController();
+    let active = true;
+    const run = runAgentHarnessBeforeCompactionHook({
+      sessionFile: "f",
+      ctx: { historyTarget },
+      signal: owner.signal,
+      isActive: () => active,
+    });
+    await vi.waitFor(() => expect(historyTail).toHaveBeenCalledWith(historyTarget, owner.signal, undefined));
+    active = false;
+    release();
+    await run;
+    expect(before).not.toHaveBeenCalled();
+  });
 });

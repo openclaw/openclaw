@@ -7,7 +7,7 @@ import type {
 } from "./hook-agent-context.types.js";
 
 export { MAX_AGENT_HOOK_HISTORY_MESSAGES };
-export const MAX_AGENT_HOOK_HISTORY_BYTES = 5 * 1024 * 1024;
+const MAX_AGENT_HOOK_HISTORY_BYTES = 5 * 1024 * 1024;
 
 export type AgentHookHistorySource = Extract<PluginHookAgentHistory, { available: true }>;
 
@@ -27,6 +27,13 @@ export function agentHookHistorySourceField(
   source: AgentHookHistorySource | undefined,
 ): Partial<Record<symbol, AgentHookHistorySource>> {
   return source ? { [historySource]: source } : {};
+}
+
+export function carriedAgentHookHistorySourceField(
+  context: object,
+): Partial<Record<symbol, AgentHookHistorySource>> {
+  const source: unknown = Reflect.get(context, historySource);
+  return agentHookHistorySourceField(isHistorySource(source) ? source : undefined);
 }
 
 function isHistoryHook(hookName: string): hookName is keyof typeof historyFields {
@@ -126,11 +133,11 @@ export function projectAgentHookHistoryContext<T extends PluginHookAgentContext>
     available: true,
     async readPage(options: PluginHookAgentHistoryPageOptions) {
       if (!active) {
-        throw new Error("Hook history reader is no longer active");
+        throw new Error("Hook history can be read only while its handler runs");
       }
       const page = await source.readPage(options);
       if (!active) {
-        throw new Error("Hook history reader is no longer active");
+        throw new Error("Hook history can be read only while its handler runs");
       }
       return page;
     },
