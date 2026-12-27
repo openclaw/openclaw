@@ -1,20 +1,16 @@
 import type { OwnedRuntimeAuthProfileStoreSnapshotEntry } from "../agents/auth-profiles/runtime-snapshots.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { DegradedSecretOwner, SecretOwnerRefState } from "./runtime-degraded-state.js";
+import type { SecretOwnerRefState } from "./runtime-degraded-state.js";
+import type { PreparedConfigSecrets } from "./runtime-preflight.js";
 import type { SecretResolverWarning } from "./runtime-shared.js";
 import type { RuntimeWebToolsMetadata } from "./runtime-web-tools.types.js";
 
-export type PreparedSecretsRuntimeSnapshot = {
-  sourceConfig: OpenClawConfig;
-  config: OpenClawConfig;
+export type PreparedSecretsRuntimeSnapshot = PreparedConfigSecrets & {
   authStores: OwnedRuntimeAuthProfileStoreSnapshotEntry[];
   authStoreCredentialsRevision: number;
   authStoreSnapshotsRevision: number;
   warnings: SecretResolverWarning[];
-  degradedOwners?: DegradedSecretOwner[];
   secretOwners?: SecretOwnerRefState[];
-  execProviderEnvKeys?: ReadonlyMap<string, readonly string[]>;
   webTools: RuntimeWebToolsMetadata;
 };
 

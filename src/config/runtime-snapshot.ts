@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { prepareRuntimePluginsConfig } from "../plugins/config-state.js";
-import type { PreparedSecretsRuntimeSnapshot } from "../secrets/runtime-state-clone.js";
+import type { PreparedConfigSecrets } from "../secrets/runtime-preflight.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
@@ -37,10 +37,10 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export type RuntimeConfigSnapshotRefreshOptions = {
   assertPreflightCurrent?: () => void;
-  prepareSecrets?: (
+  prepareSecrets?: <T extends PreparedConfigSecrets>(
     candidate: OpenClawConfig,
-    prepare: () => Promise<PreparedSecretsRuntimeSnapshot>,
-  ) => Promise<PreparedSecretsRuntimeSnapshot>;
+    prepare: () => Promise<T>,
+  ) => Promise<T>;
   includeAuthStoreRefs?: boolean;
   requireImmediateApplication?: boolean;
 };

@@ -45,15 +45,13 @@ import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
+import type { PreparedConfigSecrets } from "../../secrets/runtime-preflight.js";
 import {
   createSshCredentialChangeCheck,
   hasSameCredentialInputs,
 } from "../../secrets/runtime-source-contract.js";
 import { isRuntimeSshMachineSecretOwner } from "../../secrets/runtime-ssh-machine-secret-owner.js";
-import {
-  prepareSecretsRuntimeSnapshot,
-  type PreparedSecretsRuntimeSnapshot,
-} from "../../secrets/runtime.js";
+import { prepareSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
@@ -276,7 +274,7 @@ function rejectDroppedAgentRosterEntries(params: {
 
 class InvalidConfigCandidate extends Error {}
 
-function preparedSecretDegradationPayload(snapshot: PreparedSecretsRuntimeSnapshot) {
+function preparedSecretDegradationPayload(snapshot: PreparedConfigSecrets) {
   const degradedSecretOwners = (snapshot.degradedOwners ?? []).map((owner) => ({
     ownerKind: owner.ownerKind,
     ownerId: owner.ownerId,
@@ -408,9 +406,7 @@ type ConfigWriteRequest = Parameters<typeof commitGatewayConfigWrite>[0] & {
   writer: ConfigWriter;
 };
 
-async function verifySshMachines(
-  params: ConfigWriteRequest & { secrets: PreparedSecretsRuntimeSnapshot },
-) {
+async function verifySshMachines(params: ConfigWriteRequest & { secrets: PreparedConfigSecrets }) {
   const { config, authoredConfig } = params.snapshot;
   const changedCredentials = params.nextConfig.gateway?.nodes?.ssh
     ? createSshCredentialChangeCheck(
@@ -474,9 +470,9 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
       hasManagedRuntimeConfigWriteOwner(snapshot.path);
     let degradation: ReturnType<typeof preparedSecretDegradationPayload> | undefined;
     let disconnect = false;
-    const prepareSecrets = async (
+    const prepareSecrets = async <T extends PreparedConfigSecrets>(
       candidate: OpenClawConfig,
-      prepare: () => Promise<PreparedSecretsRuntimeSnapshot>,
+      prepare: () => Promise<T>,
     ) => {
       writer.assertCurrent();
       const name = findSshMachineWithMovedCredential({
@@ -490,7 +486,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
           `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
         );
       }
-      let secrets: PreparedSecretsRuntimeSnapshot;
+      let secrets: T;
       try {
         secrets = await prepare();
         for (const owner of secrets.degradedOwners ?? []) {
