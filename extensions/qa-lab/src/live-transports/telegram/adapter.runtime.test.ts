@@ -361,18 +361,20 @@ it("reports filtered updates and recent message writes on a canary timeout", asy
   await onUpdate(nativeMessage({ senderId: 201, senderUsername: "other-user" }));
   await onUpdate(nativeMessage({ forumTopicId: 42 }));
   expect(state.getSnapshot().messages).toEqual([]);
-  expect(adapter.describeTransportState?.()).toContain("recent Bot API message writes=[none]");
-  writes.push("sendMessage:no response");
+  expect(adapter.describeTransportState?.()).toContain(
+    "recent Bot API write statuses in proxy log=[none]",
+  );
+  writes.push("sendMessage:unrecorded");
   const error = await transport
     .waitForOutbound({ textIncludes: "private marker", timeoutMs: 5 })
     .catch((caught: unknown) => String(caught));
   expect(error).toContain("updates=3; filtered=3; matched=0");
   expect(error).toContain("own updates=1; other sender updates=1; off-route bot updates=1");
-  expect(error).toContain("recent Bot API message writes=[sendMessage:no response]");
+  expect(error).toContain("recent Bot API write statuses in proxy log=[sendMessage:unrecorded]");
   expect(error).not.toMatch(/private marker|other-user|100|201|42|400/u);
   writes.push("sendMessage:200", "editMessageText:429", "sendRichMessage:200", "sendMessage:502");
   expect(adapter.describeTransportState?.()).toContain(
-    "recent Bot API message writes=[sendMessage:200, editMessageText:429, sendRichMessage:200, sendMessage:502]",
+    "recent Bot API write statuses in proxy log=[sendMessage:200, editMessageText:429, sendRichMessage:200, sendMessage:502]",
   );
   mocks.messageWriteStatuses.mockImplementationOnce(() => {
     throw new Error("private proxy error");
@@ -380,7 +382,7 @@ it("reports filtered updates and recent message writes on a canary timeout", asy
   await transport.reset();
   expect(adapter.describeTransportState?.()).toContain("updates=0; filtered=0; matched=0");
   expect(adapter.describeTransportState?.()).toContain(
-    "recent Bot API message writes=[unavailable]",
+    "recent Bot API write statuses in proxy log=[unavailable]",
   );
 });
 
@@ -519,7 +521,7 @@ it("uses local Telegram.app participants without acquiring a shared credential",
     expect(mocks.acquireQaCredentialLease).not.toHaveBeenCalled();
     expect(mocks.startApiProxy).not.toHaveBeenCalled();
     expect(adapter.describeTransportState?.()).toContain(
-      "recent Bot API message writes=[unavailable]",
+      "recent Bot API write statuses in proxy log=[unavailable]",
     );
     expect(sutConfig(adapter)).toMatchObject({
       allowFrom: ["100", "101"],

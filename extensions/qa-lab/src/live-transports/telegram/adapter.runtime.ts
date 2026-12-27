@@ -87,7 +87,7 @@ function describeTelegramQaObserverState(
     `own updates=${renderTelegramQaDiagnosticCount(state.ownUpdates)}`,
     `other sender updates=${renderTelegramQaDiagnosticCount(state.otherSenderUpdates)}`,
     `off-route bot updates=${renderTelegramQaDiagnosticCount(state.offRouteBotUpdates)}`,
-    `recent Bot API message writes=[${recentWrites}]`,
+    `recent Bot API write statuses in proxy log=[${recentWrites}]`,
   ].join("; ");
 }
 
