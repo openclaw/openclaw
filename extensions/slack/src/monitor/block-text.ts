@@ -112,7 +112,7 @@ function resolveSlackAttachmentTableTexts(
 
 export function resolveSlackMessageText(
   message: SlackMessageTextSource,
-  options: { preserveMessageTextWhitespace?: boolean } = {},
+  options: { preserveMessageTextWhitespace?: boolean; forwardedText?: string } = {},
 ): string | undefined {
   const messageText = options.preserveMessageTextWhitespace
     ? readNonBlankString(message.text)
@@ -121,6 +121,9 @@ export function resolveSlackMessageText(
     messageText,
     blocksText: resolveSlackBlocksText(message.blocks),
   });
+  if (options.forwardedText) {
+    resolved = appendDistinctSlackText(resolved, options.forwardedText);
+  }
   for (const tableText of resolveSlackAttachmentTableTexts(message.attachments)) {
     resolved = appendDistinctSlackText(resolved, tableText);
   }

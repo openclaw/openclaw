@@ -93,6 +93,10 @@ function resolveSlackAttachmentFallbackText(
   return result.length > 0 ? result.join("\n") : undefined;
 }
 
+export function resolveSlackForwardedAttachmentText(attachments?: SlackAttachment[]) {
+  return resolveSlackAttachmentFallbackText(attachments?.filter((item) => item.is_share === true));
+}
+
 function resolveSlackMessageText(
   message: {
     text?: string;
@@ -117,16 +121,11 @@ function resolveSlackMessageText(
     { preserveMessageTextWhitespace: true },
   );
   const forwardedText = primaryText
-    ? resolveSlackAttachmentFallbackText(
-        message.attachments?.filter((attachment) => attachment.is_share === true),
-      )
+    ? resolveSlackForwardedAttachmentText(message.attachments)
     : undefined;
   return resolveSharedSlackMessageText(
-    {
-      text: [renderedText, forwardedText].filter(Boolean).join("\n"),
-      attachments: message.attachments,
-    },
-    { preserveMessageTextWhitespace: true },
+    { text: renderedText, attachments: message.attachments },
+    { preserveMessageTextWhitespace: true, forwardedText },
   );
 }
 
