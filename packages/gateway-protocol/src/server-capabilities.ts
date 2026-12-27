@@ -4,7 +4,7 @@ export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
-export const SESSION_MESSAGE_ORDER = "session-message-order-v1";
+const SESSION_MESSAGE_ORDER = "session-message-order-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
