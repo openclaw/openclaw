@@ -220,6 +220,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           textLimit: TELEGRAM_RICH_TEXT_LIMIT,
           context,
           replyToMode,
+          // Native quotes use the reply sender, which logs the injected rich
+          // rejection before falling back to plain messages.
+          expectedError:
+            replyToMode === "off"
+              ? undefined
+              : /^telegram sendRichMessage failed: .*400: Bad Request: RICH_MESSAGE_ENTITIES_INVALID\)?$/u,
           finalReply: {
             text: kind === "full" ? finalText : `${"a".repeat(80)}…`,
             replyToCurrent: replyToMode !== "off",
