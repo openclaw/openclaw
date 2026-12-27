@@ -597,9 +597,8 @@ it.each(["python", "native"] as const)(
         return terminal;
       }
       if (options.argv[0] !== "/bin/sh") {
-        return options.signal!.aborted
-          ? Promise.reject(options.signal!.reason)
-          : rejectOnAbort(options.signal);
+      options.signal?.throwIfAborted();
+      return rejectOnAbort(options.signal);
       }
       return run(options);
     };
