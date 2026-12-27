@@ -323,7 +323,7 @@ it.each([
   ["addition", "diff"],
   ["deletion", "diff"],
 ] as const)(
-  "stops before publication when %s %s fails after writing output",
+  "stops before publication when %s %s reports failure after writing output",
   (kind, stage) => {
     const { repoDir, headSha } = makeRetryRepo();
     commitFile(repoDir, "file.txt", "contents");
