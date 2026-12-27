@@ -12,6 +12,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
@@ -48,7 +49,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
-import { formatGatewayCandidateUrl } from "../../node-host/gateway-candidate-connection.js";
+import {
+  defaultNodeHostGatewayTls,
+  formatGatewayCandidateUrl,
+} from "../../node-host/gateway-candidate-connection.js";
 import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
@@ -424,17 +428,35 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         ? config.gateway
         : undefined
       : undefined;
-  const recordedTransport =
-    tls === undefined
-      ? installedForTarget?.tls !== undefined
-        ? installedForTarget
-        : savedForTarget
-          ? { tls: savedForTarget.tls ?? false, tlsFingerprint: savedForTarget.tlsFingerprint }
-          : undefined
+  const explicitTransport = opts.tls !== undefined || opts.tlsFingerprint !== undefined;
+  const recordedTransport = explicitTransport
+    ? undefined
+    : installedForTarget?.tls !== undefined
+      ? installedForTarget
+      : savedForTarget
+        ? {
+            tls: savedForTarget.tls ?? Boolean(savedForTarget.tlsFingerprint),
+            tlsFingerprint: savedForTarget.tlsFingerprint,
+          }
+        : undefined;
+  let serviceTls = explicitTransport ? tls : recordedTransport?.tls;
+  if (serviceTls === undefined && !gatewayTarget) {
+    try {
+      serviceTls = defaultNodeHostGatewayTls(
+        await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })(),
+      );
+    } catch (error) {
+      fail(
+        `Could not read gateway.tls.enabled to choose the node's TLS mode: ${formatErrorMessage(error)}. Fix the config, or pass --tls or --no-tls.`,
+      );
+      return;
+    }
+  }
+  const serviceTlsFingerprint = explicitTransport
+    ? tlsFingerprint
+    : serviceTls
+      ? recordedTransport?.tlsFingerprint
       : undefined;
-  const serviceTls = tls ?? recordedTransport?.tls;
-  const serviceTlsFingerprint =
-    tlsFingerprint ?? (serviceTls ? recordedTransport?.tlsFingerprint : undefined);
   const { programArguments, workingDirectory } = await resolveNodeProgramArguments({
     cliEntrypoint,
     resumeSavedTarget: gatewayTarget?.kind === "openclaw-id",

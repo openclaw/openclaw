@@ -112,7 +112,7 @@ it.each([
       cli.executable,
       ...(runtime === "bun" ? ["--no-install"] : []),
       launcherPath,
-      ..."node run --host gateway.example --port 18789 --auth-from-env".split(" "),
+      ..."node run --host gateway.example --port 18789 --no-tls --auth-from-env".split(" "),
     ]);
     expect(installed?.runtimePinUpdate).toEqual({
       expected: observed,

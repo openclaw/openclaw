@@ -61,6 +61,7 @@ const mocks = vi.hoisted(() => {
         typeof import("../../commands/daemon-install-runtime-warning.js").emitNodeRuntimeWarning
       >(),
     loadNodeHostConfig: vi.fn(),
+    gatewayTlsEnabled: false,
     isSystemdUserServiceAvailable: vi.fn<() => Promise<boolean>>(),
     resolveSystemdUserServiceAccount:
       vi.fn<typeof import("../../daemon/systemd.js").resolveSystemdUserServiceAccount>(),
@@ -116,6 +117,12 @@ vi.mock("../../infra/device-identity-async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-identity-async.js")>()),
   loadDeviceIdentityIfPresentAsync: async () => null,
 }));
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  captureRuntimeConfigAsyncReader: () => async () => ({
+    gateway: { tls: { enabled: mocks.gatewayTlsEnabled } },
+  }),
+}));
 vi.mock("../../node-host/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../node-host/config.js")>()),
   loadNodeHostConfig: mocks.loadNodeHostConfig,
@@ -166,6 +173,7 @@ function expectJson(payload: object) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.gatewayTlsEnabled = false;
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
 });
 
@@ -535,7 +543,7 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    [undefined, undefined, []],
+    [undefined, undefined, ["--no-tls"]],
     [true, undefined, ["--tls"]],
     [false, undefined, ["--no-tls"]],
     [undefined, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--no-tls"]],
@@ -602,6 +610,56 @@ describe("runNodeDaemonInstall", () => {
       });
       await runNodeDaemonInstall({ ...reinstall, port: "18790", force: true });
       expect(installedCommand()).toContain("--no-tls");
+    },
+  );
+
+  it("writes --tls for a new Gateway when the local Gateway uses TLS", async () => {
+    mocks.gatewayTlsEnabled = true;
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    await runNodeDaemonInstall({ host: "gateway.internal", port: "18789", force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "gateway.internal",
+      "--port",
+      "18789",
+      "--tls",
+    ]);
+  });
+
+  it.each([
+    { saved: true, installed: ["--no-tls"] },
+    { saved: false, installed: ["--tls", "--tls-fingerprint", TLS_FINGERPRINT] },
+  ])(
+    "keeps the installed TLS choice over a later foreground run's saved mode (saved=$saved)",
+    async ({ saved, installed }) => {
+      mocks.gatewayTlsEnabled = !saved;
+      mocks.loadNodeHostConfig.mockResolvedValue({
+        gateway: { host: "gateway.internal", port: 18789, tls: saved },
+      });
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [
+          NODE_RUNTIME_PATH,
+          "/opt/openclaw/dist/index.js",
+          "node",
+          "run",
+          "--host",
+          "gateway.internal",
+          "--port",
+          "18789",
+          ...installed,
+        ],
+      });
+      await runNodeDaemonInstall({ force: true });
+      const command = installedCommand();
+      expect(command.slice(command.indexOf("run") + 1)).toEqual([
+        "--host",
+        "gateway.internal",
+        "--port",
+        "18789",
+        ...installed,
+      ]);
     },
   );
 
