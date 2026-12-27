@@ -324,8 +324,12 @@ export function filterMessagingToolReplyPayload(
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   };
-  const decision = resolveMessagingToolPayloadDedupe(route);
-  if (!decision.shouldDedupePayloads) {
+  // Once an earlier answer has been checked against its own sends, applying
+  // the latest input's receipts here can hide a separately owed reply.
+  const decision = metadata?.messagingToolSendsReconciled
+    ? undefined
+    : resolveMessagingToolPayloadDedupe(route);
+  if (!decision?.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
   }

@@ -248,6 +248,8 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
+  messagingToolSendsReconciled?: true;
+  toolVoiceMediaUrls?: readonly string[];
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;

@@ -359,6 +359,9 @@ function queuePendingToolMedia(
     if (!normalized) {
       continue;
     }
+    if (mediaReply.audioAsVoice) {
+      (ctx.state.pendingToolVoiceUrls ??= new Set()).add(normalized);
+    }
     if (mediaReply.trustedLocalMedia) {
       ctx.state.pendingToolMediaTrustByUrl.set(normalized, true);
     } else if (!ctx.state.pendingToolMediaTrustByUrl.has(normalized)) {

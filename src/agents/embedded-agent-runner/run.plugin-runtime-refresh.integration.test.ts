@@ -737,7 +737,7 @@ async function queueAccountRetry(
   text: string,
   delivery: NonNullable<Parameters<typeof makeAttemptResult>[0]>,
   steer?: string,
-  afterSteer?: "read" | "message",
+  afterSteer?: "read" | "message" | { audio: string },
   rejection: "quota" | "billing" = "quota",
 ) {
   const { registerAgentRunContext, clearAgentRunContext } =
@@ -787,7 +787,9 @@ async function queueAccountRetry(
     if (call?.role !== "assistant") {
       throw new Error("Expected a message tool call");
     }
-    const completed = delivery.assistantTexts?.map(assistant) ?? [];
+    const completed = delivery.lastAssistant
+      ? [delivery.lastAssistant]
+      : (delivery.assistantTexts?.map(assistant) ?? []);
     const inputs = steer
       ? [{ ...userMessage(steer, 3), __openclaw: { steerTargetRunId: runId } }]
       : [];
@@ -795,29 +797,39 @@ async function queueAccountRetry(
     const metas = [{ toolName: "message", toolCallId: "committed-message", isError: false }];
     if (afterSteer) {
       const id = "followup-tool";
+      const toolName = typeof afterSteer === "string" ? afterSteer : "tts";
       const args =
         afterSteer === "read"
           ? { path: "status.txt" }
-          : { action: "send", message: "Checking the status." };
+          : afterSteer === "message"
+            ? { action: "send", message: "Checking the status." }
+            : { text: "Checking the status." };
       after.push(
         buildEmbeddedRunnerAssistant({
           stopReason: "toolUse",
-          content: [{ type: "toolCall", id, name: afterSteer, arguments: args }],
+          content: [{ type: "toolCall", id, name: toolName, arguments: args }],
         }),
         {
           role: "toolResult",
           toolCallId: id,
-          toolName: afterSteer,
+          toolName,
           content: [{ type: "text", text: "Done." }],
           isError: false,
           timestamp: 4,
         },
       );
-      metas.push({ toolName: afterSteer, toolCallId: id, isError: false });
+      metas.push({ toolName, toolCallId: id, isError: false });
     }
     const sends = afterSteer === "message" ? 1 : 0;
     return emptyAttempt({
       ...delivery,
+      ...(typeof afterSteer === "object"
+        ? {
+            toolMediaUrls: [...(delivery.toolMediaUrls ?? []), afterSteer.audio],
+            toolVoiceMediaUrls: delivery.toolMediaUrls,
+            toolTrustedLocalMedia: false,
+          }
+        : {}),
       messagesSnapshot: [original, ...batch, ...completed, ...inputs, ...after, rejected],
       answerSegments: steer
         ? [
@@ -954,6 +966,9 @@ it.each([
   "earlier attachment",
   "earlier markdown",
   "earlier voice",
+  "earlier voice before audio",
+  "earlier explicit file",
+  "earlier repeated later",
   "earlier non-final send",
   "earlier other chat",
   "sent here",
@@ -975,7 +990,9 @@ it.each([
   const pending = "https://example.test/totals.pdf";
   const composed = scenario.startsWith("earlier");
   const other = scenario === "sent elsewhere" || scenario === "earlier other chat";
-  const voice = scenario === "earlier voice";
+  const beforeAudio = scenario === "earlier voice before audio";
+  const voice = scenario === "earlier voice" || beforeAudio;
+  const standalone = scenario === "earlier explicit file" || scenario === "earlier repeated later";
   const markdown = scenario === "earlier markdown";
   const progress = scenario === "earlier non-final send" || scenario === "earlier other chat";
   const selected = voice
@@ -985,6 +1002,8 @@ it.each([
       : sent;
   const generated = markdown ? [selected, path.join(state.workspaceDir, "unused.png")] : [selected];
   const withAttachment = scenario !== "earlier answer";
+  const recording = "https://example.test/recording.mp3";
+  const visible = markdown ? `${earlier}\n\n![report](${selected})` : earlier;
   const inherited = scenario === "sent after refresh";
   const receipt = delivered(
     { text: progress ? "Sending the file now." : earlier, mediaUrls: [sent] },
@@ -1008,14 +1027,12 @@ it.each([
       ...(composed
         ? {
             ...(progress ? receipt : {}),
-            assistantTexts: [
-              markdown
-                ? `${earlier}\n\n![report](${selected})`
-                : withAttachment
-                  ? `${earlier}\nMEDIA:${selected}`
-                  : earlier,
-            ],
-            toolMediaUrls: withAttachment ? generated : [],
+            // The subscriber stores visible prose separately from the raw assistant.
+            assistantTexts: [visible],
+            lastAssistant: assistant(
+              withAttachment && !markdown ? `${earlier}\nMEDIA:${selected}` : visible,
+            ),
+            toolMediaUrls: withAttachment && !standalone ? generated : [],
             toolAudioAsVoice: voice,
             toolTrustedLocalMedia: voice || markdown,
           }
@@ -1027,12 +1044,15 @@ it.each([
       sourceReplyDeliveryState: "missing",
     },
     "Now check the totals.",
-    "read",
+    beforeAudio ? { audio: recording } : "read",
   );
   const last = assistant(answer);
-  const followupFiles = voice || markdown ? [pending] : [];
+  const followupFiles = beforeAudio ? [] : voice || markdown ? [pending] : [];
   attempt.mockResolvedValueOnce(
     makeAttemptResult({
+      ...(scenario === "earlier repeated later"
+        ? delivered({ text: earlier, mediaUrls: [selected] })
+        : {}),
       sourceReplyDeliveryState: "missing",
       assistantTexts: [answer],
       toolMediaUrls: followupFiles,
@@ -1072,7 +1092,7 @@ it.each([
   const expectedMedia = other || scenario === "rewritten file" ? [sent, pending] : [pending];
   const previousMedia = withAttachment && !(progress && !other) ? [selected] : [];
   expect(final.replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
-    composed ? [previousMedia, followupFiles] : [expectedMedia],
+    composed ? [previousMedia, beforeAudio ? [recording] : followupFiles] : [expectedMedia],
   );
   if (voice || markdown) {
     expect(final.replyPayloads[0]?.trustedLocalMedia).toBe(true);

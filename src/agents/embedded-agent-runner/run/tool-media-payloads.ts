@@ -22,6 +22,7 @@ type ToolMediaBatch = {
   hostOwnedToolMediaUrls?: readonly string[];
   toolAutoDeliveryMediaUrls?: readonly string[];
   toolAudioAsVoice?: boolean;
+  toolVoiceMediaUrls?: readonly string[];
   toolTrustedLocalMedia?: boolean;
 };
 
@@ -86,10 +87,16 @@ function mergeSelectedToolMedia(
     return params.payloads;
   }
 
+  // A retained batch can outlive its voice note. Only delivery of the
+  // original audio may apply its voice setting to the selected files.
+  const voiceFor = (urls: string[]) =>
+    params.toolAudioAsVoice &&
+    (!params.toolVoiceMediaUrls?.length ||
+      params.toolVoiceMediaUrls.some((url) => urls.includes(url)));
   const buildMediaPayload = (urls: string[], includeAudio: boolean): EmbeddedRunPayload => ({
     mediaUrls: urls.length ? urls : undefined,
     mediaUrl: urls[0],
-    audioAsVoice: (includeAudio && params.toolAudioAsVoice) || undefined,
+    audioAsVoice: (includeAudio && voiceFor(urls)) || undefined,
     trustedLocalMedia: params.toolTrustedLocalMedia || undefined,
   });
   const shouldSplitHostOwnedMedia =
@@ -139,7 +146,7 @@ function mergeSelectedToolMedia(
       ...payload,
       mediaUrls: mergedMediaUrls.length ? mergedMediaUrls : undefined,
       mediaUrl: payload.mediaUrl ?? mergedMediaUrls[0],
-      audioAsVoice: payload.audioAsVoice || params.toolAudioAsVoice || undefined,
+      audioAsVoice: payload.audioAsVoice || voiceFor(mergedMediaUrls) || undefined,
       trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
     });
     if (params.inspectedImageUrls?.length) {
@@ -179,6 +186,7 @@ export function createPendingToolMediaCarry() {
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
+          toolVoiceMediaUrls: attempt.toolVoiceMediaUrls,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
         }),
       );

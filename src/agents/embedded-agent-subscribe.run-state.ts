@@ -220,6 +220,7 @@ export class EmbeddedAgentSubscribeState {
   pendingToolMediaTrustByUrl: Map<string, boolean>;
   toolAutoDeliveryMediaUrls = new Set<string>();
   pendingToolAudioAsVoice = false;
+  pendingToolVoiceUrls?: Set<string>;
   pendingToolMediaDeliveryFailed = false;
   hasToolMediaBlockReply = false;
   visibleBlockReplyCount = 0;

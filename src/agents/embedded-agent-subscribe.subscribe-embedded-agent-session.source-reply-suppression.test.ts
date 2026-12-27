@@ -279,28 +279,31 @@ describe("subscribeEmbeddedAgentSession", () => {
       builtinToolNames: new Set(["tts"]),
     });
     onTestFinished(() => subscription.unsubscribe());
-    const voice = (name: string) =>
+    const audio = (name: string, audioAsVoice: boolean) =>
       emitToolRun({
         emit,
         toolName: "tts",
         toolCallId: name,
         args: {},
         isError: false,
-        result: { details: { media: { mediaUrl: `/tmp/${name}.opus`, audioAsVoice: true } } },
+        result: { details: { media: { mediaUrl: `/tmp/${name}.opus`, audioAsVoice } } },
       });
-    voice("first");
-    emitAssistantMessageEnd(emit, "MEDIA:/tmp/first.opus");
+    audio("first", true);
+    emitAssistantMessageEnd(emit, "Done.\nMEDIA:/tmp/first.opus");
     emit({ type: "message_end", message: { role: "user", content: "Again", timestamp: 2 } });
-    voice("second");
+    audio("second", false);
     await subscription.waitForPendingEvents();
+    expect(subscription.assistantTexts).toEqual(["Done."]);
     expect(subscription.answerSegments.at(-1)?.pendingToolMedia).toMatchObject({
       mediaUrls: ["/tmp/first.opus"],
       audioAsVoice: true,
     });
-    expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual([
-      "/tmp/first.opus",
-      "/tmp/second.opus",
-    ]);
+    const { readSubscriptionCompletionEvidence } =
+      await import("./embedded-agent-runner/run/subscription-completion-evidence.js");
+    expect(readSubscriptionCompletionEvidence(subscription)).toMatchObject({
+      toolMediaUrls: ["/tmp/first.opus", "/tmp/second.opus"],
+      toolVoiceMediaUrls: ["/tmp/first.opus"],
+    });
   });
 
   it("counts only sends after the newest user input for a continuation", async () => {

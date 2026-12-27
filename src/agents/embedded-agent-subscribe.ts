@@ -292,6 +292,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     state.pendingToolMediaTrustByUrl.clear();
     state.toolAutoDeliveryMediaUrls.clear();
     state.pendingToolAudioAsVoice = false;
+    state.pendingToolVoiceUrls?.clear();
     state.pendingToolMediaDeliveryFailed = false;
     state.visibleBlockReplyCount = 0;
     state.deferBlockReplyDelivery =

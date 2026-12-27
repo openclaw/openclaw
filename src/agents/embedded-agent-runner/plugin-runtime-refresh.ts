@@ -23,7 +23,6 @@ import {
   getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
-import { MAX_MESSAGING_HISTORY_ENTRIES } from "../embedded-agent-messaging-history.js";
 import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
@@ -115,6 +114,7 @@ function attachCompletedMedia(
         payloads,
         toolMediaUrls: claimed,
         toolAudioAsVoice: pending?.audioAsVoice,
+        toolVoiceMediaUrls: pending && getReplyPayloadMetadata(pending)?.toolVoiceMediaUrls,
         toolTrustedLocalMedia: pending?.trustedLocalMedia,
       }) ?? payloads)
     : payloads;
@@ -168,6 +168,7 @@ async function currentInputSends(
     const answer = buildEmbeddedRunPayloads({
       assistantTexts: state.assistantTexts?.slice(start, end) ?? [],
       lastAssistant: segment?.lastAssistant,
+      currentAssistant: segment?.lastAssistant,
       keptAnswer: segment?.keptAnswer,
       sourceReplyDeliveryState: segment?.sourceReplyDeliveryState,
       assistantMessageIndex: segment?.messageEnd,
@@ -197,13 +198,13 @@ async function currentInputSends(
           continue;
         }
         const reply = applyPreparedReplyMedia(remaining, state.preparedReplyMedia ?? []);
-        setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
+        setReplyPayloadMetadata(reply, {
+          precedingInputAnswer: true,
+          ...(route ? { messagingToolSendsReconciled: true } : {}),
+        });
         precedingReplies.push(reply);
       }
     }
-  }
-  if (precedingReplies.length > MAX_MESSAGING_HISTORY_ENTRIES) {
-    precedingReplies.splice(0, precedingReplies.length - MAX_MESSAGING_HISTORY_ENTRIES);
   }
   return {
     ...current,
@@ -229,6 +230,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   const inherited = currentDelivery();
   const pendingToolMedia = inherited?.pendingToolMedia ?? createPendingToolMediaCarry();
   const successfulToolNames = inherited?.successfulToolNames ?? new Set<string>();
+  // These unsent answers must survive the cap on confirmed send history.
+  // Terminal delivery takes ownership of the whole list.
   const precedingReplies = inherited?.precedingReplies ?? [];
   let delivered = inherited?.delivered;
   let sourceInput = inherited?.sourceInput;
