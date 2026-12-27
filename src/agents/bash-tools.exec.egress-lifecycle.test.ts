@@ -13,6 +13,7 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainSystemEvents, peekSystemEventEntries } from "../infra/system-events.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import { stopReleasedProcesses } from "../process/supervisor/released-processes.js";
 import { generateLocalProxyLeaf } from "../proxy-capture/ca.js";
 import {
   startSecretEgressProxyServer,
@@ -274,6 +275,7 @@ afterEach(async () => {
   const join = supervisor.acquireScopeCleanup(sessionKey, { processTree: "required-all" });
   supervisor.cancelScope(sessionKey);
   await join();
+  await stopReleasedProcesses();
   for (const sessionId of processIds.splice(0)) {
     deleteSession(sessionId);
   }
@@ -342,10 +344,11 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
       control: state.path(`${label}.command`),
       grant: state.path(`${label}.grant`),
       log: state.path(`${label}.log`),
+      pid: state.path(`${label}.pid`),
     }));
     const launches = watchers.map(
-      ({ control, grant, log }) =>
-        `nohup ${[process.execPath, state.statePath("watcher.cjs"), control, grant, target].map(quote).join(" ")} > ${quote(log)} 2>&1 < /dev/null &`,
+      ({ control, grant, log, pid }) =>
+        `nohup ${[process.execPath, state.statePath("watcher.cjs"), control, grant, target].map(quote).join(" ")} > ${quote(log)} 2>&1 < /dev/null & echo $! > ${quote(pid)}`,
     );
     const ready = watchers.map(({ log }) => `grep -q READY ${quote(log)}`).join(" && ");
     const result = await owner.exec({
@@ -355,10 +358,13 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
     });
     expect(result.details).toMatchObject({ status: "completed" });
     const text = collectTextContentBlocks(result.content).join("\n");
-    const sessionIds = watchers.map(({ control }) => {
-      const session = listRunningSessions().find((entry) => entry.command.includes(control));
-      return expectDefined(session, "adopted process").id;
-    });
+    const sessionIds = await Promise.all(
+      watchers.map(async (watcher) => {
+        const pid = Number(await fs.readFile(watcher.pid, "utf8"));
+        const session = listRunningSessions().find((entry) => entry.pid === pid);
+        return expectDefined(session, "adopted process").id;
+      }),
+    );
     processIds.push(...sessionIds);
     for (const sessionId of sessionIds) {
       expect(text).toContain(sessionId);
