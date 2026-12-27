@@ -6,8 +6,8 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as mcpCleanup from "../agents/agent-bundle-mcp-manager-cleanup.js";
-import { createSessionMcpRuntimeManager } from "../agents/agent-bundle-mcp-manager.js";
 import {
+  createSessionMcpRuntimeManager,
   makeManagerRuntime,
   unopenedMcpConfig,
 } from "../agents/agent-bundle-mcp-manager.test-support.js";
