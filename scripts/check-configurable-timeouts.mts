@@ -1320,7 +1320,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           Number(duration.text) === 0);
       if (!direct) {
         uncertain = true;
-        if (!removal || functionOwner(registration) !== functionOwner(node)) {
+        if (
+          !removal ||
+          registration.end > node.pos ||
+          functionOwner(registration) !== functionOwner(node)
+        ) {
           continue;
         }
       }
