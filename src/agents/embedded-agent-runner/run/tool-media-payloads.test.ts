@@ -161,6 +161,23 @@ describe("mergeAttemptToolMediaPayloads", () => {
 });
 
 describe("pending tool media carry", () => {
+  it("keeps the voice setting with its source on a standalone attachment", async () => {
+    const { filterMessagingToolMediaDuplicates } =
+      await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
+    const voice = voiceBatch.toolMediaUrls[0]!;
+    const recording = "/tmp/recording.mp3";
+    const carry = pending({
+      ...voiceBatch,
+      toolVoiceMediaUrls: [voice],
+      toolMediaUrls: [voice, recording],
+    });
+    const payloads = carry.merge({ payloads: [media(imageUrl, { text: "Ready." })] }) ?? [];
+    expect(payloads[1]?.audioAsVoice).toBe(true);
+    const [, audio] = filterMessagingToolMediaDuplicates({ payloads, sentMediaUrls: [voice] });
+    expect(audio?.mediaUrls).toEqual([recording]);
+    expect(audio?.audioAsVoice).toBeFalsy();
+  });
+
   it("deduplicates the same artifact across origins without merging their flags", () => {
     const generic = { toolMediaUrls: voiceBatch.toolMediaUrls };
     const carry = pending(voiceBatch, generic);

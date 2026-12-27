@@ -337,16 +337,21 @@ export function filterMessagingToolReplyPayload(
     replyDelivery: metadata?.replyDelivery,
   };
   const decision = resolveMessagingToolPayloadDedupe(route);
-  if (!decision.shouldDedupePayloads) {
+  const carried = metadata?.carriedMediaSends;
+  if (!decision.shouldDedupePayloads && !carried?.length) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
   }
-  const sentMediaUrls =
-    decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
-      ? decision.routeSentMediaUrls
-      : (sent.sentMediaUrls ?? []);
-  const sentTexts =
-    decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+  const routeMedia = (match: typeof decision, urls?: string[]) =>
+    !match.shouldDedupePayloads
+      ? []
+      : match.matchingRoute && !match.useGlobalSentMediaUrlEvidenceFallback
+        ? match.routeSentMediaUrls
+        : (urls ?? []);
+  const sentMediaUrls = routeMedia(decision, sent.sentMediaUrls);
+  const sentTexts = !decision.shouldDedupePayloads
+    ? []
+    : decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
       ? decision.routeSentTexts
       : (sent.sentTexts ?? []);
   const filterPayload = (normalizedSentMediaUrls: string[]) => {
@@ -384,7 +389,40 @@ export function filterMessagingToolReplyPayload(
     }
     return remaining;
   };
-  return params.normalizeSentMediaUrls
-    ? params.normalizeSentMediaUrls(sentMediaUrls).then(filterPayload)
-    : filterPayload(sentMediaUrls);
+  const normalize = params.normalizeSentMediaUrls;
+  if (!normalize) {
+    return filterPayload(sentMediaUrls);
+  }
+  return normalize(sentMediaUrls).then(async (urls) => {
+    if (!carried?.length) {
+      return filterPayload(urls);
+    }
+    // A prior input's send can suppress its own generated files only.
+    // Compare in the same path and thread domain as the outgoing reply.
+    const confirmed = new Set(urls);
+    for (const receipt of carried) {
+      const evidence = await omitRewrittenSentMedia(receipt);
+      const match = resolveMessagingToolPayloadDedupe({
+        ...route,
+        messagingToolSentTargets: evidence.messagingToolSentTargets,
+      });
+      const matches = routeMedia(match, evidence.sentMediaUrls);
+      if (!matches.length) {
+        continue;
+      }
+      const sources = new Set(receipt.sources.map(normalizeMediaReferenceForComparison));
+      for (const file of await normalize(matches)) {
+        const key = normalizeMediaReferenceForComparison(file);
+        if (
+          sources.has(key) ||
+          metadata?.replyMediaSourceUrls
+            ?.get(key)
+            ?.some((source) => sources.has(normalizeMediaReferenceForComparison(source)))
+        ) {
+          confirmed.add(file);
+        }
+      }
+    }
+    return filterPayload([...confirmed]);
+  });
 }

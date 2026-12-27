@@ -886,7 +886,15 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
     });
     const text = "Status delivered by the message tool.";
     const progress = "Checking the status.";
-    const mediaUrls = duringRetry ? ["https://example.test/already-sent.pdf"] : undefined;
+    const absolute = path.join(state.workspaceDir, "already-sent.txt");
+    const remote = "https://example.test/already-sent.pdf";
+    const mediaUrls = duringRetry ? [remote, absolute] : undefined;
+    const { createReplyMediaPathNormalizer } =
+      await import("../../auto-reply/reply/reply-media-paths.js");
+    if (duringRetry) {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(absolute, "report");
+    }
     const receipts = delivered({ text, mediaUrls });
     if (scenario === "message") {
       receipts.messagingToolSentTexts.push(progress);
@@ -900,7 +908,7 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
       text,
       {
         ...receipts,
-        toolMediaUrls: mediaUrls,
+        toolMediaUrls: duringRetry ? [remote, "./already-sent.txt"] : undefined,
         sourceReplyDeliveryState: steered ? "missing" : "delivered",
         sourceReplyDelivered: duringRetry ? undefined : true,
         didDeliverSourceReplyViaMessageTool: !duringRetry,
@@ -966,11 +974,51 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
       blockStreamingEnabled: false,
       blockReplyPipeline: null,
       replyToMode: "off",
+      normalizeMediaPaths: duringRetry
+        ? createReplyMediaPathNormalizer({ cfg: {}, workspaceDir: state.workspaceDir })
+        : undefined,
     });
     expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
     expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
   },
 );
+
+async function markOriginalFile(receipt: ReturnType<typeof delivered>, sent: string) {
+  const { recordSentMediaDigest, sentMediaDigestsKey, sentMediaDigestScope } =
+    await import("../../media/sent-media-digests.js");
+  const digests = new Map<string, string>();
+  sentMediaDigestScope.run(digests, () => recordSentMediaDigest(sent, Buffer.from("v1")));
+  Object.assign(receipt.messagingToolSentTargets[0]!, { [sentMediaDigestsKey]: digests });
+}
+
+it("checks for a rewritten file when the retry streams its reply", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const sent = path.join(state.workspaceDir, "progress.txt");
+  await writeFile(sent, "v1");
+  const receipt = delivered({ text: "Sending.", mediaUrls: [sent] });
+  await markOriginalFile(receipt, sent);
+  await queueAccountRetry("Sending.", { ...receipt, sourceReplyDeliveryState: "missing" });
+  const blocks: BlockReplyPayload[] = [];
+  attempt.mockImplementationOnce(async (params) => {
+    await params.onBlockReply?.({ text: "Original.", mediaUrls: [sent] });
+    await writeFile(sent, "v2");
+    await params.onBlockReply?.({ text: "Revised.", mediaUrls: [sent] });
+    return makeAttemptResult({ assistantTexts: ["Finished."] });
+  });
+  buildPayloads.mockReturnValue([{ text: "Finished." }]);
+  await run({
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    sourceReplyDeliveryMode: "automatic",
+    onBlockReply: (payload) => {
+      blocks.push(payload);
+    },
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(blocks.map((block) => block.mediaUrls ?? [])).toEqual([[], [sent]]);
+});
 
 it.each([
   "earlier answer",
@@ -1024,11 +1072,7 @@ it.each([
   );
   if (local) {
     const { writeFile } = await import("node:fs/promises");
-    const { recordSentMediaDigest, sentMediaDigestsKey, sentMediaDigestScope } =
-      await import("../../media/sent-media-digests.js");
-    const digests = new Map<string, string>();
-    sentMediaDigestScope.run(digests, () => recordSentMediaDigest(sent, Buffer.from("v1")));
-    Object.assign(receipt.messagingToolSentTargets[0]!, { [sentMediaDigestsKey]: digests });
+    await markOriginalFile(receipt, sent);
     await writeFile(sent, scenario === "rewritten file" ? "v2" : "v1");
   }
   if (inherited) {
@@ -1118,14 +1162,19 @@ it.each([
   }
 });
 
-it.each(["sent selection", "unsent selection", "answer before steer"] as const)(
+it.each([
+  "sent selection",
+  "unsent selection",
+  "answer before steer",
+  "generated before steer",
+] as const)(
   "keeps the original input's send receipts through a successful retry (%s)",
   async (scenario) => {
     const { buildEmbeddedRunPayloads } =
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
     const { createReplyOperation } = await import("../../sessions/session-controller.js");
-    const steered = scenario === "answer before steer";
+    const steered = scenario.endsWith("before steer");
     const replyOperation = createReplyOperation({
       sessionId: fixtureRunParams().sessionId,
       sessionKey: "agent:main:retry-test",
@@ -1139,7 +1188,11 @@ it.each(["sent selection", "unsent selection", "answer before steer"] as const)(
     await queueAccountRetry("Sending.", {
       ...delivered({ text: "Sending.", mediaUrls: [sent] }),
       sourceReplyDeliveryState: "missing",
-      toolMediaUrls: steered ? [] : [chart, draft],
+      toolMediaUrls: steered
+        ? scenario === "generated before steer"
+          ? [sent]
+          : []
+        : [chart, draft],
     });
     attempt.mockImplementationOnce(async () => {
       const answer = steered ? "Checked." : `Ready.\n\n![chart](${requested})`;

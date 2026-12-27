@@ -254,6 +254,11 @@ export type ReplyPayloadMetadata = {
     sentTexts: string[];
     sentMediaUrls?: string[];
   };
+  carriedMediaSends?: readonly {
+    sources: readonly string[];
+    messagingToolSentTargets: MessagingToolSend[];
+    messagingToolSentMediaUrls: string[];
+  }[];
   toolVoiceMediaUrls?: readonly string[];
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];

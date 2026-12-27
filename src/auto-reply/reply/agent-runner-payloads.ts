@@ -199,7 +199,10 @@ export async function buildReplyPayloads(params: {
     messagingToolSentTexts.length > 0 ||
     (params.messagingToolSentMediaUrls?.length ?? 0) > 0 ||
     messagingToolSentTargets.length > 0 ||
-    threadedPayloads.some((payload) => getReplyPayloadMetadata(payload)?.precedingInputSends);
+    threadedPayloads.some((payload) => {
+      const metadata = getReplyPayloadMetadata(payload);
+      return metadata?.precedingInputSends || metadata?.carriedMediaSends?.length;
+    });
   let dedupedPayloads = threadedPayloads;
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();

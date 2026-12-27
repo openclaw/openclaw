@@ -1,5 +1,4 @@
 import {
-  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
@@ -133,23 +132,6 @@ async function prepareInputSends(receipts: InputDelivery) {
   };
 }
 
-// A steer can arrive before the retry produces an answer. Only unsent files
-// may pass to the next input when there is no reply to own the receipts.
-function keepUnsentMedia(
-  params: RunEmbeddedAgentParamsWithSessionFile,
-  pending: ReturnType<typeof createPendingToolMediaCarry>,
-  sent: Awaited<ReturnType<typeof prepareInputSends>>,
-) {
-  pending.filterMedia(
-    (mediaUrls) =>
-      filterMessagingToolReplyPayload({
-        ...deliveryRoute(params, sent),
-        ...sent,
-        payload: { mediaUrls },
-      })[0]?.mediaUrls,
-  );
-}
-
 function attachCompletedMedia(
   payloads: ReplyPayload[],
   carry: ReturnType<typeof createPendingToolMediaCarry>,
@@ -235,8 +217,8 @@ async function currentInputSends(
     const precedingInputSends = automatic
       ? (segment?.precedingInputSends ?? (await prepareInputSends(receipts)))
       : undefined;
-    if (precedingInputSends && pendingToolMedia.hasMedia) {
-      keepUnsentMedia(params, pendingToolMedia, precedingInputSends);
+    if (automatic && pendingToolMedia.hasMedia) {
+      pendingToolMedia.retainSends(receipts);
     }
     for (const item of completed) {
       const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
@@ -450,8 +432,11 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           for (const [index, segment] of normalized.answerSegments.entries()) {
             segment.precedingInputSends ??= await prepareInputSends(previous[index]!);
           }
+          // Files can be split from the answer. Retain sends committed both
+          // before the retry and during it, up to the first input boundary.
+          pendingToolMedia.retainSends(previous[0]!);
         } else if (automatic && pendingToolMedia.hasMedia) {
-          keepUnsentMedia(callbacks, pendingToolMedia, await prepareInputSends(delivered));
+          pendingToolMedia.retainSends(delivered);
         }
         delivered = {
           ...delivered,
@@ -494,12 +479,15 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         params.sourceReplyDeliveryMode === "message_tool_only" &&
         (delivery.didDeliverSourceReplyViaMessageTool ||
           (delivery.messagingToolSourceReplyPayloads?.length ?? 0) > 0);
-      const filter = (payload: ReplyPayload) =>
+      const filter = async (payload: ReplyPayload) =>
         filterMessagingToolReplyPayload({
           ...route,
           payload,
-          sentTexts: delivery.messagingToolSentTexts,
-          sentMediaUrls: delivery.messagingToolSentMediaUrls,
+          // Tools can rewrite a previously sent file during this very attempt.
+          // Recheck its digest at the block boundary, before consuming the file.
+          ...(payload.mediaUrl || payload.mediaUrls?.length
+            ? await prepareInputSends(delivery)
+            : { sentTexts: delivery.messagingToolSentTexts }),
         }).filter((next) => next === payload || hasReplyPayloadContent(next));
 
       return {
@@ -552,8 +540,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
               if (toolOnlySourceDelivered && !metadata?.deliverDespiteSourceReplySuppression) {
                 return;
               }
-              for (const next of filter(payload)) {
-                await callbacks.onBlockReply?.(copyReplyPayloadMetadata(payload, next), context);
+              for (const next of await filter(payload)) {
+                await callbacks.onBlockReply?.(next, context);
               }
             }
           : undefined,
