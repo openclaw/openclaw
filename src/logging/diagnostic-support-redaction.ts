@@ -30,7 +30,7 @@ const PRIVATE_MAP_SUPPORT_FIELD_RE =
 const CHANNEL_PRIVATE_MAP_RE =
   /^(?:aliases|channelRules|channels|clubRules|direct|dms|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
 const CHANNEL_PRIVATE_FIELD_RE =
-  /^(?:account|allowedChannels|allowedShips|approvers|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|dmAllowlist|followUsers|groupChannels|groupInviteAllowlist|guildId|handle|nick|ownerShip|reactionAllowlist|realname|sessionFilter|ship|slug|to|users)$/u;
+  /^(?:account|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|nick|ownerShip|reactionAllowlist|realname|sessionFilter|ship|slug|to|users)$/u;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =
@@ -126,7 +126,8 @@ function isPrivateChannelKey(parent: string, key: string): boolean {
   return CHANNEL_PRIVATE_MAP_RE.test(parent)
     ? key !== "*"
     : PRIVATE_MAP_SUPPORT_FIELD_RE.test(parent) ||
-        (parent !== "modelByChannel" && /[^A-Za-z*]/u.test(key));
+        (!/^(?:modelByChannel|personas|providers|stickerSets)$/u.test(parent) &&
+          /[^A-Za-z*]/u.test(key));
 }
 
 function createSupportRecord(): Record<string, unknown> {
@@ -754,8 +755,9 @@ function sanitizeSupportValue(
   const mapEntry = config === "channel" && (key === "accounts" || CHANNEL_PRIVATE_MAP_RE.test(key));
   const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
-    const named = mapEntry || (entryConfig !== config && entryKey !== "modelByChannel");
-    const namedEntry = named && asOptionalRecord(entryValue) ? `#${entryKey}` : entryKey;
+    const channel = entryConfig !== config && entryKey !== "modelByChannel";
+    const entryRole = mapEntry ? "#" : channel ? `#${entryKey}` : entryKey;
+    const namedEntry = asOptionalRecord(entryValue) ? entryRole : entryKey;
     const aliasTarget = mapEntry && /aliases$/iu.test(key) ? "to" : namedEntry;
     const childKey = modelOverrides ? "channels" : aliasTarget;
     const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;

@@ -406,6 +406,34 @@ describe("diagnostic support redaction", () => {
     },
   );
 
+  it("keeps provider names and the settings of chats whose name resembles a private field", () => {
+    const providers = { "fish-audio": { model: "s1" } };
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          discord: { voice: { tts: { providers } }, mentionPatterns: { allowIn: ["lobby"] } },
+          signal: { accountUuid: "synthetic-uuid", groups: { chat: { requireMention: false } } },
+          "nextcloud-talk": { apiUser: "alice" },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+
+    expect(sanitized).toEqual({
+      channels: {
+        discord: {
+          voice: { tts: { providers } },
+          mentionPatterns: { allowIn: { redacted: true, count: 1 } },
+        },
+        signal: {
+          accountUuid: "<redacted>",
+          groups: { "<identifier#1>": { requireMention: false } },
+        },
+        "nextcloud-talk": { apiUser: "<redacted>" },
+      },
+    });
+  });
+
   it("covers every free-form name in the bundled channel schemas", () => {
     const readable = new Set([
       "personas", // Voice settings chosen by the owner.
