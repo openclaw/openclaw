@@ -373,6 +373,37 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a slash-terminated directory grant and denies either spelling", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
+    });
+    const grant = {
+      path: { type: "path", path: "file:///workspace/reports/" },
+      access: "read",
+    } as const;
+    const list = (sandbox: ReturnType<typeof codexFsSandboxContext>) =>
+      fileRpc(socket, "readDirectory", "reports/", { sandbox });
+    await expect(list(codexFsSandboxContext({ entries: [grant] }))).resolves.toEqual({
+      entries: [],
+    });
+    for (const name of ["reports", "reports/"]) {
+      await expect(
+        list(
+          codexFsSandboxContext({
+            entries: [grant, { path: { type: "path", path: uri(name) }, access: "deny" }],
+          }),
+        ),
+      ).rejects.toThrow("denied read access");
+    }
+    expect(runShellCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("requires the exposed physical spelling rather than a nested alias", async () => {
     const socket = await connect({
       runShellCommand: async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),

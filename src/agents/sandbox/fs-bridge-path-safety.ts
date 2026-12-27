@@ -74,6 +74,11 @@ type RunCommand = (
   },
 ) => Promise<{ stdout: Buffer }>;
 
+async function backingDirectoryKey(directory: string): Promise<string | undefined> {
+  const stat = await fs.promises.stat(directory, { bigint: true });
+  return stat.isDirectory() && stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : undefined;
+}
+
 export class SandboxFsPathGuard {
   private readonly mountsByContainer: Array<SandboxFsMount & { canonicalHostRoot: string }>;
   private readonly runCommand: RunCommand;
@@ -260,6 +265,9 @@ export class SandboxFsPathGuard {
         paths.add(candidate);
       }
     }
+    if (paths.size) {
+      await this.addEquivalentDirectoryPaths(identity, paths);
+    }
     const policyPath = paths.has(physical) ? physical : paths.values().next().value;
     if (!policyPath) {
       throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
@@ -269,6 +277,53 @@ export class SandboxFsPathGuard {
       return { policyPath, pinnedPath: physical, additionalPolicyPaths: [...paths] };
     }
     return policyPath === physical ? policyPath : { policyPath, pinnedPath: physical };
+  }
+
+  private async addEquivalentDirectoryPaths(identity: string, paths: Set<string>) {
+    const otherRoots = this.mountsByContainer.filter(
+      (m) => !isPathInside(m.canonicalHostRoot, identity),
+    );
+    if (!otherRoots.length) {
+      return;
+    }
+    // A bind can expose an ancestor via a different realpath. Verify both
+    // that ancestor and the final directory, without granting new access.
+    const ancestors = new Map<string, string>();
+    let cursor = identity;
+    let targetKey: string | undefined;
+    while (this.mountsByContainer.some((m) => isPathInside(m.canonicalHostRoot, cursor))) {
+      const key = await backingDirectoryKey(cursor);
+      if (cursor === identity) {
+        targetKey = key;
+      }
+      if (key) {
+        ancestors.set(key, path.relative(cursor, identity));
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        break;
+      }
+      cursor = parent;
+    }
+    if (!targetKey) {
+      throw new Error("Cannot verify directory identity");
+    }
+    for (const mount of otherRoots) {
+      const key = await backingDirectoryKey(mount.canonicalHostRoot);
+      const relative = key && ancestors.get(key);
+      if (relative === undefined) {
+        continue;
+      }
+      const candidate = path.posix.join(mount.containerRoot, ...relative.split(path.sep));
+      const mapped = this.mapCanonicalEndpoint(candidate, true);
+      if (
+        mapped.mount === mount &&
+        mapped.canonicalHostPath &&
+        (await backingDirectoryKey(mapped.canonicalHostPath)) === targetKey
+      ) {
+        paths.add(candidate);
+      }
+    }
   }
 
   private policyPathForCanonicalHostIdentity(

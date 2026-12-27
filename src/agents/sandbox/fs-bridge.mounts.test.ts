@@ -41,6 +41,47 @@ function mountedSandbox(
 describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
+  it.runIf(process.platform !== "win32")(
+    "compares backing identity for distinct bind roots",
+    async () => {
+      await withTempDir("directory-backing-", async (root) => {
+        const workspace = await fs.realpath(root);
+        const source = path.join(workspace, "source");
+        await fs.mkdir(path.join(source, "docs"), { recursive: true });
+        const mirror = path.join(workspace, "mirror");
+        // Supply separate root spellings while keeping real device and inode checks.
+        await fs.symlink(source, mirror);
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            { hostRoot: source, containerRoot: "/data", source: "workspace", writable: true },
+            {
+              hostRoot: mirror,
+              canonicalHostRoot: mirror,
+              containerRoot: "/mirror",
+              source: "bind",
+              writable: false,
+            },
+          ],
+          runCommand: async () => ({ stdout: Buffer.from("/data/docs\n") }),
+        });
+        const resolve = () =>
+          guard.resolveDirectoryReadPolicyPath({
+            containerPath: "/data/docs",
+            hostPath: path.join(source, "docs"),
+            relativePath: "docs",
+            writable: true,
+          });
+        await expect(resolve()).resolves.toMatchObject({
+          policyPath: "/data/docs",
+          additionalPolicyPaths: ["/mirror/docs"],
+        });
+        await fs.unlink(mirror);
+        await fs.mkdir(path.join(mirror, "docs"), { recursive: true });
+        await expect(resolve()).resolves.toBe("/data/docs");
+      });
+    },
+  );
+
   it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
     await withTempDir("openclaw-directory-mappings-", async (root) => {
       const workspace = path.join(root, "workspace");

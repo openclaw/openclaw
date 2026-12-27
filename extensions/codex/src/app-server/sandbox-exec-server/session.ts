@@ -6,9 +6,9 @@ import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
+  assertDirectoryReadAccess,
   assertNoReadOnlyDescendant,
   assertResolvedFsSandboxAccess,
-  isExplicitReadDenial,
   joinSandboxChildPath,
   normalizeSandboxAbsolutePath,
   pathContains,
@@ -143,13 +143,11 @@ async function authorizeDirectoryReadPath(
     const extra = typeof target === "string" ? [] : (target.additionalPolicyPaths ?? []);
     // Prefer the physical spelling only when the bridge also exposes it as a policy path.
     const required = extra.includes(pinnedPath) ? pinnedPath : policyPath;
-    assertResolvedFsSandboxAccess(policy, [{ path: required, access: "read" }]);
+    assertDirectoryReadAccess(policy, required);
     const identities = new Set([policyPath, pinnedPath, ...extra]);
     identities.delete(required);
     for (const alias of identities) {
-      if (isExplicitReadDenial(policy, alias)) {
-        throw new Error("Directory alias denied");
-      }
+      assertDirectoryReadAccess(policy, alias, true);
     }
   } catch {
     throw new Error(`Codex fs sandbox denied read access to ${filePath}`);
@@ -597,7 +595,7 @@ export class CodexSandboxExecSession {
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
   ): Promise<DirectoryEntry[] | null> {
-    assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
+    assertDirectoryReadAccess(fsSandboxPolicy, filePath);
     const fsBridge = this.execServer.fsBridge;
     const readPolicy = await authorizeDirectoryReadPath(fsBridge, fsSandboxPolicy, filePath);
     if (!readPolicy) {

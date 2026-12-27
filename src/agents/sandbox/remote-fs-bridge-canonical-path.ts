@@ -102,7 +102,14 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       // suffix against the actual guest directory (device and inode), not its name.
       '  cursor="$target"; suffix=""',
       "  while :; do",
-      '    if [ "$entry$suffix" -ef "$target" ]; then printf "%s\\0" ".$suffix"; fi',
+      '    if [ "$entry$suffix" -ef "$target" ]; then',
+      "      marker=.",
+      '      if [ "$entry" -ef "$cursor" ]; then',
+      '        projected=$(readlink -n -f -- "$entry$suffix" && printf .) || exit 1',
+      '        if [ "${projected%.}" = "${canonical%.}$suffix" ]; then marker=+; fi',
+      "      fi",
+      '      printf "%s\\0" "$marker$suffix"',
+      "    fi",
       '    [ "$cursor" != / ] || break',
       '    suffix="/${cursor##*/}$suffix"',
       "    cursor=${cursor%/*}; cursor=${cursor:-/}",
@@ -132,15 +139,26 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     throw new Error("Permission denied");
   }
   const matches = new Set<string>();
+  let verifiedBind: string | undefined;
   let bestRoot = "";
   let policyPath: string | undefined;
   let offset = 0;
   for (const root of params.roots) {
     const physical = fields[offset++];
     while (fields[offset]) {
-      const alias = path.posix.join(root, fields[offset++]!);
+      const projection = fields[offset++]!;
+      if (!/^[+.](?:\/|$)/u.test(projection)) {
+        throw new Error("Permission denied");
+      }
+      const alias = path.posix.join(root, projection.slice(1));
       if (!isPathInsideContainerRoot(root, alias)) {
         throw new Error("Permission denied");
+      }
+      const visible = !params.roots.some(
+        (other) => other.length > root.length && isPathInsideContainerRoot(other, alias),
+      );
+      if (visible && projection.startsWith("+") && physical?.startsWith("/")) {
+        verifiedBind ??= alias;
       }
       matches.add(alias);
     }
@@ -160,6 +178,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   if (offset !== fields.length - 1 || fields[offset] !== "") {
     throw new Error("Permission denied");
   }
+  policyPath ??= verifiedBind;
   if (!policyPath) {
     throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
   }

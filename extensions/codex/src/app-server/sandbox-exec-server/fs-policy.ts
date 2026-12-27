@@ -147,19 +147,35 @@ function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAc
   return matchingFsAccess(policy, rawPath) ?? "none";
 }
 
-export function isExplicitReadDenial(policy: ResolvedFsSandboxPolicy, rawPath: string): boolean {
-  return matchingFsAccess(policy, rawPath) === "none";
+export function assertDirectoryReadAccess(
+  policy: ResolvedFsSandboxPolicy | undefined,
+  rawPath: string,
+  alternate = false,
+): void {
+  if (!policy || policy.unrestricted) {
+    return;
+  }
+  const normalized = normalizeSandboxAbsolutePath(rawPath, "directory path");
+  const directory = normalized.replace(/\/$/u, "") || "/";
+  const access = matchingFsAccess(policy, directory, true);
+  if (access === "none" || (!alternate && !access)) {
+    throw new Error(`Codex fs sandbox denied read access to ${rawPath}`);
+  }
 }
 
 function matchingFsAccess(
   policy: ResolvedFsSandboxPolicy,
   rawPath: string,
+  directory = false,
 ): FsAccessMode | undefined {
   const target = normalizeSandboxAbsolutePath(rawPath, "fs path");
   let selected: { specificity: number; rank: number; access: FsAccessMode } | undefined;
   for (const entry of policy.entries) {
     const matches =
-      entry.kind === "path" ? pathContains(entry.path, target) : entry.matcher(target);
+      entry.kind === "path"
+        ? pathContains(entry.path, target) || (directory && entry.path === target + "/")
+        : entry.matcher(target) ||
+          (directory && entry.access === "none" && target !== "/" && entry.matcher(target + "/"));
     if (!matches) {
       continue;
     }

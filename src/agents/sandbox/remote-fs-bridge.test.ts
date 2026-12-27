@@ -176,6 +176,30 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     });
   });
 
+  it("requires a verified root and endpoint for a bind-only policy target", async () => {
+    const { runtime, bridge, at } = await createFixture(true);
+    const resolve = (marker: string) => {
+      runtime.runRemoteShellScript = async ({ args }) =>
+        shellResult(
+          [
+            "/physical/docs",
+            ...(args ?? [])
+              .slice(1)
+              .flatMap((_, index) =>
+                index === 0 ? ["/exposed", marker + "/docs", ""] : ["/other", ""],
+              ),
+            "",
+          ].join("\0"),
+        );
+      return bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" });
+    };
+    await expect(resolve("+")).resolves.toMatchObject({
+      policyPath: at("docs"),
+      pinnedPath: "/physical/docs",
+    });
+    await expect(resolve(".")).rejects.toThrow(/escapes allowed mounts/);
+  });
+
   it("rejects an invalid mount root before matching its decoded spelling", async () => {
     const { runtime, bridge } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({
