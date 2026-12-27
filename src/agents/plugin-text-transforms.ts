@@ -283,6 +283,31 @@ function wrapStreamTextTransforms(
   return stream;
 }
 
+function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
+  if (to.includes("$")) {
+    ends.length = 0;
+    return;
+  }
+  let index = 0;
+  let shift = 0;
+  for (const [match] of replacementOffsets(text, from)) {
+    if (!match) {
+      continue;
+    }
+    const [start, end] = match;
+    while (index < ends.length && ends[index]! <= start) {
+      ends[index++]! += shift;
+    }
+    while (index < ends.length && ends[index]! < end) {
+      ends[index++] = start + shift;
+    }
+    shift += to.length - (end - start);
+  }
+  while (index < ends.length) {
+    ends[index++]! += shift;
+  }
+}
+
 function projectSnapshotText(
   text: string,
   replacements: PluginTextReplacement[],
@@ -297,9 +322,13 @@ function projectSnapshotText(
     ) {
       return undefined;
     }
-    partEnds?.forEach((end, index) => {
-      partEnds[index] = rewrittenPrefixLength(prefix, end, from, to);
-    });
+    if (partEnds && phase === "settled" && partEnds.length > 3) {
+      mapSnapshotRanges(prefix, partEnds, from, to);
+    } else {
+      partEnds?.forEach((end, index) => {
+        partEnds[index] = rewrittenPrefixLength(prefix, end, from, to);
+      });
+    }
     const pattern = typeof from === "string" ? from : new RegExp(from.source, from.flags);
     if (typeof pattern !== "string" && typeof from !== "string") {
       pattern.lastIndex = from.lastIndex;

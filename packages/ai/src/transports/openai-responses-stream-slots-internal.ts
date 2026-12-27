@@ -83,8 +83,6 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
   return { index, refusal, text: typeof text === "string" ? text : "" };
 }
 
-const MAX_PROJECTED_SEED_MATCHES = 3;
-
 function retainedSource(
   seed: string,
   part: string,
@@ -92,29 +90,33 @@ function retainedSource(
   offset: number,
   project: ResponsesStreamOptions["projectSnapshotText"],
 ): boolean {
-  let start = part.indexOf(seed);
+  const start = seed ? part.indexOf(seed) : -1;
   if (start < 0 || !project) {
     return start >= 0;
   }
-  for (let matches = 0; start >= 0 && matches < MAX_PROJECTED_SEED_MATCHES; matches++) {
+  const ends: number[] = [];
+  for (let at = start; at >= 0; at = part.indexOf(seed, at + seed.length)) {
+    ends.push(offset + at, offset + at + seed.length);
+  }
+  ends.push(raw.length);
+  const visible = project(raw, ends, "settled");
+  if (visible === undefined) {
+    return true;
+  }
+  if (!visible) {
+    return false;
+  }
+  if (ends.at(-1) !== visible.length) {
     const from = offset + start;
-    const to = from + seed.length;
-    const ends = [from, to, raw.length];
-    const visible = project(raw, ends, "settled");
-    if (visible === undefined) {
+    return (
+      ends.length === 3 &&
+      project(raw.slice(0, from) + raw.slice(from + seed.length), undefined, "settled") !== visible
+    );
+  }
+  for (let i = 1; i < ends.length; i += 2) {
+    if (ends[i - 1] !== ends[i]) {
       return true;
     }
-    if (!visible) {
-      return false;
-    }
-    if (
-      ends[2] === visible.length
-        ? ends[0] !== ends[1]
-        : project(raw.slice(0, from) + raw.slice(to), undefined, "settled") !== visible
-    ) {
-      return true;
-    }
-    start = part.indexOf(seed, start + seed.length);
   }
   return false;
 }

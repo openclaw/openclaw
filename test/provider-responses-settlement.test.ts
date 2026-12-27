@@ -52,6 +52,15 @@ const textCases = [
     transforms: [{ from: /x/g, to: "" }],
     measure: true,
   })),
+  ...[3, 2048].map((copies) => ({
+    outcome: `visible seed after ${copies} hidden copies`,
+    raw: "draft:".repeat(copies) + "draft answer" + (copies > 3 ? "draft:".repeat(copies) : ""),
+    id: "m",
+    bound: 20,
+    visible: "draft answer",
+    transforms: [{ from: /draft:/g, to: "" }],
+    measure: true,
+  })),
   {
     outcome: "second seed occurrence remains visible",
     raw: "draftdraftanswer",
