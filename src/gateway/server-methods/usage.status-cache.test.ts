@@ -289,17 +289,25 @@ describe("usage.status provider usage cache", () => {
           context: { getRuntimeConfig: () => scoped },
         }),
       );
-    const workSummary = usageSummary(now, 42);
-    workSummary.providers[0]!.accountEmail = "work@example.test";
-    mocks.loadSummary.mockResolvedValueOnce(workSummary);
+    const workStore = createStore({ work: "work-access" });
+    const mainStore = createStore({ main: "main-access" });
+    mocks.ensureStore.mockImplementation((dir: string) =>
+      dir === resolveAgentDir(scoped, "work") ? workStore : mainStore,
+    );
+    mocks.loadSummary.mockImplementation(async ({ authStore }: { authStore: AuthProfileStore }) => {
+      const summary = usageSummary(now, authStore === workStore ? 42 : 17);
+      summary.providers[0]!.accountEmail = "work@example.test";
+      return summary;
+    });
     const [workOk, work] = await read("work");
     expect(workOk).toBe(true);
     expect(work.providers[0]).not.toHaveProperty("accountEmail");
+    expect(work.providers[0].windows[0].usedPercent).toBe(42);
     expect(mocks.loadSummary).toHaveBeenLastCalledWith(
       expect.objectContaining({ agentDir: resolveAgentDir(scoped, "work") }),
     );
     const [, main] = await read("main");
-    expect(main).not.toEqual(work);
+    expect(main.providers[0].windows[0].usedPercent).toBe(17);
     expect((await read("work"))[1]).toEqual(work);
     expect((await read("missing"))[0]).toBe(false);
     expect((await read("main", reader))[1]).toEqual(main);

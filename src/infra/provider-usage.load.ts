@@ -21,6 +21,7 @@ import {
   PROVIDER_USAGE_TIMEOUT_MS,
   ignoredErrors,
   raceUsageTimeout,
+  resolveUsageProviderId,
 } from "./provider-usage.shared.js";
 import type {
   ProviderUsageSnapshot,
@@ -124,6 +125,14 @@ export async function loadProviderUsageSummary(
               ? failureSnapshot(provider, INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode])
               : undefined;
           }
+          const saved = auth.authProfileId
+            ? (opts.authStore ?? (await authStore))?.profiles[auth.authProfileId]
+            : undefined;
+          const profile =
+            saved &&
+            resolveUsageProviderId(saved.provider, { credentialType: saved.type }) === auth.provider
+              ? saved
+              : undefined;
           const snapshot = await resolveProviderUsageSnapshotWithPlugin({
             provider: auth.hookProvider ?? auth.provider,
             config,
@@ -138,6 +147,9 @@ export async function loadProviderUsageSummary(
               token: auth.token,
               accountId: auth.accountId,
               authProfileId: auth.authProfileId,
+              authProfileProvider: profile?.provider,
+              authProfileTokenEndpoint:
+                profile?.type === "oauth" ? profile.tokenEndpoint : undefined,
               requiredAuthProfileId: opts.requiredAuthProfileId,
               subscriptionType: auth.subscriptionType,
               authFlow: auth.authFlow,

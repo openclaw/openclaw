@@ -7,6 +7,7 @@ import {
   type ProviderAuthResult,
   type ProviderCatalogContext,
   type ProviderCatalogResult,
+  type ProviderFetchUsageSnapshotContext,
   type ProviderResolveDynamicModelContext,
   type ProviderRuntimeModel,
   type ProviderWrapStreamFnContext,
@@ -47,7 +48,7 @@ import {
   MINIMAX_RECOMMENDED_MAX_TOKENS,
 } from "./model-definitions.js";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
-import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
+import { getOAuthEndpoints, resolveMiniMaxRefreshRegion } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
 import {
@@ -170,8 +171,23 @@ function getProviderBaseUrl(cfg: OpenClawConfig, providerId: string): string | u
   return normalizeOptionalString(cfg.models?.providers?.[providerId]?.baseUrl);
 }
 
-function resolveMinimaxUsageBaseUrl(cfg: OpenClawConfig): string | undefined {
-  return getProviderBaseUrl(cfg, PORTAL_PROVIDER_ID) ?? getProviderBaseUrl(cfg, API_PROVIDER_ID);
+function resolveMinimaxUsageBaseUrl(ctx: ProviderFetchUsageSnapshotContext): string | undefined {
+  const owner = ctx.authProfileProvider?.trim().toLowerCase();
+  if (!owner && ctx.requiredAuthProfileId) {
+    return undefined;
+  }
+  const configured = getProviderBaseUrl(ctx.config, owner ?? API_PROVIDER_ID);
+  if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
+    return undefined;
+  }
+  if (ctx.authProfileTokenEndpoint) {
+    const region = resolveMiniMaxRefreshRegion(ctx.authProfileTokenEndpoint, configured);
+    return "error" in region ? undefined : (configured ?? getOAuthEndpoints(region.region).baseUrl);
+  }
+  return (
+    configured ??
+    (owner?.endsWith("-cn") ? MINIMAX_CN_API_BASE_URL : resolveMinimaxCatalogBaseUrl(ctx.env))
+  );
 }
 
 function resolveMinimaxDynamicModel(params: {
@@ -414,10 +430,12 @@ export default definePluginEntry({
       ...MINIMAX_PROVIDER_HOOKS,
       resolveDynamicModel: (ctx) =>
         resolveMinimaxDynamicModel({ providerId: API_PROVIDER_ID, ctx }),
-      fetchUsageSnapshot: async (ctx) =>
-        await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, {
-          baseUrl: resolveMinimaxUsageBaseUrl(ctx.config),
-        }),
+      fetchUsageSnapshot: async (ctx) => {
+        const baseUrl = resolveMinimaxUsageBaseUrl(ctx);
+        return baseUrl
+          ? await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, { baseUrl })
+          : undefined;
+      },
     });
     api.registerProvider({
       ...createMinimaxPortalProvider(),

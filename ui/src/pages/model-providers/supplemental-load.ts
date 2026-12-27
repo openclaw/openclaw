@@ -81,28 +81,38 @@ export class ModelProviderSupplementalLoader {
     }
     const affected = new Set(
       cards
-        .filter(
-          (card) =>
-            (!target?.providerId || card.id === canonicalModelAuthProviderId(target.providerId)) &&
-            !hasIndependentUsage(card) &&
-            !isOrganizationUsage(card) &&
-            card.profiles.some(
-              (profile) =>
-                (!target?.profileId || target.profileId === profile.profileId) &&
+        .filter((card) => {
+          if (target?.providerId && card.id !== canonicalModelAuthProviderId(target.providerId)) {
+            return false;
+          }
+          if (
+            target?.profileId &&
+            !card.profiles.some((profile) => profile.profileId === target.profileId)
+          ) {
+            return false;
+          }
+          // Read-only viewers can see a profile summary without its account controls.
+          return (
+            card.usage?.usageSource === "profile" ||
+            (!hasIndependentUsage(card) &&
+              !isOrganizationUsage(card) &&
+              card.profiles.some((profile) =>
                 accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
-            ),
-        )
+              ))
+          );
+        })
         .map((card) => card.id),
     );
-    if (!affected.size) {
+    if (!affected.size && !(this.request && !target)) {
       return;
     }
-    // Retire only the old readings. A credential change should not poll every provider.
+    // Collapsed rows rely on the summary. Reconcile it on the existing bounded retry.
     const { providerUsage, authStatus } = data;
     this.options.setData({
       ...data,
       providerUsage: providerUsage && {
         ...providerUsage,
+        refreshing: true,
         providers: providerUsage.providers.filter(
           (item) => !affected.has(canonicalModelAuthProviderId(item.provider)),
         ),
@@ -118,6 +128,7 @@ export class ModelProviderSupplementalLoader {
         }),
       },
     });
+    this.options.refreshPolicy.markProviderLoaded(null);
     this.cancelGeneration();
   }
 

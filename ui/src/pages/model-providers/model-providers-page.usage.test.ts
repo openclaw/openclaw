@@ -201,6 +201,61 @@ describe("ModelProvidersPage usage convergence", () => {
     },
   );
 
+  it.each(["operator.admin", "operator.read"] as const)(
+    "restores collapsed profile summaries after a credential change for %s",
+    async (scope) => {
+      vi.useFakeTimers();
+      focusDocument();
+      const { context, request, snapshot, setUsageStatus, publishEvent } = createHarness("main");
+      snapshot.hello!.auth!.scopes = [scope];
+      const original = request.getMockImplementation()!;
+      request.mockImplementation(async (method, ...args) => {
+        if (method === "models.authStatus") {
+          return createAuthStatus(
+            ["google", "deepseek"].map((provider) => ({
+              provider,
+              displayName: provider,
+              profiles:
+                scope === "operator.admin"
+                  ? [profile(`${provider}:saved`, { type: "oauth", accountUsage: true })]
+                  : [],
+              status: "ok" as const,
+            })),
+          );
+        }
+        return original(method, ...args);
+      });
+      const usage = (usedPercent: number) => ({
+        updatedAt: 1,
+        providers: [
+          {
+            provider: "google",
+            displayName: "Google",
+            usageSource: "profile" as const,
+            windows: [{ label: "Monthly allowance", usedPercent }],
+          },
+        ],
+      });
+      setUsageStatus(usage(100));
+      const page = appendPage(context);
+      const summary = () =>
+        page.querySelector('[data-provider-id="google"] .provider-row__summary')?.textContent ?? "";
+      await vi.waitFor(() => expect(summary()).toContain("0% left"));
+      setUsageStatus(usage(99));
+      publishEvent({
+        type: "event",
+        event: "chat.metadata.changed",
+        payload: { agentId: "main", authChanged: true, modelCatalogChanged: false },
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(summary()).not.toContain("0% left");
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(summary()).toContain("1% left"));
+      expect(requestCount(request, "usage.status")).toBe(2);
+      expect(requestCount(request, "usage.account")).toBe(0);
+    },
+  );
+
   it.each(["save", "publication"] as const)(
     "clears a replaced key's balance on %s",
     async (source) => {

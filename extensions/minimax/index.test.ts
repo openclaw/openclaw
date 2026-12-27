@@ -678,6 +678,43 @@ describe("minimax provider hooks", () => {
     expect(resolveApiKeyCandidatesFromConfigAndStore).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["minimax", globalApi, cnApi, undefined, "https://api.minimax.io"],
+    ["minimax", cnApi, globalApi, undefined, "https://api.minimaxi.com"],
+    ["minimax-portal", globalApi, cnApi, cnToken, "https://api.minimaxi.com"],
+    ["minimax-portal", cnApi, globalApi, globalToken, "https://api.minimax.io"],
+    ["minimax-portal", globalApi, globalApi, cnToken, undefined],
+  ] as const)(
+    "uses the selected %s account route with API %s and portal %s",
+    async (provider, api, portal, tokenEndpoint, origin) => {
+      const fetchFn = vi.fn(async (_input: string | URL | Request) =>
+        Response.json({ data: { used_percent: 13 } }),
+      );
+      await apiProvider.fetchUsageSnapshot?.({
+        provider: "minimax",
+        config: {
+          models: {
+            providers: {
+              ...modelConfig(api, "minimax").models.providers,
+              ...modelConfig(portal).models.providers,
+            },
+          },
+        },
+        env: {},
+        token: "fixture",
+        authProfileId: "saved",
+        requiredAuthProfileId: "saved",
+        authProfileProvider: provider,
+        authProfileTokenEndpoint: tokenEndpoint,
+        timeoutMs: 5000,
+        fetchFn: fetchFn as typeof fetch,
+      });
+      expect(fetchFn.mock.calls.map(([url]) => String(url))).toEqual(
+        origin ? [origin + "/v1/token_plan/remains"] : [],
+      );
+    },
+  );
+
   it("uses the configured MiniMax base URL for usage snapshots", async () => {
     const fetchFn = vi.fn(async (input: string | URL | Request) => {
       const url =

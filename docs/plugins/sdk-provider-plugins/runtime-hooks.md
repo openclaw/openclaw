@@ -158,6 +158,9 @@ pass it to token requests and release resources when it aborts.
       For a saved API key, use the requested key from `ctx.resolveApiKeyCandidatesFromConfigAndStore()`.
       Declare the supported types in [`providerUsageProfileTypes`](/plugins/manifest/setup-and-auth#setup-reference).
 
+    - For regional endpoints, use `ctx.authProfileProvider` and the saved OAuth `ctx.authProfileTokenEndpoint`
+      when available. A usage alias can cover several sign-in routes.
+
     `fetchUsageSnapshot` returns:
 
     - `plan`: subscription or key label
