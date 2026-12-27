@@ -20,6 +20,7 @@ struct RootSidebar: View {
     let selectSession: (OpenClawChatSessionEntry) -> Void
     let openPagesEditor: () -> Void
     let openSearch: () -> Void
+    var showsFooter = true
     var drawerFooterBottomInset: CGFloat = 0
 
     var body: some View {
@@ -36,9 +37,18 @@ struct RootSidebar: View {
                 if self.appModel.showsGatewayAgentRosterRetry {
                     self.agentRosterRetryRow
                 }
-                self.footer
+                if self.showsFooter {
+                    RootSidebarFooter(
+                        isSettingsSelected: self.selectedDestination == .settings,
+                        selectDestination: self.selectDestination,
+                        openSearch: self.openSearch)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 4)
+                        .padding(.bottom, 8 + self.drawerFooterBottomInset)
+                } else {
+                    Color.clear.frame(height: self.drawerFooterBottomInset)
+                }
             }
-            .padding(.bottom, self.drawerFooterBottomInset)
         }
         .task(id: self.appModel.chatViewModelIdentityID) {
             await self.appModel.sessionGroups.refresh(appModel: self.appModel)
@@ -85,8 +95,9 @@ struct RootSidebar: View {
     }
 
     private var pinnedPages: [RootTabs.SidebarDestination] {
-        RootTabs.pinnedSidebarPages(from: self.pinnedPagesStorage)
-            .filter { $0 != .desktop || self.appModel.isDesktopObserveAvailable }
+        RootTabs.visiblePinnedSidebarPages(
+            from: self.pinnedPagesStorage,
+            isDesktopAvailable: self.appModel.isDesktopObserveAvailable)
     }
 
     private var agentHeader: some View {
@@ -122,35 +133,6 @@ struct RootSidebar: View {
         return agents.first(where: { $0.id == activeID }) ?? firstAgent
     }
 
-    private var newChatButton: some View {
-        Button {
-            if self.appModel.requestNewChat() {
-                self.selectSidebarDestination(.chat)
-            }
-        } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    RootSidebarIcon(systemName: "plus")
-                    Text(String(localized: "New Chat"))
-                        .font(OpenClawType.subheadSemiBold)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 12)
-                .fixedSize(horizontal: true, vertical: false)
-
-                RootSidebarIcon(systemName: "plus")
-                    .frame(width: 44)
-            }
-            .frame(minHeight: 44)
-            .foregroundStyle(OpenClawSidebarPalette.textStrong)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .disabled(!self.appModel.canStartNewChat)
-        .accessibilityLabel(String(localized: "New Chat"))
-    }
-
     private var agentRosterRetryRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: String(
@@ -173,20 +155,6 @@ struct RootSidebar: View {
             .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
         }
         .padding(.horizontal, 10)
-    }
-
-    private func barIconButton(
-        systemName: String,
-        label: String,
-        action: @escaping () -> Void) -> some View
-    {
-        Button(action: action) {
-            RootSidebarIcon(systemName: systemName)
-                .rootSidebarGlassCircle()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(OpenClawSidebarPalette.text)
-        .accessibilityLabel(label)
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -446,42 +414,6 @@ struct RootSidebar: View {
                 self.questionBadge(for: mainSession)
             }
         }
-    }
-
-    private var footer: some View {
-        let isSettingsSelected = self.selectedDestination == .settings
-        return GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                self.barIconButton(
-                    systemName: "gearshape",
-                    label: String(localized: "Settings"))
-                {
-                    self.selectSidebarDestination(.settings)
-                }
-                .background(
-                    isSettingsSelected ? OpenClawSidebarPalette.selection : Color.clear,
-                    in: RoundedRectangle(
-                        cornerRadius: OpenClawProMetric.controlRadius,
-                        style: .continuous))
-                .accessibilityIdentifier("RootTabs.Sidebar.Destination.settings")
-                .accessibilityAddTraits(isSettingsSelected ? .isSelected : [])
-
-                self.barIconButton(
-                    systemName: "magnifyingglass",
-                    label: String(localized: "Search"),
-                    action: self.openSearch)
-                    .accessibilityIdentifier("RootTabs.Sidebar.Search")
-
-                Spacer(minLength: 0)
-
-                self.newChatButton
-                    .frame(minWidth: 44)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var resolvedMainSessionKey: String {

@@ -191,27 +191,26 @@ struct ChatMessageQueueViewModelTests {
         }
     }
 
-    @Test func `an unsent message restored from the outbox waits until its chat request starts`() async throws {
+    @Test func `an unsent message restored on startup waits until its chat request starts`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
             try? FileManager.default.removeItem(at: directory)
         }
+        let command = outboxTestCommand(
+            id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(command))
         let transport = OutboxTestTransport(healthy: true)
-        let model = await makeOutboxViewModel(transport: transport, outbox: store)
-        defer { model.detachTransport() }
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.sendGate = gate
             $0.staleHistoryRows = []
         }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
         model.load()
         await model.bootstrapTask?.value
         await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
-        let command = outboxTestCommand(
-            id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
-        #expect(await store.enqueueCommand(command))
-        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
         await gate.waitUntilStarted()
         let message = try #require(model.messages.first { $0.idempotencyKey == "\(command.id):user" })
         #expect(model.outboxSendContextByMessageID[message.id]?.waitsForReply == true)

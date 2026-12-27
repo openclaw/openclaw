@@ -522,6 +522,7 @@ export function projectChatTranscript(
     props.canvasPluginSurfaceUrl,
     props.embedSandboxMode ?? "scripts",
     props.allowExternalEmbedUrls ?? false,
+    props.linkFavicons,
     props.fetchLinkFavicon,
     props.pluginToolIcons,
     threadContextWindow,

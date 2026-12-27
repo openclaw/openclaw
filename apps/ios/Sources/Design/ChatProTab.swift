@@ -92,7 +92,7 @@ struct ChatProTab: View {
             self.sideChatRequest = id
             let request = ChatSideChat.request(
                 target: target,
-                running: row.hasActiveRun == true || model.isSending,
+                running: row.hasActiveRun == true || model.isSending || model.pendingRunCount > 0,
                 incognito: row.isIncognitoSession)
             Task { @MainActor in
                 defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
@@ -120,6 +120,7 @@ struct ChatProTab: View {
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
+    var onDesktopVisibilityChange: ((Bool) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
     @State private var changesAvailable: ChatChangesAvailability?
 
@@ -230,6 +231,9 @@ struct ChatProTab: View {
         .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
             // Sidebar navigation keeps this Chat and its editor, but its desktop belongs to the old session.
             self.retireQuestionDesktop()
+        }
+        .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
+            self.onDesktopVisibilityChange?(isVisible)
         }
         .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
             if canPresent { self.presentPendingDesktopIfNeeded() }
