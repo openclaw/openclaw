@@ -170,6 +170,9 @@ class WearTalkStartLifecycleTest {
   fun lostPhoneAfterStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(duringCleanup = false)
 
   @Test
+  fun confirmedRefusalSurvivesPhoneLossWhileStopIsPending() = assertTalkRediscovery(duringCleanup = true, refused = true)
+
+  @Test
   fun relayErrorBeforePhoneTimeoutStillExplainsTheFailedStart() = assertTalkRediscovery(duringCleanup = true, earlyError = true)
 
   @Test
@@ -187,19 +190,21 @@ class WearTalkStartLifecycleTest {
   private fun assertTalkRediscovery(
     duringCleanup: Boolean,
     earlyError: Boolean = false,
+    refused: Boolean = false,
   ) {
     val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
     withPendingStart(WearRealtimeTalkSnapshot(conversation = earlier)) { vm, fixture, id, reply ->
       val selected = checkNotNull(vm.state.value.selectedSession)
       if (earlyError) vm.receiveTalkError(id, "Relay stopped")
-      reply.resumeWith(Result.failure(WearProxyException("timeout", "Paired phone did not respond")))
+      val cause = if (refused) WearProxyException("talk_provider_missing", "Phone fallback", fromPhone = true) else WearProxyException("timeout", "Paired phone did not respond")
+      reply.resumeWith(Result.failure(cause))
       idle()
       assertTrue(fixture.rpcEntered.isCompleted)
       if (!duringCleanup) {
         fixture.rpcReply.complete(Unit)
         idle()
       }
-      vm.callTalkTestMethod("reloadForPreferredPhone", null, id)
+      vm.callTalkTestMethod("reloadForPreferredPhone", null, id.takeUnless { refused })
       (vm.talkTestField("loadJob") as? Job)?.cancel()
       fixture.rpcReply.complete(Unit)
       idle()
@@ -208,7 +213,8 @@ class WearTalkStartLifecycleTest {
       assertEquals(selected, rediscovery.sessionToRestore)
       val same = rediscovery.retainTalkStartFor(selected, selected.phoneNodeId)
       assertTrue(same.talkStartFailed)
-      assertEquals(RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable), same.realtimeTalk.statusText)
+      val expected = if (refused) R.string.live_provider_missing else R.string.phone_unavailable
+      assertEquals(RuntimeEnvironment.getApplication().getString(expected), same.realtimeTalk.statusText)
       assertEquals(WearRealtimeTalkStatus.ERROR, same.realtimeTalk.status)
       assertEquals(earlier, same.realtimeTalk.conversation)
       assertFalse(same.talkBusy)

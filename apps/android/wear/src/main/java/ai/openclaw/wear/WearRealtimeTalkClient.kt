@@ -104,7 +104,8 @@ internal class WearRealtimeTalkClient(
     attemptId: String,
     capabilities: Set<WearProxyCapability>,
     canActivate: () -> Boolean,
-  ): WearRealtimeTalkSnapshot =
+    onFailure: (Throwable) -> Unit,
+  ): WearRealtimeTalkSnapshot? =
     lifecycleLock.withLock {
       val nodeId = session.phoneNodeId
       val attemptScopedAudio = WearProxyCapability.AttemptScopedRealtimeAudio in capabilities
@@ -146,12 +147,15 @@ internal class WearRealtimeTalkClient(
         // A failed start owes Voice the same audio error a failed restart publishes.
         // Cancellation cannot reach here: nothing suspends between activate and return.
         activatedAttempt?.let { closeLocal(it, failure = WearTalkAudioFailure.AUDIO) }
-        if (resources != null || activatedAttempt != null) {
-          // Finish ambiguous-start cleanup before another attempt can acquire
-          // the lifecycle lock and create a replacement relay for this Watch.
-          withContext(NonCancellable) { runCatching { repository.stopRealtimeTalk(nodeId, attemptId) } }
+        try {
+          if (err is CancellationException) throw err
+          onFailure(err)
+          null
+        } finally {
+          if (resources != null || activatedAttempt != null) {
+            withContext(NonCancellable) { runCatching { repository.stopRealtimeTalk(nodeId, attemptId) } }
+          }
         }
-        throw err
       }
     }
 

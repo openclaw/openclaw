@@ -785,39 +785,43 @@ internal class WearViewModel(
                 val state = mutableState.value
                 talkAttemptId == attemptId && state.connected && !state.talkStartFailed && isCurrentSessionAction(selectedSession, routeGeneration, state)
               },
+              onFailure = { err ->
+                if (talkStartJob === coroutineContext[Job]) recordTalkStartFailure(attemptId, err)
+              },
             )
-          if (talkAttemptId != attemptId) return@launch
-          mutableState.update { it.copy(realtimeTalk = snapshot, talkBusy = false, talkStopping = false) }
-        } catch (err: Throwable) {
-          if (err is CancellationException) throw err
-          if (talkStartJob !== coroutineContext[Job]) return@launch
-          talkAttemptId = null
-          val proxy = err as? WearProxyException
-          val failure = err.toWearConversationFailure()
-          val recovery =
-            when (proxy?.code) {
-              "talk_phone_active" -> app.getString(R.string.live_phone_active)
-              "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
-              "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
-              "phone_unavailable", "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
-              "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
-              else -> null
-            }
-          mutableState.update {
-            it.copy(
-              talkBusy = false,
-              talkStopping = false,
-              talkStartFailed = true,
-              failure = if (proxy?.fromPhone == true && failure == WearConversationFailure.PHONE_UNAVAILABLE) WearConversationFailure.INTERNAL_ERROR else failure,
-              realtimeTalk = it.realtimeTalk.startFailure(attemptId, recovery),
-            )
-          }
+          if (talkStartJob !== coroutineContext[Job] || (snapshot != null && talkAttemptId != attemptId)) return@launch
+          mutableState.update { it.copy(realtimeTalk = snapshot ?: it.realtimeTalk, talkBusy = false, talkStopping = false) }
         } finally {
           if (talkStartJob === coroutineContext[Job]) talkStartJob = null
         }
       }
     talkStartJob = startJob
     startJob.start()
+  }
+
+  private fun recordTalkStartFailure(
+    attemptId: String,
+    err: Throwable,
+  ) {
+    talkAttemptId = null
+    val proxy = err as? WearProxyException
+    val failure = err.toWearConversationFailure()
+    val recovery =
+      when (proxy?.code) {
+        "talk_phone_active" -> app.getString(R.string.live_phone_active)
+        "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
+        "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
+        "phone_unavailable", "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
+        "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
+        else -> null
+      }
+    mutableState.update {
+      it.copy(
+        talkStartFailed = true,
+        failure = if (proxy?.fromPhone == true && failure == WearConversationFailure.PHONE_UNAVAILABLE) WearConversationFailure.INTERNAL_ERROR else failure,
+        realtimeTalk = it.realtimeTalk.startFailure(attemptId, recovery),
+      )
+    }
   }
 
   fun stopRealtimeTalk() {
