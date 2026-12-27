@@ -192,6 +192,35 @@ describe("ordinary session event execution", () => {
   );
 
   it.for(["embedded", "cli"] as const)(
+    "explains how to deliver an owed update on a private %s exec wake",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          deliver: false,
+          privateExecReply: true,
+        },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
+      runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const turn = runner.mock.calls[0]?.[0];
+      expect(turn?.prompt).toContain("Your final reply stays private");
+      expect(turn?.prompt).toContain("message(action=send");
+      expect(turn?.prompt).toContain("reply NO_REPLY only");
+      if (runtime === "cli") {
+        expect(state.runCliAgentMock.mock.calls[0]?.[0].privateExecReply).toBe(true);
+      }
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
       const registry = await import("../../infra/agent-run-registry.js");
@@ -264,6 +293,7 @@ describe("ordinary session event execution", () => {
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
       expect(prompt).toContain(completion.prompt);
+      expect(prompt).not.toContain("Your final reply stays private");
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");

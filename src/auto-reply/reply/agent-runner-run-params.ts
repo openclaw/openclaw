@@ -178,6 +178,9 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
       "Treat each completion result above as an internal continuation, not a new user request. " +
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
+      (turn.followupRun.run.internalEventExecution?.privateExecReply
+        ? "Your final reply stays private. For an update owed to the user, use message(action=send, final=true) in the originating conversation if available and permitted. Verify the send succeeded before counting it as delivered. Keep internal output private. "
+        : "") +
       "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
       (replyExpectation === "result-required"
         ? "Do not recap routine output, duplicate or superseded results, or failures already recovered from. " +

@@ -50,7 +50,11 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
+import {
+  isCronSessionKey,
+  isSubagentSessionKey,
+  normalizeAccountId,
+} from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
@@ -67,7 +71,10 @@ import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import {
+  isDeliverableMessageChannel,
+  normalizeMessageChannel,
+} from "../../utils/message-channel.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
@@ -834,6 +841,21 @@ export function enqueueSessionEventForHost(
     const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
+    const scheduledOrigin = readSessionEventTargetScheduledOrigin(target);
+    const privateExecReply =
+      options.source === "exec" &&
+      target.deliver === false &&
+      options.deliver !== false &&
+      !options.mcpTask &&
+      !options.scheduledAutomation &&
+      !scheduledOrigin &&
+      !isCronSessionKey(sessionKey) &&
+      !isSubagentSessionKey(sessionKey) &&
+      route?.channel &&
+      route.to?.trim() &&
+      isDeliverableMessageChannel(route.channel)
+        ? true
+        : undefined;
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -923,7 +945,8 @@ export function enqueueSessionEventForHost(
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
-          scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          scheduledOrigin,
+          privateExecReply,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           ...(requesterOrigin
             ? {
@@ -1034,6 +1057,15 @@ export function enqueueSessionEventForHost(
               !deliveryEvidence.meta?.continuationPending
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
+              if (
+                privateExecReply &&
+                sourceReplyDelivery === "missing" &&
+                deliveryEvidence.meta?.terminalReply?.disposition === "visible"
+              ) {
+                delivery.deliveryError =
+                  "Background command reply kept private. No final message to the originating chat was confirmed.";
+                log.warn(delivery.deliveryError, { runId });
+              }
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

@@ -310,6 +310,9 @@ it.for([
           let restoreDatabase: (() => void) | undefined;
           try {
             observedMode = readRunExecutionGrant(params)?.permissionMode;
+            if (toolOnly) {
+              expect(tools.some((tool) => tool.name === "message")).toBe(false);
+            }
             const read = expectDefined(
               tools.find((tool) => tool.name === "read"),
               "read tool",
@@ -400,7 +403,11 @@ it.for([
                 retainedWriteRejected = true;
               }
             }
-            return { payloads: [{ text: "Completion observed" }], meta: { durationMs: 1 } };
+            const text = "Completion observed";
+            return {
+              payloads: [{ text }],
+              meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
+            };
           } finally {
             restoreDatabase?.();
             close();
@@ -484,6 +491,12 @@ it.for([
             delivered: false,
           });
           expect(route).not.toHaveBeenCalled();
+          const turn = runEmbeddedAgentMock.mock.calls[0]?.[0];
+          expect(turn?.prompt).toContain("Your final reply stays private");
+          expect(turn?.prompt).toContain("message(action=send");
+          expect(turn?.sourceReplyDeliveryMode).toBe("automatic");
+          expect(outcome.deliveryAttempted).toBe(false);
+          expect(outcome.deliveryError).toContain("kept private");
         }
       } finally {
         route?.mockRestore();
