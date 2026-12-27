@@ -94,12 +94,16 @@ function prepareCopiedClear(
     if (keptThinking && mode && mode.type === keptThinking.type && !thinking?.has(mode)) {
       checked.thinking = { ...keptThinking, ...mode };
     }
-    // A provider can remove generation controls when thinking is off.
-    // Keep configured response options without undoing that decision.
-    if (reasoning !== undefined && !Object.hasOwn(checked, "reasoning")) {
-      retainReasoningOptions(checked, reasoning, true);
-    }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
+    // A removed disable can agree with a disabled native mode. Never add
+    // it alongside a provider's top-level or template switch.
+    if (reasoning !== undefined && !Object.hasOwn(checked, "reasoning")) {
+      const disabled =
+        mode?.type === "disabled" &&
+        checked.enable_thinking === undefined &&
+        validated?.enable_thinking === undefined;
+      retainReasoningOptions(checked, reasoning, disabled);
+    }
     if (input && configured && validated) {
       const hasSwitch = Object.hasOwn(configured, "enable_thinking");
       const enabled = switches?.get(original);

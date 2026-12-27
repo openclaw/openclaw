@@ -662,6 +662,48 @@ it.each([
 );
 
 it.each([
+  ["qwen", "extra_body", "qwen-chat-template"],
+  ["qwen-token-plan", "extraBody", "qwen"],
+] as const)(
+  "keeps only the validated %s switch for %s using %s",
+  async (providerId, key, format) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: { ...binaryTemplate, thinkingFormat: format },
+    });
+    for (const level of ["high", "off"] as const) {
+      const { send } = captureCompletion(model, level);
+      for (const reasoning of [{ enabled: false }, { enabled: false, exclude: true }]) {
+        const body = { ...templateWithClear, reasoning };
+        const stream = configuredTransport(model, level, { [key]: body });
+        const original = await send(stream);
+        expect(original).toMatchObject(body);
+        for (const deep of [false, true]) {
+          const sent = await send(stream, (input) => {
+            assert(input && typeof input === "object");
+            return deep ? Promise.resolve(structuredClone(input)) : { ...input };
+          });
+          const path =
+            format === "qwen" ? "enable_thinking" : "chat_template_kwargs.enable_thinking";
+          expect(sent).toHaveProperty(path, level !== "off");
+          expect(sent).toHaveProperty("reasoning_effort", null);
+          if (reasoning.exclude) {
+            expect(sent).toHaveProperty("reasoning", { exclude: true });
+          } else {
+            expect(sent).not.toHaveProperty("reasoning");
+          }
+        }
+        expect(await send(stream)).toEqual(original);
+      }
+    }
+  },
+);
+
+it.each([
   ["qwen", "extra_body", "high", false],
   ["qwen", "extraBody", "off", true],
   ["qwen-token-plan", "extraBody", "high", false],
