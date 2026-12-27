@@ -84,11 +84,9 @@ function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): b
   );
 }
 
-export function cronJobNeedsCreatorReauthorization(params: {
-  job: CronCreatorReauthorizationJob;
-  scriptRoomSessionKey?: string;
-}): boolean {
-  const { job } = params;
+export function resolveCronCreatorReauthorization(
+  job: CronCreatorReauthorizationJob,
+): boolean | { scriptRoomSessionKey: string } {
   if (job.openClawIdSuspension) {
     return true;
   }
@@ -118,7 +116,17 @@ export function cronJobNeedsCreatorReauthorization(params: {
   }
   // Script preparation also reads the room recorded on a fork. An agent turn
   // must pass its account check before the requester policy reads that row.
-  return (
-    job.payload?.kind === "agentTurn" || params.scriptRoomSessionKey !== policy.ownerSessionKey
-  );
+  return job.payload?.kind === "agentTurn"
+    ? true
+    : { scriptRoomSessionKey: policy.ownerSessionKey };
+}
+
+export function cronJobNeedsCreatorReauthorization(params: {
+  job: CronCreatorReauthorizationJob;
+  scriptRoomSessionKey?: string;
+}): boolean {
+  const required = resolveCronCreatorReauthorization(params.job);
+  return typeof required === "boolean"
+    ? required
+    : required.scriptRoomSessionKey !== params.scriptRoomSessionKey;
 }

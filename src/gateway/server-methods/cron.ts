@@ -91,6 +91,7 @@ import {
 import {
   assertCronReadCurrent,
   assertTrustedJobNarrowingOwner,
+  readCommittedCronScriptRoom,
   cronUpdateNarrowsTrustedJob,
   resolveCronJobId,
   respondInvalidCronParams,
@@ -128,8 +129,8 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.get": scopedCronJobHandler(
     "cron.get",
     validateCronGetParams,
-    ({ respond, client, context }, { human, job }) => {
-      const view = cronJobReadView(job);
+    ({ respond, client, context }, { human, job, scriptRoomSessionKey }) => {
+      const view = cronJobReadView(job, scriptRoomSessionKey);
       if (isDirectGatewayUserClient(client)) {
         const current = job.pendingOwnerProfileId ? context.cron.getJob(job.id) : job;
         Object.assign(view, cronViewerAccess(human, view, current));
@@ -896,7 +897,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     respond(
       true,
       {
-        ...cronJobReadView(updatedJob),
+        ...cronJobReadView(updatedJob, await readCommittedCronScriptRoom(context, updatedJob)),
         ...(deliveryPreview ? { deliveryPreview } : {}),
         ...(warning ? { warning } : {}),
       },

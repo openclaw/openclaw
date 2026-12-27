@@ -4,7 +4,10 @@ import {
   errorShape,
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
+import {
+  resolveCronCreatorReauthorization,
+  cronJobUsesToolRuntime,
+} from "../../cron/tools-allow.js";
 import type { CronJob, CronJobPatch } from "../../cron/types.js";
 import {
   createAgentDatabaseAdmissionErrorShape,
@@ -187,6 +190,30 @@ type ScopedCronMethod =
   | "cron.remove"
   | "cron.run";
 
+export async function readCommittedCronScriptRoom(
+  context: GatewayRequestHandlerOptions["context"],
+  job: CronJob,
+) {
+  const required = resolveCronCreatorReauthorization(job);
+  if (typeof required === "boolean") {
+    return undefined;
+  }
+  const { scriptRoomSessionKey } = required;
+  try {
+    return (await context.cron.readScriptRoom(scriptRoomSessionKey))
+      ? scriptRoomSessionKey
+      : undefined;
+  } catch (error) {
+    // The definition is already committed. A failed presentation read must
+    // not tell the caller to retry a successful add or edit.
+    context.logGateway.warn("cron: cannot confirm script room after saving job", {
+      jobId: job.id,
+      error,
+    });
+    return undefined;
+  }
+}
+
 export function scopedCronJobHandler<P extends CronJobIdParams>(
   method: ScopedCronMethod,
   validate: Validator<P>,
@@ -199,6 +226,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       jobId: string;
       callerScope: CronCallerScope | undefined;
       job: CronJob;
+      scriptRoomSessionKey?: string;
     },
   ) => ReturnType<GatewayRequestHandler>,
   scope: {
@@ -228,30 +256,49 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     if (scope.checkVisibility) {
       assertCronReadCurrent(options);
     }
-    const { human, callerScope } = admitted ?? readAccess();
-    const job = prepareVisibility ? context.cron.getJob(jobId) : loaded;
-    const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
-    const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
-    if (
-      !job ||
-      (admitted && !human.canManage(job)) ||
-      (scope.checkVisibility &&
-        !personalRead &&
-        !(method === "cron.get" && human.transferRecipient(job)) &&
-        !((method === "cron.get" || method === "cron.acknowledgeFailure") && human.owns(job)) &&
-        !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
-      (!personalRead &&
-        !cronJobMatchesCallerScope({
-          job,
-          callerScope,
-          defaultAgentId: context.cron.getDefaultAgentId(),
-          allowCurrentJob: scope.allowCurrentJob,
-          allowPersonalRun: method === "cron.run",
-        }))
-    ) {
+    const accessible = (job: CronJob | undefined) => {
+      const { human, callerScope } = admitted ?? readAccess();
+      const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
+      const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
+      if (
+        !job ||
+        (admitted && !human.canManage(job)) ||
+        (scope.checkVisibility &&
+          !personalRead &&
+          !(method === "cron.get" && human.transferRecipient(job)) &&
+          !((method === "cron.get" || method === "cron.acknowledgeFailure") && human.owns(job)) &&
+          !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
+        (!personalRead &&
+          !cronJobMatchesCallerScope({
+            job,
+            callerScope,
+            defaultAgentId: context.cron.getDefaultAgentId(),
+            allowCurrentJob: scope.allowCurrentJob,
+            allowPersonalRun: method === "cron.run",
+          }))
+      ) {
+        return undefined;
+      }
+      return { human, jobId, callerScope, job };
+    };
+    let current = accessible(prepareVisibility ? context.cron.getJob(jobId) : loaded);
+    let scriptRoomSessionKey: string | undefined;
+    if (current && method === "cron.get") {
+      const required = resolveCronCreatorReauthorization(current.job);
+      if (typeof required === "object") {
+        // A private room lookup belongs to a visible job. Recheck the caller
+        // and the job after the asynchronous session read.
+        if (await context.cron.readScriptRoom(required.scriptRoomSessionKey)) {
+          scriptRoomSessionKey = required.scriptRoomSessionKey;
+        }
+        assertCronReadCurrent(options);
+        current = accessible(context.cron.getJob(jobId));
+      }
+    }
+    if (!current) {
       respondCronJobNotFound(respond, jobId, scope);
       return;
     }
-    return await run(options, { human, jobId, callerScope, job });
+    return await run(options, { ...current, scriptRoomSessionKey });
   });
 }

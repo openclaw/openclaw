@@ -16,7 +16,7 @@ import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js
 import { captureHumanCronAccess, cronViewerAccess } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
-import { projectCronListJobs } from "./cron-list-projection.js";
+import { projectCronListPage } from "./cron-list-projection.js";
 import { createCronSessionVisibility, cronJobIsVisible } from "./cron-visibility.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import { assertValidParams } from "./validation.js";
@@ -220,10 +220,10 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         }
         diagnostics?.setReturnedCount(page.jobs.length);
         diagnostics?.mark("projection");
-        const jobs = projectCronListJobs(context.cron, page, p.compact === true);
+        const projected = projectCronListPage(context.cron, page, p.compact === true);
         if (p.compact === true || p.includeDeliveryPreviews === false) {
           assertPageCurrent();
-          respond(true, { ...page, jobs }, undefined);
+          respond(true, projected, undefined);
           return;
         }
         diagnostics?.mark("previews");
@@ -233,7 +233,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           jobs: page.jobs,
         });
         assertPageCurrent();
-        respond(true, { ...page, jobs, deliveryPreviews }, undefined);
+        respond(true, { ...projected, deliveryPreviews }, undefined);
       },
     };
   } catch (error) {

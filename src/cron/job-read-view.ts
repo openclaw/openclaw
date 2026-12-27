@@ -19,30 +19,32 @@ export function cronScratchReadView(
 export function cronAddResultReadView(params: {
   result: CronJob | { created: boolean; updated?: boolean; job: CronJob };
   deliveryPreview: CronDeliveryPreview;
+  scriptRoomSessionKey?: string;
 }) {
   const job = "job" in params.result ? params.result.job : params.result;
   if ("job" in params.result) {
     return {
       created: params.result.created,
       ...(params.result.updated === undefined ? {} : { updated: params.result.updated }),
-      job: cronJobReadView(job),
+      job: cronJobReadView(job, params.scriptRoomSessionKey),
       deliveryPreview: params.deliveryPreview,
     };
   }
   return {
-    ...cronJobReadView(job),
+    ...cronJobReadView(job, params.scriptRoomSessionKey),
     deliveryPreview: params.deliveryPreview,
   };
 }
 
 export function cronJobReadView(
   job: CronJob & { toolsAllowProvenance?: CronToolsAllowProvenance },
+  scriptRoomSessionKey?: string,
 ) {
   const publicJob = toPublicCronJob(job);
   return {
     ...publicJob,
     configRevision: resolveCronJobConfigRevision(job),
-    reauthorizationRequired: cronJobNeedsCreatorReauthorization({ job }),
+    reauthorizationRequired: cronJobNeedsCreatorReauthorization({ job, scriptRoomSessionKey }),
     nextRunAtMs: job.state.nextRunAtMs,
     lastRunAtMs: job.state.lastRunAtMs,
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus,

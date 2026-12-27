@@ -376,8 +376,10 @@ export type CronServiceState = {
     source: CronJob[] | undefined;
     rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
+    roomCandidates: ReadonlyMap<string, string>;
     lists: {
       filteredJobs: CronJob[];
+      roomCandidates: ReadonlyMap<string, string>;
       sortBy: CronJobsSortBy;
       sortDir: CronSortDir;
       jobs: CronJob[];

@@ -45,7 +45,11 @@ import {
   prepareCronModelSelectionGuard,
   assertValidCronSessionTarget,
 } from "./cron-input-validation.js";
-import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
+import {
+  readCommittedCronScriptRoom,
+  respondInvalidCronParams,
+  respondRefusedCronAgent,
+} from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
@@ -389,6 +393,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     {
       ...cronAddResultReadView({
         result,
+        scriptRoomSessionKey: await readCommittedCronScriptRoom(context, job),
         deliveryPreview:
           "job" in result && !result.created
             ? await resolveCronDeliveryPreview({ ...previewContext, job })

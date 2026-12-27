@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { withPluginStatePublication } from "../../plugin-state/plugin-state-publication.js";
@@ -360,7 +361,7 @@ export function captureCronJobMutationSource(state: CronServiceState) {
   return {
     ...source,
     defaultAgentId: effectiveDefaultAgentId,
-    assertCurrent(this: void) {
+    assertCurrent() {
       source.assertCurrent();
       const currentDefaultAgentId = resolveDefaultAgentId();
       if (
@@ -371,6 +372,53 @@ export function captureCronJobMutationSource(state: CronServiceState) {
       }
     },
   };
+}
+
+// Status, list and edit must agree on the room a script will inherit. Read
+// just the candidate keys, once per agent, before publishing a view or plan.
+export async function readCronScriptRooms(
+  state: CronServiceState,
+  sessionKeys: Iterable<string>,
+  source = captureCronJobMutationSource(state),
+): Promise<Set<string>> {
+  const { env, resolveSessionStorePath, sessionStorePath } = state.deps;
+  const grouped = new Map<string, string[]>();
+  for (const key of new Set(sessionKeys)) {
+    const agentId = resolveAgentIdFromSessionKey(key, source.defaultAgentId);
+    const keys = grouped.get(agentId);
+    if (keys) {
+      keys.push(key);
+    } else {
+      grouped.set(agentId, [key]);
+    }
+  }
+  const requests = Array.from(grouped, ([agentId, keys]) => ({
+    agentId,
+    env,
+    sessionKeys: keys,
+    storePath:
+      resolveSessionStorePath?.(agentId) ??
+      sessionStorePath ??
+      resolveSessionStorePathCore(undefined, { agentId, env }),
+    projection: "full" as const,
+    snapshotFields: [],
+  }));
+  return await withSessionEntriesFromStoresInWorker(
+    requests,
+    (reads) => {
+      source.assertCurrent();
+      const rooms = new Set<string>();
+      for (const { result } of reads) {
+        for (const { entry, sessionKey } of result.entries) {
+          if (readSessionConversationScope(entry.forkSource?.conversationScope)) {
+            rooms.add(sessionKey);
+          }
+        }
+      }
+      return rooms;
+    },
+    { ordered: true },
+  );
 }
 
 export async function prepareCronJobMutation(
@@ -398,19 +446,8 @@ export async function prepareCronJobMutation(
   if (scriptRoomSessionKey && (mutation.kind === "update" || mutation.kind === "add")) {
     // The commit worker replays this plan synchronously against the current job.
     // Carry only the checked owner key. Execution rereads the room and its policy.
-    const agentId = resolveAgentIdFromSessionKey(scriptRoomSessionKey, source.defaultAgentId);
-    const entry = await readSessionEntryReadOnlyInWorker(
-      {
-        sessionKey: scriptRoomSessionKey,
-        agentId,
-        storePath: state.deps.resolveSessionStorePath?.(agentId) ?? state.deps.sessionStorePath,
-        env: state.deps.env,
-        projection: [],
-        readConsistency: "latest",
-      },
-      source.assertCurrent,
-    );
-    if (!readSessionConversationScope(entry?.forkSource?.conversationScope)) {
+    const rooms = await readCronScriptRooms(state, [scriptRoomSessionKey], source);
+    if (!rooms.has(scriptRoomSessionKey)) {
       throw cronCreatorChannelRequiredError();
     }
     mutation.options.scriptRoomSessionKey = scriptRoomSessionKey;

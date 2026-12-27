@@ -20,6 +20,8 @@ export type CronListPageOptions = {
 
 export type CronListPageResult<TJobs extends readonly CronJob[] = CronJob[]> = {
   jobs: TJobs;
+  /** Internal facts for projecting this page. Never include these in the wire response. */
+  scriptRoomJobIds?: ReadonlySet<string>;
   snapshotRevision: string;
   total: number;
   offset: number;

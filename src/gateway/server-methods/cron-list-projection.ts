@@ -15,16 +15,16 @@ type Projections = {
   defaultAgentId: string | undefined;
   rows: WeakMap<
     CronJob,
-    { compact?: ReturnType<typeof prepareJob>; full?: ReturnType<typeof prepareJob> }
+    { room: boolean; compact?: ReturnType<typeof prepareJob>; full?: ReturnType<typeof prepareJob> }
   >;
   compact?: Page;
   full?: Page;
 };
 const projections = new WeakMap<CronServiceContract, Projections>();
 
-export function projectCronListJobs(
+export function projectCronListPage(
   owner: CronServiceContract,
-  page: CronListPageResult,
+  { scriptRoomJobIds, ...page }: CronListPageResult,
   compact: boolean,
 ) {
   const defaultAgentId = owner.getDefaultAgentId();
@@ -36,20 +36,31 @@ export function projectCronListJobs(
     projections.set(owner, cached);
   }
   if (cached[mode]?.key !== key) {
-    cached[mode] = { key, jobs: prepareJobs(page.jobs, cached, compact) };
+    cached[mode] = { key, jobs: prepareJobs(page.jobs, cached, compact, scriptRoomJobIds) };
   }
-  return cached[mode].jobs;
+  return { ...page, jobs: cached[mode].jobs };
 }
 
-function prepareJobs(jobs: CronJob[], cached: Projections, compact: boolean) {
+function prepareJobs(
+  jobs: CronJob[],
+  cached: Projections,
+  compact: boolean,
+  scriptRoomJobIds?: ReadonlySet<string>,
+) {
   const mode = compact ? "compact" : "full";
   const rows = jobs.map((job) => {
+    const room = scriptRoomJobIds?.has(job.id) ?? false;
     let prepared = cached.rows.get(job);
-    if (!prepared) {
-      prepared = {};
+    if (prepared?.room !== room) {
+      prepared = { room };
       cached.rows.set(job, prepared);
     }
-    return (prepared[mode] ??= prepareJob(job, cached.defaultAgentId, compact));
+    return (prepared[mode] ??= prepareJob(
+      job,
+      cached.defaultAgentId,
+      compact,
+      room ? job.owner?.sessionKey?.trim() : undefined,
+    ));
   });
   return registerSerializedJsonArray(
     Object.freeze(rows.map(({ row }) => row)),
@@ -57,11 +68,18 @@ function prepareJobs(jobs: CronJob[], cached: Projections, compact: boolean) {
   );
 }
 
-function prepareJob(job: CronJob, defaultAgentId: string | undefined, compact: boolean) {
+function prepareJob(
+  job: CronJob,
+  defaultAgentId: string | undefined,
+  compact: boolean,
+  scriptRoomSessionKey?: string,
+) {
   const row = freezeTrustedJsonSnapshot({
-    ...(compact ? compactCronListJob(toPublicCronJob(job)) : cronJobReadView(job)),
+    ...(compact
+      ? compactCronListJob(toPublicCronJob(job))
+      : cronJobReadView(job, scriptRoomSessionKey)),
     effectiveAgentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId) ?? null,
-    ...(compact && cronJobNeedsCreatorReauthorization({ job })
+    ...(compact && cronJobNeedsCreatorReauthorization({ job, scriptRoomSessionKey })
       ? { reauthorizationRequired: true }
       : {}),
   });

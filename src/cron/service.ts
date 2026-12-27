@@ -29,7 +29,11 @@ import {
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
-import { captureCronServiceMutationSource, hasCurrentCronStore } from "./service/store.js";
+import {
+  captureCronServiceMutationSource,
+  hasCurrentCronStore,
+  readCronScriptRooms,
+} from "./service/store.js";
 import type { CronReauthorization } from "./store/job-mutations.types.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
@@ -259,6 +263,10 @@ export class CronService implements CronServiceContract {
 
   getLoadedJobs(): readonly CronStoredJob[] | undefined {
     return this.state.store?.jobs;
+  }
+
+  async readScriptRoom(sessionKey: string) {
+    return (await readCronScriptRooms(this.state, [sessionKey])).has(sessionKey);
   }
 
   async readJob(id: string): Promise<CronStoredJob | undefined> {

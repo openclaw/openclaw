@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
+import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { foldSearchCase } from "../../shared/search-case.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -13,7 +14,7 @@ import { readCronScratchSnapshotByKey } from "../scratch-read.js";
 import { writeCronJobScratchByKey } from "../scratch-store.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
-import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
+import { resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronJob } from "../types.js";
 import {
   findJobOrThrow,
@@ -27,7 +28,7 @@ import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
 import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
-import { captureCronJobMutationSource, ensureLoaded } from "./store.js";
+import { captureCronJobMutationSource, ensureLoaded, readCronScriptRooms } from "./store.js";
 
 async function readSnapshot(
   state: CronServiceState,
@@ -41,7 +42,19 @@ async function readSnapshot(
   }
   const sqlitePath = resolveOpenClawStateSqlitePath();
   const storedJobs = state.store?.jobs ?? [];
+  const roomCandidates = new Map<string, string>();
+  let reauthorizationRequired = 0;
+  for (const job of storedJobs) {
+    const required = resolveCronCreatorReauthorization(job);
+    if (required) {
+      reauthorizationRequired++;
+      if (typeof required === "object") {
+        roomCandidates.set(job.id, required.scriptRoomSessionKey);
+      }
+    }
+  }
   return (state.readSnapshot = {
+    roomCandidates,
     storeRevision,
     source,
     lists: [],
@@ -53,16 +66,38 @@ async function readSnapshot(
       storage: "sqlite" as const,
       sqlitePath,
       jobs: storedJobs.length,
-      reauthorizationRequired: storedJobs.filter((job) =>
-        cronJobNeedsCreatorReauthorization({ job }),
-      ).length,
+      reauthorizationRequired,
       nextWakeAtMs: state.deps.cronEnabled ? (nextWakeAtMs(state) ?? null) : null,
     }),
   });
 }
 
+async function confirmedScriptJobs(
+  state: CronServiceState,
+  candidates: ReadonlyMap<string, string>,
+) {
+  const rooms = await readCronScriptRooms(state, candidates.values());
+  const ids = new Set<string>();
+  for (const [id, key] of candidates) {
+    if (rooms.has(key)) {
+      ids.add(id);
+    }
+  }
+  return ids;
+}
+
 export async function status(state: CronServiceState) {
-  return await locked(state, async () => (await readSnapshot(state)).status);
+  return await locked(state, async () => {
+    const { status: summary, roomCandidates } = await readSnapshot(state);
+    if (!roomCandidates.size) {
+      return summary;
+    }
+    const confirmed = await confirmedScriptJobs(state, roomCandidates);
+    return Object.freeze({
+      ...summary,
+      reauthorizationRequired: summary.reauthorizationRequired - confirmed.size,
+    });
+  });
 }
 
 export async function list(state: CronServiceState, opts?: { includeDisabled?: boolean }) {
@@ -267,7 +302,17 @@ export async function listPage(
             sortBy,
             sortDir,
           );
+          const roomCandidates = new Map<string, string>();
+          if (read.roomCandidates.size) {
+            for (const job of jobs) {
+              const key = read.roomCandidates.get(job.id);
+              if (key) {
+                roomCandidates.set(job.id, key);
+              }
+            }
+          }
           snapshot = {
+            roomCandidates,
             filteredJobs: filtered,
             sortBy,
             sortDir,
@@ -281,7 +326,15 @@ export async function listPage(
             }
           }
         }
-        const { jobs: sortedJobs, snapshotRevision } = snapshot;
+        // Session changes don't advance the cron revision. Bind all visible
+        // pages to the same room decisions, including off-page rows.
+        const { jobs: sortedJobs, roomCandidates } = snapshot;
+        const confirmed = roomCandidates.size
+          ? await confirmedScriptJobs(state, roomCandidates)
+          : undefined;
+        const snapshotRevision = confirmed?.size
+          ? sha256StableValue([snapshot.snapshotRevision, ...confirmed]).digest
+          : snapshot.snapshotRevision;
         const total = sortedJobs.length;
         const offset = Math.max(0, Math.min(total, Math.floor(opts?.offset ?? 0)));
         const defaultLimit = total === 0 ? 50 : total;
@@ -290,6 +343,13 @@ export async function listPage(
         const nextOffset = offset + jobs.length;
         return (result = {
           jobs,
+          ...(confirmed?.size
+            ? {
+                scriptRoomJobIds: new Set(
+                  jobs.filter((job) => confirmed.has(job.id)).map((job) => job.id),
+                ),
+              }
+            : {}),
           snapshotRevision,
           total,
           offset,
