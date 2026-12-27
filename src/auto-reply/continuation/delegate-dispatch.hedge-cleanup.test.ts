@@ -892,6 +892,11 @@ describe("hedge timer ref/handle cleanup", () => {
         loggerRecords.filter(({ message }) =>
           message.includes("[continuation:delegate-rejected] policy.cross_session_targeting"),
         ).length;
+      // A spawn posts its own event, so count only what tells the owner about a refusal.
+      const refusalNotices = () =>
+        enqueueSystemEventMock.mock.calls.filter(([text]) =>
+          String(text).includes("cross-session targeting is disabled by policy"),
+        ).length;
       setLive(armed);
       await enqueuePendingDelegate(sessionKey, {
         task: "return to another session",
@@ -912,7 +917,7 @@ describe("hedge timer ref/handle cleanup", () => {
 
       expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(spawned);
       expect(rejections()).toBe(1 - spawned);
-      expect(enqueueSystemEventMock).toHaveBeenCalledTimes(1 - spawned);
+      expect(refusalNotices()).toBe(1 - spawned);
       expect(pendingDelegateCount(sessionKey)).toBe(0);
 
       // Settled once: neither a later timer nor turning the gate back on starts it again.
