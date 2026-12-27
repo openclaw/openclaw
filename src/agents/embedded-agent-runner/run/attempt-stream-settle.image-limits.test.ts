@@ -251,15 +251,8 @@ describe("embedded provider image handoff", () => {
           media: mixed,
         },
       });
-      await (
-        await fallbackSession.agent.streamFn!(
-          model,
-          {
-            messages: [{ ...message, content: "listen", __openclaw: { media: mixed } }],
-          },
-          {},
-        )
-      ).result();
+      const mixedUser = { ...message, content: "listen", __openclaw: { media: mixed } };
+      await (await fallbackSession.agent.streamFn!(model, { messages: [mixedUser] }, {})).result();
       expect(provider?.messages[0]?.content).toContainEqual({
         type: "text",
         text: expect.stringContaining(ogg.url),
