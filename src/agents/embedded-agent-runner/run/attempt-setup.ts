@@ -458,6 +458,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
+      signal,
       supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,

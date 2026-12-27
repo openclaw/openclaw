@@ -3,6 +3,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
@@ -198,6 +199,26 @@ it.each([
     start.reject(new Error(reason));
   }
   await expect(images).rejects.toThrow(reason);
+});
+
+it("lets a stopped turn leave the wait for an earlier image", async () => {
+  const { sandbox, bridge, workspaceDir } = await open();
+  const controller = new AbortController();
+  const message = {
+    role: "user" as const,
+    content: "what is this",
+    timestamp: 1,
+    __openclaw: { media: [{ path: "media/inbound/a.png", contentType: "image/png" }] },
+  };
+  const hydrated = hydratePromptMediaMessages([message], {
+    model: { input: ["text", "image"] },
+    workspaceDir,
+    sandbox: { root: sandbox.workspaceDir, bridge },
+    signal: controller.signal,
+  });
+  expect(await pending(hydrated.catch(() => undefined))).toBe(true);
+  controller.abort(new Error("stopped"));
+  await expect(hydrated).rejects.toThrow("stopped");
 });
 
 it("lets a cancelled command stop waiting while the container still starts", async () => {

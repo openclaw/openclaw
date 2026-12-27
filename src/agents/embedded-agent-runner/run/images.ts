@@ -756,14 +756,17 @@ async function materializePromptMediaMessages(
       : [{ type: "text" as const, text: message.content }];
     const existingImages = content.filter((block): block is ImageContent => block.type === "image");
     const load = (media: readonly MediaFact[], inlineImages: ImageContent[]) =>
-      detectAndLoadPromptImages({
-        ...options,
-        prompt: "",
-        media,
-        existingImages: inlineImages,
-        existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
-        mediaImageLayout,
-      });
+      detectAndLoadPromptImages(
+        {
+          ...options,
+          prompt: "",
+          media,
+          existingImages: inlineImages,
+          existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
+          mediaImageLayout,
+        },
+        options.signal,
+      );
     const result = !options.model.input?.includes("image")
       ? { images: [], imageFactIndexes: [], failedMediaCount: 0 }
       : options.imageSessionKey &&
