@@ -187,6 +187,7 @@ function fixedTimeouts(source: ts.SourceFile) {
     seen: Set<ts.Node>,
     properties: Set<ts.Node>,
     include?: (key: string) => boolean,
+    entries = false,
   ) {
     const node = unwrapExpression(value);
     if (seen.has(node)) {
@@ -196,45 +197,55 @@ function fixedTimeouts(source: ts.SourceFile) {
     if (ts.isIdentifier(node)) {
       const initializer = constants.get(node.text);
       if (initializer) {
-        collectOptions(initializer, keys, seen, properties, include);
+        collectOptions(initializer, keys, seen, properties, include, entries);
       }
-    } else if (
-      ts.isCallExpression(node) &&
-      node.arguments[0] &&
-      ["freeze", "entries", "values", "fromEntries"].includes(objectMethod(node.expression) ?? "")
-    ) {
-      collectOptions(node.arguments[0], keys, seen, properties, include);
-    } else if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "filter"
-    ) {
-      const keep = entryFilter(node.arguments[0]);
-      if (keep) {
-        collectOptions(
-          node.expression.expression,
-          keys,
-          new Set(seen),
-          properties,
-          include ? (key) => keep(key) && include(key) : keep,
-        );
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const method = objectMethod(node.expression);
+      const first = node.arguments?.[0];
+      if (
+        first &&
+        (method === "freeze" ||
+          (entries &&
+            ts.isNewExpression(node) &&
+            ts.isIdentifier(node.expression) &&
+            node.expression.text === "Map"))
+      ) {
+        collectOptions(first, keys, seen, properties, include, entries);
+      } else if (first && method === (entries ? "entries" : "fromEntries")) {
+        collectOptions(first, keys, seen, properties, include, !entries);
+      } else if (
+        entries &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "filter"
+      ) {
+        const keep = entryFilter(first);
+        if (keep) {
+          collectOptions(
+            node.expression.expression,
+            keys,
+            new Set(seen),
+            properties,
+            include ? (key) => keep(key) && include(key) : keep,
+            true,
+          );
+        }
       }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen, properties, include);
+      collectOptions(node.expression, keys, seen, properties, include, entries);
     } else if (ts.isConditionalExpression(node)) {
       const left = new Set(keys);
       const right = new Set(keys);
-      collectOptions(node.whenTrue, left, new Set(seen), properties, include);
-      collectOptions(node.whenFalse, right, new Set(seen), properties, include);
+      collectOptions(node.whenTrue, left, new Set(seen), properties, include, entries);
+      collectOptions(node.whenFalse, right, new Set(seen), properties, include, entries);
       for (const key of left) {
         if (right.has(key)) {
           keys.add(key);
         }
       }
-    } else if (ts.isObjectLiteralExpression(node)) {
+    } else if (!entries && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen, properties, include);
+          collectOptions(property.expression, keys, seen, properties, include, entries);
         } else {
           const name = getPropertyNameText(property.name);
           if (name && !keys.has(name) && (!include || include(name))) {

@@ -64,6 +64,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "console.table(Object.entries(defaults));",
       "const entries = Object.entries(defaults); console.table(entries);",
       "console.log(Object.values(defaults));",
+      "new Map(Object.entries(defaults));",
       'Reflect.has(defaults, "timeoutMs");',
       'Object.prototype.hasOwnProperty.call(defaults, "timeoutMs");',
       "request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
@@ -113,6 +114,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       'request(Object.fromEntries(Object.entries({ timeoutMs: 3200, headers }).filter(([key]) => key === "headers")));',
     ].join("\n"),
   );
+  write("src/array.ts", "request({ timeoutMs: 3300, ...Object.values({ timeoutMs: 3400 }) });");
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
@@ -160,6 +162,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "apps/linux/worker.py:1 fixed timeout=3",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "scripts/download.sh:1 fixed --max-time 60",
+    "src/array.ts:1 fixed timeoutMs: 3300",
     "src/axios.ts:1 fixed timeout: 5000",
     "src/browser.ts:1 fixed timeout: 9000",
     "src/browser.ts:2 fixed timeout: 5000",
