@@ -179,6 +179,26 @@ it("stops a delayed TDLib send before its final effect after lease loss", async 
   expect(fs.existsSync(markerPath)).toBe(false);
 });
 
+it("keeps the missing upstream status distinct from the proxy's own 502", async () => {
+  vi.stubEnv("TELEGRAM_E2E_SKILL_DIR", undefined);
+  const runtime = await loadTelegramUserbotSkillRuntime();
+  const request = globalThis.fetch;
+  using upstream = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("upstream failed"));
+  const proxy = await runtime.startApiProxy({
+    assertHealthy() {},
+    whenUnhealthy: new Promise<Error>(() => {}),
+  });
+  try {
+    const result = await request(`${proxy.apiRoot}/botfixture/sendMessage`, { method: "POST" });
+    await result.text();
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(result.status).toBe(502);
+    expect(proxy.messageWriteStatuses()).toEqual(["sendMessage:unrecorded"]);
+  } finally {
+    await proxy.close();
+  }
+});
+
 it("loads the selected repository skill from a different working directory", async () => {
   const repoRoot = tempRoot();
   const skillPath = ".agents/skills/telegram-e2e-userbot";
