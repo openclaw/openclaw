@@ -456,6 +456,30 @@ describe("durable sandbox runtime generations", () => {
     },
   );
 
+  it("keeps a shared provider reservation with no recorded workspace unconfirmed", async () => {
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "rw";
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    const entry = {
+      containerName: "legacy-runtime",
+      backendId: "reserved-test",
+      sessionKey: "shared",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      runtimeState: "ready" as const,
+    };
+    await updateRegistry(entry);
+    await expect(resolve()).rejects.toThrow(/legacy-runtime.*no recorded workspace.*recreate/u);
+    expect(factory).not.toHaveBeenCalled();
+    await expectRuntime("legacy-runtime", entry);
+    const previous = await readRegistryEntry("legacy-runtime");
+    expect(previous?.workspaceDir).toBeUndefined();
+    expect(previous?.configHash).toBeUndefined();
+  });
+
   it("rejects a prepared exec removed during supervisor admission and finalizes its artifacts", async () => {
     const marker = path.join(state.make("sandbox-admission-"), "spawned");
     const finalizeExec = vi.fn(async () => {});

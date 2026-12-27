@@ -45,7 +45,9 @@ wait for recovery. An administrator can open **Files** to see the runtime name a
 instructions. If you switch engines, retire any unregistered shared sandboxes on the old
 engine first. Stop the Gateway before restoring old containers or changing the selected
 engine connection. Use separate, nonoverlapping directories for managed sandboxes and agent
-workspaces. A generated workspace directory must be a real directory.
+workspaces. Files inside an agent workspace are visible to sandboxes with `ro` or `rw` access
+to that workspace, including any sandbox directories you put there. A generated workspace
+directory must be a real directory.
 
 An existing Crabbox lease can also require recovery. If you previously shared an agent
 workspace read-write, open that workspace once to confirm it. Otherwise, save any remote
