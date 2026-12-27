@@ -304,6 +304,15 @@ export class PluginInstance {
       .length;
   }
 
+  get standaloneCallCount(): number {
+    return [...this.calls.values()].filter(
+      (call) =>
+        !call.cleanup &&
+        blocksServiceStop(call) &&
+        !call.context?.retainedInstances?.includes(this),
+    ).length;
+  }
+
   get admittedWorkCount(): number {
     return (
       this.retainedWorkCount +
@@ -548,6 +557,7 @@ export class PluginInstance {
       cleanup,
       ownerJoined: !cleanup && !joinDisposal,
       ownerLifetime: options.ownerLifetime,
+      context: pluginInvocationContext.getStore(),
     });
     const trace =
       areDiagnosticsEnabledForProcess() &&

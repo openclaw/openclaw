@@ -557,11 +557,10 @@ export function createPluginReloadCleanup({
       if (
         automatic &&
         (predecessors.length ||
-          instances.some(
-            (instance) =>
-              instance.ordinaryCallCount ||
-              (instance.retainedWorkCount &&
-                !(handOverTurns && pluginHandsOverTurns(instance.owner?.record))),
+          instances.some((instance) =>
+            handOverTurns && pluginHandsOverTurns(instance.owner?.record)
+              ? instance.standaloneCallCount
+              : instance.retainedWorkCount || instance.ordinaryCallCount,
           ))
       ) {
         throw new PluginAdmittedWorkDeferredError(

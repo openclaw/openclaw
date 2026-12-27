@@ -5,10 +5,11 @@ import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promis
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
-import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
+import { createRuntimePluginWork, retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../plugins/plugin-instance.types.js";
+import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -527,6 +528,7 @@ export function registerPluginRetainedWorkReloadTests(
   it.each([
     { work: "turn", turnHandover: true, drains: true },
     { work: "turn", turnHandover: false, drains: false },
+    { work: "turn call", turnHandover: true, drains: true },
     { work: "call", turnHandover: true, drains: false },
   ])(
     "settled automatic retry with a held $work and turnHandover=$turnHandover drains: $drains",
@@ -539,8 +541,18 @@ export function registerPluginRetainedWorkReloadTests(
       });
       const instance = fixture.instance();
       const call = createDeferredCore();
-      const release = work === "turn" ? instance.retainWork() : call.resolve;
-      const activeCall = work === "call" ? instance.run(() => call.promise) : undefined;
+      const turnWork = createRuntimePluginWork("prepared-generation-lease");
+      const turn = new PluginInvocationScope(fixture.previousRegistry, [], { work: turnWork });
+      const releaseTurn = work === "turn" ? instance.retainWork() : undefined;
+      const runCall = () => instance.run(() => call.promise);
+      const activeCall =
+        work === "call" ? runCall() : work === "turn call" ? turn.run(runCall) : undefined;
+      const release = () => {
+        call.resolve();
+        turn.release();
+        turnWork.release();
+        releaseTurn?.();
+      };
       const observation = observeRetainedWork(instance);
       const operation = observeSettlement(
         fixture.reload(undefined, ["first"], ["plugins.entries.first"]),

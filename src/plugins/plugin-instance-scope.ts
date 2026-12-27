@@ -24,6 +24,7 @@ export type PluginInstanceCall = {
   ownerJoined: boolean;
   ownerLifetime?: true;
   joinedByServiceStop?: true;
+  context?: PluginInvocationContext;
 };
 
 export type PluginInstanceConsumerState = {
@@ -52,6 +53,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;
+  readonly standaloneCallCount: number;
   readonly admittedWorkCount: number;
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
   waitForRetainedWork(
