@@ -899,14 +899,24 @@ public final class OpenClawChatViewModel {
 
     public func abort() {
         guard !self.usesWebConversation else { return }
-        let runIDs = self.stoppableRunIDs
+        let runIDs = self.abortableRunIDs
+        let replying = self.replyingRunIDs
         let abortKey = self.currentAbortKey
         guard !runIDs.isEmpty, self.abortingSessions.insert(abortKey).inserted else { return }
         let sessionKey = self.sessionKey
         let transport = self.transport
         Task {
             defer { self.abortingSessions.remove(abortKey) }
-            for runID in runIDs {
+            var stopping = replying ?? []
+            if replying == nil {
+                do {
+                    stopping = try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
+                        .replyingRunIDs(among: runIDs)
+                } catch {
+                    if self.currentAbortKey == abortKey { self.reportChatLoadFailure(error) }
+                }
+            }
+            for runID in stopping {
                 try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
             }
         }

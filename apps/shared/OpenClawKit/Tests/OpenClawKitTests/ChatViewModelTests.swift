@@ -13337,22 +13337,29 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.hasAbortableRun })
     }
 
-    @Test(arguments: ["followed", "started", "earliest"])
+    @Test(arguments: ["followed", "started", "snapshot", "queue"])
     func `stop leaves the messages waiting behind the reply`(known: String) async throws {
         let sessionId = "sess-main"
-        let sent = [("z-reply", "First"), ("a-waiting", "Second")].enumerated().map { index, message in
-            AnyCodable([
-                "role": "user",
-                "content": [["type": "text", "text": message.1]],
-                "timestamp": Double(index + 1),
-                "idempotencyKey": "\(message.0):user",
-            ] as [String: Any])
-        }
-        let history = historyPayload(sessionId: sessionId, messages: known == "earliest" ? sent : [])
+        let history = historyPayload(sessionId: sessionId)
+        // A chat just opened knows the runs only from the session list, until its history arrives.
+        var busyResponse: [String: Any] = [
+            "sessionKey": "main",
+            "sessionId": sessionId,
+            "messages": [Any](),
+            "pendingInputs": ["items": [["runId": "a-waiting", "state": "queued"]]],
+        ]
+        if known == "snapshot" { busyResponse["inFlightRun"] = ["runId": "z-reply", "text": ""] }
+        let busy = try JSONDecoder().decode(
+            OpenClawChatHistoryPayload.self,
+            from: JSONSerialization.data(withJSONObject: busyResponse))
+        let stopping = AsyncCounter()
         let (transport, vm) = try await bootstrapped(
-            makeViewModel(historyResponses: [history, history]),
+            makeViewModel(
+                historyResponses: [history],
+                historyResponseHook: { _, _, _ in await stopping.current() > 0 ? busy : nil }),
             sessionId: sessionId)
 
+        _ = await stopping.increment()
         await MainActor.run {
             // The Gateway lists queued inputs with the reply, in ID order.
             vm.updateActiveSessionRunIDs(["a-waiting", "z-reply"])
