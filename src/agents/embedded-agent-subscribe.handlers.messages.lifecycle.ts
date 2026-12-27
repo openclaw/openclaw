@@ -15,6 +15,7 @@ import {
   type AssistantSnapshotReasoning,
 } from "./embedded-agent-subscribe.assistant-snapshot.js";
 import {
+  readPendingToolMediaReply,
   recordPendingAssistantReplyDirectives,
   resolveManagedStreamMediaUrls,
 } from "./embedded-agent-subscribe.handlers.messages.replies.js";
@@ -96,6 +97,9 @@ export function handleMessageEnd(
       lastAssistant: ctx.state.lastAssistant,
       keptAnswer: ctx.state.keptAnswer,
       sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
+      // Later tools share the pending list. A retry must render this answer
+      // with only the choices and delivery flags available before the new input.
+      pendingToolMedia: readPendingToolMediaReply(ctx.state) ?? undefined,
       followingInputSends: { targets: 0, texts: 0, media: 0, sourceReplies: 0 },
     });
     ctx.state.inputAnswer = undefined;

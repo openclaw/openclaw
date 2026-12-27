@@ -43,7 +43,10 @@ import {
   normalizeEmbeddedRunAttemptResult,
   resolveSuccessfulToolNames,
 } from "./run/run-attempt-result.js";
-import { createPendingToolMediaCarry } from "./run/tool-media-payloads.js";
+import {
+  createPendingToolMediaCarry,
+  mergeAttemptToolMediaPayloads,
+} from "./run/tool-media-payloads.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { toNormalizedUsage } from "./usage-accumulator.js";
 
@@ -84,7 +87,40 @@ function deliveryRoute(
   };
 }
 
-function currentInputSends(
+function attachCompletedMedia(
+  payloads: ReplyPayload[],
+  pending: Pick<ReplyPayload, "mediaUrls" | "trustedLocalMedia" | "audioAsVoice"> | undefined,
+  carry: ReturnType<typeof createPendingToolMediaCarry>,
+) {
+  if (!payloads.length || !carry.hasMedia) {
+    return payloads;
+  }
+  const explicit = payloads.flatMap(resolveOutboundMediaUrls);
+  const owned = new Set(pending?.mediaUrls?.filter((url) => carry.includes(url)));
+  // Render the original options with the terminal selector. An image selected in
+  // Markdown also consumes its alternatives, never a later tool's files.
+  const canMerge = owned.size > 0 && explicit.every((url) => owned.has(url));
+  const claimed = canMerge && !explicit.length ? [...owned] : explicit;
+  if (claimed.length) {
+    carry.filterMedia(
+      (mediaUrls) =>
+        filterMessagingToolMediaDuplicates({
+          payloads: [{ mediaUrls }],
+          sentMediaUrls: claimed,
+        })[0]?.mediaUrls,
+    );
+  }
+  return canMerge
+    ? (mergeAttemptToolMediaPayloads({
+        payloads,
+        toolMediaUrls: claimed,
+        toolAudioAsVoice: pending?.audioAsVoice,
+        toolTrustedLocalMedia: pending?.trustedLocalMedia,
+      }) ?? payloads)
+    : payloads;
+}
+
+async function currentInputSends(
   state: Pick<
     Attempt,
     | "messagingToolSentTargets"
@@ -97,56 +133,81 @@ function currentInputSends(
   params: RunEmbeddedAgentParamsWithSessionFile,
   pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
 ) {
-  const boundary = state.answerSegments?.at(-1);
-  const sends = boundary?.followingInputSends;
-  const current = <T>(entries: T[], count = 0) => (count ? entries.slice(-count) : []);
-  const replies = state.messagingToolSourceReplyPayloads ?? [];
-  const currentReplies = current(replies, sends?.sourceReplies);
-  const previous = replies.slice(0, replies.length - currentReplies.length);
-  if (boundary || previous.length) {
-    // Seal only completed inputs with their original text offsets. The next attempt
-    // owns a fresh subscription, so its final answer cannot render these segments.
-    const completed = buildEmbeddedRunPayloads({
-      assistantTexts: state.assistantTexts?.slice(0, boundary?.textEnd ?? 0) ?? [],
-      lastAssistant: undefined,
-      answerSegments: state.answerSegments,
-      messagingToolSourceReplyPayloads: previous,
+  const segments = state.answerSegments ?? [];
+  const sends = segments.at(-1)?.followingInputSends;
+  const first = {
+    messagingToolSentTargets: state.messagingToolSentTargets.slice(),
+    messagingToolSentTexts: state.messagingToolSentTexts.slice(),
+    messagingToolSentMediaUrls: state.messagingToolSentMediaUrls.slice(),
+    messagingToolSourceReplyPayloads: state.messagingToolSourceReplyPayloads?.slice() ?? [],
+  };
+  // The histories are capped from the front. Split their tails newest first,
+  // so a later confirmation cannot suppress an earlier answer with the same file.
+  const tail = <T>(items: T[], count = 0) => items.splice(Math.max(0, items.length - count));
+  const take = (counts: typeof sends) => ({
+    messagingToolSentTargets: tail(first.messagingToolSentTargets, counts?.targets),
+    messagingToolSentTexts: tail(first.messagingToolSentTexts, counts?.texts),
+    messagingToolSentMediaUrls: tail(first.messagingToolSentMediaUrls, counts?.media),
+    messagingToolSourceReplyPayloads: tail(
+      first.messagingToolSourceReplyPayloads,
+      counts?.sourceReplies,
+    ),
+  });
+  const current = take(sends);
+  const previous = [first];
+  for (let i = segments.length - 1; i > 0; i--) {
+    previous[i] = take(segments[i - 1]?.followingInputSends);
+  }
+  let start = 0;
+  for (const [i, receipts] of previous.entries()) {
+    const segment = segments[i];
+    if (!segment && !receipts.messagingToolSourceReplyPayloads.length) {
+      continue;
+    }
+    const end = segment?.textEnd ?? start;
+    const answer = buildEmbeddedRunPayloads({
+      assistantTexts: state.assistantTexts?.slice(start, end) ?? [],
+      lastAssistant: segment?.lastAssistant,
+      keptAnswer: segment?.keptAnswer,
+      sourceReplyDeliveryState: segment?.sourceReplyDeliveryState,
+      assistantMessageIndex: segment?.messageEnd,
+      messagingToolSourceReplyPayloads: receipts.messagingToolSourceReplyPayloads,
       sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       config: params.config,
       sessionKey: params.sessionKey ?? params.sessionId,
       agentId: params.agentId,
       runId: `${params.runId}:preceding:${precedingReplies.length}`,
     });
-    // The previous answer owns attachments it already references. Keep those
-    // off the next answer even when block streaming was disabled.
-    const claimed = completed.flatMap(resolveOutboundMediaUrls);
-    if (claimed.length && params.sourceReplyDeliveryMode !== "message_tool_only") {
-      pendingToolMedia.filterMedia(
-        (mediaUrls) =>
-          filterMessagingToolMediaDuplicates({
-            payloads: [{ mediaUrls }],
-            sentMediaUrls: claimed,
-          })[0]?.mediaUrls,
-      );
-    }
+    start = end;
+    const automatic = params.sourceReplyDeliveryMode !== "message_tool_only";
+    const completed = automatic
+      ? attachCompletedMedia(answer, segment?.pendingToolMedia, pendingToolMedia)
+      : answer;
+    const route =
+      automatic && completed.length
+        ? { ...deliveryRoute(params, receipts), ...(await omitRewrittenSentMedia(receipts)) }
+        : undefined;
     for (const item of completed) {
-      const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
-      setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
-      precedingReplies.push(reply);
+      const matched =
+        route && !getReplyPayloadMetadata(item)?.sourceReplyTranscriptMirror
+          ? filterMessagingToolReplyPayload({ ...route, payload: item })
+          : [item];
+      for (const remaining of matched) {
+        if (remaining !== item && !hasReplyPayloadContent(remaining)) {
+          continue;
+        }
+        const reply = applyPreparedReplyMedia(remaining, state.preparedReplyMedia ?? []);
+        setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
+        precedingReplies.push(reply);
+      }
     }
   }
   if (precedingReplies.length > MAX_MESSAGING_HISTORY_ENTRIES) {
     precedingReplies.splice(0, precedingReplies.length - MAX_MESSAGING_HISTORY_ENTRIES);
   }
-  const receipts = {
-    messagingToolSentTargets: current(state.messagingToolSentTargets, sends?.targets),
-    messagingToolSentTexts: current(state.messagingToolSentTexts, sends?.texts),
-    messagingToolSentMediaUrls: current(state.messagingToolSentMediaUrls, sends?.media),
-  };
   return {
-    ...receipts,
-    messagingToolSourceReplyPayloads: currentReplies,
-    didSendViaMessagingTool: hasCommittedMessagingToolDeliveryEvidence(receipts),
+    ...current,
+    didSendViaMessagingTool: hasCommittedMessagingToolDeliveryEvidence(current),
     sourceReplyDelivered: sends?.sourceReplyDelivered,
     didDeliverSourceReplyViaMessageTool: sends?.deliveredViaMessageTool === true,
   };
@@ -188,15 +249,15 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       successfulToolNames.add(name);
     }
     pendingToolMedia.capture(attempt);
+    sourceInput = currentInput();
     delivered = copyAttemptDeliveryState(
       attempt.answerSegments?.length
         ? {
             ...attempt,
-            ...currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia),
+            ...(await currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia)),
           }
         : attempt,
     );
-    sourceInput = currentInput();
     if (handoff) {
       deliveryByHandoff.set(handoff, {
         pendingToolMedia,
@@ -334,16 +395,16 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continueAfterSupersededRuntime,
     retainAttempt,
     mergeToolMedia: pendingToolMedia.merge,
-    applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
+    applyDeliveryState: async <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,
-    ): T => {
+    ): Promise<T> => {
       if (!delivered) {
         return attempt;
       }
       if (!sameInput()) {
         delivered = {
           ...delivered,
-          ...currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia),
+          ...(await currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia)),
           sourceReplyDeliveryState: undefined,
         };
       }

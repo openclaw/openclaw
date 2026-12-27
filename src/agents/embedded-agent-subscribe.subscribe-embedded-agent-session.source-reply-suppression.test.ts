@@ -7,6 +7,7 @@ import {
   createStubSessionHarness,
   emitAssistantTextDelta,
   emitAssistantTextEnd,
+  emitToolRun,
 } from "./embedded-agent-subscribe.e2e-harness.js";
 import { subscribeEmbeddedAgentSession } from "./embedded-agent-subscribe.js";
 
@@ -270,6 +271,36 @@ describe("subscribeEmbeddedAgentSession", () => {
     await Promise.resolve();
 
     expect(onReasoningEnd).not.toHaveBeenCalled();
+  });
+
+  it("keeps the files pending at each input boundary when block replies are off", async () => {
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "pending-voice",
+      builtinToolNames: new Set(["tts"]),
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const voice = (name: string) =>
+      emitToolRun({
+        emit,
+        toolName: "tts",
+        toolCallId: name,
+        args: {},
+        isError: false,
+        result: { details: { media: { mediaUrl: `/tmp/${name}.opus`, audioAsVoice: true } } },
+      });
+    voice("first");
+    emitAssistantMessageEnd(emit, "MEDIA:/tmp/first.opus");
+    emit({ type: "message_end", message: { role: "user", content: "Again", timestamp: 2 } });
+    voice("second");
+    await subscription.waitForPendingEvents();
+    expect(subscription.answerSegments.at(-1)?.pendingToolMedia).toMatchObject({
+      mediaUrls: ["/tmp/first.opus"],
+      audioAsVoice: true,
+    });
+    expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual([
+      "/tmp/first.opus",
+      "/tmp/second.opus",
+    ]);
   });
 
   it("counts only sends after the newest user input for a continuation", async () => {

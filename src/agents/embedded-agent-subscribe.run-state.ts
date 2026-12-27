@@ -97,6 +97,7 @@ export class EmbeddedAgentSubscribeState {
     lastAssistant: AssistantHistoryMessage;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
+    pendingToolMedia?: BlockReplyPayload;
     followingInputSends?: {
       targets: number;
       texts: number;

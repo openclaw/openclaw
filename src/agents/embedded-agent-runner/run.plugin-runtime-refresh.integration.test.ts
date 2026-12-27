@@ -826,6 +826,13 @@ async function queueAccountRetry(
               messageEnd: 1 + completed.length,
               finalMessageStart: 1 + completed.length,
               lastAssistant: completed.at(-1) ?? call,
+              pendingToolMedia: delivery.toolMediaUrls?.length
+                ? {
+                    mediaUrls: delivery.toolMediaUrls,
+                    audioAsVoice: delivery.toolAudioAsVoice,
+                    trustedLocalMedia: delivery.toolTrustedLocalMedia,
+                  }
+                : undefined,
               sourceReplyDeliveryState: delivery.didDeliverSourceReplyViaMessageTool
                 ? "delivered"
                 : "missing",
@@ -945,6 +952,10 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
 it.each([
   "earlier answer",
   "earlier attachment",
+  "earlier markdown",
+  "earlier voice",
+  "earlier non-final send",
+  "earlier other chat",
   "sent here",
   "sent elsewhere",
   "sent after refresh",
@@ -962,11 +973,21 @@ it.each([
     ? path.join(state.workspaceDir, "report.txt")
     : "https://example.test/report.pdf";
   const pending = "https://example.test/totals.pdf";
-  const composed = scenario === "earlier answer" || scenario === "earlier attachment";
-  const other = scenario === "sent elsewhere";
+  const composed = scenario.startsWith("earlier");
+  const other = scenario === "sent elsewhere" || scenario === "earlier other chat";
+  const voice = scenario === "earlier voice";
+  const markdown = scenario === "earlier markdown";
+  const progress = scenario === "earlier non-final send" || scenario === "earlier other chat";
+  const selected = voice
+    ? "https://example.test/voice.opus"
+    : markdown
+      ? path.join(state.workspaceDir, "chosen.png")
+      : sent;
+  const generated = markdown ? [selected, path.join(state.workspaceDir, "unused.png")] : [selected];
+  const withAttachment = scenario !== "earlier answer";
   const inherited = scenario === "sent after refresh";
   const receipt = delivered(
-    { text: earlier, mediaUrls: [sent] },
+    { text: progress ? "Sending the file now." : earlier, mediaUrls: [sent] },
     other ? "telegram:999" : "telegram:123",
   );
   if (local) {
@@ -986,10 +1007,17 @@ it.each([
     {
       ...(composed
         ? {
+            ...(progress ? receipt : {}),
             assistantTexts: [
-              scenario === "earlier attachment" ? `${earlier}\nMEDIA:${sent}` : earlier,
+              markdown
+                ? `${earlier}\n\n![report](${selected})`
+                : withAttachment
+                  ? `${earlier}\nMEDIA:${selected}`
+                  : earlier,
             ],
-            toolMediaUrls: scenario === "earlier attachment" ? [sent] : [],
+            toolMediaUrls: withAttachment ? generated : [],
+            toolAudioAsVoice: voice,
+            toolTrustedLocalMedia: voice || markdown,
           }
         : {
             ...receipt,
@@ -1002,10 +1030,12 @@ it.each([
     "read",
   );
   const last = assistant(answer);
+  const followupFiles = voice || markdown ? [pending] : [];
   attempt.mockResolvedValueOnce(
     makeAttemptResult({
       sourceReplyDeliveryState: "missing",
       assistantTexts: [answer],
+      toolMediaUrls: followupFiles,
       lastAssistant: last,
       currentAttemptAssistant: last,
       lastAssistantTextMessageIndex: 1,
@@ -1040,9 +1070,16 @@ it.each([
     composed ? [earlier, answer] : [answer],
   );
   const expectedMedia = other || scenario === "rewritten file" ? [sent, pending] : [pending];
+  const previousMedia = withAttachment && !(progress && !other) ? [selected] : [];
   expect(final.replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
-    composed ? [scenario === "earlier attachment" ? [sent] : [], []] : [expectedMedia],
+    composed ? [previousMedia, followupFiles] : [expectedMedia],
   );
+  if (voice || markdown) {
+    expect(final.replyPayloads[0]?.trustedLocalMedia).toBe(true);
+    expect(final.replyPayloads[0]?.audioAsVoice === true).toBe(voice);
+    expect(final.replyPayloads[1]?.trustedLocalMedia).toBeFalsy();
+    expect(final.replyPayloads[1]?.audioAsVoice).toBeFalsy();
+  }
 });
 
 it.each(["quota", "billing"] as const)(

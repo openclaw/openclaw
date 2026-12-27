@@ -369,7 +369,7 @@ export async function runPreparedEmbeddedLoop(
             },
             async (attempt, captureContext) => {
               const assistant = resolveCurrentAttemptAssistant(attempt);
-              refresh.applyDeliveryState(attempt);
+              await refresh.applyDeliveryState(attempt);
               attempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
                 attempt,
                 params.replyOperation?.sourceReplyDelivered ? "delivered" : "missing",
@@ -476,7 +476,7 @@ export async function runPreparedEmbeddedLoop(
         if (dispatchedAttempt.rawAttempt.hasSuccessfulModelResponse) {
           recordRunModelProgress(runRetryBudget);
         }
-        const rawAttempt = refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
+        const rawAttempt = await refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
         attemptCarryover.apply(rawAttempt);
         rawAttempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
           rawAttempt,

@@ -186,6 +186,9 @@ export function createPendingToolMediaCarry() {
     get hasMedia() {
       return batches.some((batch) => batch.toolMediaUrls?.length);
     },
+    includes(url: string) {
+      return batches.some((batch) => batch.toolMediaUrls?.includes(url));
+    },
     filterMedia(remaining: (mediaUrls: string[]) => string[] | undefined) {
       // A later attempt can send a file from an earlier batch. Keep ownership
       // on the original batch, including the provenance used to authorize TTS.
