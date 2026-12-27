@@ -455,6 +455,68 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun onlyTheSavedResultCanSupplyTheTerminalOutcome() {
+    val item = ChatAgentActivity("tool:exec", "tool", "end", "Exec", toolCallId = "exec", status = "completed")
+    val content = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))
+    val invocation = ChatMessage("call", "assistant", listOf(content), 1, runId = "run", activity = listOf(item))
+    val history = listOf(user.copy(runId = "run"), invocation, result("exec"))
+    val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
+    for (status in listOf("failed", "blocked")) {
+      val live = second.copy(activity = item.copy(status = status), isComplete = true, result = "old")
+      for (messages in listOf(history, history + answer)) {
+        val rows = timeline(messages, listOf(live), runs = 0).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+        assertEquals(1, rows.size)
+        val tool =
+          rows
+            .single()
+            .tools
+            .single()
+            .activity
+        assertEquals(status, tool.activity?.status)
+        assertEquals("output", tool.result)
+      }
+    }
+  }
+
+  @Test fun savedDispatcherResultKeepsTheResolvedCommand() {
+    val args = Json.parseToJsonElement("""{"id":"exec","args":{"command":"check report"}}""").jsonObject
+    val live = second.copy(name = "dispatch_action", args = args, result = "old", isComplete = true)
+    val saved = ChatToolActivity("exec", "dispatch_action", null, "saved", false)
+    val message = result("exec").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = saved)))
+    val group = timeline(listOf(user, message), listOf(live)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val row = group.tools.single().activity
+    assertEquals("exec", row.name)
+    assertEquals("check report", completedCommandText(row))
+    assertEquals("saved", row.result)
+  }
+
+  @Test fun emptyResultWithoutACallRetiresOnlyItsOwnLiveOutput() {
+    val empty = ChatToolActivity("exec", "tool", null, null, false)
+    val saved = result("exec").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = empty)))
+    val live = second.copy(isError = true, result = "stale")
+    val other = live.copy(runId = "other", result = "other output")
+    val group = timeline(listOf(user, saved), listOf(live, other), runs = 2).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val row = group.tools.single { it.key == "run:exec" }
+    assertNull(row.activity.result)
+    assertFalse(row.activity.hasFailedOutcome)
+    assertTrue(group.liveTools.getValue(row.identity).isComplete)
+    assertEquals(
+      "other output",
+      group.tools
+        .single { it.key == "other:exec" }
+        .activity.result,
+    )
+    val ambiguous = timeline(listOf(user, saved.copy(runId = null)), listOf(live, other), runs = 2)
+    assertEquals(
+      listOf("stale", "other output"),
+      ambiguous.items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .map { it.activity.result },
+    )
+  }
+
   @Test fun distinctCallIdentitiesKeepTheirRowsWhenDisplayKeysMatch() {
     val calls =
       ChatMessage(

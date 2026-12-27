@@ -16,7 +16,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
-  val hasSavedResult: Boolean = false,
+  val savedResult: ChatToolActivity? = null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -121,6 +121,8 @@ internal data class PreparedChatHistory(
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
   val liveDisclosureKeys: Map<String, String>,
+  val emptyResults: Map<String, List<ChatTimelineTool>>,
+  val firstPrompt: String?,
 )
 
 internal fun prepareChatHistory(
@@ -129,7 +131,12 @@ internal fun prepareChatHistory(
   mainSessionKey: String,
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
-  val rows = buildTranscriptTimeline(messages, toolScopes)
+  val emptyResults = mutableMapOf<String, MutableList<ChatTimelineTool>>()
+  val tools =
+    projectTranscriptToolActivity(messages) { index, result ->
+      emptyResults.getOrPut(toolScopes[index]) { mutableListOf() }.add(result)
+    }
+  val rows = buildTranscriptTimeline(messages, toolScopes, tools)
   val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
   val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
   val liveDisclosureKeys = mutableMapOf<String, String>()
@@ -172,6 +179,13 @@ internal fun prepareChatHistory(
     toolScope = messages.currentToolScope(toolScopes),
     toolScopesByRun = toolScopesByRun,
     liveDisclosureKeys = liveDisclosureKeys,
+    emptyResults = emptyResults,
+    firstPrompt =
+      if (messages.any { it.turnBoundary || it.transcriptMarker != null || it.isForwardedBoundary() || it.isHiddenHarnessContext() }) {
+        null
+      } else {
+        messages.firstOrNull { it.startsUserTurn() }?.toolScopeKey()
+      },
   )
 }
 
@@ -261,8 +275,8 @@ internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
   toolScopes: List<String>,
+  toolsByMessage: List<TranscriptMessageTools>,
 ): MutableList<ChatTimelineItem> {
-  val toolsByMessage = projectTranscriptToolActivity(messages)
   return mutableListOf<ChatTimelineItem>().apply {
     val completedTools = mutableListOf<TranscriptTool>()
     var completedToolsKey: String? = null
@@ -609,11 +623,11 @@ private fun classifyTranscriptMessage(
 private class TranscriptTool(
   var activity: ChatToolActivity,
   var runId: String?,
-  var hasSavedResult: Boolean,
+  var savedResult: ChatToolActivity?,
   var lastFailureMessageIndex: Int,
 ) {
   val pending: Boolean
-    get() = !hasSavedResult && !activity.hasTerminalOutcome
+    get() = savedResult == null && !activity.hasTerminalOutcome
 }
 
 internal val ChatToolActivity.hasTerminalOutcome: Boolean
@@ -629,7 +643,10 @@ private class TranscriptMessageTools {
 private val ChatToolActivity.requiresReply: Boolean
   get() = hasFailedOutcome || activity?.status == "blocked"
 
-private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<TranscriptMessageTools> {
+private fun projectTranscriptToolActivity(
+  messages: List<ChatMessage>,
+  onEmptyResult: (Int, ChatTimelineTool) -> Unit,
+): List<TranscriptMessageTools> {
   val projected = messages.map { TranscriptMessageTools() }
   val calls = mutableMapOf<String, MutableMap<String?, TranscriptTool>>()
   var turnRunId: String? = null
@@ -671,7 +688,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         }
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
-        owner.hasSavedResult = true
+        owner.savedResult = tool
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -684,8 +701,10 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         val emptyOrphan =
           result && tool.name == "tool" && tool.detail.isNullOrBlank() &&
             tool.result.isNullOrBlank() && !tool.isError && tool.arguments.isNullOrEmpty()
-        if (!emptyOrphan) {
-          val projection = TranscriptTool(tool, message.runId, result || tool.result != null, if (tool.requiresReply) messageIndex else -1)
+        if (emptyOrphan) {
+          tool.toolCallId?.let { id -> onEmptyResult(messageIndex, ChatTimelineTool("${message.runId.orEmpty()}:$id", tool)) }
+        } else {
+          val projection = TranscriptTool(tool, message.runId, tool.takeIf { result || it.result != null }, if (tool.requiresReply) messageIndex else -1)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -720,11 +739,11 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity, part.hasSavedResult)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, part.savedResult)
       } else {
         previous.copy(
           activity = mergeToolActivity(previous.activity, part.activity),
-          hasSavedResult = previous.hasSavedResult || part.hasSavedResult,
+          savedResult = part.savedResult ?: previous.savedResult,
         )
       }
   }

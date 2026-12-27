@@ -1117,6 +1117,38 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun attachedResultBeforeAnyPromptStaysAboveTheFirstUnrelatedSend() =
+    runTest {
+      withPendingRunReplay {
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","hasActiveRun":true,"activeRunIds":["remote"]}}""")
+        val payload = json.parseToJsonElement(remoteResult).jsonObject + ("sessionKey" to JsonPrimitive(owner.sessionKey))
+        controller.handleGatewayEvent("session.tool", JsonObject(payload).toString())
+        assertEquals("refused", controller.attachedRows().single().result)
+        assertTrue(send("newer"))
+        val visible = controller.selectedActiveRunPresentation.value
+        val rows =
+          prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey)
+            .buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
+            .items
+        val prompt = rows.filterIsInstance<ChatTimelineItem.Message>().single()
+        val tools = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
+        assertEquals(1, tools.size)
+        assertTrue(rows.indexOf(tools.single()) > rows.indexOf(prompt))
+        assertEquals(
+          "refused",
+          tools
+            .single()
+            .tools
+            .single()
+            .activity.result,
+        )
+        val boundary = listOf(prompt.message.copy(turnBoundary = true))
+        val reset = prepareChatHistory(boundary, owner.sessionKey, owner.sessionKey).buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
+        assertTrue(reset.items.none { it is ChatTimelineItem.ToolActivity })
+      }
+    }
+
+  @Test
   fun legacyCallIdCanStartFreshOnTheNextPrompt() = assertRunlessToolOwnership(retireRemote = true, nextPrompt = true)
 
   private fun assertRunlessToolOwnership(
