@@ -195,7 +195,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         )
       ) {
         throw new Error(
-          operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),
+          operatorRefusalText("automation-turn-limited", `run the automation ${action} action`),
         );
       }
       if (managementAuthority && !managementAuthority.allowsMethod(`cron.${action}`)) {

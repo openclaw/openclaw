@@ -406,6 +406,13 @@ export function recordOperationTimingEvent(
         return;
       }
       if (evt.phase === "response" && (evt.outcome === "ok" || evt.outcome === "error")) {
+        if (evt.outcome === "error") {
+          store.counter(
+            "openclaw_gateway_rpc_failures_total",
+            "Gateway RPC error responses sent, by method and error code.",
+            { method: evt.method, error_code: evt.errorCode ?? "other" },
+          );
+        }
         if (
           evt.outcome === "ok" &&
           evt.firstResponse !== false &&

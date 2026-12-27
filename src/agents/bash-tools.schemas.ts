@@ -1,6 +1,10 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
+import {
+  isSecretEgressProxyActive,
+  secretEgressProxyRestrictsTraffic,
+} from "../secrets/egress-proxy/registry.js";
+import { isRequestedExecTargetAllowed, resolveExecHost } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
@@ -56,6 +60,12 @@ export const execSchema = Type.Object({
       description: "Host elevation if allowed.",
     }),
   ),
+  secretProxy: Type.Optional(
+    Type.Boolean({
+      description:
+        "Gateway host only. false: skip OpenClaw's secret proxy; the command gets no protected stored secrets. Use for a daemon that detaches itself, or a background service that must survive a Gateway restart, when it needs no stored secret.",
+    }),
+  ),
   host: optionalStringEnum(EXEC_TOOL_HOST_VALUES, {
     description: "Omit: named node or configured host. auto: configured host.",
   }),
@@ -72,27 +82,40 @@ export const execSchema = Type.Object({
   ),
 });
 
-export function createExecSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+export function createExecSchema(defaults?: ExecSchemaDefaults) {
   return execSchemas(defaults).standard;
 }
 
-export function createExecCompletionSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+export function createExecCompletionSchema(defaults?: ExecSchemaDefaults) {
   return execSchemas(defaults).completion;
 }
 
+type ExecSchemaDefaults = Pick<
+  ExecToolDefaults,
+  "host" | "sandbox" | "sandboxRequired" | "elevated"
+>;
+
+function offersSecretProxyOptOut(defaults?: ExecSchemaDefaults): boolean {
+  if (!isSecretEgressProxyActive() || secretEgressProxyRestrictsTraffic()) {
+    return false;
+  }
+  if (defaults?.sandboxRequired) {
+    return false;
+  }
+  const mayElevate = defaults?.elevated?.enabled === true && defaults.elevated.allowed;
+  return (
+    resolveExecHost({ elevated: false }, defaults) === "gateway" ||
+    (mayElevate && resolveExecHost({ elevated: true }, defaults) === "gateway")
+  );
+}
+
 const execSchemas = createCachedToolSchema({
-  key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
+  key: (defaults?: ExecSchemaDefaults) =>
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}:${offersSecretProxyOptOut(defaults)}`,
   build: buildExecSchemas,
 });
 
-function buildExecSchemas(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+function buildExecSchemas(defaults?: ExecSchemaDefaults) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
   const placementSandbox = defaults?.sandbox?.placement === true;
   const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
@@ -107,13 +130,18 @@ function buildExecSchemas(
           placementSandbox,
         })),
   );
-  const standard = Type.Object({
+  const complete = Type.Object({
     ...execSchema.properties,
     host: optionalStringEnum(hosts, {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
   });
-  return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
+  return offersSecretProxyOptOut(defaults)
+    ? { standard: complete, completion: Type.Omit(complete, ["yieldMs", "background"]) }
+    : {
+        standard: Type.Omit(complete, ["secretProxy"]),
+        completion: Type.Omit(complete, ["secretProxy", "yieldMs", "background"]),
+      };
 }
 
 export const nodeExecSchema = Type.Object({

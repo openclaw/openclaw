@@ -14,6 +14,7 @@ import type {
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
+import type { SessionSuspensionParams } from "./session-suspension.js";
 
 export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   cfg: OpenClawConfig | undefined;
@@ -48,4 +49,5 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   skipAuthProfileRuntime?: boolean;
   abortSignal?: AbortSignal;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
 } & ModelManifestNormalizationContext;

@@ -17,6 +17,7 @@ import type {
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
+import type { SessionSuspensionParams } from "../session-suspension.js";
 import type { RunEntryGoalUsage } from "./run-entry-goal-usage.js";
 import type {
   RunEntryCandidatePlan,
@@ -94,6 +95,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     pinnedHarnessId?: string;
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
+    onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   } & ModelManifestNormalizationContext &
     Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "stopAfterAttempt">;
   identity: {

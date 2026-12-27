@@ -112,10 +112,6 @@ extension RootTabs {
     enum SidebarScreen: Equatable {
         case dashboard(String)
         case chat, sessions, files, desktop, terminal, automations, usage
-
-        var drawsOwnHeader: Bool {
-            self == .sessions || self == .files
-        }
     }
 
     enum SidebarLayoutMode: Equatable {
@@ -282,6 +278,10 @@ extension RootTabs {
             else { return nil }
             return destination
         }
+    }
+
+    static func visiblePinnedSidebarPages(from storage: String, isDesktopAvailable: Bool) -> [SidebarDestination] {
+        self.pinnedSidebarPages(from: storage).filter { $0 != .desktop || isDesktopAvailable }
     }
 
     static func pinnedSidebarPagesStorage(_ pages: [SidebarDestination]) -> String {
