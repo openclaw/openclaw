@@ -1996,7 +1996,8 @@ private fun ChatMessageList(
       timeline = timeline,
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
-      itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
+      historyPaging = historyPaging,
+      onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(true) },
     )
   DisposableEffect(sessionKey, turnRecapResolver) {
     onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
