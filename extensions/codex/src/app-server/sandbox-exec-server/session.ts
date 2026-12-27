@@ -7,6 +7,7 @@ import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
   assertNoReadOnlyDescendant,
+  assertNoExplicitFsSandboxReadDeny,
   assertResolvedFsSandboxAccess,
   joinSandboxChildPath,
   normalizeSandboxAbsolutePath,
@@ -115,11 +116,15 @@ async function authorizePhysicalCopySourceReadPath(
     if (policyPaths.length === 0) {
       return {};
     }
-    assertResolvedFsSandboxAccess(
-      policy,
-      policyPaths.map((policyPath) => ({ path: policyPath, access: "read" as const })),
-    );
-    return { expectedPolicyPath: policyPaths[0] };
+    const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
+    assertResolvedFsSandboxAccess(policy, [
+      { path: sourcePath, access: "read" },
+      { path: requiredPolicyPath!, access: "read" },
+    ]);
+    for (const alternatePolicyPath of alternatePolicyPaths) {
+      assertNoExplicitFsSandboxReadDeny(policy, alternatePolicyPath);
+    }
+    return { expectedPolicyPath: requiredPolicyPath };
   } catch (error) {
     if (
       error instanceof Error &&

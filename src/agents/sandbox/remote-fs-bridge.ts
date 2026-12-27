@@ -169,27 +169,23 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   ): Promise<string[]> {
     const paths = [selectedPolicyPath];
     for (const mount of this.getMounts()) {
-      try {
-        const canonicalRoot = await this.resolveCanonicalPath({
-          containerPath: mount.containerRoot,
-          mountRootPath: mount.containerRoot,
-          action: "authorize file reads",
-          signal,
-        });
-        const relative = path.posix.relative(canonicalRoot.canonicalPath, canonicalDirectoryPath);
-        if (relativePathEscapesContainerRoot(relative)) {
-          continue;
-        }
-        const basePolicyPath =
-          relative === "" ? mount.containerRoot : path.posix.join(mount.containerRoot, relative);
-        const policyPath = leafBasename
-          ? path.posix.join(basePolicyPath, leafBasename)
-          : basePolicyPath;
-        if (!paths.includes(policyPath)) {
-          paths.push(policyPath);
-        }
-      } catch {
+      const canonicalRoot = await this.resolveCanonicalPath({
+        containerPath: mount.containerRoot,
+        mountRootPath: mount.containerRoot,
+        action: "authorize file reads",
+        signal,
+      });
+      const relative = path.posix.relative(canonicalRoot.canonicalPath, canonicalDirectoryPath);
+      if (relativePathEscapesContainerRoot(relative)) {
         continue;
+      }
+      const basePolicyPath =
+        relative === "" ? mount.containerRoot : path.posix.join(mount.containerRoot, relative);
+      const policyPath = leafBasename
+        ? path.posix.join(basePolicyPath, leafBasename)
+        : basePolicyPath;
+      if (!paths.includes(policyPath)) {
+        paths.push(policyPath);
       }
     }
     return paths;

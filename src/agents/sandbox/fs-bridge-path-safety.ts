@@ -215,6 +215,32 @@ export class SandboxFsPathGuard {
     return (await this.resolveReadPolicyTarget(target, signal)).policyPath;
   }
 
+  async resolveReadPolicyPaths(
+    target: SandboxResolvedFsPath,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
+    const observedPath = await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath);
+    const first = this.policyPathForCanonicalHostIdentity(resolved.target, observedPath);
+    const canonicalHostPath = normalizeSandboxHostPath(observedPath);
+    const paths = [first];
+    for (const mount of this.mountsByContainer) {
+      if (!isPathInside(mount.canonicalHostRoot, canonicalHostPath)) {
+        continue;
+      }
+      const relative = path.relative(mount.canonicalHostRoot, canonicalHostPath);
+      const policyPath = normalizeContainerPathCore(
+        relative
+          ? path.posix.join(mount.containerRoot, ...relative.split(path.sep))
+          : mount.containerRoot,
+      );
+      if (!paths.includes(policyPath)) {
+        paths.push(policyPath);
+      }
+    }
+    return paths;
+  }
+
   private policyPathForCanonicalHostIdentity(
     target: SandboxResolvedFsPath,
     observedPath: string,

@@ -418,6 +418,40 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "fails closed when a remote mount root cannot be resolved",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const original = fixture.runtime.runRemoteShellScript.bind(fixture.runtime);
+      const runtime = {
+        ...fixture.runtime,
+        remoteAgentWorkspaceDir: agentRoot,
+        async runRemoteShellScript(command: Parameters<typeof original>[0]) {
+          if (command.args?.includes(agentRoot)) {
+            throw new Error("remote mount lookup failed");
+          }
+          return await original(command);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "team/inbox" }),
+      ).rejects.toThrow("remote mount lookup failed");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "sanitizes admitted directory listing failures",
     async () => {
       const fixture = await createFixture();

@@ -84,6 +84,8 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   readonly copySourceAdmission: CopySourceAdmission = {
     resolvePolicyPath: async (params) =>
       await this.pathGuard.resolveReadPolicyPath(this.resolveResolvedPath(params), params.signal),
+    resolvePolicyPaths: async (params) =>
+      await this.pathGuard.resolveReadPolicyPaths(this.resolveResolvedPath(params), params.signal),
     readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
   };
 

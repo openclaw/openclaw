@@ -178,6 +178,18 @@ describe("sandbox effective filesystem mounts", () => {
     });
   });
 
+  it("returns all policy paths for overlapping mounted roots", async () => {
+    await withTempDir("openclaw-overlapping-policy-", async (workspace) => {
+      await fs.mkdir(path.join(workspace, "team/inbox"), { recursive: true });
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, { binds: [`${workspace}:/data:rw`] }),
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "team/inbox" }),
+      ).resolves.toEqual(expect.arrayContaining(["/workspace/team/inbox", "/data/team/inbox"]));
+    });
+  });
+
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));

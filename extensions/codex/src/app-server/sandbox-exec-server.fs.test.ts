@@ -280,6 +280,38 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(copyFile).not.toHaveBeenCalled();
   });
 
+  it("allows an unmentioned alternate mount name for an admitted directory", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPath: async () => "/workspace/public/dir",
+        resolvePolicyPaths: async () => ["/workspace/public/dir", "/workspace/agent/dir"],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).resolves.toEqual({});
+    expect(readDirectory).toHaveBeenCalledWith({
+      filePath: "/workspace/public/dir",
+      expectedPolicyPath: "/workspace/public/dir",
+    });
+  });
+
   it("preserves the requested source entry kind for recursive copy", async () => {
     const mkdirp = vi.fn(async () => undefined);
     const readFile = vi.fn(async () => {
