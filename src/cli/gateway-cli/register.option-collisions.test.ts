@@ -219,6 +219,20 @@ describe("gateway register option collisions", () => {
     expectCliError(expect.stringContaining("Invalid --days"));
   });
 
+  it.each([
+    ["", []],
+    ["   ", []],
+    ["", ["--all-agents"]],
+    ["   ", ["--all-agents"]],
+  ] as const)(
+    "rejects blank usage-cost --agent %j with extra %j instead of querying a fallback scope",
+    async (agent, extra) => {
+      await parse("usage-cost", "--agent", agent, ...extra, "--json");
+
+      expectCliError("--agent must not be blank");
+    },
+  );
+
   it("rejects combining --url and --port for gateway call", async () => {
     await parse("call", "health", "--url", "ws://127.0.0.1:19084", "--port", "19084", "--json");
 

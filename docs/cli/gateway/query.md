@@ -68,11 +68,11 @@ openclaw gateway usage-cost --agent work --json
 openclaw gateway usage-cost --all-agents
 ```
 
-| Flag            | Default | Description                                              |
-| --------------- | ------- | -------------------------------------------------------- |
-| `--days <days>` | `30`    | Number of days to include.                               |
-| `--agent <id>`  | none    | One configured agent.                                    |
-| `--all-agents`  | off     | Total for all agents. Cannot be combined with `--agent`. |
+| Flag            | Default | Description                                                                                    |
+| --------------- | ------- | ---------------------------------------------------------------------------------------------- |
+| `--days <days>` | `30`    | Number of days to include.                                                                     |
+| `--agent <id>`  | none    | One configured agent. Omit the flag for the default agent; empty or blank values are rejected. |
+| `--all-agents`  | off     | Total for all agents. Cannot be combined with `--agent`, including an empty value.             |
 
 The command warns when totals may be incomplete. Run it again later for updated
 totals. Scripts can check `cacheStatus` in the JSON output.
