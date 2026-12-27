@@ -5089,6 +5089,7 @@ class ChatController internal constructor(
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
+                if (historyWindow != null && _sessionId.value != null && _sessionId.value != history.sessionId) clearLiveTools()
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -5161,9 +5162,6 @@ class ChatController internal constructor(
                     completedNewestItemId =
                       if (completionSettled) history.messages.lastOrNull()?.recapAnchorId else previousAnchor?.completedNewestItemId,
                   )
-                if (_sessionId.value != null && _sessionId.value != history.sessionId) {
-                  toolsAwaitingRun.values.removeAll { it.sessionId == null || it.sessionId != history.sessionId }
-                }
                 _sessionId.value = history.sessionId
                 history.sessionId?.let { sessionId ->
                   lastSelectedChatSessionByOwner[ChatAgentSessionSelectionOwner(requestCacheScope?.gatewayId, requestAgentId)]
@@ -7397,7 +7395,9 @@ class ChatController internal constructor(
     val reason = payload["reason"].asStringOrNull()
     if (eventKey == _sessionKey.value) {
       synchronized(gatewayScopeApplyLock) {
-        if (reason == "reset" || phase == "reset" || entry?.hasActiveRun == false || entry?.activeRunIds?.isEmpty() == true) {
+        if (reason == "reset" || phase == "reset") {
+          clearLiveTools()
+        } else if (entry?.hasActiveRun == false || entry?.activeRunIds?.isEmpty() == true) {
           toolsAwaitingRun.clear()
         } else if (phase == "end" || phase == "error") {
           val runId = payload.nonBlankString("runId")
@@ -7668,7 +7668,7 @@ class ChatController internal constructor(
           if ((sessionTool || remote) && (owner == null || !matchesSelectedSession(owner, payload))) return
           val key = owner to toolCallId
           val awaiting = if (remote && owner != null && (awaitingToolHistory() || !currentSelectedSession().advertisesRun(owner.runId))) owner to toolCallId else null
-          val sessionId = payload.nonBlankString("sessionId") ?: _sessionId.value
+          val sessionId = payload.nonBlankString("sessionId") ?: _sessionId.value.takeUnless { awaitingToolHistory() }
           val staged = awaiting?.let(toolsAwaitingRun::get)?.takeIf { it.scope == currentCacheScope() && (it.sessionId == null || sessionId == null || it.sessionId == sessionId) }
           val existing = if (awaiting != null) staged?.call else turnToolCallsById[key]
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
@@ -7859,6 +7859,12 @@ class ChatController internal constructor(
     }
   }
 
+  private fun clearLiveTools() {
+    toolsAwaitingRun.clear()
+    turnToolCallsById.clear()
+    publishPendingToolCalls()
+  }
+
   private fun clearLiveRunUi(
     runId: String? = null,
     owner: ChatComposerOwner? = currentChatComposerRoutingOwner(),
@@ -7870,13 +7876,12 @@ class ChatController internal constructor(
         streamingAssistantState.value = null
       }
       if (runId == null) {
-        toolsAwaitingRun.clear()
-        turnToolCallsById.clear()
+        clearLiveTools()
       } else {
         toolsAwaitingRun.keys.removeAll { it.first == retiringOwner }
         turnToolCallsById.keys.removeAll { it.first == retiringOwner }
+        publishPendingToolCalls()
       }
-      publishPendingToolCalls()
     }
   }
 

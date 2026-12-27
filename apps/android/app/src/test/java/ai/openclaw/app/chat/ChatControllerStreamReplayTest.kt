@@ -1212,8 +1212,13 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun resetRetainsOnlyTheReplacementSessionsSingleToolResult() = assertToolResultDuringReset("agent")
+
+  @Test
+  fun resetDoesNotStampAnEarlySessionToolWithTheOldSessionId() = assertToolResultDuringReset("session.tool")
+
   @OptIn(ExperimentalCoroutinesApi::class)
-  fun resetRetainsOnlyTheReplacementSessionsSingleToolResult() =
+  private fun assertToolResultDuringReset(event: String) =
     runTest {
       val gateway = ScriptedGateway(json)
       gateway.respondWith("sessions.messages.subscribe", "{}")
@@ -1232,7 +1237,8 @@ class ChatControllerStreamReplayTest {
       val fields = json.parseToJsonElement(remoteResult).jsonObject
       for (id in listOf("old", "new")) {
         val tool = JsonObject(fields.getValue("data").jsonObject + ("toolCallId" to JsonPrimitive(id)))
-        controller.handleGatewayEvent("agent", JsonObject(fields + ("sessionId" to JsonPrimitive(id)) + ("data" to tool)).toString())
+        val addressed = if (id == "new" && event == "session.tool") fields else fields + ("sessionId" to JsonPrimitive(id))
+        controller.handleGatewayEvent(event, JsonObject(addressed + ("data" to tool)).toString())
       }
       assertTrue(controller.toolActivities.value.isEmpty())
       history.complete("""{"sessionId":"new","messages":[],"sessionInfo":$session}""")

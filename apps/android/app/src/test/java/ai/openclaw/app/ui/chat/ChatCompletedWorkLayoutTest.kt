@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -318,11 +319,8 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
   }
 
-  @Test
-  fun disconnectRetiresLiveOutputEvenWhenTheSameChatReopens() {
+  private fun showLiveToolFailure(): Pair<SemanticsNodeInteraction, SemanticsNodeInteraction> {
     showToolResults(emptyList())
-    val connection = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
-    val online = connection.value
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"check","args":{"command":"check report"}}}""")
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"check","result":"Report unavailable","isError":true}}""")
@@ -332,6 +330,34 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNode(hasText("check report") and hasClickAction()).performClick()
     val output = composeRule.onNodeWithText("Report unavailable", useUnmergedTree = true)
     output.assertIsDisplayed()
+    return tools to output
+  }
+
+  @Test
+  fun resetRetiresLiveOutputWithoutChangingChatSelection() {
+    val (tools, output) = showLiveToolFailure()
+    val selection = model.chatSelectionGeneration.value
+    composeRule.runOnIdle { model.refreshChat() }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
+    output.assertIsDisplayed()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("sessions.changed", """{"reason":"reset","session":{"key":"$SESSION","sessionId":"replacement","agentId":"main"}}""")
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatSessions.value.any { it.key == SESSION && it.sessionId == "replacement" } } }
+    composeRule.runOnIdle {
+      assertEquals(SESSION, model.chatSessionKey.value)
+      assertEquals(selection, model.chatSelectionGeneration.value)
+      assertTrue(model.gatewayConnectionDisplay.value.isConnected)
+    }
+    output.assertDoesNotExist()
+    tools.assertDoesNotExist()
+  }
+
+  @Test
+  fun disconnectRetiresLiveOutputEvenWhenTheSameChatReopens() {
+    val (tools, output) = showLiveToolFailure()
+    val connection = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
+    val online = connection.value
     composeRule.runOnIdle {
       controller.onDisconnected("Offline")
       connection.value = online.copy(isConnected = false, statusText = "Offline")
