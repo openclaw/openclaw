@@ -123,6 +123,7 @@ export async function reclaimChatPanePlacement(params: {
           client,
           { key, ...(agentId ? { agentId } : {}) },
           params.placementStartup,
+          copyKind !== "Cloud",
         );
         stopped = true;
         if (params.isCurrent()) {

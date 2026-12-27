@@ -392,7 +392,7 @@ describe("AppSidebar session mutation feedback", () => {
     expect(context.placementStartup.pause).toHaveBeenCalledBefore(request);
     expect(request).toHaveBeenCalledWith(
       "sessions.reclaim",
-      { key: "agent:main:a", agentId: "main", discardUnsaved: true },
+      { key: "agent:main:a", agentId: "main" },
       { timeoutMs: null },
     );
     await waitForFast(() => expect(harness.reconcileMutation).toHaveBeenCalledWith("main"));
@@ -440,7 +440,7 @@ describe("AppSidebar session mutation feedback", () => {
     expect(context.placementStartup.pause).toHaveBeenCalledBefore(request);
     expect(request).toHaveBeenCalledWith(
       "sessions.reclaim",
-      { key: "agent:main:a", agentId: "main", discardUnsaved: true },
+      { key: "agent:main:a", agentId: "main" },
       { timeoutMs: null },
     );
     await waitForFast(() => expect(harness.reconcileMutation).toHaveBeenCalledWith("main"));

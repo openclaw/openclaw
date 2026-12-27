@@ -392,6 +392,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           ...(agentId ? { agentId } : {}),
         },
         scope.context.placementStartup,
+        stopAction.copyKey === "sessionsView.stopWorker",
       );
       if (isRequestScopeCurrent(scope)) {
         await refreshSessionList(scope);

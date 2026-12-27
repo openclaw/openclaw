@@ -70,7 +70,9 @@ describe("sessions page cloud stop", () => {
       expect(showConfirmDialog).toHaveBeenCalledOnce();
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",
-        { key: target.key, agentId: "main", discardUnsaved: true },
+        state === "active"
+          ? { key: target.key, agentId: "main" }
+          : { key: target.key, agentId: "main", discardUnsaved: true },
         { timeoutMs: null },
       );
       expect(managed.refreshList).toHaveBeenCalledWith({ ...query, force: true });
