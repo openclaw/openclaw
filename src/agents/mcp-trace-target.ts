@@ -62,7 +62,11 @@ function resolveWindowsTraceExecutable(
 }
 
 function isStdioDispatcher(program: string): boolean {
-  return isDispatchWrapperExecutable(program) || normalizeExecutableToken(program) === "genv";
+  const name = normalizeExecutableToken(program);
+  return (
+    isDispatchWrapperExecutable(name) ||
+    (name.startsWith("g") && isDispatchWrapperExecutable(name.slice(1)))
+  );
 }
 
 function inspectStdioExecutable(file: string): "non-native" | "unreadable" | undefined {

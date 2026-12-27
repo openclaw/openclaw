@@ -104,12 +104,20 @@ export function prepareProjectedConfigWriteValues(
       return writePath.length === 1 && writePath[0] === "mcp";
     }
     const root = coerceConfig(snapshot.parsed);
-    return (
-      typeof getConfigValueAtPath(root, ["mcp", "traceContextTargets", name]) === "string" &&
-      sameMcpStdioLaunch(
-        getConfigValueAtPath(root, ["mcp", "servers", name]),
-        authoredSourceConfig.mcp?.servers?.[name],
-      )
+    if (typeof getConfigValueAtPath(root, ["mcp", "traceContextTargets", name]) !== "string") {
+      return false;
+    }
+    if (
+      !sameMcpStdioLaunch(authoredSourceConfig.mcp?.servers?.[name], restored.mcp?.servers?.[name])
+    ) {
+      return true;
+    }
+    const changed = collectChangedConfigPaths(
+      previous?.servers?.[name],
+      candidate.mcp?.servers?.[name],
+    );
+    return changed.paths.some(
+      (path) => getConfigValueAtPath(root, ["mcp", "servers", name, ...path]) !== undefined,
     );
   };
   const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {

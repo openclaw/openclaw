@@ -361,8 +361,50 @@ it.each(["fallback", "empty", "nested", "nested-empty", "shadowed"] as const)(
       servers: { local: replacement },
       traceContextTargets: shadowed ? { ...directive, local: grant } : directive,
     });
+    if (layout === "shadowed") {
+      await setServer(local, "local");
+      const restored = await listConfiguredMcpServers();
+      if (!restored.ok) {
+        throw new Error(restored.error);
+      }
+      expect(resolveMcpTraceTarget(restored.config.mcp, "local", local)?.target).toBe("stdio");
+      expect(resolveMcpTraceTarget(restored.config.mcp, "local", replacement)).toBeUndefined();
+      expect(await fs.readFile(file, "utf8")).toBe(before);
+    }
   },
 );
+
+it("revokes a root command grant without copying included arguments", async () => {
+  const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
+  const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+  const local = { command: process.execPath, args: ["server.mjs"] };
+  await writeMcpServers({ local });
+  const grant: string = await readJson("show", "local", "--trace-target");
+  const file = path.join(path.dirname(configPath), "arguments.json");
+  const bytes = JSON.stringify({ args: local.args });
+  await fs.writeFile(file, bytes);
+  const directive = { $include: "./arguments.json" };
+  await writeFixtureJson(configPath, {
+    mcp: {
+      servers: { local: { ...directive, command: local.command } },
+      traceContextTargets: { local: grant },
+    },
+  });
+  expect(await readJson("show", "local", "--trace-target")).toBe(grant);
+  for (const command of ["other-server", local.command]) {
+    const server = { ...local, command };
+    await setServer(server, "local");
+    expect(await fs.readFile(file, "utf8")).toBe(bytes);
+    const root = JSON.parse(await fs.readFile(configPath, "utf8"));
+    expect(root.mcp.servers.local).toEqual({ ...directive, command });
+    expect.soft(root.mcp.traceContextTargets).toBeUndefined();
+    const saved = await listConfiguredMcpServers();
+    if (!saved.ok) {
+      throw new Error(saved.error);
+    }
+    expect.soft(resolveMcpTraceTarget(saved.config.mcp, "local", server)).toBeUndefined();
+  }
+});
 
 it("revokes a same-file grant when the whole MCP section is included", async () => {
   const local = { command: process.execPath, args: ["initial.mjs"] };
