@@ -13,7 +13,6 @@ import {
   applyControlUiFaviconStatus,
   applyControlUiPresentation,
   controlUiIconPreviews,
-  createInstallIconCanvas,
 } from "./control-ui-environment-presentation.runtime.ts";
 import { connectControlUiFavicon } from "./control-ui-favicon-status.runtime.ts";
 import { applyControlUiAccent } from "./control-ui-presentation.ts";
@@ -209,7 +208,7 @@ it.each([
   [1242, 1280],
   [512, 512],
 ])(
-  "center-crops %i × %i artwork without bars or distortion on Home Screen and Dock",
+  "center-crops %i × %i artwork without bars or distortion on the Home Screen",
   async (width, height) => {
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -224,20 +223,15 @@ it.each([
     source.clearRect(width / 2 - 20, height / 2 - 20, 40, 40);
     const image = await imageFrom(canvas.toDataURL());
     applyControlUiFaviconImage(image, "circle");
-    expect(controlUiIconPreviews.installSource()).toBe(image);
     const touch = await imageFrom(appleIcon.href);
     const home = drawingContext(180);
     home.drawImage(touch, 0, 0);
-    const dock = createInstallIconCanvas(image, 1024).getContext("2d")!;
-    for (const ctx of [home, dock]) {
-      const size = ctx.canvas.width;
-      for (const x of [0, size - 1]) {
-        for (const y of [0, size - 1]) {
-          expect([...ctx.getImageData(x, y, 1, 1).data]).toEqual([18, 99, 104, 255]);
-        }
+    for (const x of [0, 179]) {
+      for (const y of [0, 179]) {
+        expect([...home.getImageData(x, y, 1, 1).data]).toEqual([18, 99, 104, 255]);
       }
-      expect([...ctx.getImageData(size / 2, size / 2, 1, 1).data]).toEqual([32, 36, 44, 255]);
     }
+    expect([...home.getImageData(90, 90, 1, 1).data]).toEqual([32, 36, 44, 255]);
     expect([image.naturalWidth, image.naturalHeight]).toEqual([width, height]);
   },
 );

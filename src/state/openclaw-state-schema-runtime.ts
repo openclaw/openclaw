@@ -91,8 +91,7 @@ export function withLegacySessionInbox(schema: string): string {
 
 export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
   const grants = extractSqliteTableSchema(schema, "web_push_subscription_openclaw_id_grants");
-  const slots = extractSqliteTableSchema(schema, "pwa_icon_slots");
-  return schema.replace(`${slots}\n\n`, "").replace(`\n${grants}\n`, "");
+  return schema.replace(`\n${grants}\n`, "");
 }
 
 export function getOpenClawStatePredecessorSchema(version: number): string {

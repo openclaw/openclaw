@@ -9,7 +9,6 @@ import {
 } from "./worker-operation-registry.js";
 
 const loaders = {
-  pwaIcon: () => import("./pwa-icon-slots.worker.js").then((m) => m.pwaIconReadOperations),
   workspace: () =>
     import("../agents/workspace-state-aliases.read.worker.js").then(
       (m) => m.workspaceStateReadOperations,

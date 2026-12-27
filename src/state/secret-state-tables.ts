@@ -15,7 +15,6 @@ export const STATE_SECRET_TABLE_NAMES = [
   "mcp_oauth_pending_authorizations",
   "mcp_oauth_stores",
   "native_hook_relay_bridges",
-  "pwa_icon_slots",
   "secret_store_entries",
   "web_push_approval_deliveries",
   "web_push_subscription_openclaw_id_grants",

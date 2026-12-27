@@ -75,8 +75,6 @@ const previewChanges = createChangeListeners();
 
 export const controlUiIconPreviews = {
   read: () => iconPreviews,
-  // Use the decoded source, never the small preview, tab mask or activity dot.
-  installSource: () => (iconPreviews.appleTouch ? touchSource : null),
   subscribe: previewChanges.subscribe,
 };
 
@@ -359,17 +357,13 @@ function drawIconArtwork(
   context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
 }
 
-export function createInstallIconCanvas(image: HTMLImageElement, size: number) {
-  const { canvas, context } = squareCanvas(size);
-  context.fillStyle = "#20242c";
-  context.fillRect(0, 0, size, size);
-  drawIconArtwork(context, image, size, true);
-  return canvas;
-}
-
 function rasterizeAppleTouchIcon(image: HTMLImageElement): string | null {
   try {
-    const canvas = createInstallIconCanvas(image, 180);
+    const size = 180;
+    const { canvas, context } = squareCanvas(size);
+    context.fillStyle = "#20242c";
+    context.fillRect(0, 0, size, size);
+    drawIconArtwork(context, image, size, true);
     return canvas.toDataURL("image/png");
   } catch (error) {
     console.warn("[openclaw] Apple touch icon could not be composed", error);

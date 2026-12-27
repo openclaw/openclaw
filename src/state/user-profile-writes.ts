@@ -219,12 +219,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
                       entry.fence.settle(true),
                     );
                   } else {
-                    entry.publication.invalidate(() => {
-                      if (entry.facts.after.some(([, row]) => row?.merged_into)) {
-                        publishUserProfileAliasChange();
-                      }
-                      entry.fence.settle(false);
-                    });
+                    entry.publication.invalidate(() => entry.fence.settle(false));
                   }
                 }
                 entry.fence.settle(known);
