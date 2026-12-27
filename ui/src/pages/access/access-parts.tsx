@@ -142,8 +142,8 @@ export function ChoiceText(props: {
     return roleText(props.text, { ...props.params, ...Object.fromEntries(marked) }).split(CHOICE);
   };
   return (
-    <For each={parts()}>
-      {(part, index) => (index() % 2 ? <strong>{part}</strong> : <>{part}</>)}
+    <For each={parts()} keyed={false}>
+      {(part, index) => (index % 2 ? <strong>{part()}</strong> : <>{part()}</>)}
     </For>
   );
 }

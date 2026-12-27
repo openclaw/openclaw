@@ -160,6 +160,14 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     home: () => page,
   });
 
+  /** The controls go with it, so a keyboard user who is in one of them moves to the page. */
+  const clearPage = () => {
+    if (page?.contains(document.activeElement)) {
+      page.focus({ preventScroll: true });
+    }
+    setState(null);
+  };
+
   const stopV2 = () => {
     setV2Status(null);
     setPendingDevice(null);
@@ -191,8 +199,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "owner")
       ) {
         setV2Status(summary);
-        if (!state()?.inventory) {
-          setState(null);
+        if (state() && !state()?.inventory) {
+          clearPage();
         }
         if (!checksDevices) {
           checksDevices = true;
@@ -211,7 +219,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       }
       if (checksDevices) {
         stopV2();
-        setState(null);
+        clearPage();
       }
       const next =
         summary.owner && summary.link.linked && !usesMembership(summary.link)

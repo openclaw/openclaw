@@ -1,10 +1,12 @@
 /* @vitest-environment jsdom */
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { AccessParams } from "./access-location.ts";
+import { ChoiceText } from "./access-parts.tsx";
 import { button, hostFor, linked, mountRouted, rolePicker } from "./people-page.test-support.tsx";
 
 // mock-isolation: the Control UI picker's menu is replaced by a select with the same selection contract.
@@ -591,4 +593,43 @@ it("shows whether the claw can be reached now when loading is tried again", asyn
       "Can’t be reached right now",
     ),
   );
+});
+
+it("moves the keyboard to the page only from a control that an upgrade takes away", async () => {
+  for (const focused of [true, false]) {
+    const view = setup(false, { request: "member:inv-a" });
+    const { container, summary, list } = view;
+    document.body.append(container);
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    const upgraded = structuredClone(summary);
+    await waitForSolid(() => expect(container.textContent).toContain("ABCD-2345"));
+    Object.assign(summary, linked());
+    view.emit();
+    const group = () => container.querySelector<HTMLElement>(".ocid-access__group a");
+    await waitForSolid(() => expect(group()?.textContent).toBe("All remote access"));
+    const control = group()!;
+    (focused ? control : elsewhere).focus();
+    expect(document.activeElement).toBe(focused ? control : elsewhere);
+    list.mockRejectedValueOnce(new Error("unavailable"));
+    Object.assign(summary, upgraded);
+    view.emit();
+    await waitForSolid(() => expect(button(container, "Retry")).toBeDefined());
+    expect(document.activeElement).toBe(
+      focused ? container.querySelector(".ocid-access") : elsewhere,
+    );
+    elsewhere.remove();
+    container.remove();
+  }
+});
+
+it("bolds only the button name after the sentence around it changes", () => {
+  const [text, setText] = createSignal("kitOwnerBody");
+  const { container } = mountSolid(() => (
+    <ChoiceText text={text()} choices={{ kit: "Get a recovery kit" }} />
+  ));
+  expect(container.querySelector("strong")?.textContent).toBe("Get a recovery kit");
+  setText("kitSave");
+  flush();
+  expect(container.textContent).toBe("Get a recovery kit");
+  expect(container.querySelector("strong")).toBeNull();
 });
