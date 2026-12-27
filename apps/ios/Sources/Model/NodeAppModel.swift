@@ -608,7 +608,12 @@ final class NodeAppModel {
         UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     })
     var gatewayDefaultAgentId: String?
-    private var reconnectHomeAgentID: String?
+    private struct ReconnectRoster {
+        let homeID: String?
+        let allowedIDs: Set<String>
+    }
+
+    private var reconnectRoster: ReconnectRoster?
     private var gatewayAgentRoster: [AgentSummary]?
     private var gatewayAgentRosterLoadFailed = false
     private(set) var isRetryingGatewayAgentRoster = false
@@ -2422,22 +2427,23 @@ final class NodeAppModel {
     func applyGatewayAgentRoster(_ agents: [AgentSummary]) {
         self.gatewayAgents = agents
         self.gatewayAgentRosterLoadFailed = false
-        self.retireSelectedAgentIfRemoved(from: agents)
-        if let draft = self.chatPresentation.viewModel, draft.isNewChatDraft,
-           draft.sessionKey == self.focusedChatSessionKey,
-           !self.isSelectableChatDraft(sessionKey: draft.sessionKey)
+        // A local draft has no session row to reopen. Keep its owner and contents
+        // until access returns or the user explicitly moves it to another agent.
+        let focusedDraft = self.chatPresentation.viewModel.flatMap { draft in
+            draft.isNewChatDraft && draft.sessionKey == self.focusedChatSessionKey ? draft : nil
+        }
+        let keepDraft = focusedDraft.map {
+            $0.hasDraftToSend || $0.replyTarget != nil || $0.isAttachmentOwnerPinned
+        } ?? false
+        if let selected = Self.trimmedOrNil(self.selectedAgentId),
+           !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
         {
+            self.setSelectedAgentId(nil, preservingFocusedChatSession: keepDraft)
+        }
+        if let focusedDraft, !keepDraft, !self.isSelectableChatDraft(sessionKey: focusedDraft.sessionKey) {
             self.focusChatSession(nil)
         }
         self.synchronizeTalkSessionKey()
-    }
-
-    private func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
-        let selected = (self.selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !selected.isEmpty,
-              !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
-        else { return }
-        self.setSelectedAgentId(nil)
     }
 
     func setSelectedAgentId(_ agentId: String?, preservingFocusedChatSession: Bool = false) {
@@ -2450,7 +2456,7 @@ final class NodeAppModel {
             // Watch-started Talk may already target the next agent, so its key
             // comparison cannot retire recognition captured for the old agent.
             self.voiceWake.discardCaptureForRouteChange()
-            self.reconnectHomeAgentID = nil
+            self.reconnectRoster = nil
         }
         self.selectedAgentId = nextSelectedAgentId
         if let stableID {
@@ -4027,8 +4033,11 @@ extension NodeAppModel {
     }
 
     func isSelectableChatDraft(sessionKey: String) -> Bool {
-        guard let agents = self.selectableGatewayAgents else { return !self.isOperatorGatewayConnected }
-        let agentID = OpenClawChatSessionKey.agentID(from: sessionKey)
+        guard let agentID = OpenClawChatSessionKey.agentID(from: sessionKey) else { return false }
+        guard let agents = self.selectableGatewayAgents else {
+            guard !self.isOperatorGatewayConnected else { return false }
+            return self.reconnectRoster?.allowedIDs.contains(agentID) ?? (agentID == self.activeAgentID)
+        }
         return agents.contains { $0.id == agentID }
     }
 
@@ -4220,7 +4229,8 @@ extension NodeAppModel {
         let selected = Self.trimmedOrNil(self.selectedAgentId)
         let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
         guard let agents = self.selectableGatewayAgents else {
-            return self.reconnectHomeAgentID ?? selected ?? canonicalDefault
+            if let reconnectRoster { return reconnectRoster.homeID }
+            return selected ?? canonicalDefault
         }
         return agents.first { $0.id == selected }?.id
             ?? agents.first { $0.id == canonicalDefault }?.id
@@ -4569,8 +4579,7 @@ extension NodeAppModel {
             self.chatSessionRoutingGatewayKey = nil
         }
         self.gatewayAccentColorHex = nil
-        self.reconnectHomeAgentID = preservingFocusedChatSession ? self.activeAgentID : nil
-        self.gatewayAgentRoster = nil
+        self.clearLiveRoster(keepingRoute: preservingFocusedChatSession)
         self.gatewayAgentRosterLoadFailed = false
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -5928,19 +5937,28 @@ extension NodeAppModel {
     }
 
     /// Runs after every `connection` write; only an operator authority change has effects.
+    /// An offline draft may use a verified route, never an agent already known
+    /// to be unavailable. A connected socket must still load its own roster.
+    private func clearLiveRoster(keepingRoute: Bool) {
+        if !keepingRoute {
+            self.reconnectRoster = nil
+        } else if let agents = self.selectableGatewayAgents {
+            self.reconnectRoster = ReconnectRoster(homeID: self.activeAgentID, allowedIDs: Set(agents.map(\.id)))
+        }
+        self.gatewayAgentRoster = nil
+    }
+
     private func operatorConnectionDidChange(from previous: GatewaySessionInfo?) {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         self.pendingDesktopCommand = nil
-        // Preserve Home's route, never the previous socket's permission to start a draft.
-        if self.gatewayAgentRoster != nil {
-            self.reconnectHomeAgentID = self.activeAgentID
+        let changedProfile = if let current, let profile = self.sidebarProfileID {
+            profile != current.profileID
+        } else {
+            false
         }
-        if let current, let profile = self.sidebarProfileID, profile != current.profileID {
-            self.reconnectHomeAgentID = nil
-        }
-        self.gatewayAgentRoster = nil
+        self.clearLiveRoster(keepingRoute: !changedProfile)
         self.gatewayAgentRosterLoadFailed = false
         self.isRetryingGatewayAgentRoster = false
         if let current {

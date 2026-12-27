@@ -253,6 +253,8 @@ struct ChatSessionRoutingRestoreTests {
         app.focusChatSession("main")
         #expect(app.chatDeliveryAgentId == "agent-a")
         app.apply(.dropped, to: .operator, route: nil)
+        #expect(!app.isSelectableChatDraft(sessionKey: "agent:agent-a:ios-draft"))
+        #expect(app.isSelectableChatDraft(sessionKey: "agent:agent-b:ios-draft"))
         #expect(app.chatDeliveryAgentId == "agent-a")
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         #expect(app.activeAgentID == "agent-b")
@@ -379,6 +381,9 @@ struct ChatSessionRoutingRestoreTests {
 
         await app.retryGatewayAgentRoster()
         #expect(rosterRequests.withLock { $0 } == 3)
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(app.activeAgentID == (recoversWithEmptyRoster ? nil : "agent-b"))
+        #expect(!app.isSelectableChatDraft(sessionKey: "agent:agent-a:ios-draft"))
         await gateway.disconnect()
     }
 
@@ -421,7 +426,16 @@ struct ChatSessionRoutingRestoreTests {
         #expect(draft.activeAgentId == "agent-b")
         #expect(draft.replyTarget == excerpt)
 
+        let draftKey = draft.sessionKey
+        app.applyGatewayAgentRoster([agentC])
+        owner.sync(appModel: app)
+        #expect(app.chatSessionKey == draftKey)
+        #expect(!app.isSelectableChatDraft(sessionKey: draftKey))
+        let retained = try #require(owner.viewModel)
+        #expect(retained.isNewChatDraft)
+        #expect(retained.replyTarget == excerpt)
         app.applyGatewayAgentRoster([agentB, agentC])
+        #expect(app.isSelectableChatDraft(sessionKey: draftKey))
         #expect(!app.startNewChatDraft(in: draft, selecting: "agent-a"))
         try #require(app.startNewChatDraft(in: draft, selecting: "agent-c"))
         #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID) == "agent-c")
@@ -468,7 +482,7 @@ struct ChatSessionRoutingRestoreTests {
         #expect(parent.newChatDraft?.requestsComposerFocus == true)
     }
 
-    @Test @MainActor func `side chat new waits for roster before accepting and dismissing`() async throws {
+    @Test @MainActor func `side chat new waits for roster before accepting and dismissing`() async {
         let app = NodeAppModel()
         app.enterScreenshotFixtureMode()
         app.gatewayDefaultAgentId = "main"
@@ -613,6 +627,11 @@ struct ChatSessionRoutingRestoreTests {
             #expect(chat.attachments.map(\.data) == files.map { Data($0.utf8) })
             #expect(chat.replyTarget == excerpt)
         }
+        app.applyGatewayAgentRoster([AgentSummary(id: "reviewer", name: "Reviewer")])
+        owner.sync(appModel: app)
+        #expect(app.chatSessionKey == originalKey)
+        #expect(!app.isSelectableChatDraft(sessionKey: originalKey))
+        try checkComposer(#require(owner.viewModel))
         try #require(app.startNewChatDraft(in: draft, selecting: "reviewer"))
         checkComposer(draft)
         owner.sync(appModel: app)

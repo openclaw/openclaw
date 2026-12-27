@@ -946,28 +946,24 @@ struct ChatProTab: View {
 
     @ViewBuilder
     private func newChatIdentity(viewModel: OpenClawChatViewModel) -> some View {
-        let agents = self.appModel.displayAgents
+        let agents = self.appModel.selectableGatewayAgents ?? []
         let selectedAgent = agents.first { $0.id == self.currentAgentID }
+        let unavailable = self.appModel.selectableGatewayAgents != nil &&
+            !self.appModel.isSelectableChatDraft(sessionKey: viewModel.sessionKey)
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)
                 .allowsHitTesting(false)
-            if agents.count > 1 {
+            if agents.count > 1 || (unavailable && !agents.isEmpty) {
                 Menu {
-                    Picker(selection: Binding(
-                        get: { self.currentAgentID },
-                        set: { agentID in
-                            guard agentID != self.currentAgentID else { return }
-                            self.appModel.startNewChatDraft(in: viewModel, selecting: agentID)
-                        })) {
-                            ForEach(agents, id: \.id) { agent in
-                                AgentMenuLabel(agent: agent)
-                                    .font(OpenClawType.body)
-                                    .tag(agent.id)
-                            }
+                    ForEach(agents, id: \.id) { agent in
+                        Button {
+                            guard agent.id != self.currentAgentID else { return }
+                            self.appModel.startNewChatDraft(in: viewModel, selecting: agent.id)
                         } label: {
-                            Text("Agent").font(OpenClawType.body)
+                            AgentMenuLabel(agent: agent)
+                                .font(OpenClawType.body)
                         }
-                        .pickerStyle(.inline)
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Text(verbatim: selectedAgent.map(AgentIdentityPresentation.displayName(for:))
@@ -986,7 +982,14 @@ struct ChatProTab: View {
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
             }
-            if !self.appModel.canStartNewChat {
+            if unavailable {
+                Text(verbatim: agents.isEmpty
+                    ? String(localized: "This agent is unavailable. Wait for access to return.")
+                    : String(localized: "Wait for access to return or choose another agent above."))
+                    .font(OpenClawType.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else if !self.appModel.canStartNewChat {
                 Text(verbatim: self.appModel.newChatUnavailableMessage)
                     .font(OpenClawType.footnote)
                     .foregroundStyle(.secondary)
