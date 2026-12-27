@@ -105,6 +105,9 @@
 }
 
 .ocid-access__kit-action {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
   flex: 1 1 220px;
   min-width: 0;
 }
