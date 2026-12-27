@@ -616,6 +616,10 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun checkConnectionOnForeground() {
+    currentConnection?.probeOnForeground()
+  }
+
   private fun signalReconnect(resumeAuthPaused: Boolean) {
     val connectionToClose: Connection?
     synchronized(lifecycleLock) {
@@ -1124,6 +1128,7 @@ class GatewaySession(
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
+    private var networkRestoreProbeOnForeground = false
 
     @Volatile
     private var connectRequestId: String? = null
@@ -1591,9 +1596,14 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeAfterNetworkRestore() {
+    fun probeOnForeground() {
+      if ((socket?.queueSize() ?: 0) <= 64 * 1024) probeAfterNetworkRestore(onForeground = true)
+    }
+
+    fun probeAfterNetworkRestore(onForeground: Boolean = false) {
       synchronized(lifecycleLock) {
-        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        if (!isReady() || (networkRestoreProbe?.isActive == true && (onForeground || !networkRestoreProbeOnForeground))) return
+        networkRestoreProbe?.cancel()
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
@@ -1606,6 +1616,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
+        networkRestoreProbeOnForeground = onForeground
         probe.start()
       }
     }

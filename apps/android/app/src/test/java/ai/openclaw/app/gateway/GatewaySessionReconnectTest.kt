@@ -50,6 +50,7 @@ import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -304,6 +305,59 @@ class GatewaySessionReconnectTest {
       } finally {
         connected.close()
         shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun foregroundCheckYieldsToNetworkChecksAndSkipsUnfinishedUploads() =
+    runBlocking {
+      for (networkCheckRunning in listOf(false, true)) {
+        val dispatcher = ReconnectTestDispatcher()
+        val ready = Channel<Unit>(Channel.UNLIMITED)
+        val server =
+          startGatewayServer(json = Json) { socket, id, method ->
+            if (method == "connect") socket.send(connectResponseFrame(id))
+          }
+        val harness = createReconnectHarness(lifecycleDispatcher = dispatcher, onConnected = { ready.trySend(Unit) })
+        try {
+          connectSession(harness.session, server.port)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { ready.receive() }
+          val connection = readField<Any>(harness.session, "currentConnection")
+          val socketField = connection.javaClass.getDeclaredField("socket").apply { isAccessible = true }
+          val socket = socketField.get(connection) as WebSocket
+          var unsentBytes = 1_000_000L
+          socketField.set(
+            connection,
+            object : WebSocket by socket {
+              override fun queueSize(): Long = unsentBytes
+            },
+          )
+          harness.session.checkConnectionOnForeground()
+          assertNull("An unfinished upload must not be timed out", readField<Any?>(connection, "networkRestoreProbe"))
+          unsentBytes = 1_000
+
+          if (!networkCheckRunning) {
+            harness.session.checkConnectionOnForeground()
+            val foregroundCheck = readField<Job>(connection, "networkRestoreProbe")
+            assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
+            harness.session.checkConnectionOnForeground()
+            assertSame(foregroundCheck, readField<Job>(connection, "networkRestoreProbe"))
+            harness.session.retryAfterNetworkRestore()
+            assertTrue(foregroundCheck.isCancelled)
+          } else {
+            harness.session.retryAfterNetworkRestore()
+          }
+          val networkCheck = readField<Job>(connection, "networkRestoreProbe")
+          assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
+          harness.session.checkConnectionOnForeground()
+          harness.session.retryAfterNetworkRestore()
+          assertSame(networkCheck, readField<Job>(connection, "networkRestoreProbe"))
+          assertTrue(networkCheck.isActive)
+          assertTrue(harness.session.isReady())
+          assertEquals(1, server.requestCount)
+        } finally {
+          shutdownReconnectHarness(harness, server)
+        }
       }
     }
 

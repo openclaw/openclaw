@@ -1681,6 +1681,23 @@ class GatewayBootstrapAuthTest {
     }
 
   @Test
+  fun foregroundReentryChecksReadyConnections() =
+    runBlocking {
+      val (_, prefs, runtime) = gatewayFixture()
+      neutralizeColdStartAutoConnect(runtime)
+      runtime.setForeground(true)
+      prefs.setManualTls(false)
+      val checks = Channel<Unit>(Channel.UNLIMITED)
+      installControlPageGateway(authMethod = "device-token", onConnectionCheck = { checks.trySend(Unit) })
+      assertTrue(runtime.connectSwitchingGateway(gatewayEndpoint(), auth(token = "shared-token")))
+      withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected } }
+
+      runtime.setForeground(false)
+      runtime.setForeground(true)
+      withTimeout(5_000) { checks.receive() }
+    }
+
+  @Test
   fun retiredReplyDoesNotAwaitReplacementSameTargetReadiness() =
     runBlocking {
       val (_, prefs, runtime) = gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = "ab".repeat(32)) }
@@ -3315,6 +3332,7 @@ class GatewayBootstrapAuthTest {
   private fun installControlPageGateway(
     authMethod: String?,
     rejectSharedToken: Boolean = false,
+    onConnectionCheck: (() -> Unit)? = null,
     onOperatorConnect: (JsonObject) -> Unit = {},
   ) {
     gatewayServer.dispatcher =
@@ -3335,6 +3353,11 @@ class GatewayBootstrapAuthTest {
               ) {
                 val frame = Json.parseToJsonElement(text).jsonObject
                 val id = frame["id"]?.jsonPrimitive?.content ?: return
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (onConnectionCheck != null && method != "connect" && method != "agents.list") {
+                  if (method == "health" && (frame["params"] as? JsonObject)?.containsKey("probe") == true) onConnectionCheck()
+                  return
+                }
                 val payload =
                   if (frame["method"]?.jsonPrimitive?.content == "connect") {
                     val role =
