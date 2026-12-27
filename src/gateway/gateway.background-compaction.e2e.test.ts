@@ -790,9 +790,19 @@ it("uses an idle summary that a new message arrived beside", async () => {
   const { idle } = await overlapIdleSummary(key);
   held.shift()?.();
   await idle;
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-  expect(requests.toSorted()).toEqual(["answer", "answer", "notes", "summary"]);
-  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+  await until(() =>
+    expect({
+      requests: requests.toSorted(),
+      early: promptCacheKeepWarmState.early.size,
+      memoryFlush: stored(key)?.memoryFlush,
+      stored: Boolean(stored(key)?.idleSummary),
+    }).toEqual({
+      requests: ["answer", "answer", "notes", "summary"],
+      early: 0,
+      memoryFlush: { kind: "succeeded", compactionCount: 0 },
+      stored: true,
+    }),
+  );
   await send(key, "Asked with the summary ready", 345_000);
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
@@ -847,6 +857,33 @@ it("saves notes again when the ready summary no longer matches the history", asy
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["notes", "summary", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("does not retry given-up notes when the ready summary no longer matches the history", async () => {
+  await start("memory");
+  const key = "agent:main:notes-given-up";
+  const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
+  summaries = "write";
+  notes = "fail";
+  await fill(key, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  for (const failures of [2, 3]) {
+    await waitForSessionMaintenance(key);
+    await send(key, `Question after ${failures} failures`, ABOVE_EARLY_MARK);
+    await until(() => expect(requests.filter((kind) => kind === "notes")).toHaveLength(failures));
+  }
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  await settled();
+  await waitForSessionMaintenance(key);
+  const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
+    | PromptCacheIdleCompaction
+    | undefined;
+  idle!.result.firstKeptEntryId = "not-in-this-history";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
 

@@ -31,6 +31,8 @@ export type PromptCacheIdleCompaction = {
   applicationAttempted?: true;
   /** A memory-notes attempt for the history it replaces is still open; until then only this process holds it. */
   notesDue?: true;
+  /** Notes were saved when the summary was written, so later messages have none. */
+  notesSaved?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */
   row?: { agentId: string; sessionKey: string; storePath: string };

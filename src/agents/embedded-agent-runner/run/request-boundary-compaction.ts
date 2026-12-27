@@ -177,6 +177,8 @@ export function createRequestBoundaryCompaction(params: {
   let handedOffFailure =
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
+  // A held summary's notes can predate the history an inline summary replaces.
+  let refreshNotes = false;
   const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
@@ -363,8 +365,6 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let memoryCheckpoint: string | undefined;
-    // A held summary's notes can predate the history an inline summary replaces.
-    let refreshNotes = false;
     const runBoundaryMemoryCheckpoint = async (inline: boolean) => {
       const refresh = inline && refreshNotes;
       const checkpoint = params.beforeBoundaryCompaction;
@@ -425,7 +425,7 @@ export function createRequestBoundaryCompaction(params: {
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
       if (idleKey && idle) {
-        refreshNotes = true;
+        refreshNotes = idle.notesSaved === true;
         const requestView = captureSessionModelContextView(manager);
         const isAssembledHistoryCurrent = () =>
           assembledView?.isCurrent(manager, (id) => {

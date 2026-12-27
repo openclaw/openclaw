@@ -1319,7 +1319,11 @@ async function processCandidate(
       return undefined;
     }
     if (!outcome.cancelled) {
-      state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+      if (outcome.stalled) {
+        state.earlyPausedUntil.set(earlyPauseKey(session), Date.now() + PROVIDER_BACKOFF_MS);
+      } else {
+        state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);
+      }
       log.warn(
         `Prompt cache keep-warm failed for ${candidate.sessionKey}: ${formatErrorMessage(outcome.error)}`,
       );
@@ -1675,7 +1679,9 @@ export async function startEarlySummary(
       if (idleSummary) {
         await racePromiseWithAbortSignal(idleSummary.done, work);
         trackSummaryRequest(early);
-        latest = await readCandidateSession(source, work);
+        latest = state.earlyPausedUntil.has(earlyPauseKey(session))
+          ? undefined
+          : await readCandidateSession(source, work);
       }
       return latest
         ? await writeEarlySummary(cfg, source, latest, work, (throughEntryId) =>
@@ -1723,12 +1729,16 @@ export async function startEarlySummary(
 /** Stores the early summary once no notes attempt remains for this compaction: saved, not needed or given up. */
 export async function settleEarlySummaryNotes(
   candidate: Omit<Candidate, "dueAtMs">,
+  saved: boolean,
   signal: AbortSignal,
 ): Promise<void> {
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   const idle = session && state.held.get(session.key, session.target);
   if (idle?.notesDue) {
     delete idle.notesDue;
+    if (saved) {
+      idle.notesSaved = true;
+    }
     await persistIdleSummary(idle);
   }
 }

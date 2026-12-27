@@ -439,6 +439,7 @@ export function scheduleSessionMaintenance(
                                     sessionKey,
                                     storePath: prepared.storePath,
                                   },
+                                  outcome === "completed",
                                   operationSignal,
                                 );
                               }
