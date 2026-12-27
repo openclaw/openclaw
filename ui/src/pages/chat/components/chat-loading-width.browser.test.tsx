@@ -159,9 +159,10 @@ it.each([
   { restoring: true, routeLoadingSkeleton: false },
   { restoring: false, routeLoadingSkeleton: true },
   { restoring: false, routeLoadingSkeleton: false },
+  { restoring: false, routeLoadingSkeleton: false, mobile: true },
 ])(
-  "keeps the desktop reveal delay without a cold placeholder (restoring $restoring, route $routeLoadingSkeleton)",
-  async ({ restoring, routeLoadingSkeleton }) => {
+  "preserves reveal timing without a cold placeholder (restoring $restoring, route $routeLoadingSkeleton, mobile $mobile)",
+  async ({ restoring, routeLoadingSkeleton, mobile = false }) => {
     const transcript = createChatTranscript(() => "loading-width");
     onTestFinished(() => transcript.dispose());
     const [populated, setPopulated] = createSignal(restoring);
@@ -174,7 +175,11 @@ it.each([
           ? { key: "agent:main:main", kind: "direct", hasMessages: true }
           : undefined,
       });
-    const view = mountSolid(() => <ChatThread props={props()} transcript={transcript} />);
+    const view = mountSolid(() => (
+      <ChatConversationMobile value={() => mobile}>
+        <ChatThread props={props()} transcript={transcript} />
+      </ChatConversationMobile>
+    ));
     flush();
     transcript.start();
     transcript.update();
@@ -183,6 +188,15 @@ it.each([
       expect(view.container.querySelector(".skeleton")).toBeNull();
       setPopulated(true);
       flush();
+    }
+    if (mobile) {
+      expect(
+        requireElement(view.container, ".skeleton").checkVisibility({
+          visibilityProperty: true,
+          opacityProperty: true,
+        }),
+      ).toBe(true);
+      return;
     }
     const loader = requireElement(
       view.container,

@@ -155,8 +155,9 @@ export function ChatThread(input: ChatThreadInput) {
     document.documentElement.getAttribute("data-openclaw-warm-frame") === "holding";
   const initialReady =
     (initialRestoring && !heldWarmBoot) || Boolean(input.props.initialSubmission);
-  const [handoff, setHandoff] = createSignal<"pending" | "neutral" | "placeholder">(
-    initialReady ? "neutral" : "pending",
+  const mobile = useContext(ChatConversationMobile);
+  const [handoff, setHandoff] = createSignal<"pending" | "delayed" | "immediate">(
+    initialReady ? "delayed" : "pending",
   );
   const needsAutomation = createMemo(
     () =>
@@ -170,7 +171,9 @@ export function ChatThread(input: ChatThreadInput) {
   const isPresented = usePanePresentation(() => input.props.transcriptVisible ?? true);
   const reveal = createTimeout(() => {
     if (handoff() === "pending" && isPresented()) {
-      setHandoff(input.props.selectedSession?.hasMessages === true ? "placeholder" : "neutral");
+      setHandoff(
+        mobile() || input.props.selectedSession?.hasMessages === true ? "immediate" : "delayed",
+      );
     }
   });
   return (
@@ -182,7 +185,7 @@ export function ChatThread(input: ChatThreadInput) {
             if (heldWarmBoot) {
               void yieldChatTask().then(() => {
                 if (active && isPresented()) {
-                  setHandoff("neutral");
+                  setHandoff("delayed");
                 }
               });
             } else {
@@ -200,7 +203,7 @@ export function ChatThread(input: ChatThreadInput) {
                 <ChatErrorBoundary>
                   <ChatThreadContent
                     {...input}
-                    coldSkeleton={handoff() === "placeholder"}
+                    coldSkeleton={handoff() === "immediate"}
                     presented={isPresented()}
                     projectAutomations={projectAutomations()}
                   />
