@@ -7,6 +7,7 @@ import {
 } from "../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
@@ -128,10 +129,41 @@ type SessionItem = CommandPaletteItem & {
   session: GatewaySessionRow;
 };
 
+// Keep the matched word inside the excerpt instead of always cutting the tail
+function snippetExcerpt(snippet: string, query: string | undefined, maxChars: number): string {
+  const text = snippet.replace(/\s+/gu, " ").trim();
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const folded = text.toLowerCase();
+  let hitAt = -1;
+  let hitLength = 0;
+  for (const term of (query ?? "").toLowerCase().split(/\s+/u)) {
+    if (!term) {
+      continue;
+    }
+    const at = folded.indexOf(term);
+    if (at >= 0 && (hitAt < 0 || at < hitAt)) {
+      hitAt = at;
+      hitLength = Math.min(term.length, text.length - at);
+    }
+  }
+  if (hitAt < 0) {
+    return clampText(text, maxChars);
+  }
+  // Reserve one cell for each ellipsis so the excerpt never exceeds maxChars
+  const visible = Math.max(0, maxChars - 2);
+  const lead = hitLength < visible ? Math.floor((visible - hitLength) / 3) : 0;
+  const start = Math.max(0, hitAt - lead);
+  const end = Math.min(text.length, start + visible);
+  return `${start > 0 ? "…" : ""}${sliceUtf16Safe(text, start, end)}${end < text.length ? "…" : ""}`;
+}
+
 function sessionItem(
   session: GatewaySessionRow,
   category: "chats" | "archived" | "messages",
   messageHit?: SessionItem["messageHit"],
+  query?: string,
 ): SessionItem {
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
@@ -142,7 +174,7 @@ function sessionItem(
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
     description: messageHit
-      ? clampText(messageHit.snippet.replace(/\s+/gu, " ").trim(), SESSION_SEARCH_SNIPPET_MAX_CHARS)
+      ? snippetExcerpt(messageHit.snippet, query, SESSION_SEARCH_SNIPPET_MAX_CHARS)
       : undefined,
   };
 }
@@ -230,7 +262,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit));
+    .map(({ row, hit }) => sessionItem(row, "messages", hit, search));
 }
 
 export function buildCommandPaletteSessionItems(params: {
