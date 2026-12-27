@@ -1091,14 +1091,18 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ? last
       : -1;
   }
-  function collectRequestObjects(node: ts.Node): boolean {
+  function collectRequestObjects(node: ts.Node, breaks?: State[]): boolean {
+    if (breaks && ts.isBreakStatement(node) && !node.label) {
+      breaks.push(new Map(state));
+      return false;
+    }
     if (ts.isBlock(node) || ts.isSourceFile(node)) {
       let reachable = true;
       for (const statement of node.statements) {
         if (ts.isFunctionDeclaration(statement)) {
           collectRequestObjects(statement);
         } else if (reachable) {
-          reachable = collectRequestObjects(statement);
+          reachable = collectRequestObjects(statement, breaks);
         }
       }
       return reachable;
@@ -1107,10 +1111,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       collectRequestObjects(node.expression);
       const before = state;
       state = new Map(before);
-      const thenContinues = collectRequestObjects(node.thenStatement);
+      const thenContinues = collectRequestObjects(node.thenStatement, breaks);
       const left = state;
       state = new Map(before);
-      const elseContinues = !node.elseStatement || collectRequestObjects(node.elseStatement);
+      const elseContinues =
+        !node.elseStatement || collectRequestObjects(node.elseStatement, breaks);
       if (thenContinues) {
         state = elseContinues ? joinWrites(before, left, state) : left;
       }
@@ -1129,7 +1134,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           collectRequestObjects(child);
         }
       });
-      const continues = collectRequestObjects(node.statement);
+      const exits: State[] = [];
+      const continues = collectRequestObjects(node.statement, exits);
       const condition = ts.isForStatement(node)
         ? node.condition
         : ts.isWhileStatement(node)
@@ -1137,8 +1143,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           : node;
       const optional = condition && condition.kind !== ts.SyntaxKind.TrueKeyword;
       if (optional) {
-        state = continues ? joinWrites(before, before, state) : before;
+        exits.push(before);
+        if (continues) {
+          exits.push(state);
+        }
       }
+      if (!exits.length) {
+        return false;
+      }
+      state = exits.reduce((left, right) => joinWrites(before, left, right));
       return true;
     }
     const outer = ts.isFunctionLikeDeclaration(node) ? state : undefined;
@@ -1151,12 +1164,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (outer) {
       state = outer;
     }
-    if (
-      (state.size || replacements.size) &&
-      ts.isIdentifier(node) &&
-      (constants.has(node.text) ||
-        [...state.keys()].some((key) => ts.isIdentifier(key) && key.text === node.text))
-    ) {
+    if (state.size && ts.isIdentifier(node)) {
       const object = resolveObjectInitializer(node);
       const fields = object && state.get(object);
       if (fields) {

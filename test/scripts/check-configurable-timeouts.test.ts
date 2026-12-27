@@ -28,6 +28,30 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "break-first",
+      "const o={timeout:5000};while(true){ if(ready())break; o.timeout=cfg.value;}axios.get(url,o);",
+      true,
+    ],
+    [
+      "ts",
+      "break-later",
+      "const o={timeout:5000};for(;;){o.timeout=cfg.value;break;}axios.get(url,o);",
+      false,
+    ],
+    [
+      "ts",
+      "replacement-write",
+      "function run(input){input={}; input.timeout=5000;return axios.get(url,input);}",
+      true,
+    ],
+    [
+      "ts",
+      "replacement-overwrite",
+      "function run(input){input={timeout:5000};input.timeout=cfg.timeout;return axios.get(url,input);}",
+      false,
+    ],
+    [
+      "ts",
       "hoisted",
       "function run(){return send();function send(){return axios.get(url,{timeout:5000});}}",
       true,
