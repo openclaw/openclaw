@@ -137,6 +137,15 @@ public final class OpenClawChatViewModel {
     public internal(set) var isSubmittingDraft = false
     /// The user message shown at the Send tap while its send is still checked, prepared and saved.
     var optimisticSendMessageID: UUID?
+    /// That message takes the outbox route offline or behind another reply (`prepareLiveRoute`), so it shows in
+    /// the queue from the tap.
+    var optimisticSendWaitsForReply = false
+    /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
+    var gatewayHeldInputRunIDs = Set<String>()
+    /// Held sends the Gateway already withdrew while the outbox still has to record it.
+    var withdrawnQueuedCommandIDs = Set<String>()
+    /// Outbox commands whose `chat.send` has started. Before that a send may still be uploading its attachments.
+    var outboxDispatchedCommandIDs = Set<String>()
     /// Attachments and preparing tiles that send took. They stay in `attachments`, `preparingAttachments`
     /// and the stored draft, hidden from the composer, until the send takes them or gives them back.
     var heldAttachmentIDs: Set<UUID> = []
@@ -690,6 +699,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var historyRouteLocalUserEchoIDs: Set<UUID> = []
     var historyRequiresCanonicalReplacement = false
+    @ObservationIgnored var historyCutsTranscript = false
+    var appliedTranscriptCuts = 0
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
     var provisionalOlderHistoryIDs: Set<UUID> = []
@@ -889,13 +900,27 @@ public final class OpenClawChatViewModel {
     public func abort() {
         guard !self.usesWebConversation else { return }
         let runIDs = self.abortableRunIDs
+        let replying = self.replyingRunIDs
         let abortKey = self.currentAbortKey
         guard !runIDs.isEmpty, self.abortingSessions.insert(abortKey).inserted else { return }
         let sessionKey = self.sessionKey
         let transport = self.transport
         Task {
             defer { self.abortingSessions.remove(abortKey) }
-            for runID in runIDs {
+            var stopping = replying ?? []
+            if replying == nil {
+                do {
+                    let history = try await transport.requestHistory(
+                        sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+                    stopping = history.replyingRunIDs(among: runIDs)
+                } catch {
+                    if self.currentAbortKey == abortKey {
+                        self.reportFailure(
+                            String(localized: "Couldn’t stop the reply. Try again."), error, while: "stop")
+                    }
+                }
+            }
+            for runID in stopping {
                 try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
             }
         }
@@ -1532,6 +1557,7 @@ extension OpenClawChatViewModel {
         self.historyDeltaMessageIDs = []
         self.historyRouteLocalUserEchoIDs = []
         self.historyRequiresCanonicalReplacement = false
+        self.historyCutsTranscript = false
         self.resetOlderHistory()
         self.resetSessionReactions()
         self.invalidateComposerCapabilities()
