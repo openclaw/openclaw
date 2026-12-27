@@ -11,6 +11,7 @@ import type {
   ChannelMessageActionName,
   ChannelPlugin,
 } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -48,7 +49,7 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
-import { readToolResultDetails } from "../tool-result-error.js";
+import { readToolResultDetails, resolveToolResultFailureKind } from "../tool-result-error.js";
 import { jsonResult } from "./common.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createMessageTool } from "./message-tool-execution.js";
@@ -396,6 +397,12 @@ function sentIdempotencyKey(
   return request?.params?.idempotencyKey;
 }
 
+const receiptFor = (...platformMessageIds: string[]) => ({
+  platformMessageIds,
+  parts: [],
+  sentAt: 1,
+});
+
 describe("message tool queued gateway delivery", () => {
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {
     const error = new GatewayClientRequestError({
@@ -422,6 +429,64 @@ describe("message tool queued gateway delivery", () => {
     expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
     expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));
   });
+});
+
+it.each([
+  {
+    name: "ids on the delivery and its receipt",
+    delivery: {
+      messageIds: ["100000000000000021"],
+      receipt: receiptFor("100000000000000021", "100000000000000022"),
+    },
+    acceptedMessageIds: ["100000000000000021", "100000000000000022"],
+  },
+  {
+    name: "ids only on the receipt",
+    delivery: { receipt: receiptFor("100000000000000021") },
+    acceptedMessageIds: ["100000000000000021"],
+  },
+  { name: "no confirmed ids", delivery: { messageIds: [""] }, acceptedMessageIds: [] },
+  {
+    name: "ids from a remote Gateway",
+    gateway: true,
+    delivery: { messageIds: ["100000000000000021"] },
+    acceptedMessageIds: ["100000000000000021"],
+  },
+])("keeps a partly delivered send failed with $name", async (testCase) => {
+  const partialDelivery = { ...testCase.delivery, visibleReplySent: true as const };
+  const { tool, runMessageAction } = createFailingMessageTool(
+    testCase.gateway
+      ? new GatewayClientRequestError({
+          code: ErrorCodes.UNAVAILABLE,
+          message: "attachment rejected",
+          details: { partialDelivery },
+        })
+      : createChannelPartialDeliveryError(new Error("attachment rejected"), partialDelivery),
+  );
+  const args = { action: "send", message: "hello" };
+
+  const result = await tool.execute("partial", args);
+
+  const visible = {
+    ok: false,
+    deliveryStatus: "partial_failed",
+    sentBeforeError: true,
+    error: expect.stringContaining("attachment rejected"),
+    action: "send",
+    acceptedMessageIds: testCase.acceptedMessageIds,
+    remainderUnconfirmed: true,
+    message: expect.stringContaining("Do not resend what was delivered"),
+  };
+  expect(result.content).toEqual([{ type: "text", text: expect.any(String) }]);
+  expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual(visible);
+  expect(result.details).toEqual({
+    ...visible,
+    messageDelivery: { status: "settled", partialDelivery: true, createdThreadIds: [] },
+  });
+  expect(resolveToolResultFailureKind(result)).toBe("failed");
+  await tool.execute("partial-again", args);
+  expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
+  expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));
 });
 
 it.each(["read", "edit", "delete", "pin", "unpin"] as const)(

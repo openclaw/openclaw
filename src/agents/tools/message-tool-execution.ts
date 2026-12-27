@@ -24,7 +24,6 @@ import {
   validateExplicitMessageAccountSelection,
 } from "../../infra/outbound/message-account-selection.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
-import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -77,6 +76,7 @@ import {
 } from "./message-tool-idempotency.js";
 import {
   prepareMessageActionAccount,
+  projectMessageActionFailureResult,
   projectScheduledMessageActionPartialResult,
   shouldRevalidateCompletedMessageAction,
 } from "./message-tool-scheduled-execution.js";
@@ -674,9 +674,9 @@ function* createMessageToolSteps(
                   actionIdempotencyKey,
                 );
               }
-              const queuedDelivery = projectGatewayQueuedDeliveryResult(error);
-              if (queuedDelivery) {
-                return jsonResult(queuedDelivery);
+              const failureResult = projectMessageActionFailureResult(error, action);
+              if (failureResult) {
+                return failureResult;
               }
               decisions.recordTypedDenial(error);
               throw error;
