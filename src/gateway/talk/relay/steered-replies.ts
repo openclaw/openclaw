@@ -3,7 +3,10 @@ import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
-import { REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION } from "../../../talk/agent-consult-tool.js";
+import {
+  REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT,
+  REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
+} from "../../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { buildAlreadyDeliveredToolResult, speakConsultReply } from "./forced-consults.js";
@@ -71,14 +74,19 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
   const { signal } = target;
   const epoch = session.toolResultEpoch;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
-    registration.speakSteeredResult = (text, progress) =>
+    registration.speakSteeredResult = (text, progress, sentReply) =>
       session.outputOwnership.speak(
-        () => speakConsultReply(session, text, undefined, progress),
+        () => {
+          speakConsultReply(session, text, undefined, progress);
+          if (progress) {
+            registration.onSteeredLineSent?.();
+          }
+        },
         () =>
           !signal.aborted &&
           session.toolResultEpoch === epoch &&
           relaySessions.get(session.id) === session,
-        progress,
+        progress && !sentReply,
       );
   }
   const settleFollowUps = (result: unknown) => {
@@ -98,15 +106,19 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     followUps.clear();
   };
-  const deliver = (text: string) => {
+  registration.onSteeredLineSent = () => settleFollowUps(buildAlreadyDeliveredToolResult());
+  const deliver = (text: string, sentReply = false) => {
     if (text.trim()) {
       void submitRelayResult(
         session,
         callId,
-        { result: text, instruction: REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION },
+        {
+          result: text,
+          instruction: REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
+          ...(sentReply ? { sentReply } : {}),
+        },
         { willContinue: true },
       );
-      settleFollowUps(buildAlreadyDeliveredToolResult());
     }
   };
   let cursor: { itemId?: string; text: string; start: number } | undefined;
@@ -118,15 +130,22 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
   };
   const unsubscribes: Array<() => void> = [];
-  const stop = () => {
+  const onAbort = () => stop();
+  const stop = (failed = false) => {
     for (const unsubscribe of unsubscribes.splice(0)) {
       unsubscribe();
     }
-    signal.removeEventListener("abort", stop);
+    signal.removeEventListener("abort", onAbort);
     if (signal.aborted && forcedConsult) {
       session.harness.forcedConsults.markCancelled(forcedConsult);
     }
-    settleFollowUps(signal.aborted ? { status: "cancelled" } : buildAlreadyDeliveredToolResult());
+    settleFollowUps(
+      signal.aborted
+        ? { status: "cancelled" }
+        : failed
+          ? { result: REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT }
+          : buildAlreadyDeliveredToolResult(),
+    );
   };
   unsubscribes.push(
     onInternalSessionTranscriptUpdate(({ agentId, sessionKey, message }) => {
@@ -138,7 +157,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         mirror.final === false
       ) {
         flush();
-        deliver(extractAssistantPhaseText(message) ?? "");
+        deliver(extractAssistantPhaseText(message) ?? "", true);
       }
     }),
   );
@@ -150,7 +169,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       relaySessions.get(session.id) !== session ||
       (stream === "lifecycle" && (data.phase === "end" || data.phase === "error"))
     ) {
-      stop();
+      stop(stream === "lifecycle" && data.phase === "error");
       return;
     }
     if (stream === "assistant") {
@@ -206,7 +225,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
   });
   unsubscribes.push(unsubscribeEvents);
-  signal.addEventListener("abort", stop, { once: true });
+  signal.addEventListener("abort", onAbort, { once: true });
 }
 
 export function followSteeredRelayConsult(runId: string): void {

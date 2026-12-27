@@ -143,7 +143,12 @@ export class TalkRealtimeRelayOutputOwnership {
   speak(send: () => void, isCurrent: () => boolean = () => true, replaceable = false): void {
     if (!this.orderedSpeech) {
       this.speechPending = true;
-      send();
+      try {
+        send();
+      } catch (error) {
+        this.speechPending = false;
+        throw error;
+      }
       return;
     }
     if (replaceable) {
@@ -372,7 +377,8 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
-  speakSteeredResult?: (text: string, progress: boolean) => void;
+  speakSteeredResult?: (text: string, progress: boolean, sentReply: boolean) => void;
+  onSteeredLineSent?: () => void;
   steering?: Set<string>;
   awaitingSteeredAnswer?: true;
 };

@@ -1710,9 +1710,10 @@ describe("talk realtime gateway relay", () => {
       };
     }
 
-    it("speaks an answer the running task sends with the message tool", async () => {
+    it("keeps a queued message-tool answer while newer progress lines replace each other", async () => {
       const fixture = await createSteered("forced");
       fixture.followUp();
+      fixture.reply("First wait.");
       emitSessionTranscriptUpdate({
         agentId: "main",
         sessionKey: "agent:main:main",
@@ -1724,21 +1725,18 @@ describe("talk realtime gateway relay", () => {
           openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
         },
       });
-      await fixture.finishSpeaking();
-      expect(fixture.spoken).toEqual(["The guest Wi-Fi is Blue Pelican."]);
-    });
-
-    it("keeps only the newest progress line waiting while the voice is busy", async () => {
-      const fixture = await createSteered("forced");
-      fixture.followUp();
-      fixture.reply("First wait.");
       fixture.reply("Second wait.");
       fixture.reply("Third wait.");
       await fixture.finalAnswer("All done");
       for (let i = 0; i < 4; i += 1) {
         await fixture.finishSpeaking();
       }
-      expect(fixture.spoken).toEqual(["First wait.", "Third wait.", "All done"]);
+      expect(fixture.spoken).toEqual([
+        "First wait.",
+        "The guest Wi-Fi is Blue Pelican.",
+        "Third wait.",
+        "All done",
+      ]);
     });
 
     it.each([
@@ -3657,6 +3655,26 @@ describe("talk realtime gateway relay", () => {
     );
     await submit({ result: "Here is the checked answer." });
     expect(sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("speaks the next late result after sending the previous one failed", async () => {
+    const sendUserMessage = vi.fn((text: string) => {
+      if (text.includes("first answer")) {
+        throw new Error("send rejected");
+      }
+    });
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    registerAgentRunContext("wake-1", { sessionKey: "agent:main:main", execSourceRunId: "run-1" });
+    try {
+      commitAnswer("run-1", "first answer");
+      commitAnswer("wake-1", "second answer");
+      await nextEventLoopTurn();
+      expect(sendUserMessage).toHaveBeenLastCalledWith(expect.stringContaining("second answer"));
+    } finally {
+      clearAgentRunContext("wake-1");
+    }
   });
 
   it("does not repeat a result the voice request already returned", async () => {
