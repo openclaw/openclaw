@@ -283,6 +283,12 @@ suite.define(() => {
         if (method === "chat.startup") {
           await page.clock.runFor(501);
           await gateway.waitForRequest(method, { after: 1 });
+          const live = page.locator(".shell > .sr-only[role=status]");
+          await expect.poll(() => live.textContent()).toContain("Restoring");
+          expect(await page.locator(".chat-history-error").count()).toBe(0);
+          expect(await retry.count()).toBe(0);
+          expect(await queued.count()).toBe(1);
+          expect(await composer.inputValue()).toBe(draft);
         }
         await gateway.resolveDeferred(method);
         await page.clock.fastForward(30_001);

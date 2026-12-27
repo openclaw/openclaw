@@ -605,6 +605,7 @@ export function createPageState(
     "acceptedHistory",
     "branchQuery",
     "branchDataScope",
+    "syncRetries",
   ]);
   {
     let value = state.chatQueue;
