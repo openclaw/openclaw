@@ -99,6 +99,7 @@ import {
 } from "./openclaw-agent-db-session-migrations.js";
 import { migrateSessionNodesAndWindows } from "./openclaw-agent-db-session-nodes-migration.js";
 import {
+  isAuthProbeOwnedAgentDatabasePath,
   isPersistentOpenClawAgentDatabasePath,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
@@ -565,7 +566,8 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
   }
   const deletionFence =
     databaseOptions.register === true &&
-    isPersistentOpenClawAgentDatabasePath(pathname, databaseOptions.env)
+    isPersistentOpenClawAgentDatabasePath(pathname, databaseOptions.env) &&
+    !isAuthProbeOwnedAgentDatabasePath(pathname)
       ? agentDeletion.prepareAgentDeletionPathFence(
           { agentId, path: pathname },
           { env: databaseOptions.env },
