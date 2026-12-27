@@ -24,8 +24,10 @@ import * as processIdentity from "../../shared/pid-alive.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { mockProcessPlatform, withMockedPlatform } from "../../test-utils/vitest-spies.js";
+import * as installationIdentity from "../../update/installation-identity.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { readPackageVersion } from "./shared.js";
+import * as serviceAccount from "./update-command-admit-service-account.js";
 import * as databaseContext from "./update-command-database-context.js";
 import { createStage } from "./update-command-fresh-preview.test-support.js";
 import { installFreshUpdateFixture } from "./update-command-fresh.test-support.js";
@@ -184,88 +186,117 @@ it.each([
 );
 
 describe("package update entry point", () => {
+  const systemUnit = {
+    unitName: "openclaw-gateway.service",
+    unitPath: "/etc/systemd/system/openclaw-gateway.service",
+    serviceUser: "openclaw",
+    programArguments: [],
+    workingDirectory: "",
+  };
   const { fixture } = installFreshUpdateFixture();
   it.each([
-    { name: "malformed config", config: "{", refused: true },
-    { name: "prepared release", config: "{}", refused: false },
-  ])("previews with an uninspectable live Gateway ($name)", async ({ config, refused }) => {
-    const platform = "linux";
-    if (!refused) {
-      writeFixtureJsonSync(path.join(fixture.root, "package.json"), {
-        name: "openclaw",
-        version: "2026.9.1",
-      });
-    }
-    vi.mocked(databaseContext.inspectUpdateDatabaseContexts).mockRestore();
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(process.env.HOME!, ".openclaw"));
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json"));
-    vi.mocked(processIdentity.getFileLockProcessStartTime).mockRestore();
-    openOpenClawStateDatabase();
-    fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, config);
-    for (const [key, name] of [
-      ["TMPDIR", "tmp"],
-      ["XDG_CACHE_HOME", "cache"],
-    ] as const) {
-      const directory = path.join(process.env.HOME!, name);
-      fs.mkdirSync(directory, { recursive: true });
-      vi.stubEnv(key, directory);
-    }
-    const candidate = path.join(process.env.HOME!, "candidate");
-    await writePackageRoot(candidate, "2026.9.2");
-    vi.mocked(packageUpdate.stagePackageInstallUpdate).mockResolvedValue(createStage(candidate));
-    const inspect = databaseContext.inspectUpdateDatabaseContexts;
-    vi.spyOn(databaseContext, "inspectUpdateDatabaseContexts").mockImplementation((params) =>
-      withMockedPlatform(platform, () => inspect(params)),
-    );
-    const native = unavailableService("service-manager-unavailable");
-    const live = withMockedPlatform(platform, () => gatewayOwner());
-    vi.spyOn(processes, "readGatewayLockProcessCmdline").mockReturnValue(["openclaw-gateway"]);
-    const backup = vi.spyOn(packageFilesystem, "backupNpmPackageRoot");
-    const snapshot = () =>
-      listDirectoryTreeStrictSync(process.env.HOME!).map(({ relativePath }) => relativePath);
-    const before = snapshot();
-    const databaseBefore = fs.readFileSync(resolveOpenClawStateSqlitePath());
-    try {
-      const update = updateCommand({ json: true, yes: true, dryRun: true });
-      const failure = await update.then(
-        () => undefined,
-        (error: unknown) => error,
+    { name: "malformed config", config: "{", unit: undefined, refused: true },
+    { name: "system unit package", config: "{}", unit: systemUnit, refused: true },
+    { name: "prepared release", config: "{}", unit: undefined, refused: false },
+    { name: "prepared release, no database", config: "{}", unit: undefined, refused: false },
+  ])(
+    "previews with an uninspectable live Gateway ($name)",
+    async ({ name, config, unit, refused }) => {
+      const systemPackage = vi
+        .spyOn(serviceAccount, "findSystemServicePackageUnit")
+        .mockResolvedValue(unit);
+      const nodeOnly = vi.spyOn(installationIdentity, "isNodeOnlyUpdateInstallation");
+      const platform = "linux";
+      if (!refused) {
+        writeFixtureJsonSync(path.join(fixture.root, "package.json"), {
+          name: "openclaw",
+          version: "2026.9.1",
+        });
+      }
+      vi.mocked(databaseContext.inspectUpdateDatabaseContexts).mockRestore();
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(process.env.HOME!, ".openclaw"));
+      vi.stubEnv(
+        "OPENCLAW_CONFIG_PATH",
+        path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json"),
       );
-      expect(
-        failure instanceof ExitError
-          ? failure.code
-          : failure instanceof UpdateCommandFailure
-            ? failure.exitCode
-            : failure,
-      ).toBe(refused ? 1 : undefined);
-      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-        expect.objectContaining(
-          refused
-            ? {
-                status: "error",
-                reason: "gateway-stop-unverified",
-                failedStep: expect.objectContaining({
-                  failureFacts: expect.arrayContaining([
-                    expect.objectContaining({ code: "gateway-stop-unverified" }),
+      vi.mocked(processIdentity.getFileLockProcessStartTime).mockRestore();
+      if (name.endsWith("no database")) {
+        fs.mkdirSync(process.env.OPENCLAW_STATE_DIR!, { recursive: true });
+      } else {
+        openOpenClawStateDatabase();
+      }
+      fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, config);
+      for (const [key, folder] of [
+        ["TMPDIR", "tmp"],
+        ["XDG_CACHE_HOME", "cache"],
+      ] as const) {
+        const directory = path.join(process.env.HOME!, folder);
+        fs.mkdirSync(directory, { recursive: true });
+        vi.stubEnv(key, directory);
+      }
+      const candidate = path.join(process.env.HOME!, "candidate");
+      await writePackageRoot(candidate, "2026.9.2");
+      vi.mocked(packageUpdate.stagePackageInstallUpdate).mockResolvedValue(createStage(candidate));
+      const inspect = databaseContext.inspectUpdateDatabaseContexts;
+      vi.spyOn(databaseContext, "inspectUpdateDatabaseContexts").mockImplementation((params) =>
+        withMockedPlatform(platform, () => inspect(params)),
+      );
+      const native = unavailableService("service-manager-unavailable");
+      const live = withMockedPlatform(platform, () => gatewayOwner());
+      vi.spyOn(processes, "readGatewayLockProcessCmdline").mockReturnValue(["openclaw-gateway"]);
+      const backup = vi.spyOn(packageFilesystem, "backupNpmPackageRoot");
+      const snapshot = () =>
+        listDirectoryTreeStrictSync(process.env.HOME!).map(({ relativePath }) => relativePath);
+      const before = snapshot();
+      const readDatabase = () =>
+        fs.existsSync(resolveOpenClawStateSqlitePath()) &&
+        fs.readFileSync(resolveOpenClawStateSqlitePath());
+      const databaseBefore = readDatabase();
+      expect(databaseBefore === false).toBe(name.endsWith("no database"));
+      try {
+        const update = updateCommand({ json: true, yes: true, dryRun: true });
+        const failure = await update.then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(
+          failure instanceof ExitError
+            ? failure.code
+            : failure instanceof UpdateCommandFailure
+              ? failure.exitCode
+              : failure,
+        ).toBe(refused ? 1 : undefined);
+        expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+          expect.objectContaining(
+            refused
+              ? {
+                  status: "error",
+                  reason: "gateway-stop-unverified",
+                  failedStep: expect.objectContaining({
+                    failureFacts: expect.arrayContaining([
+                      expect.objectContaining({ code: "gateway-stop-unverified" }),
+                    ]),
+                  }),
+                }
+              : {
+                  dryRun: true,
+                  actions: expect.arrayContaining([
+                    expect.stringMatching(/^Prepare package release .* under the state directory$/),
                   ]),
-                }),
-              }
-            : {
-                dryRun: true,
-                actions: expect.arrayContaining([
-                  expect.stringMatching(/^Prepare package release .* under the state directory$/),
-                ]),
-              },
-        ),
-      );
-      expect(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH!, "utf8")).toBe(config);
-      expect(fs.readFileSync(resolveOpenClawStateSqlitePath())).toEqual(databaseBefore);
-      expect(snapshot()).toEqual(before);
-      expect(backup).not.toHaveBeenCalled();
-      expect(native.stop).not.toHaveBeenCalled();
-      expect(await readPackageVersion(fixture.root)).toBe(refused ? "2026.9.3" : "2026.9.1");
-    } finally {
-      live.release();
-    }
-  });
+                },
+          ),
+        );
+        expect(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH!, "utf8")).toBe(config);
+        expect(readDatabase()).toEqual(databaseBefore);
+        expect(snapshot()).toEqual(before);
+        expect(nodeOnly).toHaveBeenCalledTimes(config === "{" ? 0 : 1);
+        expect(systemPackage).toHaveBeenCalledTimes(config === "{" ? 0 : 1);
+        expect(backup).not.toHaveBeenCalled();
+        expect(native.stop).not.toHaveBeenCalled();
+        expect(await readPackageVersion(fixture.root)).toBe(refused ? "2026.9.3" : "2026.9.1");
+      } finally {
+        live.release();
+      }
+    },
+  );
 });

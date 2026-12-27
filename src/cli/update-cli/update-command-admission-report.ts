@@ -39,6 +39,7 @@ import {
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
+import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { resolveUpdateOwnershipFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import {
@@ -160,7 +161,8 @@ export async function tryRunReleaseUpdateCommand(
       }
     }
     if (opts.dryRun) {
-      prepared.preparesRelease = true;
+      const root = prepared.servicePlan?.rootRedirect?.root ?? prepared.discoveredRoot;
+      prepared.preparesRelease = !(await findSystemServicePackageUnit(env, root));
       return false;
     }
     const helper =

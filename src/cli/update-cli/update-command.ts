@@ -124,7 +124,7 @@ async function updateCommandWithRuntime(
               await selectInstalledNodeVersion(env, installed.root, startedAtMs, owned);
             }
           };
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
+          if (configReadable && (await tryRunReleaseUpdateCommand(inputOpts, prepared, env))) {
             return await settleNode(true);
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {

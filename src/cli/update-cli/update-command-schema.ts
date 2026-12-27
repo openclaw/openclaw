@@ -62,7 +62,6 @@ import {
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
-import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
@@ -123,6 +122,7 @@ export async function previewUpdateCommand(params: {
       packageTargetVersion: target.targetVersion ?? undefined,
       opts,
       malformedConfig: params.malformedConfig,
+      preparesRelease: prepared.preparesRelease,
       expectedForeground:
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
@@ -185,14 +185,11 @@ export async function previewUpdateCommand(params: {
 
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
-    // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
     const releaseConversion =
-      !params.malformedConfig &&
       !owned &&
       (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
-      prepared.preparesRelease &&
-      !(await findSystemServicePackageUnit(env, target.root));
+      prepared.preparesRelease;
     const firstRelease =
       releaseConversion &&
       prepared.installKind === "package" &&
@@ -491,7 +488,7 @@ export async function preflightUpdateCommandSchemas(params: {
         roots: switchToGit ? [root, resolveGitInstallDir()] : [root],
         updateInstallKind,
         packageAlreadyCurrent: params.packageAlreadyCurrent,
-        preparesRelease: params.preparesRelease && !params.malformedConfig,
+        preparesRelease: params.preparesRelease,
         shouldRestart,
         jsonMode: Boolean(opts.json),
         timeoutMs: updateStepTimeoutMs,
