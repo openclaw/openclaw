@@ -13,6 +13,9 @@ on:
 
 jobs:
   create-branch-issue:
+    permissions:
+      contents: read
+      issues: write
     if: github.event_name == 'workflow_dispatch' || (github.event.created == true && github.ref_type == 'branch')
     uses: svensons001/clawsweeper-branch-issue-workflow/.github/workflows/branch-issue.yml@main
     with:
