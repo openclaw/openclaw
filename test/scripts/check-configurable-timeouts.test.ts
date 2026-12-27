@@ -28,6 +28,42 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "socket-notification",
+      'import net from "node:net"; const socket = net.connect(443); socket.setTimeout(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "request-log",
+      'import http from "node:http"; const req=http.request(url);req.setTimeout(5000, () => console.log("idle"));',
+      false,
+    ],
+    [
+      "ts",
+      "session-observer",
+      'import http2 from "node:http2";const c=http2.connect(url);c.setTimeout(5000, observe);',
+      false,
+    ],
+    [
+      "ts",
+      "request-expiry",
+      'import http from "node:http"; const req=http.request(url);req.once("timeout",()=>req.destroy()); req.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "socket-idle",
+      'import net from "node:net"; const socket=net.connect(443);socket.on("timeout",log);socket.setTimeout(5000);',
+      false,
+    ],
+    [
+      "ts",
+      "unrelated-expiry",
+      'import net from "node:net"; const socket=net.connect(443);socket.setTimeout(5000,()=>other.destroy());',
+      false,
+    ],
+    [
+      "ts",
       "lexical-json",
       "function timeout(){} function local(){const timeout=0;}axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
       true,
@@ -90,19 +126,19 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     [
       "ts",
       "socket-deadline",
-      'import net from "node:net"; const wire = net.connect(443); wire.setTimeout(5000);',
+      'import net from "node:net"; const wire = net.connect(443); wire.setTimeout(5000, () => wire.destroy());',
       true,
     ],
     [
       "ts",
       "request-deadline",
-      'import { request as send } from "node:https"; const req = send(url); req.setTimeout(5000);',
+      'import { request as send } from "node:https"; const req = send(url); req.setTimeout(5000, () => req.destroy());',
       true,
     ],
     [
       "ts",
       "client-deadline",
-      'import * as http2 from "node:http2"; const client = http2.connect(url); client.setTimeout(5000);',
+      'import * as http2 from "node:http2"; const client = http2.connect(url); client.setTimeout(5000, () => client.close());',
       true,
     ],
     ["ts", "callback-http", "http.request(url, {timeout:5000}, onResponse)", true],
@@ -1235,7 +1271,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write(
     "src/extra.ts",
-    'import { Socket } from "node:net"; const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); const socket = new Socket(); socket.setTimeout(8000);',
+    'import { Socket } from "node:net"; const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); const socket = new Socket(); socket.setTimeout(8000, () => socket.destroy());',
   );
   const warnings: string[] = [];
   const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>

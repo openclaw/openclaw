@@ -1217,19 +1217,53 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       : origin.method;
     return member ? origin.module.replace(/^node:/u, "") + "." + member : undefined;
   }
-  function isDeadlineReceiver(receiver: ts.Identifier) {
+  function deadlineReceiver(receiver: ts.Identifier) {
     const value = resolveObjectInitializer(receiver);
     if (!value || (!ts.isCallExpression(value) && !ts.isNewExpression(value))) {
       return false;
     }
     const member = timerMember(value.expression);
-    return ts.isNewExpression(value)
+    const supported = ts.isNewExpression(value)
       ? member === "net.Socket" || member === "tls.TLSSocket" || member === "http.ClientRequest"
       : member !== undefined &&
-          /^(?:net\.(?:connect|createConnection)|(?:tls|http2)\.connect|https?\.(?:request|get|createServer))$/u.test(
-            member,
-          );
+        /^(?:net\.(?:connect|createConnection)|(?:tls|http2)\.connect|https?\.(?:request|get|createServer))$/u.test(
+          member,
+        );
+    return supported ? value : undefined;
   }
+  function endsWait(callback: ts.Expression | undefined, receiver: ts.Expression) {
+    if (!callback) {
+      return false;
+    }
+    const handler = ts.isIdentifier(callback)
+      ? (constantAt(callback, constants, checker) ?? callback)
+      : callback;
+    if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
+      return false;
+    }
+    function terminates(node: ts.Node): boolean | undefined {
+      if (ts.isFunctionLikeDeclaration(node)) {
+        return undefined;
+      }
+      if (ts.isCallExpression(node)) {
+        const target = node.expression;
+        if (ts.isIdentifier(target) && target.text === "reject") {
+          return true;
+        }
+        if (
+          ts.isPropertyAccessExpression(target) &&
+          ts.isIdentifier(target.expression) &&
+          /^(?:abort|destroy|close|end)$/u.test(target.name.text) &&
+          resolveObjectInitializer(target.expression) === receiver
+        ) {
+          return true;
+        }
+      }
+      return node.forEachChild(terminates);
+    }
+    return Boolean(terminates(handler.body));
+  }
+  const deadlineListeners = new Map<ts.Expression, Set<ts.Node>>();
   function optionIndex(node: ts.CallExpression | ts.NewExpression) {
     const callee = unwrapExpression(node.expression);
     const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
@@ -1319,6 +1353,22 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
   collectWrites(source);
   function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        /^(?:on|once|addListener)$/u.test(node.expression.name.text) &&
+        node.arguments[0] &&
+        ts.isStringLiteral(node.arguments[0]) &&
+        node.arguments[0].text === "timeout"
+      ) {
+        const receiver = deadlineReceiver(node.expression.expression);
+        if (receiver && endsWait(node.arguments[1], receiver)) {
+          const scopes = deadlineListeners.get(receiver) ?? new Set<ts.Node>();
+          scopes.add(blockOf(node));
+          deadlineListeners.set(receiver, scopes);
+        }
+      }
       const options = optionIndex(node);
       for (const [position, argument] of (node.arguments ?? []).entries()) {
         collectOptions(
@@ -1409,7 +1459,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         node.expression.name.text === "setTimeout" &&
         !["window", "globalThis"].includes(node.expression.expression.text)
       ) {
-        check(callee, node.arguments[0], !isDeadlineReceiver(node.expression.expression));
+        const receiver = deadlineReceiver(node.expression.expression);
+        const endsOperation =
+          receiver &&
+          (endsWait(node.arguments[1], receiver) ||
+            deadlineListeners.get(receiver)?.has(blockOf(node)));
+        check(callee, node.arguments[0], !endsOperation);
       } else if (
         /^(?:(?:globalThis|window)\.)?set(?:Safe)?Timeout$/u.test(callee) &&
         cancelsWork(node.arguments[0])
