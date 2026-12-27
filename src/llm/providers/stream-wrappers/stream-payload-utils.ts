@@ -94,6 +94,27 @@ export function reasoningResponseOptions(source: Record<string, unknown> | undef
   return options;
 }
 
+// Custom serializers need the original instance. Avoid calling a lazy
+// serializer before transport encoding. Non-callable data is ordinary JSON.
+export function hasPayloadSerializer(value: object) {
+  if (!("toJSON" in value)) {
+    return false;
+  }
+  const seen = new Set<object>();
+  for (
+    let current: object | null = value;
+    current && !seen.has(current);
+    current = Reflect.getPrototypeOf(current)
+  ) {
+    seen.add(current);
+    const descriptor = Object.getOwnPropertyDescriptor(current, "toJSON");
+    if (descriptor) {
+      return descriptor.get !== undefined || typeof descriptor.value === "function";
+    }
+  }
+  return true;
+}
+
 // A switch setter may change other fields or share storage with effort.
 // Isolate only the scalar. Keep all other reads, writes and JSON enumeration
 // on the hook's instance, including accessors that use private fields.
@@ -113,6 +134,15 @@ export function copyWithClearedEffort(
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
   return new Proxy(scalar, {
     get(_object, key) {
+      // A switch can change an accessor's backing value and add a serializer.
+      // Apply the final scalar to the real instance before a lazy serializer
+      // can capture that value. Never send a validation write to its setter.
+      if (key === "toJSON" && phase === "request" && hasPayloadSerializer(target)) {
+        const field = Object.getOwnPropertyDescriptor(scalar, effort);
+        if (field && target[effort] !== field.value && !Reflect.set(target, effort, field.value)) {
+          Object.defineProperty(target, effort, field);
+        }
+      }
       const value: unknown = Reflect.get(owner(key), key);
       // A switch setter can install a serializer after the hook returned.
       // JSON calls it on the proxy, which cannot access the instance's private fields.

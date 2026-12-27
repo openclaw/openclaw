@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copiedPayloadOverrides,
   copyWithClearedEffort,
+  hasPayloadSerializer,
   reasoningResponseOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -144,27 +145,6 @@ function retainedClear(copy: Record<string, unknown>, scalar: PropertyDescriptor
     }
     return false;
   }
-}
-
-// Custom serializers need the original instance. Avoid calling a lazy
-// serializer before transport encoding. Non-callable data is ordinary JSON.
-function hasPayloadSerializer(value: object) {
-  if (!("toJSON" in value)) {
-    return false;
-  }
-  const seen = new Set<object>();
-  for (
-    let current: object | null = value;
-    current && !seen.has(current);
-    current = Reflect.getPrototypeOf(current)
-  ) {
-    seen.add(current);
-    const descriptor = Object.getOwnPropertyDescriptor(current, "toJSON");
-    if (descriptor) {
-      return descriptor.get !== undefined || typeof descriptor.value === "function";
-    }
-  }
-  return true;
 }
 
 function captureCopiedEdits(
