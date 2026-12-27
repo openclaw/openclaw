@@ -95,22 +95,26 @@ describe("rejectWebSocketUpgrade", () => {
     },
   );
 
-  it("waits for a deferred upgrade after the route returns", async () => {
-    const socket = new Duplex({ read() {} });
-    const finish = vi.fn();
-    const complete = observeWebSocketUpgrade(socket, finish);
-    const closed = once(socket, "close");
-    try {
-      complete();
-      expect(finish).not.toHaveBeenCalled();
-      markWebSocketUpgradeAccepted(socket);
-      expect(finish.mock.calls).toEqual([[101, false]]);
-    } finally {
-      socket.destroy();
-      await closed;
-    }
-    expect(finish).toHaveBeenCalledOnce();
-  });
+  it.each([0, 128])(
+    "waits for deferred acceptance after the route writes %i bytes",
+    async (bytes) => {
+      const socket = Object.assign(new Duplex({ read() {} }), { bytesWritten: 0 });
+      const finish = vi.fn();
+      const complete = observeWebSocketUpgrade(socket, finish);
+      const closed = once(socket, "close");
+      try {
+        socket.bytesWritten += bytes;
+        complete();
+        expect(finish).not.toHaveBeenCalled();
+        markWebSocketUpgradeAccepted(socket);
+        expect(finish.mock.calls).toEqual([[101, false]]);
+      } finally {
+        socket.destroy();
+        await closed;
+      }
+      expect(finish).toHaveBeenCalledOnce();
+    },
+  );
 
   it("flushes a custom reason and headers before destroying the socket", async () => {
     let response = "";
