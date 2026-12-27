@@ -31,8 +31,8 @@ afterEach(() => {
 describe("Models provider login", () => {
   it("shows a second account even when the success dialog closes during config refresh", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
-    const first = profile("google:first", { displayName: "First" });
-    const second = profile("google:second", { displayName: "Second" });
+    const first = profile("google:first", { displayName: "First", accountUsage: true });
+    const second = profile("google:second", { displayName: "Second", accountUsage: true });
     const google = { provider: "google", displayName: "Google" };
     const { context, request, answer, snapshot } = loginHarness({
       providers: createAuthStatus([{ ...google, profiles: [first] }]).providers,

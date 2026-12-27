@@ -363,6 +363,7 @@
       "onboardingFeatured": true
     }
   ],
+  "providerUsageProfileTypes": { "openrouter": ["api_key"] },
   "contracts": {
     "mediaUnderstandingProviders": ["openrouter"],
     "imageGenerationProviders": ["openrouter"],

@@ -134,6 +134,52 @@ describe("provider usage auth boundary", () => {
     ]);
   });
 
+  it.each(["requested", "generic fallback", "different", "missing"] as const)(
+    "only binds an API key returned for the exact requested usage profile (%s)",
+    async (selection) => {
+      const store = seed(
+        {
+          active: { type: "api_key", provider: "zai", key: "active-key" },
+          saved: { type: "api_key", provider: "zai", key: "saved-key" },
+        },
+        { zai: ["active"] },
+      );
+      const matched = selection === "requested" || selection === "generic fallback";
+      resolveKey.mockResolvedValue(
+        selection === "missing"
+          ? null
+          : {
+              apiKey: "saved-key",
+              provider: "zai",
+              profileId: matched ? "saved" : "active",
+            },
+      );
+      resolvePlugin.mockImplementationOnce(async ({ context }) => {
+        if (selection === "generic fallback") {
+          return undefined;
+        }
+        const candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.({
+          envDirect: ["host-key"],
+        });
+        expect(candidates).toEqual(selection === "requested" ? ["saved-key"] : []);
+        return candidates?.[0] ? { token: candidates[0] } : { handled: true };
+      });
+      const auth = await resolveProviderAuths({
+        providers: ["zai"],
+        requiredAuthProfileId: "saved",
+        config: {},
+        env: { ZAI_API_KEY: "host-key" },
+        store,
+      });
+      expect(auth).toEqual(
+        matched ? [{ provider: "zai", token: "saved-key", authProfileId: "saved" }] : [],
+      );
+      expect(resolveKey).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ profileId: "saved", allowProfileFallback: false }),
+      );
+    },
+  );
+
   it("never resolves a binding owned by another provider", async () => {
     // A binding for openai must not send its secret to deepseek's usage endpoint.
     seed({ "openai:manual": { type: "api_key", provider: "openai", key: "openai-secret" } }, {});
@@ -523,6 +569,7 @@ describe("provider usage auth boundary", () => {
       resolveKey.mockImplementation(async ({ profileId }) => ({
         apiKey: profileId === bound ? "bound-key" : "active-key",
         provider: "deepseek",
+        profileId,
       }));
       let candidates: string[] | undefined;
       let legacy: string | undefined;

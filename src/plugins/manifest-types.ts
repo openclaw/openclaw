@@ -378,6 +378,7 @@ export type PluginManifest = {
   commandAliases?: PluginManifestCommandAlias[];
   cliCommands?: PluginManifestCliCommand[];
   providerUsageAuthEnvVars?: Record<string, string[]>;
+  providerUsageProfileTypes?: Record<string, string[]>;
   providerAuthAliases?: Record<string, string | { provider: string; baseUrls: string[] }>;
   providerAuthChoices?: PluginManifestProviderAuthChoice[];
   activation?: PluginManifestActivation;

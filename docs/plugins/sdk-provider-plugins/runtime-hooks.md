@@ -130,7 +130,7 @@ pass it to token requests and release resources when it aborts.
     ```typescript
     resolveUsageAuth: async (ctx) => {
       const auth = await ctx.resolveOAuthToken();
-      return auth ? { token: auth.token } : null;
+      return auth ?? null;
     },
     fetchUsageSnapshot: async (ctx) => {
       // fetchAcmeUsage is your plugin's own vendor API call, not an SDK export.
@@ -154,7 +154,9 @@ pass it to token requests and release resources when it aborts.
       budget produces a visible `Timeout` snapshot.
     - Read a CLI backend's own login only when it is listed in `ctx.configuredCliBackends`.
     - When `ctx.requiredAuthProfileId` is set, report only that saved account, or return no usage. Never substitute a
-      host-wide credential.
+      host-wide credential. Return the full result of `ctx.resolveOAuthToken()` to keep the profile ID.
+      For a saved API key, use the requested key from `ctx.resolveApiKeyCandidatesFromConfigAndStore()`.
+      Declare the supported types in [`providerUsageProfileTypes`](/plugins/manifest/setup-and-auth#setup-reference).
 
     `fetchUsageSnapshot` returns:
 

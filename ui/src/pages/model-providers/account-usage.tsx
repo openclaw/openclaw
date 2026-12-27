@@ -39,17 +39,18 @@ function AccountReading(props: { snapshot: ProviderUsageSnapshot; grouped?: bool
     error: props.grouped ? undefined : props.snapshot.error,
     summary: props.snapshot.summary,
   }));
+  const inlineDetails = () => props.grouped || !hasProviderUsageDetails(primary());
   return (
     <>
       <Show when={hasProviderUsageDetails(primary())}>
         <ProviderUsagePanel compact usage={primary()} />
       </Show>
-      <Show when={props.snapshot.plan && (props.grouped || !hasProviderUsageDetails(details()))}>
+      <Show when={props.snapshot.plan && (inlineDetails() || !hasProviderUsageDetails(details()))}>
         <span class="model-providers__account-plan">{props.snapshot.plan}</span>
       </Show>
       <Show when={hasProviderUsageDetails(details())}>
         <Show
-          when={props.grouped}
+          when={inlineDetails()}
           fallback={
             <details class="model-providers__account-details">
               <summary>

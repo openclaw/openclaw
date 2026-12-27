@@ -162,8 +162,8 @@ Expand **Models → Providers → Google** to see each signed-in account's
 the same account share that allowance. The model breakdown shows each
 model's share of usage.
 
-If you see **Limits for one account**, the Gateway returned a single
-reading. `openclaw models status` and `/status` also show the monthly
+If you see **Limits for one account**, only one [usage reading](/concepts/usage-tracking#account-scoped-quotas)
+is available. `openclaw models status` and `/status` also show the monthly
 allowance. If Google returns no usage data, chat keeps working.
 
 ## Limits and errors

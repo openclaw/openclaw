@@ -562,6 +562,7 @@ export function resolveCatalogHookProviderPluginIds(
 type UsageHookProviderPluginContract = {
   pluginId: string;
   providerIds: string[];
+  profileTypes?: Record<string, string[]>;
 };
 
 export function resolveUsageHookProviderPluginContracts(
@@ -586,11 +587,12 @@ export function resolveUsageHookProviderPluginContracts(
   );
   const manifestsById = new Map(manifestRegistry.plugins.map((plugin) => [plugin.id, plugin]));
   return pluginIds.flatMap((pluginId) => {
+    const manifest = manifestsById.get(pluginId);
     const providerIds = sortUniqueStrings(
-      (manifestsById.get(pluginId)?.contracts?.usageProviders ?? [])
-        .map(normalizeProviderId)
-        .filter(Boolean),
+      (manifest?.contracts?.usageProviders ?? []).map(normalizeProviderId).filter(Boolean),
     );
-    return providerIds.length > 0 ? [{ pluginId, providerIds }] : [];
+    return providerIds.length > 0
+      ? [{ pluginId, providerIds, profileTypes: manifest?.providerUsageProfileTypes }]
+      : [];
   });
 }

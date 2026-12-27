@@ -30,6 +30,15 @@ In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at 
 
 ## Account-scoped quotas
 
+In **Models → Providers**, expand a provider to see the limits or balance for
+each saved account that supports usage reporting. After sign-in, the new
+account appears automatically. Use **Refresh** to update the readings. You
+don't need to run **Test account**.
+
+**Limits for one account** means the provider reported a single reading.
+Organization costs cover the organization. Multiple saved keys can share the
+same billing account, so don't add their balances together.
+
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
 account unknown**. Token-cost estimates stay hidden when the session provider has a

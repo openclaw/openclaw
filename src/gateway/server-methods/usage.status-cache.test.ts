@@ -188,10 +188,48 @@ describe("usage.status provider usage cache", () => {
     expect(mocks.loadSummary).toHaveBeenCalledTimes(3);
   });
 
-  it("refuses missing agents, missing profiles and API keys before looking up account usage", async () => {
+  it.each([
+    ["github-copilot", { type: "token", token: "fixture" }],
+    ["deepseek", { type: "api_key", key: "fixture" }],
+  ] as const)(
+    "reads an opted-in %s profile and returns its balance without private fields",
+    async (provider, credential) => {
+      const billing = [{ type: "balance", unit: "USD", amount: 17 }] as const;
+      const descriptor = { provider, displayName: provider };
+      mocks.listDescriptors.mockReturnValue([{ ...descriptor, profileTypes: [credential.type] }]);
+      publishStore({ version: 1, profiles: { work: { ...credential, provider } } });
+      mocks.loadSummary.mockResolvedValueOnce({
+        updatedAt: now,
+        providers: [
+          {
+            ...descriptor,
+            authProfileId: "work",
+            accountEmail: "name@example.com",
+            windows: [],
+            billing,
+            plan: "Account",
+          },
+        ],
+      });
+      const [ok, result] = await accountUsage("work");
+      expect(ok).toBe(true);
+      expect(result).toEqual({
+        updatedAt: now,
+        providers: [{ ...descriptor, windows: [], billing, plan: "Account" }],
+      });
+      expect(mocks.loadSummary).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requiredAuthProfileId: "work",
+          providers: [provider],
+        }),
+      );
+    },
+  );
+
+  it("refuses missing agents, missing profiles and unsupported credentials before reading usage", async () => {
     publishStore({
       ...store,
-      profiles: { ...store.profiles, key: { type: "api_key", provider: "google", key: "fixture" } },
+      profiles: { ...store.profiles, key: { type: "api_key", provider: "openai", key: "fixture" } },
     });
     expect((await accountUsage("openai:default", "unknown"))[0]).toBe(false);
     expect((await accountUsage("unknown"))[0]).toBe(false);

@@ -21,6 +21,7 @@ export type ModelAuthStatusProfile = Pick<
   configuredForProvider?: true;
   displayName?: string;
   planLabel?: string;
+  accountUsage?: true;
   renameSupported?: true;
   nameManagedByConfig?: true;
   email?: string;

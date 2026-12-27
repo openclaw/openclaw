@@ -63,6 +63,7 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 type UsageAuthState = {
   signal?: AbortSignal;
   requiredAuthProfileId?: string;
+  boundApiKey?: string;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
@@ -109,6 +110,16 @@ function prepareProviderApiKeyCandidates(
   const { cfg, env, signal, allowAuthProfileStore } = params.state;
   signal?.throwIfAborted();
   const store = allowAuthProfileStore ? params.state.store : undefined;
+  const required = params.state.requiredAuthProfileId;
+  if (required) {
+    if (!store) {
+      return [];
+    }
+    const compatible = params.providerIds.some((provider) =>
+      resolveUsageProfileIds(params.state, store, normalizeProviderId(provider)).includes(required),
+    );
+    return compatible ? [{ profileId: required, store }] : [];
+  }
   const selected = new Set<string>();
   const rotation: string[] = [];
   let directIndex: number | undefined;
@@ -137,8 +148,6 @@ function prepareProviderApiKeyCandidates(
     // Usage endpoints still require provider ownership when inference URLs match.
     if (
       reference?.kind === "profile" &&
-      (!params.state.requiredAuthProfileId ||
-        params.state.requiredAuthProfileId === reference.profileId) &&
       resolveAuthProfileEligibility({ cfg, provider, store, profileId: reference.profileId })
         .eligible
     ) {
@@ -223,6 +232,7 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
         store,
         profileId,
         agentDir: params.state.agentDir,
+        ...(params.state.requiredAuthProfileId ? { allowProfileFallback: false } : {}),
         ...(params.state.signal ? { signal: params.state.signal } : {}),
       });
       params.state.signal?.throwIfAborted();
@@ -230,8 +240,17 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
       params.state.signal?.throwIfAborted();
       continue;
     }
+    if (
+      params.state.requiredAuthProfileId &&
+      (resolved?.profileId !== profileId || resolved.provider !== credential.provider)
+    ) {
+      continue;
+    }
     const value = normalizeSecretInput(resolved?.apiKey);
     if (value && !isNonSecretApiKeyMarker(value)) {
+      if (params.state.requiredAuthProfileId) {
+        params.state.boundApiKey = value;
+      }
       candidates.push(value);
     }
   }
@@ -523,10 +542,11 @@ export async function resolveProviderAuths(params: {
         params.signal?.throwIfAborted();
         if (pluginAuth) {
           if (!("handled" in pluginAuth)) {
-            auths.push({
-              provider,
-              ...projectUsageAuthToken(pluginAuth),
-            });
+            const auth = projectUsageAuthToken(pluginAuth);
+            if (!auth.authProfileId && state.boundApiKey && state.boundApiKey === auth.token) {
+              auth.authProfileId = state.requiredAuthProfileId;
+            }
+            auths.push({ provider, ...auth });
           }
           continue;
         }
@@ -540,7 +560,11 @@ export async function resolveProviderAuths(params: {
           })
         )[0];
         if (apiKey) {
-          fallbackAuth = { provider, token: apiKey };
+          fallbackAuth = {
+            provider,
+            token: apiKey,
+            ...(state.requiredAuthProfileId ? { authProfileId: state.requiredAuthProfileId } : {}),
+          };
         }
       }
       params.signal?.throwIfAborted();

@@ -262,21 +262,14 @@ export function ProviderProfiles(
   const rows = createMemo(() =>
     groups().flatMap((group) => group.profiles.map((profile) => ({ group, profile }))),
   );
-  const subscriptionGroup = createMemo(() =>
-    groups().find((group) => group.provider === card().id),
-  );
+  const subscriptionGroup = createMemo(() => groups().find((group) => group.provider === "openai"));
   const readings = mapArray(
-    () => {
-      const group = subscriptionGroup();
-      if (!group) {
-        return [];
-      }
-      return group.profiles.flatMap((profile) => {
-        const method = accountUsageMethod(group.provider, profile.type);
+    () =>
+      rows().flatMap(({ profile, group }) => {
+        const method = accountUsageMethod(group.provider, profile);
         const scope = method && props.accountUsage?.(method);
         return scope ? [{ profile, scope }] : [];
-      });
-    },
+      }),
     (entry) => {
       const name = createMemo(() => {
         const profile = entry().profile;

@@ -636,8 +636,16 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     keyEditorOpen(props) &&
     message()?.kind === "error" &&
     props.probeResults[card().id]?.status === "auth";
-  const organizationUsage = () =>
-    card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
+  const organizationUsage = () => {
+    const { profiles, usage } = card();
+    // A saved key can report its own spend alongside its remaining quota.
+    return (
+      usage?.costHistory ||
+      (usage?.billing?.some((entry) => entry.type === "spend") &&
+        !usage.authProfileId &&
+        !profiles.some((profile) => profile.type === "api_key" && profile.accountUsage))
+    );
+  };
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
     const { id, profiles, profileProviderIds, usage } = card();
@@ -646,12 +654,14 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
       usage &&
       canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
-      profiles.some(({ profileId, type }) => {
-        const method = accountUsageMethod(id, type);
+      profiles.some((profile) => {
+        const { profileId } = profile;
+        const owner = profileProviderIds[profileId] ?? id;
+        const method = accountUsageMethod(owner, profile);
         return (
           method &&
           props.accountUsage?.(method) &&
-          (profileProviderIds[profileId] ?? id) === id &&
+          canonicalModelAuthProviderId(owner) === id &&
           (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error))
         );
       })

@@ -170,17 +170,19 @@ export function hasVerifiedProvider(card: ModelProviderCard): boolean {
 
 export function accountUsageMethod(
   provider: string,
-  type: ModelAuthStatusProfile["type"],
+  profile: ModelAuthStatusProfile,
 ): AccountUsageScope["method"] | undefined {
-  if (provider === "google" && type === "oauth") {
-    return "usage.account";
+  if (provider === "openai" && profile.type !== "api_key") {
+    return "codex.accountUsage";
   }
-  return provider === "openai" && type !== "api_key" ? "codex.accountUsage" : undefined;
+  return profile.accountUsage ? "usage.account" : undefined;
 }
 
 export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
   return (
-    card.profiles.some((profile) => accountUsageMethod(card.id, profile.type)) &&
+    card.profiles.some((profile) =>
+      accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
+    ) &&
     (card.profiles.length > 1 || Boolean(card.apiKey) || card.configApiKeys.length > 0)
   );
 }

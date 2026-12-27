@@ -73,6 +73,7 @@ it.each(["openai", "google"])(
   (provider) => {
     const profile = {
       profileId: `${provider}:first`,
+      accountUsage: true as const,
       type: "oauth" as const,
       status: "ok" as const,
     };
