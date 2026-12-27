@@ -62,6 +62,7 @@ function restoreCopiedClear(
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
   template: Record<string, unknown> | undefined,
+  switches: WeakMap<object, unknown> | undefined,
 ) {
   const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
   const configured = bodyTemplate ?? template;
@@ -78,13 +79,8 @@ function restoreCopiedClear(
     }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {
-      // A standalone template inherits the provider switch. A template in
-      // extra_body replaces it entirely. Compare with the switch the hook saw.
       const hasSwitch = Object.hasOwn(configured, "enable_thinking");
-      const enabled =
-        bodyTemplate || hasSwitch
-          ? configured.enable_thinking
-          : asOptionalRecord(original.chat_template_kwargs)?.enable_thinking;
+      const enabled = switches?.get(original);
       if (input.enable_thinking !== enabled) {
         return;
       }
@@ -139,6 +135,12 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       extraBody?.reasoning_effort === null && options?.onPayload
         ? new WeakMap<object, ReturnType<typeof restoreCopiedClear>>()
         : undefined;
+    // A shallow copy may share a template the hook already edited. Record
+    // the effective switch before the hook runs, independently for each input.
+    const switches =
+      copiedClears && (configuredChatTemplateKwargs || extraBody?.chat_template_kwargs)
+        ? new WeakMap<object, unknown>()
+        : undefined;
     const policyOptions = copiedClears
       ? { ...options, [copiedPayloadOverrides]: copiedClears }
       : options;
@@ -147,7 +149,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
         if (payload.reasoning_effort === null && Object.hasOwn(payload, "reasoning_effort")) {
           copiedClears.set(
             payload,
-            restoreCopiedClear(payload, extraBody, configuredChatTemplateKwargs),
+            restoreCopiedClear(payload, extraBody, configuredChatTemplateKwargs, switches),
           );
         } else {
           copiedClears.delete(payload);
@@ -180,6 +182,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       if (stripStore) {
         delete payload.store;
       }
+      switches?.set(payload, asOptionalRecord(payload.chat_template_kwargs)?.enable_thinking);
     });
   };
   const format = asOptionalRecord(

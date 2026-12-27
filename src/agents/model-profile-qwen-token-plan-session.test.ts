@@ -810,6 +810,14 @@ it.each([
       });
       expect(changed).toMatchObject({ ...templateOff, ...clearEffort });
       expect(changed).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+      const shared = await completion.send(stream, async (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const template = input.chat_template_kwargs;
+        assert(template && typeof template === "object" && "enable_thinking" in template);
+        template.enable_thinking = true;
+        return { ...input };
+      });
+      expect(shared).toEqual(changed);
     }
     if (expected.reasoning_effort === null) {
       await completion.checkCopiedClear(stream, payload);
