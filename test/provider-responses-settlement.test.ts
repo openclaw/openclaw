@@ -652,8 +652,20 @@ const crossSlotOrders = (["text", "reasoning", "tool"] as const).flatMap((seed) 
 );
 
 const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
-  (["retained", "replaced", "revised", "partial", "no live", "structured"] as const)
-    .filter((mode) => mode !== "structured" || boundary === "terminal")
+  (
+    [
+      "retained",
+      "replaced",
+      "revised",
+      "partial",
+      "no live",
+      "structured",
+      "structured retained",
+      "reformatted",
+      "reordered",
+    ] as const
+  )
+    .filter((mode) => !mode.startsWith("structured") || boundary === "terminal")
     .map((mode) => ({
       seed: "tool" as const,
       live: "text" as const,
@@ -708,15 +720,26 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     async function* events() {
       if (toolCase) {
         const tool = { type: "function_call", id: "seed", call_id: "call_seed", name: "read" };
-        const opening = toolCase.mode === "partial" ? '{"q":"fi' : '{"q":"draft"}';
+        const opening =
+          toolCase.mode === "partial"
+            ? '{"q":"fi'
+            : toolCase.mode === "reordered"
+              ? '{"q":"draft","n":1}'
+              : '{"q": "draft"}';
         const completed = {
           ...tool,
           arguments:
             toolCase.mode === "retained"
               ? opening
-              : toolCase.mode === "structured"
-                ? { q: "final" }
-                : '{"q":"final"}',
+              : toolCase.mode === "structured retained"
+                ? { q: "draft" }
+                : toolCase.mode === "reformatted"
+                  ? '{"q":"draft"}'
+                  : toolCase.mode === "reordered"
+                    ? '{"n":1,"q":"draft"}'
+                    : toolCase.mode === "structured"
+                      ? { q: "final" }
+                      : '{"q":"final"}',
         };
         now = start + 20;
         yield {
@@ -844,7 +867,14 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     }
     const reply = await stream.result();
     if (toolCase) {
-      const args = { q: toolCase.mode === "retained" ? "draft" : "final" };
+      const args =
+        toolCase.mode === "reordered"
+          ? { q: "draft", n: 1 }
+          : {
+              q: ["retained", "structured retained", "reformatted"].includes(toolCase.mode)
+                ? "draft"
+                : "final",
+            };
       expect(accepted).toEqual([args]);
       expect(reply.stopReason).toBe("toolUse");
       expect(reply.content).toMatchObject([

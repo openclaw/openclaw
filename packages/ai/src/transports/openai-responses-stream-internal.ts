@@ -257,7 +257,6 @@ export async function processResponsesStream<TApi extends Api>(
     outputIndex: number | undefined,
     streamingToolCall: StreamingToolCallState | undefined,
     validated: Pick<ToolCall, "name" | "arguments" | "argumentsSignature">,
-    acceptedArguments: unknown,
   ): void => {
     const identity = {
       type: item.type,
@@ -273,13 +272,7 @@ export async function processResponsesStream<TApi extends Api>(
     }
     if (streamingToolCall) {
       if (streamingToolCall.timingSource) {
-        outputs.completeSnapshot(
-          streamingToolCall.timingSource,
-          identity,
-          typeof acceptedArguments === "string"
-            ? acceptedArguments
-            : JSON.stringify(validated.arguments),
-        );
+        outputs.completeSnapshot(streamingToolCall.timingSource, identity, validated);
       }
       streamingToolCalls.forget(streamingToolCall);
       for (const slot of outputSlots.values()) {
@@ -329,9 +322,7 @@ export async function processResponsesStream<TApi extends Api>(
       if (state) {
         recovered.push(state);
       }
-      prepared.set(outputIndex, () =>
-        finalizeToolCall(item, outputIndex, state, validated, item.arguments),
-      );
+      prepared.set(outputIndex, () => finalizeToolCall(item, outputIndex, state, validated));
     }
     if (!streamingToolCalls.hasExactlyActive(recovered)) {
       throw new Error("Responses stream completed with unresolved tool calls");
@@ -779,13 +770,7 @@ export async function processResponsesStream<TApi extends Api>(
             continue;
           }
 
-          finalizeToolCall(
-            item,
-            readResponsesOutputIndex(event),
-            streamingToolCall,
-            validated,
-            parsedStreamedArguments ? streamedArguments : completedArguments || streamedArguments,
-          );
+          finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         const terminalAt = Date.now();

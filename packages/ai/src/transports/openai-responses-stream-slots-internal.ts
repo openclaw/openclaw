@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { recordAssistantEventSnapshot } from "@openclaw/llm-core/event-stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
-import type { AssistantMessage, TextContent } from "../types.js";
+import type { AssistantMessage, TextContent, ToolCall } from "../types.js";
+import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
   isResponsesProviderTool,
@@ -444,7 +446,7 @@ export function createResponsesOutputTracker(
     completeSnapshot(
       item: ResponsesOutputIdentityItem,
       completed: ResponsesOutputIdentityItem,
-      content: readonly unknown[] | string,
+      content: readonly unknown[] | string | Pick<ToolCall, "arguments" | "argumentsSignature">,
       contentIndex?: number,
     ) {
       const entries = byItem.get(item);
@@ -453,12 +455,32 @@ export function createResponsesOutputTracker(
       }
       byItem.delete(item);
       const sameMessage = sameIdentity(item.id, completed.id);
-      const scalar = typeof content === "string";
-      const parts = scalar
+      if (typeof content !== "string" && "arguments" in content) {
+        const raw = content.argumentsSignature?.raw ?? JSON.stringify(content.arguments);
+        for (const candidate of entries) {
+          const seed = candidate.part?.text;
+          if (
+            sameMessage &&
+            sameIdentity(item.call_id, completed.call_id) &&
+            seed &&
+            (raw.startsWith(seed) ||
+              isDeepStrictEqual(parseJsonObjectPreservingUnsafeIntegers(seed), content.arguments))
+          ) {
+            candidate.confirmed = true;
+            hasConfirmedSnapshot = true;
+          } else {
+            candidates.delete(candidate);
+          }
+        }
+        selectSnapshot(candidates.values().next().value);
+        return;
+      }
+      const reasoning = typeof content === "string";
+      const parts = reasoning
         ? [{ text: content, index: 0, refusal: false }]
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, string> | undefined;
-      const project = scalar ? undefined : options?.projectSnapshotText;
+      const project = reasoning ? undefined : options?.projectSnapshotText;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
@@ -483,12 +505,7 @@ export function createResponsesOutputTracker(
           trimmed ??= recoverTrimmedSeeds(entries, project);
           retained = trimmed.get(seed) ?? retained;
         }
-        const survives = candidate.toolArguments
-          ? sameIdentity(item.call_id, completed.call_id) && part.text.startsWith(retained)
-          : indexed
-            ? part.text.includes(retained)
-            : part.text === retained;
-        if (!survives) {
+        if (indexed ? !part.text.includes(retained) : part.text !== retained) {
           candidates.delete(candidate);
           continue;
         }
