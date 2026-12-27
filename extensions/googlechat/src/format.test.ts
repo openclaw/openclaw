@@ -85,6 +85,14 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("https://example.com/a_b_c")).toBe("https://example.com/a_b_c");
   });
 
+  it("enforces both the configured character limit and Google Chat's byte limit", () => {
+    expect(formatGoogleChatTextChunks("é".repeat(4_001), 4_000)).toEqual(["é".repeat(4_000), "é"]);
+    expect(formatGoogleChatTextChunks("é".repeat(16_001), 20_000)).toEqual([
+      "é".repeat(16_000),
+      "é",
+    ]);
+  });
+
   it("counts terminal link text when chunking a crossed label", () => {
     const chunks = formatGoogleChatTextChunks(
       "**a**[**b** c](https://example.com) trailing text",

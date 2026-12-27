@@ -228,10 +228,12 @@ export function formatGoogleChatTextChunks(
     }
     ir = characters ? { ...ir, text: characters.join("") } : ir;
   }
+  const byteLimit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit;
   return renderMarkdownIRChunksWithinLimit<string>({
     ir,
-    limit: Math.min(limit, GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit),
-    measureRendered: (rendered: string) => Buffer.byteLength(rendered, "utf8"),
+    limit: Math.min(limit, byteLimit),
+    measureRendered: (rendered: string) =>
+      Buffer.byteLength(rendered, "utf8") > byteLimit ? Number.POSITIVE_INFINITY : rendered.length,
     renderChunk: (chunkIr) => {
       const rendered = renderMarkdownWithMarkers(
         chunkIr,
