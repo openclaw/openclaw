@@ -166,7 +166,9 @@ exec "$anchor/scripts/pr" "$@"
       expect(canonicalScans).toHaveLength(1);
       const scansAt = (dir: string) =>
         scans.filter(({ argv }) => argv.includes(join(dir, "scripts")));
-      expect(scansAt(fixture.linked)).toHaveLength(2);
+      const anchor = fixture.gitText(["rev-parse", "refs/remotes/origin/main"]);
+      const revisions = scansAt(fixture.linked).map(({ argv }) => argv[argv.indexOf("--") - 1]);
+      expect(revisions).toEqual([fixture.localRevision, anchor]);
       expect(scansAt(canonical)).toHaveLength(parked ? 0 : 2);
       expect(result.stderr).toContain(
         parked
