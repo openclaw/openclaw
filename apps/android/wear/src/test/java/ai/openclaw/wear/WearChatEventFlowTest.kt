@@ -428,6 +428,26 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(sdk = [31], qualifiers = "en-rUS-w227dp-h227dp-round-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun blockedReplyAlertsExplainPreviewsBeforeOpeningSettingsOnAndroid12() =
+    withFlow { flow ->
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      shadowOf(app.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)
+      flow.observeApp(initialPage = WearHomePage.Controls)
+      flow.scrollAppTo(4)
+      flow.clickAppAction("Reply alerts")
+      flow.settleApp()
+      assertNull("No settings before shared notification disclosure", shadowOf(app).nextStartedActivity)
+      assertTrue(flow.hasAppText("Watch notifications", inDialog = true))
+      flow.clickDialogIcon("Confirm")
+      val intent = checkNotNull(shadowOf(app).nextStartedActivity)
+      assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, intent.action)
+      assertEquals(app.packageName, intent.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+      assertFalse(WearSettingsStore(app).read().backgroundTalk)
+    }
+
+  @Test
   fun aReplyAlertForAnotherChatRetiresThePreviousCallBeforeItsStopReply() =
     withFlow { flow ->
       val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
@@ -4695,6 +4715,15 @@ class WearChatEventFlowTest {
       inDialog: Boolean = false,
     ) {
       assertEquals(true, appAction(label, inDialog = inDialog).config[SemanticsActions.OnClick].action?.invoke())
+    }
+
+    fun clickDialogIcon(description: String) {
+      val icon =
+        appNodes(inDialog = true).single { node ->
+          SemanticsActions.OnClick in node.config && node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true
+        }
+      assertEquals(true, icon.config[SemanticsActions.OnClick].action?.invoke())
+      settleApp()
     }
 
     private fun appNodes(inDialog: Boolean = false): List<SemanticsNode> {

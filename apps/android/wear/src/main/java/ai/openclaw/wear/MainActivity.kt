@@ -3,6 +3,7 @@ package ai.openclaw.wear
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -221,8 +222,11 @@ internal fun OpenClawWearApp(
   var backgroundTalkBlocked by remember { mutableStateOf(!viewModel.backgroundTalkNotificationVisible()) }
 
   fun hasNotificationPermission(): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       ContextCompat.checkSelfPermission(view.context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else {
+      view.context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    }
 
   var notificationsGranted by remember { mutableStateOf(hasNotificationPermission()) }
   var microphoneGranted by remember {
@@ -324,6 +328,25 @@ internal fun OpenClawWearApp(
     notificationsGranted = granted
     backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
     if (wasBlocked && granted && !backgroundTalkBlocked) viewModel.refreshBackgroundTalk()
+  }
+
+  fun openNotificationSettings() {
+    if (activity != null) {
+      WearReplyNotifier(activity).ensureChannel()
+      val notificationSettings =
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+      try {
+        activity.startActivity(notificationSettings)
+      } catch (_: ActivityNotFoundException) {
+        activity.startActivity(
+          Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "package:${activity.packageName}".toUri(),
+          ),
+        )
+      }
+    }
   }
 
   val notificationPermissionLauncher =
@@ -584,29 +607,14 @@ internal fun OpenClawWearApp(
           viewModel.refreshBackgroundTalk()
         },
         onRequestNotifications = {
-          if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            openNotificationSettings()
+          } else if (!notificationsGranted) {
             WearReplyNotifier(view.context).ensureChannel()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
           }
         },
-        onOpenNotificationSettings = {
-          if (activity != null) {
-            WearReplyNotifier(activity).ensureChannel()
-            val notificationSettings =
-              Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
-            try {
-              activity.startActivity(notificationSettings)
-            } catch (_: ActivityNotFoundException) {
-              activity.startActivity(
-                Intent(
-                  Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                  "package:${activity.packageName}".toUri(),
-                ),
-              )
-            }
-          }
-        },
+        onOpenNotificationSettings = ::openNotificationSettings,
         onSpeakLatest = {
           if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             snapshot.latestAssistantMessage()?.text?.let(speaker::speak)
