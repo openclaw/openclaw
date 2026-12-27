@@ -264,7 +264,7 @@ export class GatewayPendingRequests {
           );
           return true;
         };
-        if (typeof responseWindow === "object") {
+        if (responseWindow === "afterHello" || typeof responseWindow === "object") {
           pending.expireIfDue = (now) => now >= (deadline ?? Infinity) && expire();
         }
         timeout = setTimeout(expire, timeoutMs);
