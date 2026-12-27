@@ -250,6 +250,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
+- **Albums**: each photo or video sent as part of an album carries a `WhatsApp album` metadata block with the album's id, also in pending group history. Media from the same album shares the id, so an agent can group it however it arrives.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.
 - **Read receipts** are sent for accepted messages. Turn them off with `channels.whatsapp.sendReadReceipts: false` or `channels.whatsapp.accounts.<id>.sendReadReceipts`.
 

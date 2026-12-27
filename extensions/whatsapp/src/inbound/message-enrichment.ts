@@ -8,6 +8,7 @@ import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
+  extractAlbumId,
   extractContactContext,
   extractExternalAdReplyContext,
   extractLocationData,
@@ -66,6 +67,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
+  const albumId = extractAlbumId(msg.message ?? undefined, messageProjection);
   let mediaKind = extractMediaKind(messageProjection);
   let body = extractText(messageProjection);
   if (locationText) {
@@ -155,6 +157,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaFileName,
     mediaKind,
     nativeMedia,
+    album: albumId ? { id: albumId } : undefined,
     mentionedJids: extractMentionedJids(messageProjection),
   };
 }

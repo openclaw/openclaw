@@ -551,6 +551,69 @@ describe("web inbound media saves with extension", () => {
     expect(retryNode?.attrs.from_me).toBe("true");
   });
 
+  it("keeps each photo's WhatsApp album when two albums arrive interleaved", async () => {
+    const { onMessage, send } = await startMediaCase();
+    const { proto: wire } = await vi.importActual<typeof import("baileys")>("baileys");
+    const { MEDIA_ALBUM, HD_IMAGE_DUAL_UPLOAD } = wire.MessageAssociation.AssociationType;
+    const linked = (type: number, parentId: string): proto.IMessageContextInfo => ({
+      messageAssociation: {
+        associationType: type,
+        parentMessageKey: { id: parentId, remoteJid: "999@s.whatsapp.net", fromMe: true },
+      },
+    });
+    const albumPhoto = (albumId: string) =>
+      wire.Message.fromObject({
+        ...imageMessage(),
+        messageContextInfo: linked(MEDIA_ALBUM, albumId),
+      });
+    const wrappedAlbumPhoto = (albumId: string) =>
+      wire.Message.fromObject({
+        associatedChildMessage: {
+          message: { ...imageMessage(), messageContextInfo: linked(MEDIA_ALBUM, albumId) },
+        },
+      });
+
+    for (const [id, message] of [
+      ["a-1", albumPhoto("album-a")],
+      ["b-1", wrappedAlbumPhoto("album-b")],
+      ["a-2", wrappedAlbumPhoto("album-a")],
+      ["b-2", albumPhoto("album-b")],
+      [
+        "hd-1",
+        wire.Message.fromObject({
+          ...imageMessage(),
+          messageContextInfo: linked(HD_IMAGE_DUAL_UPLOAD, "a-1"),
+        }),
+      ],
+      ["single", wire.Message.fromObject(imageMessage())],
+    ] as const) {
+      send(id, message);
+      await inboundWork.waitForDrained();
+    }
+    const albums = Object.fromEntries(
+      onMessage.mock.calls.map(([inbound]) => [
+        inbound.event.id,
+        inbound.payload.channelStructuredContext?.find(
+          (entry: { type?: string }) => entry.type === "album",
+        ),
+      ]),
+    );
+    const inAlbum = (id: string) => ({
+      label: "WhatsApp album",
+      source: "whatsapp",
+      type: "album",
+      payload: { id },
+    });
+    expect(albums).toEqual({
+      "a-1": inAlbum("album-a"),
+      "b-1": inAlbum("album-b"),
+      "a-2": inAlbum("album-a"),
+      "b-2": inAlbum("album-b"),
+      "hd-1": undefined,
+      single: undefined,
+    });
+  });
+
   it("delivers incoming video notes as normal video media", async () => {
     const { onMessage, send } = await startMediaCase();
 

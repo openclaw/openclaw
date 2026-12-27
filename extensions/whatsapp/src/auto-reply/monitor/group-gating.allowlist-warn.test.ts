@@ -45,6 +45,12 @@ function message(
     },
   });
 }
+const albumContext = {
+  label: "WhatsApp album",
+  source: "whatsapp",
+  type: "album",
+  payload: { id: "album-a" },
+};
 function mediaMessage(audio = true) {
   const msg = message();
   return {
@@ -56,6 +62,7 @@ function mediaMessage(audio = true) {
       media: audio
         ? { path: "/tmp/voice.ogg", type: "audio/ogg; codecs=opus", kind: "audio" as const }
         : { path: "/tmp/image.jpg", type: "image/jpeg", kind: "image" as const },
+      ...(audio ? {} : { channelStructuredContext: [albumContext] }),
     },
   };
 }
@@ -203,6 +210,11 @@ describe("WhatsApp group admission", () => {
       expect(fixture.groupHistories.get(historyKey)?.[0]?.media).toEqual([
         { ...media, url: media.path },
       ]);
+      if (!audio) {
+        expect(fixture.groupHistories.get(historyKey)?.[0]?.structuredContext).toEqual([
+          albumContext,
+        ]);
+      }
       if (audio) {
         expect(fixture.groupHistories.get(historyKey)).toEqual([
           {

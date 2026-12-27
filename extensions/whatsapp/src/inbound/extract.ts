@@ -1,5 +1,4 @@
-import type { proto } from "baileys";
-import { extractMessageContent, getContentType, normalizeMessageContent } from "baileys";
+import { extractMessageContent, getContentType, normalizeMessageContent, proto } from "baileys";
 import {
   formatLocationText,
   type ChannelInboundMediaInput,
@@ -39,7 +38,7 @@ function getFutureProofInnerMessage(message: proto.IMessage): proto.IMessage | u
   return undefined;
 }
 
-type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
+export type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
 type WhatsAppInboundMessageSource = proto.IMessage | WhatsAppInboundMessageProjection | undefined;
 
 export function projectWhatsAppInboundMessage(
@@ -144,6 +143,23 @@ export function extractContextInfo(
     const contextInfo = extractContextInfoFromMessage(candidate);
     if (contextInfo) {
       return contextInfo;
+    }
+  }
+  return undefined;
+}
+
+export function extractAlbumId(
+  message: proto.IMessage | undefined,
+  projection: WhatsAppInboundMessageProjection,
+): string | undefined {
+  for (const candidate of [message, ...projection]) {
+    const association = candidate?.messageContextInfo?.messageAssociation;
+    if (
+      association &&
+      proto.MessageAssociation.fromObject({ associationType: association.associationType })
+        .associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM
+    ) {
+      return readNonBlankString(association.parentMessageKey?.id);
     }
   }
   return undefined;
