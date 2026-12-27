@@ -623,6 +623,172 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
   ),
 );
 
+async function exportedTiming(disabled = false) {
+  await waitForDiagnosticEventsDrained();
+  await sdk.provider.forceFlush();
+  const spans = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.model.call");
+
+  if (disabled) {
+    expect(spans).toHaveLength(0);
+    return undefined;
+  }
+  expect(spans).toHaveLength(1);
+  const attrs = spans[0]?.attributes;
+  return {
+    bound: attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"],
+    first: attrs?.["openclaw.model_call.time_to_first_token_ms"],
+    generation: attrs?.["openclaw.model_call.generation_duration_ms"],
+  };
+}
+
+const crossSlotOrders = (["text", "reasoning", "tool"] as const).flatMap((seed) =>
+  (["text", "reasoning", "tool"] as const).flatMap((live) =>
+    [true, false].flatMap((seedFirst) =>
+      [true, false].map((tied) => ({ seed, live, seedFirst, tied })),
+    ),
+  ),
+);
+
+it.each(crossSlotOrders)(
+  "independent live $live with $seed seed (seed first=$seedFirst, tied=$tied)",
+  async ({ seed, live, seedFirst, tied }) => {
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const model = makeProviderModelFixture({
+      provider: "synthetic",
+      baseUrl: "https://example.test/v1",
+      id: "test",
+      api: "openai-responses",
+    });
+    function item(kind: typeof seed, id: string, value: string) {
+      if (kind === "tool") {
+        return {
+          type: "function_call",
+          id,
+          call_id: "call_" + id,
+          name: "read",
+          arguments: value ? JSON.stringify({ value }) : "",
+        };
+      }
+      if (kind === "reasoning") {
+        return {
+          type: "reasoning",
+          id,
+          summary: value ? [{ type: "summary_text", text: value }] : [],
+        };
+      }
+      return {
+        type: "message",
+        id,
+        role: "assistant",
+        content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
+      };
+    }
+    const hidden = item("text", "hidden", "draft");
+    const seeded = item(seed, "seed", "seed");
+    const streamed = item(live, "live", "ready");
+    const seedIndex = seedFirst ? 1 : 2;
+    const liveIndex = seedFirst ? 2 : 1;
+    const finished = [hidden, ...(seedFirst ? [seeded, streamed] : [streamed, seeded])];
+    async function* events() {
+      now = start + 20;
+      yield {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: item("text", "hidden", ""),
+      };
+      now = start + 30;
+      yield {
+        type: "response.output_text.delta",
+        output_index: 0,
+        item_id: "hidden",
+        content_index: 0,
+        delta: "draft",
+      };
+      yield { type: "response.output_item.done", output_index: 0, item: hidden };
+      for (const index of [1, 2]) {
+        now = start + (index === 1 || tied ? 60 : 80);
+        yield {
+          type: "response.output_item.added",
+          output_index: index,
+          item: index === seedIndex ? seeded : item(live, "live", ""),
+        };
+        if (index === liveIndex) {
+          yield {
+            type:
+              live === "text"
+                ? "response.output_text.delta"
+                : live === "reasoning"
+                  ? "response.reasoning_text.delta"
+                  : "response.function_call_arguments.delta",
+            output_index: index,
+            item_id: "live",
+            content_index: 0,
+            delta: live === "tool" ? JSON.stringify({ value: "ready" }) : "ready",
+          };
+        }
+      }
+      now = start + 90;
+      yield { type: "response.output_item.done", output_index: seedIndex, item: seeded };
+      yield { type: "response.output_item.done", output_index: liveIndex, item: streamed };
+      now = start + 100;
+      yield {
+        type: "response.completed",
+        response: { id: "resp", status: "completed", output: finished },
+      };
+    }
+    const source = createAssistantMessageEventStream();
+    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+    const produce: StreamFn = async (_model, _context, request) => {
+      const { terminalAt } = await processResponsesStream(events(), message, source, model, {
+        requestObservation: providerRequestObservation.get(request),
+        projectSnapshotText: providerSnapshotText.get(request),
+      });
+      source.push(
+        { type: "done", reason: seed === "tool" || live === "tool" ? "toolUse" : "stop", message },
+        terminalAt,
+      );
+      source.end(message);
+      return source;
+    };
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({ streamFn: produce, output: [erase] }),
+      {
+        runId: "slots",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(model, { messages: [] });
+    for await (const _ of stream) {
+    }
+    const reply = await stream.result();
+    const rendered = (kind: typeof seed, value: string) =>
+      kind === "text"
+        ? { type: "text", text: value }
+        : kind === "reasoning"
+          ? { type: "thinking", thinking: value }
+          : { type: "toolCall", name: "read", arguments: { value } };
+    const kept = rendered(seed, "seed");
+    const emitted = rendered(live, "ready");
+    expect(reply.content).toMatchObject([
+      { type: "text", text: "" },
+      ...(seedFirst ? [kept, emitted] : [emitted, kept]),
+    ]);
+    expect(await exportedTiming()).toEqual(
+      seedFirst
+        ? { bound: 60, first: undefined, generation: undefined }
+        : { bound: undefined, first: 60, generation: 40 },
+    );
+  },
+);
+
 it.each(matrix)(
   "Responses settlement: $kind / $seed / $boundary / $outcome",
   async ({
@@ -947,26 +1113,15 @@ it.each(matrix)(
           : []),
       ]);
     }
-    await waitForDiagnosticEventsDrained();
-    await sdk.provider.forceFlush();
-    const spans = sdk.exporter
-      .getFinishedSpans()
-      .filter((span) => span.name === "openclaw.model.call");
+    const timing = await exportedTiming(disabled);
     if (disabled) {
-      expect(spans).toHaveLength(0);
       expect({ previewPositions, settledProjections }).toEqual({
         previewPositions: 0,
         settledProjections: 0,
       });
       return;
     }
-    expect(spans).toHaveLength(1);
-    const attrs = spans[0]?.attributes;
-    expect({
-      bound: attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"],
-      first: attrs?.["openclaw.model_call.time_to_first_token_ms"],
-      generation: attrs?.["openclaw.model_call.generation_duration_ms"],
-    }).toEqual({
+    expect(timing).toEqual({
       bound,
       first:
         bound !== undefined

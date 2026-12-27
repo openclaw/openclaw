@@ -30,6 +30,7 @@ type AssistantEventTiming = {
   last: number;
   firstTextLength?: number;
   snapshotAt?: number;
+  snapshotsSeen?: number;
   trailingSnapshotAt?: number;
   provisional?: true;
   pendingText?: true;
@@ -54,6 +55,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     first: times.last,
     last: times.last,
     snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
+    snapshotsSeen: times.snapshotsSeen,
     provisional: times.provisional,
     pendingText: times.pendingText,
   };
@@ -68,12 +70,14 @@ export function recordAssistantEventSnapshot(
   snapshotAt: number | undefined,
   provisional = false,
   pendingText = false,
+  snapshotsSeen?: number,
 ): void {
   const now = Date.now();
   assistantEventTimes.set(event, {
     first: now,
     last: now,
     snapshotAt,
+    snapshotsSeen,
     provisional: provisional || undefined,
     pendingText: pendingText || undefined,
   });
@@ -290,6 +294,7 @@ export class AssistantMessageEventStream
             last: end.last,
             firstTextLength: start.firstTextLength ?? first.delta.length,
             pendingText: start.pendingText,
+            snapshotsSeen: start.snapshotsSeen,
             snapshotAt: start.snapshotAt,
             trailingSnapshotAt:
               start.trailingSnapshotAt ?? end.snapshotAt ?? end.trailingSnapshotAt,

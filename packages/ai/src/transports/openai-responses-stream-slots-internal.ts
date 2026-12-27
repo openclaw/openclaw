@@ -63,6 +63,7 @@ function sameIdentity(a: string | null | undefined, b: string | null | undefined
 }
 type Snapshot = {
   timestamp: number;
+  ordinal: number;
   kind: "initial" | "subsequent";
   confirmed: boolean;
   part?: SnapshotPart;
@@ -254,15 +255,17 @@ export function createResponsesOutputTracker(
   let observedOutput = false;
   let observedLiveOutput = false;
   let snapshot: Snapshot | undefined;
+  let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, Snapshot[]>();
   let hasConfirmedSnapshot = false;
-  const selectSnapshot = (next: Snapshot | undefined) => {
+  const selectSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
     snapshot = next;
     if (next?.confirmed) {
       candidates = undefined;
     }
     if (options?.requestObservation) {
+      options.requestObservation.snapshotOrdinal = ordinal;
       options.requestObservation.snapshot = next && {
         kind: next.kind,
         timestamp: next.timestamp,
@@ -282,6 +285,7 @@ export function createResponsesOutputTracker(
       return false;
     }
     const candidate: Snapshot = {
+      ordinal: ++snapshotCount,
       timestamp: Date.now(),
       kind: observedLiveOutput ? "subsequent" : "initial",
       confirmed: false,
@@ -404,6 +408,7 @@ export function createResponsesOutputTracker(
         return;
       }
       const candidate: Snapshot = {
+        ordinal: ++snapshotCount,
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
@@ -495,6 +500,7 @@ export function createResponsesOutputTracker(
         const { first, uncertain } = firstVisibleSnapshot(candidates, visibility);
         if (uncertain) {
           selectSnapshot({
+            ordinal: uncertain.ordinal,
             timestamp: first?.timestamp ?? Date.now(),
             kind: uncertain.kind,
             confirmed: false,
@@ -508,7 +514,7 @@ export function createResponsesOutputTracker(
           options?.requestObservation
         ) {
           options.requestObservation.retainedTextEndAt = first.timestamp;
-          selectSnapshot(undefined);
+          selectSnapshot(undefined, first.ordinal);
         } else {
           selectSnapshot(first);
         }
@@ -540,7 +546,12 @@ export function createResponsesOutputTracker(
           const outgoing = detachPartialSnapshot(event);
           const local = item && options?.projectSnapshotText && options.requestObservation;
           const selected = local ? byItem.get(item)?.[0] : snapshot;
-          if (selected || projectedEnd || projectedReplay) {
+          if (
+            selected ||
+            projectedEnd ||
+            projectedReplay ||
+            (options?.requestObservation && "delta" in event)
+          ) {
             recordAssistantEventSnapshot(
               outgoing,
               selected?.previewAt === null
@@ -548,6 +559,7 @@ export function createResponsesOutputTracker(
                 : (selected?.previewAt ?? selected?.timestamp),
               !selected?.confirmed,
               projectedEnd || projectedReplay,
+              snapshotCount,
             );
           }
           sink.push(outgoing);

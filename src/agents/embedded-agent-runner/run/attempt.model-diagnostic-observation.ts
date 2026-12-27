@@ -40,6 +40,7 @@ type ModelCallObservationState = {
   timeToFirstByteMs?: number;
   bufferedResponse?: { observedAtMs?: number; outputObserved: boolean };
   pendingSnapshotAtMs?: number;
+  snapshotsAtFirstLive?: number;
   pendingTextBoundMs?: number;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
@@ -460,8 +461,10 @@ export function createModelObserver(params: {
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {
         state.timeToFirstTokenMs = elapsed;
+        state.snapshotsAtFirstLive = timing?.snapshotsSeen;
         if (
           timing?.provisional &&
+          timing.snapshotsSeen === undefined &&
           timing.snapshotAt !== undefined &&
           timing.snapshotAt <= timing.first
         ) {
@@ -524,13 +527,17 @@ export function createModelObserver(params: {
             ? request.snapshot
             : undefined;
       const interruptedText = settled ? undefined : state.pendingTextBoundMs;
+      const snapshotBeforeLive =
+        request.snapshotOrdinal !== undefined && state.snapshotsAtFirstLive !== undefined
+          ? request.snapshotOrdinal <= state.snapshotsAtFirstLive
+          : snapshot?.kind !== "subsequent" ||
+            state.timeToFirstTokenMs === undefined ||
+            (request.snapshotOrdinal !== undefined &&
+              snapshot.timestamp < startedAt + state.timeToFirstTokenMs) ||
+            snapshot.timestamp === state.pendingSnapshotAtMs;
       const buffered =
         state.bufferedResponse ??
-        (snapshot &&
-        (snapshot.kind !== "subsequent" ||
-          state.timeToFirstTokenMs === undefined ||
-          (snapshot.projected && snapshot.timestamp < startedAt + state.timeToFirstTokenMs) ||
-          snapshot.timestamp === state.pendingSnapshotAtMs)
+        (snapshot && snapshotBeforeLive
           ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
           : undefined);
       const first =
