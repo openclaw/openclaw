@@ -78,20 +78,19 @@ export async function searchProjectedSessionTranscripts(params: {
       store.rows.set(row.key, row);
       stores.set(row.storeTarget.storePath, store);
     }
-    return { stores, presentation };
+    return {
+      stores,
+      presentation,
+      readableArchive(key: string) {
+        const row = prepared.getTarget(key);
+        return row?.entry.archivedAt !== undefined &&
+          filters.entryFilter?.(key, row.entry, row) !== false
+          ? row
+          : undefined;
+      },
+    };
   };
   const limit = params.limit ?? 10;
-  const sameSelection = (previous: ReturnType<typeof select>, current: ReturnType<typeof select>) =>
-    previous.stores.size === current.stores.size &&
-    [...previous.stores].every(([path, store]) => {
-      const next = current.stores.get(path);
-      return (
-        next !== undefined &&
-        store.target.agentId === next.target.agentId &&
-        store.rows.size === next.rows.size &&
-        [...store.rows].every(([key, row]) => next.rows.get(key)?.generation === row.generation)
-      );
-    });
   const matchingHits = (
     selected: ReturnType<typeof select>,
     pages: Array<{ path: string; page: Awaited<ReturnType<typeof searchSessionTranscripts>> }>,
@@ -145,6 +144,29 @@ export async function searchProjectedSessionTranscripts(params: {
           ),
         })),
       );
+      const selectionStillValid = (current: ReturnType<typeof select>) =>
+        pages.every(({ path, page }) => {
+          const { rows, target } = selected.stores.get(path)!;
+          const next = current.stores.get(path);
+          for (const [key, row] of rows) {
+            const live =
+              next?.rows.get(key) ??
+              (!params.scope.archived && !page.hits.some((hit) => hit.sessionKey === key)
+                ? current.readableArchive(key)
+                : undefined);
+            if (
+              live?.generation !== row.generation ||
+              live.storeTarget.storePath !== path ||
+              live.storeTarget.agentId !== target.agentId
+            ) {
+              return false;
+            }
+          }
+          return true;
+        });
+      if (projection.needsSelectionPreparation(selection)) {
+        await projection.prepareSelection(selection);
+      }
       if (getSessionRowProjection(params.context) !== projection) {
         throw new Error("Session search owner changed while reading; retry the request");
       }
@@ -156,7 +178,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       params.onPhase?.("select");
       const current = select(deviceFilter);
-      if (!sameSelection(selected, current)) {
+      if (!selectionStillValid(current)) {
         continue;
       }
       const hits = matchingHits(current, pages);
@@ -246,7 +268,7 @@ export async function searchProjectedSessionTranscripts(params: {
             return false;
           }
           const refreshed = select(deviceFilter);
-          if (!sameSelection(selected, refreshed)) {
+          if (!selectionStillValid(refreshed)) {
             return false;
           }
           const sessions = [...matchedRows].flatMap((target) => {

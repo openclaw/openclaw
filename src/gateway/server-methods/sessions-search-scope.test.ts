@@ -1129,6 +1129,75 @@ test.each(["view", "invited"] as const)(
   },
 );
 
+test.each([
+  ["create", true],
+  ["update", true],
+  ["pending update", true],
+  ["archive", true],
+  ["replace", false],
+  ["revoke", false],
+  ["archive and revoke", false],
+  ["archive hit", false],
+] as const)(
+  "scoped search handles a concurrent %s on every transcript read",
+  async (change, succeeds) => {
+    await withSearchState(async () => {
+      const owner = ensureProfileForEmail("scoped-search@example.test").id;
+      const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const visible = await seed("main", "visible", owner, "needle");
+      const text = change === "archive hit" ? "needle" : undefined;
+      const others = [
+        await seed("main", "first", "foreign", text),
+        await seed("main", "second", "foreign", text),
+      ];
+      const read = transcriptSearch.searchSessionTranscripts;
+      let calls = 0;
+      vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+        const page = await read(...args);
+        const sessionKey = expectDefined(others[calls++], "bounded search attempt");
+        const target = { agentId: "main", sessionKey };
+        if (change === "create") {
+          await seed("main", `other-${calls}`, owner, "needle");
+        } else if (change === "pending update") {
+          sessionChanges.emit({ ...target, factsInvalidated: "category" });
+        } else if (change === "replace") {
+          await replaceSessionEntry(target, { sessionId: "replacement", updatedAt: Date.now() });
+        } else {
+          await upsertSessionEntryCore(target, {
+            ...(change === "update" && { label: "renamed" }),
+            ...(change !== "update" && change !== "revoke" && { archivedAt: Date.now() }),
+            ...((change === "revoke" || change === "archive and revoke") && {
+              visibility: "draft",
+            }),
+          });
+        }
+        return page;
+      });
+      const result = await search(requestContext(cfg), identifiedClient(owner), {
+        query: "needle",
+        limit: 10,
+        scope: { agentId: "main", excludeDock: true, configuredAgentsOnly: true },
+      });
+      if (!succeeds) {
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "Session search scope changed while reading; retry the request",
+          },
+        });
+        expect(calls).toBe(2);
+      } else {
+        expect(result.ok, result.error?.message).toBe(true);
+        expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
+        expect(result.payload?.sessions?.map((row) => row.key)).toEqual([visible]);
+        expect(calls).toBe(1);
+      }
+    });
+  },
+);
+
 test("recall reads once when another chat opens before each worker dispatch", async () => {
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("recall-queue@example.test").id;
