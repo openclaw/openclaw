@@ -399,7 +399,7 @@ openclaw database verify-preservation /path/to/original/manifest.json /path/to/c
   --candidate-sha256 <candidate-manifest-sha256> --json
 ```
 
-Use the digest recorded before migration, and do not move captures. It supports agent schemas from 24 to the current version, the current shared-state schema, unchanged declared plugin stores, 4096 resources, and 512 tables per database. `preserved-with-warnings` means known gaps only; changed or unreadable evidence exits nonzero. A pass does not authorize migration or rollback.
+Use the digest recorded before migration, and do not move captures. It supports agent schemas from 24 to the current version, the current shared-state schema, unchanged declared plugin stores, 4096 resources, and 512 tables per database. `preserved-with-warnings` means known gaps only, including vector indexes unavailable without `vec0`; their backing tables are still compared. Other changed or unreadable evidence exits nonzero. A pass does not authorize migration or rollback.
 
 ## `update repair`
 
