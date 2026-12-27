@@ -10,6 +10,7 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   isMediaUserMessage,
+  VIDEO_TOOL_AUDIO,
   type ModelInputContent,
   type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
@@ -54,6 +55,7 @@ import {
   MAX_IMAGE_INPUT_BYTES,
   sanitizeImageBlocks,
 } from "../../tool-images.js";
+import { prepareVideoView } from "../../tools/video-view-tool.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
@@ -587,6 +589,8 @@ type PromptMediaOptions = {
   supportsNativeAudio?: boolean;
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
+  videoViewOwner?: AbortSignal;
+  videoView?: ReturnType<typeof prepareVideoView>;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -817,6 +821,29 @@ async function materializePromptMediaMessages(
         } else if (options.provider && fact.nativeAudio) {
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
+          const ref = resolveMediaFactLocalRef(fact);
+          if (
+            options.videoView &&
+            ref?.type === "media-uri" &&
+            !fact.source &&
+            !fact.unresolvedThisTurn
+          ) {
+            projected.push(
+              options.videoView.offer(ref.resolved, async () => {
+                const loaded = await loadMediaFromRef(
+                  ref,
+                  { ...options, maxBytes: MAX_VIDEO_BYTES },
+                  "Video attachment",
+                  true,
+                );
+                if (loaded?.kind !== "video" || loaded.buffer.length > MAX_VIDEO_BYTES) {
+                  throw new Error("Video attachment unavailable");
+                }
+                return loaded.buffer;
+              }),
+            );
+            continue;
+          }
           projected.push(
             options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
@@ -894,12 +921,19 @@ export async function materializeProviderContext(
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
+  const videoView =
+    params.videoViewOwner &&
+    params.supportsNativeVideo === false &&
+    params.context.tools?.some((tool) => tool.name === "video_view")
+      ? prepareVideoView(params.videoViewOwner, params.supportsNativeAudio === true)
+      : undefined;
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   let insertions: ReturnType<typeof projectReadAudio>;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
     {
       ...params,
+      videoView,
       model: { input: ["text", "image"] },
       provider: true,
     },
@@ -917,9 +951,15 @@ export async function materializeProviderContext(
   );
   params.signal?.throwIfAborted();
   const context: ProviderContext =
-    messages === params.context.messages
-      ? params.context
-      : ({ ...params.context, messages } as ProviderContext);
+    videoView && params.supportsNativeAudio && videoView.audio.size
+      ? {
+          ...params.context,
+          messages: messages as ProviderContext["messages"],
+          [VIDEO_TOOL_AUDIO]: videoView.audio,
+        }
+      : messages === params.context.messages
+        ? params.context
+        : ({ ...params.context, messages } as ProviderContext);
   if (!insertions) {
     return context;
   }

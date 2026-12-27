@@ -624,7 +624,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
-        supportsNativeVideo: providerInput?.includes("video"),
+        videoViewOwner: input.abortSignal,
+        supportsNativeVideo: providerInput?.includes("video") ?? false,
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,

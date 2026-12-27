@@ -67,7 +67,12 @@ export type ProviderMessage =
   | ProviderUserMessage
   | Llm.AssistantHistoryMessage
   | Llm.ToolResultMessage;
-export type ProviderContext = Omit<Llm.Context, "messages"> & { messages: ProviderMessage[] };
+// Keep decoded tool audio out of the persisted transcript.
+export const VIDEO_TOOL_AUDIO: unique symbol = Symbol("videoToolAudio");
+export type ProviderContext = Omit<Llm.Context, "messages"> & {
+  messages: ProviderMessage[];
+  [VIDEO_TOOL_AUDIO]?: ReadonlyMap<string, string>;
+};
 export type ProviderModel<TApi extends Llm.Api = Llm.Api> = Omit<Llm.Model<TApi>, "input"> & {
   input: ModelInputContent["type"][];
 };

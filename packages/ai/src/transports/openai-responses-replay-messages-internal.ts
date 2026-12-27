@@ -25,6 +25,7 @@ import {
   supportsResponsesAudioInput,
 } from "../provider-transcript-transform.js";
 import {
+  VIDEO_TOOL_AUDIO,
   PROVIDER_CONTEXT_HANDOFF,
   resolveProviderContext,
   PROVIDER_MODEL_INPUT,
@@ -321,7 +322,8 @@ export function resolveResponsesAudioHandoff(
 ) {
   if (
     options?.[PROVIDER_CONTEXT_HANDOFF] &&
-    supportsResponsesAudioInput(api, options[PROVIDER_MODEL_INPUT])
+    (supportsResponsesAudioInput(api, options[PROVIDER_MODEL_INPUT]) ||
+      context.tools?.some((tool) => tool.name === "video_view"))
   ) {
     return resolveProviderContext(context, options);
   }
@@ -642,6 +644,16 @@ function convertResponsesMessagesWithStyle(
           parts.unshift({ type: "input_text", text: mediaPlaceholder });
         }
         output = parts;
+      }
+      if (supportsAudio && msg.toolName === "video_view" && !msg.isError) {
+        const sound = (context as ProviderContext)[VIDEO_TOOL_AUDIO]?.get(msg.toolCallId);
+        if (sound) {
+          const parts: ResponseFunctionCallOutputItemList =
+            typeof output === "string" ? [{ type: "input_text", text: output }] : output;
+          // The Responses SDK does not yet type audio_url on function results.
+          const clip = { type: "input_audio", audio_url: `data:audio/wav;base64,${sound}` };
+          output = [...parts, clip] as ResponseFunctionCallOutputItemList;
+        }
       }
       converted.push({
         type: "function_call_output",

@@ -173,3 +173,28 @@ it("continues matching audio-only history and replays when its bytes change", as
     content: [{ type: "input_audio", input_audio: { format: "wav", data: changed.data } }],
   });
 });
+
+it("projects video references for an image-only model without enabling audio", async () => {
+  const server = await loopback();
+  const context = {
+    messages: [userMessage("canonical")],
+    tools: [
+      {
+        name: "video_view",
+        description: "View video",
+        parameters: { type: "object" as const, properties: {} },
+      },
+    ],
+  };
+  const result = await (
+    await transport(model, context, {
+      ...options,
+      [PROVIDER_MODEL_INPUT]: ["text", "image"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [userMessage("video_view source_ref=clip")],
+      }),
+    })
+  ).result();
+  expect(result.stopReason).toBe("stop");
+  expect(server.requests[0]?.input).toEqual([wireUser("video_view source_ref=clip")]);
+});

@@ -450,6 +450,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
         onReadAudio,
+        videoViewOwner:
+          attempt.model.input?.includes("image") &&
+          (attempt.model.api === "openai-responses" ||
+            attempt.model.api === "openai-chatgpt-responses")
+            ? params.runAbortController.signal
+            : undefined,
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
