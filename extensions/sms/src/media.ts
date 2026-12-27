@@ -43,6 +43,7 @@ const TWILIO_MMS_IMAGE_MAX_BYTES = 5_000_000;
 const TWILIO_MMS_OTHER_MAX_BYTES = 500_000;
 const TWILIO_MMS_LARGE_MEDIA_TYPES = new Set(["image/gif", "image/jpeg", "image/jpg", "image/png"]);
 const TWILIO_MMS_MEDIA_ONLY_TYPES = new Set(["application/vcard"]);
+const TWILIO_MMS_WAV_TYPE = "audio/vnd.wave";
 const TWILIO_MMS_EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
   "application/pdf": ".pdf",
   "application/vcard": ".vcf",
@@ -58,7 +59,7 @@ const TWILIO_MMS_EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
   "audio/mpeg": ".mp3",
   "audio/ogg": ".ogg",
   "audio/vnd.rn-realaudio": ".ra",
-  "audio/vnd.wave": ".wav",
+  [TWILIO_MMS_WAV_TYPE]: ".wav",
   "audio/webm": ".webm",
   "image/bmp": ".bmp",
   "image/gif": ".gif",
@@ -192,6 +193,13 @@ function getHostedSmsMediaStore(accountId: string): HostedOutboundMediaStore {
   return created;
 }
 
+function twilioMmsMediaType(contentType: string | undefined) {
+  const type = contentType?.split(";", 1)[0]?.trim().toLowerCase();
+  return type === "audio/wav" || type === "audio/wave" || type === "audio/x-wav"
+    ? TWILIO_MMS_WAV_TYPE
+    : type;
+}
+
 export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams) {
   const route = resolveSmsHostedMediaRoute({
     webhookPath: params.account.webhookPath,
@@ -214,7 +222,7 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
       ),
       mediaAccess: resolveOutboundMediaAccess(params),
       validateBeforePersist: (media) => {
-        const contentType = media.contentType?.split(";", 1)[0]?.trim().toLowerCase();
+        const contentType = twilioMmsMediaType(media.contentType);
         if (!contentType || !Object.hasOwn(TWILIO_MMS_EXTENSION_BY_TYPE, contentType)) {
           throw new Error(
             `Twilio MMS does not support media type ${contentType || "unknown content type"}.`,
@@ -439,10 +447,9 @@ export async function materializeSmsInboundMedia(params: {
 }
 
 function hostedSmsMediaFileName(id: string, contentType: string | undefined): string | undefined {
-  const normalizedContentType = contentType?.split(";", 1)[0]?.trim().toLowerCase();
   const extension =
-    normalizedContentType && Object.hasOwn(TWILIO_MMS_EXTENSION_BY_TYPE, normalizedContentType)
-      ? TWILIO_MMS_EXTENSION_BY_TYPE[normalizedContentType]
+    contentType && Object.hasOwn(TWILIO_MMS_EXTENSION_BY_TYPE, contentType)
+      ? TWILIO_MMS_EXTENSION_BY_TYPE[contentType]
       : undefined;
   return extension ? `mms-${id.slice(0, 10)}${extension}` : undefined;
 }
@@ -493,14 +500,15 @@ export async function tryHandleHostedSmsMediaRequest(
   }
 
   const contentType = servedMetadata.contentType ?? "application/octet-stream";
-  const fileName = hostedSmsMediaFileName(candidate.id, contentType);
+  const type = twilioMmsMediaType(contentType);
+  const fileName = hostedSmsMediaFileName(candidate.id, type);
   if (!fileName) {
     res.statusCode = 415;
     res.end("Unsupported Media Type");
     return true;
   }
   res.statusCode = 200;
-  res.setHeader("Content-Type", contentType);
+  res.setHeader("Content-Type", type === TWILIO_MMS_WAV_TYPE ? type : contentType);
   res.setHeader("Content-Length", String(servedMetadata.byteLength));
   res.setHeader("Content-Disposition", `inline; filename="${fileName}"`);
   res.setHeader("Cache-Control", "no-store");
