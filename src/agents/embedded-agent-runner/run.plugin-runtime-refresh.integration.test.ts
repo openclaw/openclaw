@@ -924,6 +924,11 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
         await params.onBlockReply?.({ text });
         expect(blocks).toEqual([]);
         replyOperation.markSteeredInputAccepted({ inboundAudio: false });
+        const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+        await params.onBlockReply?.(
+          setReplyPayloadMetadata({ text }, { deferredFromFirstInput: true }),
+        );
+        expect(blocks).toEqual([]);
       }
       const answer = steered ? text : "Another answer for the original input.";
       await params.onPartialReply?.({ text: answer });
@@ -1192,6 +1197,8 @@ it.each([
   "generated before steer",
   "generated after steer",
   "sent after steer",
+  "repeated text after steer",
+  "repeated file after steer",
 ] as const)(
   "keeps the original input's send receipts through a successful retry (%s)",
   async (scenario) => {
@@ -1200,7 +1207,9 @@ it.each([
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
     const { createReplyOperation } = await import("../../sessions/session-controller.js");
     const steered = scenario.endsWith("steer");
-    const generated = scenario.endsWith("after steer");
+    const repeatText = scenario === "repeated text after steer";
+    const repeatFile = scenario === "repeated file after steer";
+    const generated = scenario.endsWith("after steer") && !repeatText;
     const count = scenario === "sent after steer" ? 1 : 0;
     const replyOperation = createReplyOperation({
       sessionId: fixtureRunParams().sessionId,
@@ -1229,7 +1238,10 @@ it.each([
       }
       return makeAttemptResult({
         sourceReplyDeliveryState: "missing",
-        ...(count ? delivered({ text: "Sending the chart.", mediaUrls: [chart] }) : {}),
+        ...(count || repeatFile
+          ? delivered({ text: "Sending the chart.", mediaUrls: [chart] })
+          : {}),
+        ...(repeatText ? delivered({ text: answer }) : {}),
         toolMediaUrls: generated ? [chart] : [],
         assistantTexts: steered ? ["Ready.", answer] : [answer],
         answerSegments: steered
@@ -1278,7 +1290,7 @@ it.each([
     });
     expect(replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
       steered
-        ? [[], scenario === "generated after steer" ? [chart] : []]
+        ? [[], scenario === "generated after steer" || repeatFile ? [chart] : []]
         : [scenario === "unsent selection" ? [draft] : []],
     );
     expect(replyPayloads.map((payload) => payload.text)).toEqual(

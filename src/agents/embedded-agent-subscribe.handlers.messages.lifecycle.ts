@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { detectToolCallShapedText } from "../../packages/tool-call-repair/src/index.js";
+import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
@@ -90,6 +91,13 @@ export function handleMessageEnd(
 ): void | Promise<void> {
   const msg = evt.message;
   if (msg.role === "user" && ctx.state.lastAssistant) {
+    // A completion hook may release these blocks after the input changes.
+    // Only the first input can inherit sends from a preceding attempt.
+    if (ctx.state.answerSegments.length === 0) {
+      for (const block of ctx.state.deferredBlockReplies) {
+        setReplyPayloadMetadata(block, { deferredFromFirstInput: true });
+      }
+    }
     ctx.state.answerSegments.push({
       textEnd: ctx.state.assistantTexts.length,
       messageEnd: ctx.state.assistantMessageIndex,

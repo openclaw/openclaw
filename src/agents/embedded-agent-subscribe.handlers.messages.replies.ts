@@ -67,6 +67,10 @@ export function consumePendingToolMediaIntoReply(
       audioAsVoice: payload.audioAsVoice || pendingMedia.audioAsVoice || undefined,
       ...(payload.trustedLocalMedia ? { trustedLocalMedia: true } : {}),
     };
+    const toolVoiceMediaUrls = getReplyPayloadMetadata(pendingMedia)?.toolVoiceMediaUrls;
+    if (toolVoiceMediaUrls && !payload.audioAsVoice) {
+      setReplyPayloadMetadata(mergedPayload, { toolVoiceMediaUrls });
+    }
   }
   state.pendingToolMediaUrls = [];
   state.pendingToolMediaAttachments = [];

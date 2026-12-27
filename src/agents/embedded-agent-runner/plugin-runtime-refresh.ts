@@ -123,7 +123,15 @@ function splitInputSends(state: InputDelivery) {
   for (let i = segments.length - 1; i > 0; i--) {
     previous[i] = take(segments[i - 1]?.followingInputSends);
   }
-  return { previous, current, sends };
+  return {
+    previous,
+    current: {
+      ...current,
+      didSendViaMessagingTool: hasCommittedMessagingToolDeliveryEvidence(current),
+      sourceReplyDelivered: sends?.sourceReplyDelivered,
+      didDeliverSourceReplyViaMessageTool: sends?.deliveredViaMessageTool === true,
+    },
+  };
 }
 
 function captureInputSends(receipts: InputDelivery) {
@@ -188,7 +196,7 @@ function currentInputSends(
   pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
 ) {
   const segments = state.answerSegments ?? [];
-  const { previous, current, sends } = splitInputSends(state);
+  const { previous, current } = splitInputSends(state);
   const automatic = params.sourceReplyDeliveryMode !== "message_tool_only";
   const inputMedia = splitInputMedia(state);
   let start = 0;
@@ -238,12 +246,7 @@ function currentInputSends(
       pendingToolMedia.capture(state, files);
     }
   }
-  return {
-    ...current,
-    didSendViaMessagingTool: hasCommittedMessagingToolDeliveryEvidence(current),
-    sourceReplyDelivered: sends?.sourceReplyDelivered,
-    didDeliverSourceReplyViaMessageTool: sends?.deliveredViaMessageTool === true,
-  };
+  return current;
 }
 
 function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
@@ -485,7 +488,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         if (automatic && normalized.answerSegments?.length) {
           // The retry answered before it accepted new input. Its first segment
           // still owns the inherited sends, even if this attempt ends successfully.
-          const { previous } = splitInputSends({
+          const { previous, current } = splitInputSends({
             ...normalized,
             ...copyAttemptDeliveryState(normalized, delivered),
           });
@@ -495,6 +498,9 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           // Files can be split from the answer. Retain sends committed both
           // before the retry and during it, up to the first input boundary.
           pendingToolMedia.retainSends(previous[0]!);
+          // Earlier sends now belong to their sealed answers. Leaving them
+          // on the final input would suppress an explicitly repeated request.
+          Object.assign(normalized, current);
         } else if (automatic && pendingToolMedia.hasMedia) {
           pendingToolMedia.retainSends(delivered);
         }
@@ -558,7 +564,10 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           ...[payload, context]: Parameters<NonNullable<typeof callbacks.onBlockReply>>
         ) => {
           const metadata = getReplyPayloadMetadata(payload);
-          if (!original || metadata?.sourceReplyTranscriptMirror) {
+          if (
+            (!original && !metadata?.deferredFromFirstInput) ||
+            metadata?.sourceReplyTranscriptMirror
+          ) {
             await callbacks.onBlockReply?.(payload, context);
             return;
           }
