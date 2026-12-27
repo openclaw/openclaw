@@ -165,6 +165,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
   }
   return {
     name: "session-cost-usage",
+    requestBackfill: (agentId?: string) => refreshAgents(agentId),
     async stop() {
       offTranscript();
       offRows();

@@ -186,6 +186,7 @@ type GatewayKernelContext = {
   cron: GatewayCronServiceContract;
   cronStorePath: string;
   getRuntimeConfig: () => OpenClawConfig;
+  requestUsageBackfill?: (agentId?: string) => void;
   isSessionOrchestrator?: (agentId: string) => boolean;
   startupRequiredAgentId?: string;
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;

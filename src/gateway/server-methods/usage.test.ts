@@ -242,23 +242,36 @@ it("isolates per-agent cost caches and aggregates only for explicit all-agent sc
   });
 });
 
-it.each(["main", "all"])("does not cache refreshing usage.cost as fresh for %s", async (scope) => {
-  const config = agents("main");
-  const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
-  const summary = costSummary(10, 1);
-  const status = { cachedFiles: 1, pendingFiles: 0, staleFiles: 0 };
-  loadCost
-    .mockResolvedValueOnce({ ...summary, cacheStatus: { ...status, status: "refreshing" } })
-    .mockResolvedValue({ ...summary, cacheStatus: { ...status, status: "fresh" } });
+it.each(["main", "all"])(
+  "hands unfinished usage.cost work to the Gateway for %s",
+  async (scope) => {
+    const config = agents("main");
+    const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
+    const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
+    const read = async () =>
+      usageReply(await invokeUsage("usage.cost", params, config, { context }));
+    const summary = costSummary(10, 1);
+    const status = { cachedFiles: 1, pendingFiles: 0, staleFiles: 0 };
+    loadCost
+      .mockResolvedValueOnce({
+        ...costSummary(4, 0.4),
+        cacheStatus: { ...status, status: "refreshing", pendingFiles: 1 },
+      })
+      .mockResolvedValue({ ...summary, cacheStatus: { ...status, status: "fresh" } });
 
-  expectUsage(await request(params, config), { cacheStatus: { status: "refreshing" } });
-  expectUsage(await request(params, config), {
-    cacheStatus: { status: "fresh" },
-    totals: { totalTokens: 10, totalCost: 1 },
-  });
-  expectUsage(await request(params, config), { cacheStatus: { status: "fresh" } });
-  expect(loadCost).toHaveBeenCalledTimes(2);
-});
+    expectUsage(await read(), { cacheStatus: { status: "refreshing" } });
+    expect(context.requestUsageBackfill).toHaveBeenCalledExactlyOnceWith(
+      scope === "all" ? undefined : "main",
+    );
+    expectUsage(await read(), {
+      cacheStatus: { status: "fresh" },
+      totals: { totalTokens: 10, totalCost: 1 },
+    });
+    expectUsage(await read(), { cacheStatus: { status: "fresh" } });
+    expect(loadCost).toHaveBeenCalledTimes(2);
+    expect(context.requestUsageBackfill).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each(["reply", "disconnect", "deadline"] as const)(
   "stops request-owned cost work at %s",
