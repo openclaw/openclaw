@@ -172,7 +172,12 @@ export type CliBackendMessageInjection = {
       images?: readonly CliBackendInputImage[];
       onInputWritten?: () => void;
     },
-  ): Promise<void | { cliSessionId: string; externalId: string }>;
+  ): Promise<void | {
+    cliSessionId?: string;
+    externalId?: string;
+    beforePersist?: Promise<void>;
+    placementKnown?: boolean;
+  }>;
 };
 
 export type CliBackendInputImage = {

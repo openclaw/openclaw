@@ -55,11 +55,13 @@ type ClaudeCliTurn = {
     {
       text: string;
       promptContext?: CliBackendExecuteContextV2["promptContext"];
-      started: ReturnType<typeof createDeferred<void>>;
+      started: ReturnType<
+        typeof createDeferred<{ placementKnown: boolean; beforePersist?: Promise<void> }>
+      >;
     }
   >;
   heldResult?: Record<string, unknown>;
-  pendingInputBarriers?: Array<{ reject: (error: Error) => void }>;
+  pendingInputBarriers?: Array<() => void>;
   error?: Error;
 };
 type ClaudeCliSession = {
@@ -305,7 +307,7 @@ async function injectInput(
   options?: Parameters<CliBackendMessageInjection["queueMessage"]>[2],
 ) {
   const uuid = randomUUID();
-  const started = createDeferred<void>();
+  const started = createDeferred<{ placementKnown: boolean; beforePersist?: Promise<void> }>();
   void started.promise.catch(() => {});
   let written: Promise<void> | undefined;
   await withCurrent(() => {
@@ -335,9 +337,21 @@ async function injectInput(
     throw error;
   }
   options?.onInputWritten?.();
-  await started.promise;
+  const receipt = await started.promise;
   const { nativeSessionId: cliSessionId } = session;
-  return cliSessionId ? { cliSessionId, externalId: uuid } : undefined;
+  return cliSessionId
+    ? {
+        cliSessionId,
+        externalId: uuid,
+        ...(receipt.placementKnown ? { placementKnown: true } : {}),
+        ...(receipt.beforePersist ? { beforePersist: receipt.beforePersist } : {}),
+      }
+    : receipt.placementKnown
+      ? {
+          placementKnown: true,
+          ...(receipt.beforePersist ? { beforePersist: receipt.beforePersist } : {}),
+        }
+      : undefined;
 }
 
 function closeSession(session: ClaudeCliSession, error?: unknown) {
@@ -448,22 +462,21 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     if (message.state === "started" && message.command_uuid === turn.inputUuid) {
       turn.inputStarted = true;
     }
-    const enqueueBarrier = async (started: { resolve: () => void; reject: (e: Error) => void }) => {
+    const enqueueBarrier = (): Promise<void> | undefined => {
       if (turn.events.readableLength === 0) {
-        started.resolve();
-        return;
+        return undefined;
       }
-      (turn.pendingInputBarriers ??= []).push(started);
-      if (!turn.events.write({ [INPUT_STARTED_BARRIER]: started.resolve })) {
-        await once(turn.events, "drain", { signal: turn.controller.signal });
-      }
+      const barrier = createDeferred<void>();
+      (turn.pendingInputBarriers ??= []).push(barrier.resolve);
+      turn.events.write({ [INPUT_STARTED_BARRIER]: barrier.resolve });
+      return barrier.promise;
     };
     const injectedUuid =
       typeof message.command_uuid === "string" ? message.command_uuid : undefined;
     const injected = injectedUuid ? turn.injectedInputs.get(injectedUuid) : undefined;
     if (injected && injectedUuid && message.state === "started") {
       turn.promptInputUuid = injectedUuid;
-      await enqueueBarrier(injected.started);
+      injected.started.resolve({ placementKnown: true, beforePersist: enqueueBarrier() });
       await emitHeldInterimResult(turn);
     } else if (
       injected &&
@@ -474,7 +487,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         message.state === "refused")
     ) {
       if (message.state === "completed") {
-        await enqueueBarrier(injected.started);
+        injected.started.resolve({ placementKnown: false });
       } else {
         injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
       }
@@ -916,7 +929,7 @@ export async function* executeClaudeCli(
     session.handle.close("abort", error);
     throw turn.error ?? error;
   } finally {
-    turn.pendingInputBarriers?.forEach((b) => b.reject(new Error("Claude CLI stream ended.")));
+    turn.pendingInputBarriers?.forEach((resolve) => resolve());
     turn.controller.abort();
     context.abortSignal?.removeEventListener("abort", abort);
     if (session.currentTurn === turn) {

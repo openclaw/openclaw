@@ -839,6 +839,34 @@ it("flushes pre-steer native replies before steered user input and does not dupl
   expect(noNewReply).toMatchObject({ text: "", nativeReplies: [] });
   await persist(noNewReply);
   expect(resolveRows({ text: "Yielded summary", yielded: true }).text).toBe("Yielded summary");
+  collector.callbacks.onNativeReply({
+    text: "done",
+    cliSessionId: sessionId,
+    externalId: "note-overlap",
+    timestamp: 2_500,
+  });
+  const overlap = resolveRows(
+    {
+      text: "Checking the first item done",
+      resumeCheckpointId: "note-overlap",
+      coveredNativeReplies: [
+        ["note-1", "Checking the first item"],
+        ["note-overlap", " done"],
+      ],
+    },
+    "Checking the first item done",
+  );
+  expect(overlap).toMatchObject({ text: "done", nativeReplies: [] });
+  collector.callbacks.onNativeReplyRejected("note-overlap");
+  const allCoveredFlushed = resolveRows(
+    {
+      text: "Checking the first item",
+      resumeCheckpointId: "thinking-tail",
+      coveredNativeReplies: [["note-1", "Checking the first item"]],
+    },
+    "Checking the first item",
+  );
+  expect(allCoveredFlushed).toMatchObject({ text: "", nativeReplies: [] });
   await persist(
     resolveRows({
       text: "Checking the first item",

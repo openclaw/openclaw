@@ -68,7 +68,11 @@ it("records messages read together in the order they were sent, even when one be
           acknowledgements.push((read) =>
             read instanceof Error
               ? reject(read)
-              : resolve({ cliSessionId: "native", externalId: read }),
+              : resolve({
+                  cliSessionId: "native",
+                  externalId: read,
+                  ...(read === "fourth-id" ? {} : { placementKnown: true }),
+                }),
           );
         });
       },
@@ -125,5 +129,19 @@ it("records messages read together in the order they were sent, even when one be
   acknowledgements[0]?.("first-id");
   await Promise.all([first, third]);
 
-  expect(records).toEqual(["flush", "first", "first-id", "flush", "third", "third-id"]);
+  const fourth = steer("fourth");
+  await expect.poll(() => acknowledgements.length).toBe(4);
+  acknowledgements[3]?.("fourth-id");
+  await fourth;
+
+  expect(records).toEqual([
+    "flush",
+    "first",
+    "first-id",
+    "flush",
+    "third",
+    "third-id",
+    "fourth",
+    "fourth-id",
+  ]);
 });

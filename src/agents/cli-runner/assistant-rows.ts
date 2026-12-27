@@ -117,7 +117,36 @@ export function resolveCliAssistantRows(params: {
     );
     const matches = (reply: CliNativeReply) => covered.has(cliNativeReplyKey(reply));
     const parts = replies.filter(matches);
-    if (
+    const flushedCovered = output.coveredNativeReplies.filter(([externalId]) =>
+      params.flushedReplies?.has(externalId),
+    );
+    if (flushedCovered.length > 0 && persistedText) {
+      const remainingCovered = output.coveredNativeReplies.filter(
+        ([externalId]) => !params.flushedReplies?.has(externalId),
+      );
+      if (remainingCovered.length === 0) {
+        persistedText = "";
+      } else {
+        let remainder = persistedText;
+        let matchedAll = true;
+        for (const [, text] of flushedCovered) {
+          const trimmed = text.trim();
+          if (trimmed && remainder.startsWith(trimmed)) {
+            remainder = remainder.slice(trimmed.length).trimStart();
+          } else {
+            matchedAll = false;
+            break;
+          }
+        }
+        persistedText = matchedAll
+          ? remainder
+          : remainingCovered
+              .map(([, text]) => text.trim())
+              .filter(Boolean)
+              .join("\n\n");
+      }
+      replies = replies.filter((reply) => !matches(reply));
+    } else if (
       (output.rawText !== undefined && output.rawText !== output.text) ||
       parts.some((part) => part.text !== covered.get(cliNativeReplyKey(part))?.trimEnd())
     ) {

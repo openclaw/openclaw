@@ -155,10 +155,15 @@ export function createSteeredCliMessageInjection(params: {
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
-        try {
-          await params.beforePersistSteeredInput?.();
-        } catch (flushError) {
-          cliBackendLog.warn(`pre-steer assistant flush failed: ${formatErrorMessage(flushError)}`);
+        if (nativeInput?.placementKnown === true) {
+          try {
+            await nativeInput?.beforePersist;
+            await params.beforePersistSteeredInput?.();
+          } catch (flushError) {
+            cliBackendLog.warn(
+              `pre-steer assistant flush failed: ${formatErrorMessage(flushError)}`,
+            );
+          }
         }
         const persisted = await recorder.persistApproved({ cwd });
         if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
@@ -169,7 +174,7 @@ export function createSteeredCliMessageInjection(params: {
           };
         }
       }
-      if (nativeInput && recorder?.hasPersisted()) {
+      if (nativeInput?.cliSessionId && nativeInput.externalId && recorder?.hasPersisted()) {
         options?.onNativeInputCommitted?.({
           importedFrom: params.context.backendResolved.id,
           cliSessionId: nativeInput.cliSessionId,
