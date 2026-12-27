@@ -3726,6 +3726,67 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     25_000,
   );
 
+  const [discarded, retriesLine] = generationExhausted.split("\n");
+  it.each([
+    { name: "between its lines", chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`] },
+    {
+      name: "inside its second line",
+      chunks: [`\n⚠ ${discarded}\nOutput retries exhausted after 4`, " attempts"],
+    },
+    {
+      name: "before and inside the warning",
+      chunks: ["Checking.", `⚠ ${discarded}`, `\n${retriesLine}`],
+      shown: ["Checking."],
+    },
+    {
+      name: "inside its executor prefix",
+      chunks: ["\n⚠ agent exec", generationExhausted.slice("agent exec".length)],
+    },
+    {
+      name: "inside a wrapped HTTP 400",
+      chunks: [
+        "\n⚠ agent executor error: generating and executing: transport error (InvalidArgument,",
+        wrappedInvalidArgument.slice(wrappedInvalidArgument.indexOf(" HTTP 400")),
+      ],
+      message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    },
+    {
+      name: "inside a coded error",
+      chunks: ["\n⚠ PERMISSION_DENIED (code", " 403): The caller does not have permission."],
+      message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
+    },
+  ])(
+    "recognizes a warning when a usage update arrives $name",
+    async ({ chunks, shown = [], message = "Output retries exhausted after 4 attempts" }) => {
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          for (const text of chunks) {
+            await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+            await params.onEvent?.(usageUpdate(10_000));
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const onPartialReply = vi.fn();
+      const { terminal } = await runAttempt(
+        makeInput({ onPartialReply }),
+        runtime,
+        ["fixture"],
+        "antigravity",
+      );
+      expect(terminal).toMatchObject({
+        kind: "failed",
+        error: { message: expect.stringContaining(message) },
+      });
+      const partials = onPartialReply.mock.calls.map(([reply]) => reply.text).filter(Boolean);
+      expect([...new Set(partials)]).toEqual(shown);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     `Antigravity printed this:\n⚠ ${generationExhausted}\nTry another model.`,
     `Antigravity printed "⚠ ${generationExhausted}"`,
