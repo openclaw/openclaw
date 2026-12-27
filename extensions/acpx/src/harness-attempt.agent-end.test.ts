@@ -4022,7 +4022,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     ),
     "internal",
     "antthinking",
-    'reasoning kind="brief"',
+    'reasoning kind="a > b"',
+    "reasoning kind='<a> b'",
   ])("hides a warning while a <%s> wake-up streams", async (tag) => {
     const name = tag.split(" ")[0];
     const wake = `\n<${tag}>Looking</${name}><final>NO_REPLY</final>`;
@@ -4091,6 +4092,57 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         }
         expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠");
       }
+    },
+  );
+
+  it.each(["thought", "tool call"])(
+    "never joins an error across a %s in the same message",
+    async (boundary) => {
+      const run = async (chunks: string[]) => {
+        streamMock.consume.mockImplementation(
+          async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+            await params.onPromptStarted?.({ authoritative: true });
+            for (const [index, text] of chunks.entries()) {
+              if (index === 1) {
+                await params.onOutputEvent?.(
+                  boundary === "thought"
+                    ? { type: "text_delta", stream: "thought", text: "Now the code." }
+                    : {
+                        type: "tool_call",
+                        toolCallId: "tool-1",
+                        title: "Read notes.md",
+                        text: "Read notes.md",
+                        status: "completed",
+                      },
+                );
+              }
+              const event = {
+                type: "text_delta",
+                stream: "output",
+                text,
+                messageId: "m1",
+              } as const;
+              await params.onOutputEvent?.(event);
+            }
+            return { sawOutput: true, terminalStatus: "completed" };
+          },
+        );
+        const runtime = makeRuntime();
+        vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+        return await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      };
+      for (const notice of [generationExhausted, wrappedInvalidArgument]) {
+        const example = `One example:\n⚠ ${notice}`;
+        for (let at = example.indexOf("⚠") + 1; at < example.length; at += 1) {
+          const [head, tail] = [example.slice(0, at), example.slice(at)];
+          const { terminal, assistantTexts } = await run([head, tail.slice(0, 1), tail.slice(1)]);
+          expect(terminal).toEqual({ kind: "ok" });
+          expect(assistantTexts.join("").replace(/\s/g, "")).toBe(example.replace(/\s/g, ""));
+        }
+      }
+      const { terminal, assistantTexts } = await run(["⚠ WARNING", " (see", " the docs)."]);
+      expect(terminal).toEqual({ kind: "ok" });
+      expect(assistantTexts).toEqual(["⚠ WARNING (see the docs)."]);
     },
   );
 
