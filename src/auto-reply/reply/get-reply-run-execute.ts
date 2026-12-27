@@ -24,6 +24,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { isSubagentSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -610,10 +611,19 @@ export async function executePreparedReplyRun(
         ...requesterOrigin,
         ...(turnSender?.messageProvider && {
           ...(turnSender.messageProvider === replyRoute.channel &&
-            normalizeAccountId(turnSender.accountId) === normalizeAccountId(replyRoute.accountId) &&
-            turnSender),
-          chatType: requesterOrigin.chatType,
-          conversationId: requesterOrigin.conversationId,
+            normalizeAccountId(turnSender.accountId) ===
+              normalizeAccountId(replyRoute.accountId) && {
+              senderId: turnSender.senderId,
+              senderAliases: turnSender.senderAliases,
+              senderName: turnSender.senderName,
+              senderUsername: turnSender.senderUsername,
+              senderE164: turnSender.senderE164,
+            }),
+          conversationId:
+            requesterOrigin.conversationId ??
+            (replyRoute.channel &&
+              replyRoute.to &&
+              normalizeConversationPeerId(replyRoute.channel, replyRoute.to)),
           asker: { ...turnSender, sessionKey: requesterOrigin.sessionKey },
         }),
       },

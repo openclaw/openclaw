@@ -1,5 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -20,6 +21,7 @@ import { readSessionSubmittedInput } from "../config/sessions/session-pending-in
 import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
@@ -575,3 +577,40 @@ it.for(["archived", "done", "killed", "failed", "unset", "child-wake"] as const)
       }
     }),
 );
+
+it("saves only the listed facts about who a turn ran for", () => {
+  const known: Required<Omit<RequesterOrigin, "asker">> = {
+    sessionKey: "agent:main:main",
+    operatorProfileId: "profile",
+    delegatedCreatorProfileId: "creator",
+    messageThreadId: "thread",
+    messageProvider: "discord",
+    accountId: "default",
+    chatType: "group",
+    conversationId: "chat",
+    groupId: "group",
+    groupParentId: "parent",
+    groupChannel: "#ops",
+    groupSpace: "server",
+    senderId: "111",
+    senderAliases: ["alias"],
+    senderName: "Anna",
+    senderUsername: "anna",
+    senderE164: "+15551234567",
+  };
+  expect(Object.keys(captureSourcePolicy({}, known).sender ?? {}).toSorted()).toEqual([
+    "accountId",
+    "chatType",
+    "conversationId",
+    "groupChannel",
+    "groupId",
+    "groupParentId",
+    "groupSpace",
+    "messageProvider",
+    "senderAliases",
+    "senderE164",
+    "senderId",
+    "senderName",
+    "senderUsername",
+  ]);
+});

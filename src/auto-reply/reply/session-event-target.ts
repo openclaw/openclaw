@@ -211,7 +211,7 @@ export async function captureSessionEventTargetForHost(
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
   const producerPolicy = options.restored
-    ? restoreSourcePolicy(options.restored.policy, operatorAuthority)
+    ? restoreSourcePolicy(options.restored.policy, operatorAuthority, requestedSessionKey)
     : options.producerPolicy;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
@@ -433,11 +433,7 @@ export async function captureSessionEventTargetForHost(
       scheduledOrigin,
       producingRunModel,
       requesterOrigin,
-      turnSender: producerPolicy?.sender ?? {
-        ...captureSourcePolicy(target, asker).sender,
-        messageProvider: asker?.messageProvider,
-        accountId: asker?.accountId,
-      },
+      turnSender: producerPolicy?.sender ?? captureSourcePolicy(target, asker).sender,
       requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       interaction,

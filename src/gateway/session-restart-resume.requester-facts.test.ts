@@ -7,6 +7,11 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import { bindCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import {
+  captureSessionEventTargetForHost,
+  enqueueSessionEventForHost,
+} from "../auto-reply/reply/session-event-handoff.js";
 import {
   configureEventState,
   openEventToolHost,
@@ -19,6 +24,8 @@ import { applySessionEntryOperation } from "../config/sessions/session-accessor.
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -93,12 +100,15 @@ type Row = {
   movedRoute?: true;
   // The Gateway crashed, so only that exec call's saved notice knows the requester.
   crashed?: true;
+  probe?: "write";
   // The turn starts a background command, whose result comes in without another restart.
   background?: true;
   // A group shares the direct session and took over its route, so the turn resumes in the group.
   sharedGroup?: true;
   // That group is reached through another of the channel's accounts.
   otherAccount?: true;
+  // The interrupted turn came from that group, and the direct chat took over the route.
+  fromGroup?: true;
   // The interrupted turn also answered an earlier message, sent under these other details.
   earlier?: { senderName?: string; senderUsername?: string };
   outcome: "ran" | "gated";
@@ -132,9 +142,27 @@ async function runRequesterTurn(
         : `agent:main:${channel}:direct:${chatId}`,
     sessionId: `requester-facts-${arm}`,
   };
-  const route = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
+  const direct = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
+  const route = row.fromGroup ? { ...direct, to: GROUP } : direct;
+  const chatType = row.fromGroup ? "group" : "direct";
+  const moved = row.fromGroup
+    ? ({ chatType: "direct", delivery: externalDelivery(direct) } as const)
+    : ({
+        chatType: "group",
+        delivery: externalDelivery(
+          { ...route, to: GROUP, ...(row.otherAccount && { accountId: "second" }) },
+          "group",
+        ),
+      } as const);
   let result:
-    | { offered?: boolean; outcome?: string; savedChat?: string | null; ran: boolean; warn: number }
+    | {
+        to?: string;
+        offered?: boolean;
+        outcome?: string;
+        savedChat?: string | null;
+        ran: boolean;
+        warn: number;
+      }
     | undefined;
   await runEventFixture(`requester-facts-${arm}`, onTestFinished, async (state) => {
     const registry = captureActivePluginRegistrySnapshot();
@@ -155,8 +183,8 @@ async function runRequesterTurn(
       sessionId: target.sessionId,
       updatedAt: Date.now(),
       permissionMode: "full",
-      chatType: "direct",
-      delivery: externalDelivery(route),
+      chatType,
+      delivery: externalDelivery(route, chatType),
     });
     const owner = expectDefined(
       decideChannelOwnerPrincipal(config, {
@@ -174,9 +202,11 @@ async function runRequesterTurn(
       channel,
       accountId: ACCOUNT,
       messageId: "101",
-      from: route.to,
+      from: row.fromGroup ? "telegram:group:-100500" : route.to,
       sender: { ...sender, name: "Requester" },
-      conversation: { kind: "direct", id: chatId, routePeer: { kind: "direct", id: chatId } },
+      conversation: row.fromGroup
+        ? { kind: "group", id: "-100500", routePeer: { kind: "group", id: "-100500" } }
+        : { kind: "direct", id: chatId, routePeer: { kind: "direct", id: chatId } },
       route: { agentId: "main", accountId: ACCOUNT, routeSessionKey: target.sessionKey },
       reply: { to: route.to },
       message: { rawBody: "Run the report" },
@@ -239,11 +269,14 @@ async function runRequesterTurn(
       const { tools, close } = await openEventToolHost(params, `${arm} turn`, {
         includeShellTools: true,
       });
-      const exec = tools.find((tool) => tool.name === "exec");
-      seen.offered = Boolean(exec);
+      const probe = tools.find((tool) => tool.name === (row.probe ?? "exec"));
+      const args = row.probe
+        ? { path: marker, content: "ran" }
+        : { command: `printf ran > '${marker}'` };
+      seen.offered = Boolean(probe);
       seen.outcome = await (
-        exec
-          ? exec.execute(`${arm}-exec`, { command: `printf ran > '${marker}'` }).then(
+        probe
+          ? probe.execute(`${arm}-probe`, args).then(
               (output) =>
                 typeof output.details === "object" &&
                 output.details !== null &&
@@ -265,13 +298,7 @@ async function runRequesterTurn(
       if (row.sharedGroup) {
         await applySessionEntryOperation(target, {
           kind: "fields",
-          patch: {
-            chatType: "group",
-            delivery: externalDelivery(
-              { ...route, to: GROUP, ...(row.otherAccount && { accountId: "second" }) },
-              "group",
-            ),
-          },
+          patch: moved,
         });
       }
       if (row.movedRoute) {
@@ -443,6 +470,7 @@ it.for<Row>([
 );
 
 const groupDeny = { groups: { "-100500": { tools: { deny: ["exec"] } } } };
+const groupDenyWrite = { groups: { "-100500": { tools: { deny: ["write"] } } } };
 const dmDeny = { direct: { [TELEGRAM_SENDER]: { tools: { deny: ["exec"] } } } };
 it.for<Row>([
   {
@@ -517,6 +545,157 @@ it.for<Row>([
       // The first turn's own reply has no Telegram account to go out through.
       warn: row.background ? 1 : 0,
       savedChat: TELEGRAM_SENDER,
+    });
+  },
+);
+
+it.for<Row>([
+  {
+    label: "denied by the group only",
+    channel: "telegram",
+    channels: { telegram: groupDeny },
+    outcome: "gated",
+  },
+  {
+    label: "denied by the direct chat only",
+    channel: "telegram",
+    channels: { telegram: dmDeny },
+    outcome: "gated",
+  },
+  { label: "allowed by both", channel: "telegram", outcome: "ran" },
+  {
+    label: "denied by the group only, in the result of a command the resumed turn started",
+    channel: "telegram",
+    channels: { telegram: groupDenyWrite },
+    probe: "write",
+    background: true,
+    outcome: "gated",
+  },
+  {
+    label: "allowed by both, in the result of a command the resumed turn started",
+    channel: "telegram",
+    background: true,
+    outcome: "ran",
+  },
+])(
+  "applies both chats' tool rules to a group turn resumed in the direct chat that shares its session: $label",
+  async (row, context) => {
+    const group = { ...row, sharedGroup: true, fromGroup: true } as const;
+    const ordinary = await runRequesterTurn(
+      { ...group, background: undefined },
+      "ordinary",
+      context,
+    );
+    const resumed = await runRequesterTurn(group, "resumed", context);
+    const groupAllows = row.channels?.telegram === dmDeny || row.outcome === "ran";
+    expect([ordinary, resumed].map(({ to, ran }) => ({ to, ran }))).toEqual([
+      { to: GROUP, ran: groupAllows },
+      { to: `telegram:${TELEGRAM_SENDER}`, ran: row.outcome === "ran" },
+    ]);
+  },
+);
+
+it.for(["the Control UI", "an automation", "a visible subagent"])(
+  "keeps the tools for the result of a command started from %s when no chat rule applies",
+  async (origin, { signal, onTestFinished }) => {
+    await runEventFixture("command-origin", onTestFinished, async (state) => {
+      const registry = captureActivePluginRegistrySnapshot();
+      onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+      const { plugin } = requesters.telegram;
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      );
+      const config = await configureEventState(state, {
+        channels: { telegram: groupDeny },
+        tools: {
+          profile: "coding",
+          codeMode: false,
+          toolSearch: false,
+          exec: { host: "gateway", mode: "full" },
+        },
+      });
+      const scope = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:command-origin",
+      };
+      await replaceSessionEntry(scope, {
+        sessionId: "command-origin",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        ...(origin === "a visible subagent"
+          ? { spawnedBy: "agent:main:main", spawnDepth: 1, createdVia: "spawn" }
+          : {}),
+      });
+      const context = createContext([], () => config);
+      const turns: string[][] = [];
+      const finished = createDeferred();
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        const { tools, close } = await openEventToolHost(params, "command origin", {
+          includeOpenClawTools: true,
+          includeShellTools: true,
+        });
+        turns.push(tools.map((tool) => tool.name).toSorted());
+        if (turns.length === 1) {
+          const exec = expectDefined(
+            tools.find((tool) => tool.name === "exec"),
+            "exec tool",
+          );
+          await withPluginRuntimeGatewayContextResolver(
+            () => context,
+            () => exec.execute("background-exec", { command: "echo built", background: true }),
+          ).finally(close);
+        } else {
+          await close();
+          finished.resolve();
+        }
+        return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+      });
+      if (origin === "an automation") {
+        const receipt = enqueueSessionEventForHost("Run the build", {
+          ...scope,
+          source: "cron",
+          contextKey: "cron:command-origin",
+          expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+          abortSignal: signal,
+          deliver: false,
+          scheduledAutomation: {
+            ...TEST_SCHEDULED_TURN,
+            job: makeCronJob({ sessionTarget: `session:${scope.sessionKey}` }),
+            assertCurrent() {},
+          },
+        });
+        await withinTest(receipt.settled, signal);
+      } else {
+        await getReplyFromConfig(
+          finalizeInboundContext({
+            Body: "Run the build",
+            Provider: "webchat",
+            Surface: "webchat",
+            OriginatingChannel: "webchat",
+            OriginatingTo: scope.sessionKey,
+            ChatType: "direct",
+            SessionKey: scope.sessionKey,
+            CommandAuthorized: true,
+          }),
+          undefined,
+          config,
+        );
+      }
+      await withinTest(finished.promise, signal);
+      const [started = [], result = []] = turns;
+      expect(result).toEqual(expect.arrayContaining(["exec", "process", "read", "write"]));
+      expect(result.filter((name) => !started.includes(name))).toEqual([]);
+      expect(started.filter((name) => name !== "message" && !result.includes(name))).toEqual([
+        "automations",
+        "conversations_list",
+        "conversations_send",
+        "conversations_turn",
+        "gateway",
+        "plugins",
+        "portal",
+        "screen",
+        "terminal",
+      ]);
     });
   },
 );

@@ -5,21 +5,11 @@ import {
   SessionToolOverridesSchema,
 } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { RequesterOrigin } from "../agents/requester-origin.js";
+import { decodeRequesterOrigin, type RequesterOrigin } from "../agents/requester-origin.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { FollowupRun } from "./session-controller.contracts.js";
 
 const names = Type.Array(Type.String());
-const fact = Type.Optional(Type.Union([Type.String(), Type.Null()]));
-const senderFacts = Type.Object({
-  senderId: fact,
-  senderAliases: Type.Optional(names),
-  senderName: fact,
-  senderUsername: fact,
-  senderE164: fact,
-  chatType: Type.Optional(Type.Literal("direct")),
-  conversationId: fact,
-});
 const savedPolicy = Type.Object({
   toolsAllow: Type.Optional(
     Type.Union([names, Type.Object({ mode: Type.Literal("exact"), allow: names })]),
@@ -30,23 +20,21 @@ const savedPolicy = Type.Object({
       toolOverrides: Type.Optional(SessionToolOverridesSchema),
     }),
   ),
-  sender: Type.Optional(senderFacts),
+  sender: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 });
 
 export const captureSourcePolicy = (
   { toolsAllow, settings }: SessionEventSourcePolicy,
   origin: Partial<RequesterOrigin> = {},
 ): SessionEventSourcePolicy => {
-  const { chatType, conversationId, ...facts } = origin.asker ?? origin;
-  const { senderId, senderAliases, senderName, senderUsername, senderE164 } = facts;
-  const sender = {
-    senderId,
-    senderAliases,
-    senderName,
-    senderUsername,
-    senderE164,
-    ...(chatType === "direct" && { chatType, conversationId }),
-  };
+  const {
+    sessionKey: _sessionKey,
+    operatorProfileId: _operatorProfileId,
+    delegatedCreatorProfileId: _delegatedCreatorProfileId,
+    messageThreadId: _messageThreadId,
+    asker: _asker,
+    ...sender
+  } = origin.asker ?? origin;
   return { toolsAllow, settings, sender };
 };
 
@@ -62,17 +50,19 @@ export const captureRunSourcePolicy = ({ run, toolsAllow, disableTools }: Follow
 export function restoreSourcePolicy(
   saved: unknown,
   authority: AdmittedRunOperatorAuthority | undefined,
+  sessionKey: string,
 ): SessionEventSourcePolicy {
   const policy = Value.Check(savedPolicy, saved) ? saved : undefined;
+  const origin = policy && decodeRequesterOrigin({ ...policy.sender, sessionKey });
   const signIn = authority?.channelOwner ?? authority?.channelRecoverySource?.sender;
   const trusted =
     saved === undefined ||
-    (policy && (!signIn || (policy.sender?.senderId || signIn.senderId) === signIn.senderId));
+    (origin && (!signIn || (origin.senderId || signIn.senderId) === signIn.senderId));
   return {
-    ...policy,
+    ...captureSourcePolicy(policy ?? {}, origin),
     ...(!trusted && { toolsAllow: [] }),
     sender: signIn && {
-      ...policy?.sender,
+      ...captureSourcePolicy({}, origin).sender,
       messageProvider: signIn.channelId,
       accountId: signIn.accountId,
       senderId: signIn.senderId,

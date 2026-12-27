@@ -345,7 +345,7 @@ export function resolveRequesterConversationToolPolicy(
 ): SandboxToolPolicy | undefined {
   const asker = params.requesterOrigin?.asker;
   let policy = resolveConversationToolPolicy(params);
-  if (asker?.conversationId) {
+  if (asker) {
     const { config, senderPolicyMode } = params;
     const source = { config, senderPolicyMode, requesterOrigin: asker };
     policy = intersectToolPolicies(policy, resolveConversationToolPolicy(source));

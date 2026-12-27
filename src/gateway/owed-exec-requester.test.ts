@@ -601,6 +601,8 @@ describe("configured channel owner's saved work after a restart", () => {
 
   const anna = { senderId: owner.senderId, senderName: "Anna" };
   const bob = { senderId: owner.senderId, senderName: "Bob" };
+  const inGroup = { ...anna, chatType: "group", groupId: "ops", groupSpace: "server" };
+  const inDirect = { ...anna, chatType: "direct", conversationId: "111" };
   it.each([
     { name: "saved before the limit was kept", saved: [undefined], turns: [{ senderId: "111" }] },
     {
@@ -629,6 +631,16 @@ describe("configured channel owner's saved work after a restart", () => {
       turns: [{ ...anna, chatType: "direct", conversationId: "111" }],
     },
     {
+      name: "a group, then a direct chat",
+      saved: [{ sender: inGroup }, { sender: inDirect }],
+      turns: [inGroup, inDirect],
+    },
+    {
+      name: "a direct chat, then a group",
+      saved: [{ sender: inDirect }, { sender: inGroup }],
+      turns: [inDirect, inGroup],
+    },
+    {
       name: "a limit that cannot be read",
       saved: [{ toolsAllow: 7, sender: anna }],
       turns: [{ tools: [], senderId: "111" }],
@@ -652,11 +664,10 @@ describe("configured channel owner's saved work after a restart", () => {
           savedAgain: execNotify.captureExecSource(target).sourcePolicy?.sender,
         })),
       ).toEqual(
-        turns.map(({ tools, ...sender }: { tools?: string[]; senderId: string }) => ({
-          tools,
-          sender: { messageProvider: "discord", accountId: "default", ...sender },
-          savedAgain: sender,
-        })),
+        turns.map(({ tools, ...facts }: { tools?: string[]; senderId: string }) => {
+          const sender = { messageProvider: "discord", accountId: "default", ...facts };
+          return { tools, sender, savedAgain: sender };
+        }),
       );
     }),
   );

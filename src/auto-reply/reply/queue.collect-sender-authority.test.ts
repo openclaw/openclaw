@@ -53,3 +53,19 @@ it("keeps an owner's evidence-backed message out of a guest batch that lacks evi
     audit.close();
   }
 });
+
+it("answers one sender's waiting messages from two chats in separate turns", async () => {
+  const q = createQueueCase({}, 2);
+  for (const chat of ["group:-100500", "111"]) {
+    q.enqueue({
+      prompt: `from ${chat}`,
+      originatingChannel: "telegram",
+      originatingTo: `telegram:${chat}`,
+    });
+  }
+  await q.drain();
+  expect(q.calls.map(({ originatingTo, prompt }) => [originatingTo, prompt])).toEqual([
+    ["telegram:group:-100500", expect.not.stringContaining("from 111")],
+    ["telegram:111", expect.not.stringContaining("from group")],
+  ]);
+});
