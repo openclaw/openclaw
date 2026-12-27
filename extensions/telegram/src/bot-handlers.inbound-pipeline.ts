@@ -55,6 +55,7 @@ import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { resolveTelegramCommandText } from "./ingress.js";
 import { isTelegramLinkStart } from "./link-code.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
+import { isTelegramClientRejection, isTelegramRateLimitError } from "./network-errors.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
@@ -173,6 +174,10 @@ export function createTelegramInboundPipeline({
             operation: "sendMessage",
             fn: () =>
               bot.api.sendMessage(chatId, text, buildTelegramThreadParams(threadSpec) ?? {}),
+          }).catch((error: unknown) => {
+            if (!isTelegramClientRejection(error) || isTelegramRateLimitError(error)) {
+              throw error;
+            }
           });
         }
         return { kind: "ignored" };

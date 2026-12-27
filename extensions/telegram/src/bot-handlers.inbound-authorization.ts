@@ -363,7 +363,7 @@ export function createTelegramHandlerAuthorization({
           chatId: params.chatId,
           chatTitle: params.msg.chat.title,
           senderId: params.senderId,
-          commandAuthorized: context.commandAuthorizedByConfig || refuseOwnerCommand,
+          commandAuthorized: context.commandAuthorizedByConfig,
         },
         context,
       )

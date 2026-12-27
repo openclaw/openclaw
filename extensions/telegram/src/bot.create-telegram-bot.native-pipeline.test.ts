@@ -1,4 +1,4 @@
-import { webhookCallback, type Bot } from "grammy";
+import { GrammyError, webhookCallback, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "openclaw/plugin-sdk/agent-runtime";
 import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
@@ -181,8 +181,9 @@ it.each([
   ["included topic sender", "topic-included", "command", "menu", "/think"],
   ["excluded topic owner", "topic-excluded", "owner", "no-menu", "/status"],
   ["direct sender scope", "scoped-direct", "command", "no-menu", "/status"],
-  ["restricted owner fork", "group", "restricted", "refusal", "/fork"],
-  ["restricted owner status", "group", "restricted", "refusal", "/status"],
+  ["restricted owner fork", "admitted-group", "restricted", "refusal", "/fork"],
+  ["restricted owner status", "admitted-group", "restricted", "refusal", "/status"],
+  ["restricted owner outside group allowlist", "group", "restricted", "silent", "/fork"],
   ["restricted owner excluded topic", "topic-excluded", "restricted", "silent", "/fork"],
   ["restricted owner disabled topic", "disabled-topic", "restricted", "silent", "/fork"],
 ] as const)("%s", async (_name, scope, grant, outcome, command) => {
@@ -213,9 +214,9 @@ it.each([
       }
     : {
         groupPolicy: "allowlist",
-        groupAllowFrom: ["99999"],
+        groupAllowFrom: scope === "admitted-group" ? [String(from.id)] : ["99999"],
         groups:
-          scope === "group"
+          scope === "group" || scope === "admitted-group"
             ? { "*": { requireMention: false } }
             : { [String(groupChat.id)]: { requireMention: false, ...senderScope } },
       };
@@ -260,6 +261,60 @@ it.each([
     }
   }
 });
+
+it.each([
+  { code: 400, description: "Bad Request: CHAT_WRITE_FORBIDDEN", retryable: false },
+  { code: 429, description: "Too Many Requests: retry later", retryable: true },
+  { code: 500, description: "Internal Server Error", retryable: true },
+])(
+  "settles or retries a denied command after Telegram $code",
+  async ({ code, description, retryable }) => {
+    const bot = await configuredBot(
+      { ...openUnstreamed, groupPolicy: "open", groups: { "*": { requireMention: false } } },
+      {
+        commands: {
+          native: true,
+          ownerAllowFrom: [`telegram:${from.id}`],
+          allowFrom: { telegram: ["99999"] },
+        },
+      },
+    );
+    const refusal = "You are not authorized to use this command.";
+    const error = new GrammyError(
+      "sendMessage failed",
+      { ok: false, error_code: code, description },
+      "sendMessage",
+      {},
+    );
+    const send = bot.api.sendMessage.bind(bot.api);
+    const sendMessage = vi
+      .spyOn(bot.api, "sendMessage")
+      .mockImplementation((chatId, text, ...rest) =>
+        text === refusal ? Promise.reject(error) : send(chatId, text, ...rest),
+      );
+    const denied = { update_id: nextTelegramTestMessageId(), message: groupCommand("/fork") };
+    try {
+      if (retryable) {
+        await expect(
+          runWithTelegramSpooledReplayUpdate(denied, () => bot.handleUpdate(denied)),
+        ).rejects.toThrow();
+        expect(harness.replySpy).not.toHaveBeenCalled();
+      } else {
+        await admitSpooledUpdates(bot, [
+          denied,
+          {
+            update_id: nextTelegramTestMessageId(),
+            message: { ...groupCommand("Next question"), entities: [] },
+          },
+        ]);
+        expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.RawBody)).toEqual(["Next question"]);
+      }
+      expect(sendMessage.mock.calls.filter(([, text]) => text === refusal)).toHaveLength(1);
+    } finally {
+      sendMessage.mockRestore();
+    }
+  },
+);
 
 it("records an admitted owner's command edit and answers Stop only through the callback", async () => {
   const storePath = resolveStorePath(undefined, { agentId: "main" });
