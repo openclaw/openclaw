@@ -1038,6 +1038,8 @@ describe("recoverEmbeddedRunAttempt", () => {
   for (const source of ["assistant", "prompt"]) {
     it.each([
       [undefined, `Invalid value for 'mode': "daily"`, true],
+      ["Your credit balance is too low", "Too many requests", true],
+      ["Too many requests", "Your credit balance is too low", false],
       [undefined, `Invalid value for 'mode': "daily". Daily limit reached.`, false],
       [daily, mode, true],
       [
@@ -1101,6 +1103,92 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     );
   }
+
+  it.each(["body", "errorBody"])("paces a thrown 429 using its detached %s", async (key) => {
+    for (const encoded of [false, true]) {
+      for (const [headline, details, retry] of [
+        [daily, "Too many requests", true],
+        ["Busy", daily, false],
+        ["Busy", "Retry in 75 seconds.", false],
+        ["Retry in 75 seconds.", quotedWait, true],
+      ] as const) {
+        vi.mocked(sleepWithAbort).mockClear();
+        const body = { attempts: [{ status: 429, details }] };
+        const error = Object.assign(new Error(headline), {
+          status: 503,
+          headers: { "retry-after": "2" },
+          [key]: encoded ? JSON.stringify(body) : body,
+        });
+        const recovery = recoverAfterTransportDrop({
+          ...promptError(error),
+          noTools: true,
+          replaySafe: true,
+          providerRetryMaxDelayMs:
+            SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+          content: [],
+          diagnostics: [],
+        });
+        if (retry) {
+          const fixture = await recovery;
+          expect(fixture.recovery).toMatchObject({
+            action: "retry",
+            lastRetryFailoverReason: "rate_limit",
+          });
+          expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+        } else {
+          await expect(recovery).rejects.toBe(error);
+          expect(sleepWithAbort).not.toHaveBeenCalled();
+        }
+        expect(error.message).toBe(headline);
+      }
+    }
+  });
+
+  it.each([undefined, "Busy"])(
+    "scopes structured delays before and after SDK projection (%s)",
+    async (message) => {
+      for (const delay of [undefined, "12s"]) {
+        const attempts = [
+          { status: 422, details: { param: "mode", received: { retryDelay: "75s" } } },
+          {
+            status: 429,
+            details: {
+              message: "Too many requests",
+              details: delay
+                ? [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: delay }]
+                : [],
+            },
+          },
+        ];
+        const error = new APIError(
+          503,
+          { message, attempts },
+          undefined,
+          new Headers({ "retry-after": "2" }),
+        );
+        const projected = projectProviderError(error);
+        const ms = delay ? 12_000 : 2_000;
+        expect(projected.retryAfterMs).toBe(ms);
+        for (const source of [promptError(error), projected]) {
+          vi.mocked(sleepWithAbort).mockClear();
+          const fixture = await recoverAfterTransportDrop({
+            ...source,
+            noTools: true,
+            replaySafe: true,
+            providerRetryMaxDelayMs:
+              SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+            content: [],
+            diagnostics: [],
+          });
+          expect(fixture.recovery).toMatchObject({
+            action: "retry",
+            lastRetryFailoverReason: "rate_limit",
+          });
+          expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(ms, undefined);
+        }
+      }
+    },
+  );
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   it.each<[number, TransportDropScenario, boolean?]>([

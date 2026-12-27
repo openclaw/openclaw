@@ -1206,6 +1206,40 @@ describe("formatAssistantErrorText", () => {
       }
     }
   });
+  it.each([
+    ["Your credit balance is too low", "Too many requests", "rate_limit"],
+    ["Too many requests", "Your credit balance is too low", "billing"],
+    ["Too many requests", { error: { code: "insufficient_quota" } }, "billing"],
+  ] as const)(
+    "classifies a selected 429 behind a billing conflict (%s, %j)",
+    (message, details, reason) => {
+      const body = { message, attempts: [{ status: 429, details }] };
+      const error = new APIError(503, body, undefined, new Headers({ "retry-after": "2" }));
+      const sdk = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      for (const signal of [{ message: "503 " + JSON.stringify(body), status: 503 }, sdk]) {
+        const original = signal.message;
+        const observed: string[] = [];
+        const classification = classifyFailoverSignal(
+          { ...signal, provider: "example" },
+          {
+            providerPlugin: {
+              id: "example",
+              classifyFailoverReason(ctx) {
+                observed.push(ctx.errorMessage ?? "");
+                return undefined;
+              },
+            },
+          },
+        );
+        expect(classification).toMatchObject({ reason });
+        expect(observed.length).toBeGreaterThan(0);
+        expect(observed.join(" ")).not.toContain(message);
+        expect(signal.message).toBe(original);
+      }
+    },
+  );
 
   const invalidMode = { param: "mode", message: 'Invalid value: "ultra".' };
   const limitedMode = { 400: "rate_limit", 422: "rate_limit", 503: "rate_limit" } as const;

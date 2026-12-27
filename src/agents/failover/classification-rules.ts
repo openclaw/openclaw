@@ -28,6 +28,7 @@ export const FAILOVER_DETAIL_KEYS: readonly string[] = [
   "detail",
   "body",
 ];
+export const ATTEMPT_DETAIL_KEYS = ["details", ...FAILOVER_DETAIL_KEYS].toReversed();
 
 const NO_BODY_HTTP_WRAPPER_RE =
   /^(?:no body(?: response)?|no response body|status code \(no body\))$/i;

@@ -15,11 +15,7 @@ import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js
 import { SkillResourceDeliveryLimitError } from "../skills/runtime/resource-delivery-error.js";
 import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
 import { failoverReasonFromClassification } from "./failover/classification-rules.js";
-import {
-  classifyFailoverSignal,
-  extractFailoverSignalDetails,
-  isUnclassifiedNoBodyHttpSignal,
-} from "./failover/classify.js";
+import { classifyFailoverSignal, isUnclassifiedNoBodyHttpSignal } from "./failover/classify.js";
 import {
   FailoverError,
   findErrorProperty,
@@ -32,6 +28,7 @@ import {
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
 import { resolveExecutionApprovalFailureMessage } from "./failover/message-patterns.js";
 import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
+import { readDirectErrorDetails } from "./failover/signal-details.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
 import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
 import {
@@ -241,20 +238,6 @@ function readDirectErrorType(err: unknown): string | undefined {
 
 function readDirectProvider(err: unknown): string | undefined {
   return normalizeOptionalString(asOptionalObjectRecord(err)?.provider);
-}
-
-function readDirectErrorDetails(err: unknown): string[] | undefined {
-  const candidate = asOptionalObjectRecord(err);
-  if (!candidate) {
-    return undefined;
-  }
-  return extractFailoverSignalDetails(
-    candidate.param,
-    candidate.errorBody,
-    candidate.body,
-    candidate.detail,
-    candidate.error,
-  );
 }
 
 function hasSessionTranscriptWriterClaimRebound(

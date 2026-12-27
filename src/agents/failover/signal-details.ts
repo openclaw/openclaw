@@ -5,13 +5,11 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { extractErrorHttpStatus, readDiagnostic } from "../../shared/assistant-error-format.js";
 import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
-import { FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
+import { ATTEMPT_DETAIL_KEYS, FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;
-const ATTEMPT_DETAIL_KEYS = ["details", ...FAILOVER_DETAIL_KEYS].toReversed();
 
 function collectFailoverDetailCandidates(
   value: unknown,
@@ -47,67 +45,11 @@ function collectFailoverDetailCandidates(
   }
   seen.add(record);
   for (const key of FAILOVER_DETAIL_KEYS) {
-    collectFailoverDetailCandidates(record[key], candidates, seen);
+    collectFailoverDetailCandidates(ownValue(record, key), candidates, seen);
     if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       return;
     }
   }
-}
-
-export function selectedRetryText(attempt: Record<string, unknown>): string {
-  // Read only the retained JSON. Field selection stops at a depth limit,
-  // but a quota or wait below it still applies. Walk the last attempt at
-  // each hop without recursion or reopening status and effort selection.
-  const parts: string[] = [];
-  const pending: unknown[] = [attempt];
-  const selected = new Set<unknown>([attempt]);
-  const seen = new Set<object>();
-  while (pending.length) {
-    const value = pending.pop();
-    if (typeof value === "string") {
-      const text = value.trim();
-      // A serialized proxy response may include an HTTP status or SDK prefix.
-      // Read its selected attempts just as we would for an object.
-      const nested =
-        text.includes('"attempts"') &&
-        readDiagnostic(extractErrorHttpStatus(text, "rejection")?.rest ?? text);
-      if (nested) {
-        pending.push(nested);
-      } else {
-        parts.push(withoutRejectedInput(text, "selected"));
-      }
-      continue;
-    }
-    const record = Array.isArray(value) ? value : asOptionalRecord(value);
-    if (!record || seen.has(record)) {
-      continue;
-    }
-    seen.add(record);
-    if (Array.isArray(record)) {
-      // Diagnostic lists are cumulative. Only attempts supersede earlier entries.
-      for (let i = record.length - 1; i >= 0; i--) {
-        pending.push(record[i]);
-      }
-      continue;
-    }
-    const attempts = asOptionalRecord(record.error)?.attempts ?? record.attempts;
-    if (Array.isArray(attempts)) {
-      const last = attempts.at(-1);
-      selected.add(last);
-      pending.push(last);
-      // A selected attempt keeps its own wait alongside a nested history.
-      // A wrapper contributes only its last attempt, never its headline.
-      if (!selected.has(record)) {
-        continue;
-      }
-    }
-    for (const key of ATTEMPT_DETAIL_KEYS) {
-      if (record[key] != null) {
-        pending.push(record[key]);
-      }
-    }
-  }
-  return parts.join("\n");
 }
 
 function ownValue(record: object, key: PropertyKey): unknown {
@@ -157,7 +99,7 @@ function retainCompleteAttempts(source: unknown, preview: unknown): boolean {
 
 // Thrown errors can keep the attempts in the response body and expose only
 // a headline as the message. Reuse the SDK's bounded, redacted projection.
-export function projectedAttemptBody(source: unknown): string | undefined {
+function projectedAttemptBody(source: unknown): string | undefined {
   const record = asOptionalObjectRecord(source);
   if (!record) {
     return undefined;
@@ -186,4 +128,21 @@ export function extractFailoverSignalDetails(...values: unknown[]): string[] | u
     }
   }
   return candidates.length > 0 ? candidates : undefined;
+}
+
+// Thrown errors can expose only a headline while the response body carries
+// the proxy history. Classification and pacing must read the same fields.
+export function readDirectErrorDetails(error: unknown) {
+  const record = asOptionalObjectRecord(error);
+  if (!record) {
+    return undefined;
+  }
+  return extractFailoverSignalDetails(
+    ownValue(record, "param"),
+    ownValue(record, "errorBody"),
+    ownValue(record, "body"),
+    ownValue(record, "detail"),
+    ownValue(record, "error"),
+    Array.isArray(ownValue(record, "attempts")) ? projectedAttemptBody(record) : undefined,
+  );
 }

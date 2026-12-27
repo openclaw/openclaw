@@ -16,7 +16,6 @@ import {
   extractLeadingHttpStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
-  stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
 import { resolveFailoverEvidence } from "../embedded-agent-helpers/thinking-rejection.js";
@@ -28,7 +27,7 @@ import {
   isTooManyConcurrentRequestsErrorMessage,
   MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
-import { projectedAttemptBody, selectedRetryText } from "./signal-details.js";
+import { readDirectErrorDetails } from "./signal-details.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
@@ -208,17 +207,11 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
 // Use the same attempt for the retry floor and the quota window. SDKs may
 // keep its details separate from the headline, including on a thrown error.
 export function resolveRetryMessage(message: string | undefined, source?: unknown) {
-  const body = typeof source === "string" ? source : projectedAttemptBody(source);
-  const { signal, attempt } = resolveFailoverEvidence({
+  const details = typeof source === "string" ? [source] : readDirectErrorDetails(source);
+  return resolveFailoverEvidence({
     message,
-    details: body?.includes("attempts") ? [body] : undefined,
-  });
-  if (!attempt) {
-    return signal.message;
-  }
-  // A projected transport header is appended outside the JSON envelope.
-  const timing = message?.slice(stripRetryTiming(message).length) ?? "";
-  return selectedRetryText(attempt) + timing;
+    details: details?.filter((text) => text.includes("attempts")),
+  }).retryMessage;
 }
 
 export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {

@@ -125,6 +125,25 @@ describe("provider error retry authority", () => {
       expect(textSeconds(invalid)).toBeUndefined();
     }
   });
+  it("uses only selected RetryInfo and ignores rejected input in a proxy response", () => {
+    const info = (retryDelay: string) => ({
+      "@type": "type.googleapis.com/google.rpc.RetryInfo",
+      retryDelay,
+    });
+    const discarded = { status: 422, details: { received: info("75s") } };
+    const selected = { status: 429, details: { error: { details: [info("7s"), info("12s")] } } };
+    for (const details of [
+      selected,
+      { status: 429, details: { attempts: [discarded, selected] } },
+    ]) {
+      const body = { error: { attempts: [discarded, details] } };
+      for (const value of [body, JSON.stringify(body), "503 " + JSON.stringify(body)]) {
+        expect(googleDelay(value)).toBe(12);
+      }
+    }
+    expect(googleDelay(JSON.stringify({ error: { received: info("75s") } }))).toBeUndefined();
+    expect(googleDelay(JSON.stringify({ attempts: [discarded, null] }))).toBeUndefined();
+  });
 
   it("reads RetryInfo in any key order without invoking getters", () => {
     const retryInfo = (retryDelay: unknown) => ({

@@ -1,3 +1,9 @@
+import {
+  extractErrorHttpStatus,
+  readDiagnostic,
+  stripRetryTiming,
+} from "../utils/provider-failure.js";
+
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
     (month, index) => [month, index],
@@ -278,22 +284,81 @@ export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean
   return parseRetryTextFloorSeconds(text, nowMs) !== undefined;
 }
 
-const GOOGLE_RETRY_DELAY_TEXT_RE = /"retryDelay"\s*:\s*"(\d+(?:\.\d{1,9})?)s"/g;
 const GOOGLE_RETRY_DELAY_VALUE_RE = /^(\d+(?:\.\d{1,9})?)s$/;
 const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
 const MAX_GOOGLE_ERROR_DETAILS = 16;
 
-function googleRetryDelayTextSeconds(text: string): number | undefined {
-  let floor: number | undefined;
-  for (const match of text.matchAll(GOOGLE_RETRY_DELAY_TEXT_RE)) {
-    floor = maxDefined(floor, Number(match[1]));
+function googleDetailDelaySeconds(detail: unknown, encoded = false): number | undefined {
+  const type = ownDataValue(detail, "@type");
+  // Serialized SDK errors can omit the RetryInfo annotation.
+  if (type !== GOOGLE_RETRY_INFO_TYPE && !(encoded && type === undefined)) {
+    return undefined;
   }
+  const delay = ownDataValue(detail, "retryDelay");
+  const match = typeof delay === "string" ? GOOGLE_RETRY_DELAY_VALUE_RE.exec(delay) : null;
+  return match?.[1] ? Number(match[1]) : undefined;
+}
+
+// Enter the diagnostic only after selecting a proxy attempt or decoding
+// a serialized response. Raw SDK envelopes keep their shallow read path.
+const MAX_GOOGLE_DIAGNOSTICS = 64;
+
+function diagnosticRetryDelaySeconds(value: unknown): number | undefined {
+  const seen = new Set<object>();
+  let floor: number | undefined;
+
+  function visit(input: unknown, encoded = false) {
+    if (typeof input === "string") {
+      if (!input.includes("retryDelay")) {
+        return;
+      }
+      const text = stripRetryTiming(input.trim());
+      visit(readDiagnostic(extractErrorHttpStatus(text, "rejection")?.rest ?? text), true);
+      return;
+    }
+    if (
+      !input ||
+      typeof input !== "object" ||
+      seen.has(input) ||
+      seen.size >= MAX_GOOGLE_DIAGNOSTICS
+    ) {
+      return;
+    }
+    seen.add(input);
+    if (Array.isArray(input)) {
+      for (let index = 0; index < Math.min(input.length, MAX_GOOGLE_ERROR_DETAILS); index++) {
+        visit(ownDataValue(input, String(index)), encoded);
+      }
+      return;
+    }
+    const error = ownDataValue(input, "error");
+    const attempts = ownDataValue(error, "attempts") ?? ownDataValue(input, "attempts");
+    if (Array.isArray(attempts)) {
+      visit(ownDataValue(attempts, String(attempts.length - 1)), encoded);
+      return;
+    }
+    floor = maxDefined(floor, googleDetailDelaySeconds(input, encoded));
+    visit(error, encoded);
+    for (const key of ["details", "detail", "message", "errorBody", "body"]) {
+      visit(ownDataValue(input, key), encoded);
+    }
+  }
+
+  visit(value);
   return floor;
 }
 
 function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   if (typeof status === "string") {
-    return googleRetryDelayTextSeconds(status);
+    return diagnosticRetryDelaySeconds(status);
+  }
+  // An ordinary status carries typed details directly. Only an explicit
+  // attempt list permits descending into the selected diagnostic.
+  if (status && typeof status === "object" && "attempts" in status) {
+    const attempts = ownDataValue(status, "attempts");
+    if (Array.isArray(attempts)) {
+      return diagnosticRetryDelaySeconds(ownDataValue(attempts, String(attempts.length - 1)));
+    }
   }
   const details = ownDataValue(status, "details");
   if (!Array.isArray(details)) {
@@ -302,12 +367,7 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   let floor: number | undefined;
   for (let index = 0; index < Math.min(details.length, MAX_GOOGLE_ERROR_DETAILS); index += 1) {
     const detail = ownDataValue(details, String(index));
-    if (ownDataValue(detail, "@type") !== GOOGLE_RETRY_INFO_TYPE) {
-      continue;
-    }
-    const delay = ownDataValue(detail, "retryDelay");
-    const match = typeof delay === "string" ? GOOGLE_RETRY_DELAY_VALUE_RE.exec(delay) : null;
-    floor = maxDefined(floor, match?.[1] ? Number(match[1]) : undefined);
+    floor = maxDefined(floor, googleDetailDelaySeconds(detail));
   }
   return floor;
 }
@@ -315,7 +375,7 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
 export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined {
   try {
     if (typeof value === "string") {
-      return googleRetryDelayTextSeconds(value);
+      return diagnosticRetryDelaySeconds(value);
     }
     const response = ownDataValue(value, "response");
     const candidates = [

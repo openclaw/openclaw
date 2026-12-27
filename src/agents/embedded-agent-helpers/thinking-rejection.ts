@@ -13,11 +13,13 @@ import {
   isNonValidationStatus,
   isPublicProviderFailureCode,
   parseApiErrorInfo,
+  readDiagnostic,
   stripRetryTiming,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
 import { readStoredRequestFailureId } from "../../shared/provider-run-failure-shape.js";
 import {
+  ATTEMPT_DETAIL_KEYS,
   classifyFailoverReasonFromCode,
   FAILOVER_DETAIL_KEYS,
 } from "../failover/classification-rules.js";
@@ -398,7 +400,7 @@ const REJECTED_PARAMETER =
 function canUseUpstreamStatus(outer: number | undefined, upstream: number | undefined) {
   return (
     !isNonValidationStatus(outer) ||
-    (upstream === 429 && outer !== undefined && outer >= 500 && outer < 600)
+    (upstream === 429 && (outer === 429 || (outer !== undefined && outer >= 500 && outer < 600)))
   );
 }
 
@@ -586,6 +588,62 @@ function withoutRepeatedPreview(detail: string, raw: string) {
   return detail;
 }
 
+function selectedAttemptText(attempt: Record<string, unknown>): string {
+  // Read only the retained JSON. Field selection stops at a depth limit,
+  // but a quota or wait below it still applies. Walk the last attempt at
+  // each hop without recursion or reopening status and effort selection.
+  const parts: string[] = [];
+  const pending: unknown[] = [attempt];
+  const selected = new Set<unknown>([attempt]);
+  const seen = new Set<object>();
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      const text = value.trim();
+      // A serialized proxy response may include an HTTP status or SDK prefix.
+      // Read its selected attempts just as we would for an object.
+      const nested =
+        text.includes('"attempts"') &&
+        readDiagnostic(extractErrorHttpStatus(text, "rejection")?.rest ?? text);
+      if (nested) {
+        pending.push(nested);
+      } else {
+        parts.push(withoutRejectedInput(text, "selected"));
+      }
+      continue;
+    }
+    const record = Array.isArray(value) ? value : asOptionalRecord(value);
+    if (!record || seen.has(record)) {
+      continue;
+    }
+    seen.add(record);
+    if (Array.isArray(record)) {
+      // Diagnostic lists are cumulative. Only attempts supersede earlier entries.
+      for (let i = record.length - 1; i >= 0; i--) {
+        pending.push(record[i]);
+      }
+      continue;
+    }
+    const attempts = asOptionalRecord(record.error)?.attempts ?? record.attempts;
+    if (Array.isArray(attempts)) {
+      const last = attempts.at(-1);
+      selected.add(last);
+      pending.push(last);
+      // A selected attempt keeps its own wait alongside a nested history.
+      // A wrapper contributes only its last attempt, never its headline.
+      if (!selected.has(record)) {
+        continue;
+      }
+    }
+    for (const key of ATTEMPT_DETAIL_KEYS) {
+      if (record[key] != null) {
+        pending.push(record[key]);
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
 export function resolveFailoverEvidence(input: FailoverSignal) {
   let rejection: ReturnType<typeof rejectedInputKind> | undefined;
   function clean(text: string) {
@@ -624,11 +682,13 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
       : input.details;
   const details = candidates?.map(clean);
   if (!rejection) {
-    return { signal: input, rejectedInput: undefined };
+    return { signal: input, rejectedInput: undefined, retryMessage: raw };
   }
   const signal = { ...input, message, details };
-  // Drop a superseded prefix too, or the message classifier will infer
-  // the stale wrapper status again. Keep the original signal for display.
+  // An SDK can append a transport header outside the attempted response.
+  // Keep that floor even when a selected attempt replaces its headline.
+  const timing = raw?.slice(stripRetryTiming(raw).length) ?? "";
+  const selected = rejection.attempt && selectedAttemptText(rejection.attempt) + timing;
   if (
     isNonValidationStatus(rejection.status) &&
     canUseUpstreamStatus(input.status, rejection.status)
@@ -636,10 +696,17 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     const outer = message ? extractErrorHttpStatus(message) : undefined;
     if (canUseUpstreamStatus(outer?.code, rejection.status)) {
       signal.status = rejection.status;
-      signal.message = outer?.rest ?? message;
+      // A 429 uses billing text to decide whether to stop. A wrapper headline
+      // can be duplicated in the SDK details. Neither copy owns this verdict.
+      if (rejection.status === 429 && selected !== undefined) {
+        signal.message = selected;
+        signal.details = undefined;
+      } else {
+        signal.message = outer?.rest ?? message;
+      }
     }
   }
-  return { signal, rejectedInput: rejection.kind, attempt: rejection.attempt };
+  return { signal, rejectedInput: rejection.kind, retryMessage: selected ?? signal.message };
 }
 
 export function readValidationContent(
