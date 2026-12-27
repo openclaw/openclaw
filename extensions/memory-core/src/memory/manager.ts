@@ -25,7 +25,6 @@ import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { isMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
 import type { MemoryEmbeddingProviderRequirement } from "./manager-embedding-refusal-ops.js";
 import {
-  isOlderFormat,
   resolveEffectiveMemorySearchSettings,
   resolveMemoryEmbeddingProviderRequirement,
 } from "./manager-provider-lifecycle.js";
@@ -292,7 +291,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       meta,
       providerKeyKnown: false,
     });
-    this.formatUpgradePending = isOlderFormat(this.indexIdentityState);
     this.indexIdentityDirty =
       this.indexIdentityState.status === "mismatched" ||
       (this.indexIdentityState.status === "missing" && this.sources.has("memory"));

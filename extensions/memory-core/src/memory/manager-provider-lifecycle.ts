@@ -49,14 +49,6 @@ import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 const EMBEDDING_PROBE_CACHE_TTL_MS = 30_000;
 const log = createSubsystemLogger("memory");
 
-export function isOlderFormat(
-  state: MemoryIndexIdentityState,
-): state is Extract<MemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> {
-  return (
-    state.status === "mismatched" && state.owner === "openclaw" && state.versionOrder === "older"
-  );
-}
-
 export function resolveEffectiveMemorySearchSettings(
   settings: ResolvedMemorySearchConfig,
 ): ResolvedMemorySearchConfig {
@@ -112,7 +104,6 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
   protected abstract readonly purpose: MemoryIndexManagerPurpose;
   protected providerInitPromise: Promise<void> | null = null;
   protected embeddingBootstrapFailure?: MemoryEmbeddingBootstrapDebug;
-  protected formatUpgradePending = false;
   protected providerRetirementPromise: Promise<void> = Promise.resolve();
   protected providersPendingRetirement = new Set<MemoryEmbeddingProvider>();
   protected indexIdentityDirty = false;
@@ -214,19 +205,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
     const currentIdentity = this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState });
     let activeFailure = failure;
-    const keywordOnlyIndex =
-      this.formatUpgradePending &&
-      this.purpose === "default" &&
-      this.fts.enabled &&
-      this.fts.available &&
-      currentIdentity.status !== "valid" &&
-      indexState.hasIndexedChunks &&
-      indexState.meta?.model === "fts-only" &&
-      this.refreshKeywordFallbackIndexIdentity(indexState).status === "valid";
-    if (keywordOnlyIndex || this.canDeferFormatUpgrade(currentIdentity)) {
-      if (keywordOnlyIndex) {
-        this.requestIndexRecovery({ full: true });
-      }
+    if (this.canDeferFormatUpgrade(currentIdentity, indexState.meta)) {
       onDebug?.({
         backend: "builtin",
         embeddingBootstrap: {
@@ -265,16 +244,22 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   protected isKeywordCompatibleFormatUpgrade(state: MemoryIndexIdentityState): boolean {
     return (
-      isOlderFormat(state) &&
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.versionOrder === "older" &&
       (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
       this.fts.enabled &&
       this.fts.available
     );
   }
 
-  protected canDeferFormatUpgrade(state: MemoryIndexIdentityState): boolean {
+  protected canDeferFormatUpgrade(
+    state: MemoryIndexIdentityState,
+    meta: MemoryRetrievalIndexState["meta"],
+  ): boolean {
     return (
       this.purpose === "default" &&
+      meta?.model !== "fts-only" &&
       state.status === "mismatched" &&
       state.owner === "openclaw" &&
       state.code !== "embedding_weights" &&
@@ -681,11 +666,6 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       };
     }
     this.indexIdentityState = state;
-    if (isOlderFormat(state)) {
-      this.formatUpgradePending = true;
-    } else if (state.status === "valid" && this.provider && !this.embeddingBootstrapFailure) {
-      this.formatUpgradePending = false;
-    }
     this.indexIdentityDirty =
       state.status === "mismatched" ||
       (state.status === "missing" &&

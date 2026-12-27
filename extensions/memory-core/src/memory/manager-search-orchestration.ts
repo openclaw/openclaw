@@ -397,7 +397,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
       const repairInBackground =
-        this.canDeferFormatUpgrade(indexIdentity) ||
+        this.canDeferFormatUpgrade(indexIdentity, indexState.meta) ||
         (this.purpose === "default" &&
           this.sources.has("memory") &&
           isScopeOnlyMismatch(indexIdentity));

@@ -104,7 +104,6 @@ export async function runMemorySearchMaintenance<
     }
   } catch (err) {
     params.restoreDirtyGeneration(dirtyGeneration);
-    params.restoreDirtyGeneration(manager.takeReindexRetryStateForMaintenance());
     maintenanceError = toErrorObject(err, "Memory search maintenance failed");
   } finally {
     untrack();

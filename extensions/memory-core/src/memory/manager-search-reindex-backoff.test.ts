@@ -150,139 +150,62 @@ describe("memory maintenance reindex backoff", () => {
     },
   );
 
-  it.each(["semantic", "keyword-only"])(
-    "serves an upgraded %s index while a recovered optional provider rebuilds",
-    async (origin) => {
-      const manager = await fixture.getPersistentManager(
-        fixture.createConfig({
-          provider: "auto",
-          sources: ["memory"],
-          minScore: 0,
-          cacheEnabled: false,
-        }),
-      );
-      const fields = manager as unknown as {
-        awaitManagerIdle(): Promise<void>;
-        syncPublishedIndexInBackground(): Promise<void>;
-      };
-      const hit = expect.arrayContaining([
-        expect.objectContaining({ path: "memory/2026-01-12.md" }),
-      ]);
-      const time = clock();
-      failEmbedding("provider outage");
-      if (origin === "semantic") {
-        fixture.provider.embedBatchPermanentFailure = null;
-        await manager.sync({ reason: "baseline", force: true });
-        failEmbedding("provider outage");
-      } else {
-        expect(await manager.search("zebra")).toEqual(hit);
-      }
-      const indexedModel = () =>
-        memoryIndexFixtureWriter(manager)
-          .prepare(
-            "SELECT json_extract(value, '$.model') AS model, json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
-          )
-          .get();
-      const model = origin === "semantic" ? "mock-embed" : "fts-only";
-      expect(indexedModel()).toMatchObject({ model });
-      memoryIndexFixtureWriter(manager).exec(oldChunking);
-      await reviseMemory("recovery");
-      const maintenance = vi.spyOn(fields, "syncPublishedIndexInBackground");
-      expect(await manager.search("zebra")).toEqual(hit);
-      await vi.waitFor(() => expect(maintenance).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-      await fields.awaitManagerIdle();
-      expect(await manager.search("zebra")).toEqual(hit);
-      await fields.awaitManagerIdle();
-      expect(maintenance).toHaveBeenCalledTimes(1);
-      expect(indexedModel()).toMatchObject({
-        model,
-        version: origin === "semantic" ? 0 : MEMORY_CHUNKING_VERSION,
-      });
-
-      const release = createDeferred<void>();
-      const embedding = vi.fn(() => release.promise);
-      fixture.provider.embedBatchPermanentFailure = null;
-      fixture.provider.beforeEmbedBatch = embedding;
-      time.now += 30_000;
-      let results: Awaited<ReturnType<typeof manager.search>> | undefined;
-      const search = manager.search("zebra").then((found) => {
-        results = found;
-      });
-      try {
-        await vi.waitFor(() => expect(results).toEqual(hit), { timeout: 10_000 });
-        await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-        expect(await manager.search("zebra")).toEqual(hit);
-        expect(maintenance).toHaveBeenCalledTimes(2);
-      } finally {
-        release.resolve();
-        await search;
-      }
-      await vi.waitFor(
-        async () => {
-          expect(await manager.search("recovery revision")).toEqual(hit);
-          expect(manager.status().custom).toMatchObject({
-            searchMode: "hybrid",
-            indexIdentity: { status: "valid" },
-          });
-        },
-        { timeout: 30_000, interval: 50 },
-      );
-      expect(embedding).toHaveBeenCalledTimes(1);
-      expect(maintenance).toHaveBeenCalledTimes(2);
-      expect(indexedModel()).toMatchObject({ model: "mock-embed" });
-    },
-  );
-
-  it("serves keyword results when a background pass upgraded the index before recovery", async () => {
-    const cfg = fixture.createConfig({
-      provider: "auto",
-      sources: ["memory"],
-      minScore: 0,
-      cacheEnabled: false,
-    });
+  it("serves an upgraded semantic index while a recovered optional provider rebuilds", async () => {
+    const manager = await fixture.getPersistentManager(
+      fixture.createConfig({
+        provider: "auto",
+        sources: ["memory"],
+        minScore: 0,
+        cacheEnabled: false,
+      }),
+    );
+    const fields = manager as unknown as {
+      awaitManagerIdle(): Promise<void>;
+      syncPublishedIndexInBackground(): Promise<void>;
+    };
     const hit = expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]);
     const time = clock();
+    await manager.sync({ reason: "baseline", force: true });
     failEmbedding("provider outage");
-    let manager = await fixture.getPersistentManager(cfg);
-    expect(await manager.search("zebra")).toEqual(hit);
-    memoryIndexFixtureWriter(manager).exec(oldChunking);
-    await manager.close();
-    await memory.closeAllMemorySearchManagers();
-    manager = await fixture.getFreshManager(cfg);
-    const fields = manager as unknown as {
-      syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
-    };
-    await expect(fields.syncPublishedIndexInBackground({ reason: "reconcile" })).rejects.toThrow(
-      "provider outage",
-    );
-    await fields.syncPublishedIndexInBackground({ reason: "reconcile" });
-    expect(
+    const indexedModel = () =>
       memoryIndexFixtureWriter(manager)
         .prepare(
           "SELECT json_extract(value, '$.model') AS model, json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
         )
-        .get(),
-    ).toMatchObject({ model: "fts-only", version: MEMORY_CHUNKING_VERSION });
+        .get();
+    expect(indexedModel()).toMatchObject({ model: "mock-embed" });
+    memoryIndexFixtureWriter(manager).exec(oldChunking);
+    await reviseMemory("recovery");
+    const maintenance = vi.spyOn(fields, "syncPublishedIndexInBackground");
+    expect(await manager.search("zebra")).toEqual(hit);
+    await vi.waitFor(() => expect(maintenance).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await fields.awaitManagerIdle();
+    expect(await manager.search("zebra")).toEqual(hit);
+    await fields.awaitManagerIdle();
+    expect(maintenance).toHaveBeenCalledTimes(1);
+    expect(indexedModel()).toMatchObject({ model: "mock-embed", version: 0 });
 
     const release = createDeferred<void>();
     const embedding = vi.fn(() => release.promise);
     fixture.provider.embedBatchPermanentFailure = null;
     fixture.provider.beforeEmbedBatch = embedding;
-    time.now += 31_000;
+    time.now += 30_000;
     let results: Awaited<ReturnType<typeof manager.search>> | undefined;
     const search = manager.search("zebra").then((found) => {
       results = found;
     });
     try {
-      await vi.waitFor(() => expect(embedding).toHaveBeenCalled(), { timeout: 10_000 });
       await vi.waitFor(() => expect(results).toEqual(hit), { timeout: 10_000 });
+      await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      expect(await manager.search("zebra")).toEqual(hit);
+      expect(maintenance).toHaveBeenCalledTimes(2);
     } finally {
       release.resolve();
       await search;
     }
     await vi.waitFor(
       async () => {
-        expect(await manager.search("zebra")).toEqual(hit);
+        expect(await manager.search("recovery revision")).toEqual(hit);
         expect(manager.status().custom).toMatchObject({
           searchMode: "hybrid",
           indexIdentity: { status: "valid" },
@@ -290,6 +213,104 @@ describe("memory maintenance reindex backoff", () => {
       },
       { timeout: 30_000, interval: 50 },
     );
+    expect(embedding).toHaveBeenCalledTimes(1);
+    expect(maintenance).toHaveBeenCalledTimes(2);
+    expect(indexedModel()).toMatchObject({ model: "mock-embed" });
+  });
+
+  it("builds the first index on search after background passes fail in an outage", async () => {
+    const time = clock();
+    failEmbedding("provider outage");
+    const manager = await fixture.getPersistentManager(
+      fixture.createConfig({
+        provider: "auto",
+        sources: ["memory"],
+        minScore: 0,
+        cacheEnabled: false,
+      }),
+    );
+    const fields = manager as unknown as {
+      syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+    };
+    for (let pass = 0; pass < 3; pass += 1) {
+      await expect(fields.syncPublishedIndexInBackground({ reason: "reconcile" })).rejects.toThrow(
+        "provider outage",
+      );
+      time.now += 300_000;
+    }
+    await expect(fields.syncPublishedIndexInBackground({ reason: "reconcile" })).rejects.toThrow(
+      "provider outage",
+    );
+    time.now += 31_000;
+    expect(await manager.search("zebra")).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
+    );
+  });
+
+  it("repairs changed folders on search after background passes fail in an outage", async () => {
+    const extra = path.join(path.dirname(fixture.paths.memory), "extra-notes");
+    await fs.mkdir(extra, { recursive: true });
+    await fs.writeFile(path.join(extra, "extra.md"), "# Extra\nQuokka extra line.");
+    const config = (extraPaths: string[]) =>
+      fixture.createConfig({
+        provider: "auto",
+        sources: ["memory"],
+        minScore: 0,
+        cacheEnabled: false,
+        extraPaths,
+      });
+    let manager = await fixture.getPersistentManager(config([]));
+    await manager.sync({ reason: "baseline", force: true });
+    await manager.close();
+    await memory.closeAllMemorySearchManagers();
+    const time = clock();
+    failEmbedding("provider outage");
+    manager = await fixture.getFreshManager(config([extra]));
+    const fields = manager as unknown as {
+      syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+    };
+    for (let pass = 0; pass < 4; pass += 1) {
+      time.now += 300_000;
+      await expect(fields.syncPublishedIndexInBackground({ reason: "reconcile" })).rejects.toThrow(
+        "provider outage",
+      );
+    }
+    fixture.provider.embedBatchPermanentFailure = null;
+    time.now += 31_000;
+    const results = await manager.search("quokka");
+    expect(results.some((entry) => entry.path.endsWith("extra.md"))).toBe(true);
+    expect(manager.status().custom).toMatchObject({ indexIdentity: { status: "valid" } });
+  });
+
+  it("finishes a keyword-only upgrade with current notes during an outage", async () => {
+    const cfg = fixture.createConfig({
+      provider: "auto",
+      sources: ["memory"],
+      minScore: 0,
+      cacheEnabled: false,
+    });
+    const time = clock();
+    failEmbedding("provider outage");
+    let manager = await fixture.getPersistentManager(cfg);
+    expect(await manager.search("zebra")).not.toEqual([]);
+    memoryIndexFixtureWriter(manager).exec(oldChunking);
+    await manager.close();
+    await memory.closeAllMemorySearchManagers();
+    await reviseMemory("quokka");
+    manager = await fixture.getFreshManager(cfg);
+    await manager.search("quokka");
+    for (let round = 0; round < 3; round += 1) {
+      const results = await manager.search("quokka");
+      expect(results.some((entry) => entry.snippet.includes("quokka"))).toBe(true);
+      time.now += 31_000;
+    }
+    expect(
+      memoryIndexFixtureWriter(manager)
+        .prepare(
+          "SELECT json_extract(value, '$.model') AS model, json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
+        )
+        .get(),
+    ).toMatchObject({ model: "fts-only", version: MEMORY_CHUNKING_VERSION });
   });
 
   it.each([false, true])(
