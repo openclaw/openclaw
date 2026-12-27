@@ -12,7 +12,7 @@ import {
 } from "./redact-snapshot.js";
 import { replaceSensitiveValuesInRaw } from "./redact-snapshot.raw.js";
 import { makeSnapshot, restoreRedactedValues } from "./redact-snapshot.test-helpers.js";
-import { buildConfigSchemaCore } from "./schema.js";
+import { buildConfigRedactionHints, buildConfigSchemaCore } from "./schema.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 const apiKeyConfig = (apiKey: Record<string, unknown>, provider = "default") => ({
@@ -462,6 +462,30 @@ describe("restoreRedactedValues", () => {
     expect(result.config).toEqual(config(REDACTED_SENTINEL));
     expect(redactConfigObject(resolved, hints)).toEqual(config(REDACTED_SENTINEL));
     expect(restoreRedactedValues(result.config, resolved, hints)).toEqual(resolved);
+  });
+
+  it("masks the config-owned source of an SSH password on reads and write replies", () => {
+    const hints = buildConfigRedactionHints({ plugins: [], channels: [] });
+    const value = "synthetic-placeholder";
+    const config = (password: string) => ({
+      env: { vars: { LAB_LOGIN: value } },
+      gateway: {
+        nodes: { ssh: { Lab: { host: "lab.example", port: 22, user: "dev", password } } },
+      },
+    });
+    const resolved = config(value);
+    const authored = config("${LAB_LOGIN}");
+    const snapshot = {
+      ...makeSnapshot(resolved, JSON.stringify(authored)),
+      authoredConfig: authored,
+      parsed: authored,
+    };
+    const read = redactConfigSnapshot(snapshot, hints);
+    const reply = redactConfigObject(resolved, hints);
+    expect(JSON.stringify([read, reply])).not.toContain(value);
+    expect(read.raw).toContain("${LAB_LOGIN}");
+    expect(reply.env.vars.LAB_LOGIN).toBe(REDACTED_SENTINEL);
+    expect(restoreRedactedValues(reply, resolved, hints)).toEqual(resolved);
   });
 
   it("redacts and restores saved SSH machine credentials", () => {

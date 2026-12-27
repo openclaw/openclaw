@@ -98,7 +98,7 @@ function CredentialField(props: {
   multiline?: boolean;
   disabled: boolean;
   saved: boolean;
-  onRemove: () => void;
+  onRemove: (form: HTMLFormElement, key: Credential) => void;
 }) {
   const placeholder = () => (props.saved ? t("devices.ssh.credentialSaved") : "");
   return (
@@ -134,7 +134,12 @@ function CredentialField(props: {
           class="btn btn--sm"
           aria-label={t("devices.ssh.credentialRemove", { name: props.label })}
           disabled={props.disabled}
-          onClick={() => props.onRemove()}
+          onClick={(event) => {
+            const form = event.currentTarget.form;
+            if (form) {
+              props.onRemove(form, props.name);
+            }
+          }}
         >
           {t("devices.inventory.remove")}
         </button>
@@ -157,6 +162,17 @@ export function SshMachineForm(props: {
   const [removed, setRemoved] = createSignal<readonly Credential[]>([]);
   const saved = (key: Credential) =>
     Boolean(props.machine?.credentials.includes(key)) && !removed().includes(key);
+  function removeCredential(form: HTMLFormElement, key: Credential) {
+    const fields: Credential[] = key === "identityData" ? [key, "identityPassphrase"] : [key];
+    for (const field of fields) {
+      const input = form.elements.namedItem(field);
+      if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+        input.value = "";
+      }
+    }
+    setRemoved([...removed(), ...fields.filter(saved)]);
+  }
+
   async function save(form: HTMLFormElement) {
     if (busy() || !props.config) {
       return;
@@ -266,7 +282,7 @@ export function SshMachineForm(props: {
               label={t("devices.ssh.password")}
               disabled={busy()}
               saved={saved("password")}
-              onRemove={() => setRemoved([...removed(), "password"])}
+              onRemove={removeCredential}
             />
             <CredentialField
               name="identityData"
@@ -274,20 +290,14 @@ export function SshMachineForm(props: {
               multiline
               disabled={busy()}
               saved={saved("identityData")}
-              onRemove={() =>
-                setRemoved([
-                  ...removed(),
-                  "identityData",
-                  ...(saved("identityPassphrase") ? (["identityPassphrase"] as const) : []),
-                ])
-              }
+              onRemove={removeCredential}
             />
             <CredentialField
               name="identityPassphrase"
               label={t("devices.ssh.passphrase")}
               disabled={busy()}
               saved={saved("identityPassphrase")}
-              onRemove={() => setRemoved([...removed(), "identityPassphrase"])}
+              onRemove={removeCredential}
             />
           </details>
           <Show

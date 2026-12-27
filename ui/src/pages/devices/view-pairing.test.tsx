@@ -153,6 +153,7 @@ describe("device pairing dialog", () => {
     expect(password).toHaveProperty("value", "");
     expect(await save()).toEqual(saved({}));
 
+    fireEvent.input(view.getByLabelText("Private key"), { target: { value: "discard-key" } });
     fireEvent.input(password, { target: { value: "new-placeholder" } });
     view.getByRole("button", { name: "Remove saved value: Private key" }).click();
     flush();
@@ -164,6 +165,16 @@ describe("device pairing dialog", () => {
     });
     flush();
     expect(await save()).toEqual({ error: expect.stringContaining("rename") });
+    fireEvent.input(view.getByRole("textbox", { name: "Machine name" }), {
+      target: { value: "Lab" },
+    });
+    fireEvent.input(password, { target: { value: "discard-password" } });
+    view.getByRole("button", { name: "Remove saved value: Password" }).click();
+    flush();
+    expect(password).toHaveProperty("value", "");
+    expect(await save()).toEqual(saved({ password: null, identityData: null }));
+    fireEvent.input(password, { target: { value: "later-replacement" } });
+    expect(await save()).toEqual(saved({ password: "later-replacement", identityData: null }));
   });
 
   it("checks the existing setup status and retires the pending read on close", async () => {

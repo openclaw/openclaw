@@ -213,6 +213,33 @@ describe.each(["config.patch", "config.set", "config.apply"])(
     const config = <T extends object>(settings: T) => ({
       gateway: { nodes: { ssh: { Lab: settings } } },
     });
+    it("verifies only a changed credential provider used by the machine", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      const password = { source: "file", provider: "vault", id: "/lab" } as const;
+      const file = (path: string) => ({ source: "file" as const, path, mode: "json" as const });
+      const gateway = config({ ...machine, password }).gateway;
+      const providers = { vault: file("/old.json"), other: file("/other.json") };
+      mockPreviousConfig({ gateway, secrets: { providers } });
+      const edit = (name: string) =>
+        runWrite(method, {
+          ...(method === "config.patch" ? {} : { gateway }),
+          secrets: { providers: { ...providers, [name]: file("/replacement.json") } },
+        });
+      await edit("other");
+      expect(verify).not.toHaveBeenCalled();
+      writeConfigFileMock.mockClear();
+      prepareSecretsRuntimeSnapshotMock.mockResolvedValueOnce({
+        config: config({ ...machine, password: "replacement" }),
+      });
+      const { respond } = await edit("vault");
+      expect(verify.mock.calls[0]?.[0].machine.settings.password).toBe("replacement");
+      expectRpcError(respond, { message: expect.stringContaining("Couldn’t connect over SSH") });
+      expect(writeConfigFileMock).not.toHaveBeenCalled();
+    });
+
     it("verifies a password rotated only through its config variable", async () => {
       const ssh = await import("../../agents/bash-tools.exec-ssh.js");
       using verify = vi

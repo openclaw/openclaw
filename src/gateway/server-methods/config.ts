@@ -33,7 +33,6 @@ import {
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import {
-  changedSshCredentialEnvironment,
   findSshMachineWithMovedCredential,
   sameSshDestination,
 } from "../../config/ssh-machine-credentials.js";
@@ -45,7 +44,10 @@ import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
-import { hasSameCredentialInputs } from "../../secrets/runtime-source-contract.js";
+import {
+  createSshCredentialChangeCheck,
+  hasSameCredentialInputs,
+} from "../../secrets/runtime-source-contract.js";
 import { isRuntimeSshMachineSecretOwner } from "../../secrets/runtime-ssh-machine-secret-owner.js";
 import {
   prepareSecretsRuntimeSnapshot,
@@ -383,7 +385,7 @@ async function commitConfigRestartWrite(params: {
     snapshot,
     writeOptions,
     nextConfig: params.writeConfig,
-    resolvedConfig: params.preparedSecretsSnapshot.config,
+    secrets: params.preparedSecretsSnapshot,
     writer: params.writer,
     context: params.context,
     client: params.client,
@@ -467,7 +469,7 @@ async function commitGatewayConfigWriteOrRespond(
     respond: RespondFn;
     context: GatewayRequestContext;
     client: GatewayClient | null;
-    resolvedConfig: OpenClawConfig;
+    secrets: PreparedSecretsRuntimeSnapshot;
     writer: ConfigWriter;
   },
 ): Promise<Awaited<ReturnType<typeof commitGatewayConfigWrite>> | null> {
@@ -480,13 +482,15 @@ async function commitGatewayConfigWriteOrRespond(
     return null;
   }
   const { config, authoredConfig } = params.snapshot;
-  const changedCredentials =
-    params.nextConfig.gateway?.nodes?.ssh && !isDeepStrictEqual(config.env, params.nextConfig.env)
-      ? changedSshCredentialEnvironment(authoredConfig ?? config, params.nextConfig)
-      : undefined;
+  const changedCredentials = params.nextConfig.gateway?.nodes?.ssh
+    ? createSshCredentialChangeCheck(
+        params.snapshot,
+        params.secrets.sourceConfig ?? params.nextConfig,
+      )
+    : undefined;
   for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
     const previous = config.gateway?.nodes?.ssh?.[name];
-    const effective = params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings;
+    const effective = params.secrets.config.gateway?.nodes?.ssh?.[name] ?? settings;
     if (
       previous &&
       !changedCredentials?.(name) &&
@@ -502,7 +506,7 @@ async function commitGatewayConfigWriteOrRespond(
       await import("../../agents/ssh-machine-credentials.js");
     params.writer.assertCurrent();
     const checked = await runSshMachineCommand({
-      machine: sshMachineFromConfig(params.resolvedConfig, name, effective),
+      machine: sshMachineFromConfig(params.secrets.config, name, effective),
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
       signal: params.writer.signal,
@@ -685,7 +689,7 @@ export const configHandlers: GatewayRequestHandlers = {
       snapshot,
       writeOptions,
       nextConfig: parsed.writeConfig,
-      resolvedConfig: preparedSecretsSnapshot.config,
+      secrets: preparedSecretsSnapshot,
       writer: { assertCurrent: authority.assertCurrent, signal: options.signal },
       context,
       client,
