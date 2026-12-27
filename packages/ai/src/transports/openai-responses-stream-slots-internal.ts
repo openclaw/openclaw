@@ -65,12 +65,10 @@ type Snapshot = {
   timestamp: number;
   kind: "initial" | "subsequent";
   confirmed: boolean;
-  visible?: boolean;
-  ambiguous?: boolean;
   part?: SnapshotPart;
   compactable?: boolean;
   projected?: true;
-  previewHidden?: boolean;
+  previewAt?: number | null;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -86,25 +84,43 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
 }
 
 type TextRange = { candidate: Snapshot; start: number; end: number };
+type TextVisibility = Map<Snapshot, "visible" | "ambiguous">;
 
 function recoverTrimmedSeeds(
   entries: Snapshot[],
   project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
 ) {
-  const parts = new Map<number, SnapshotPart>();
+  const revisions = new Map<number, number>();
+  const batches: SnapshotPart[][] = [];
   for (const { part } of entries) {
-    if (part && !parts.has(part.index)) {
-      parts.set(part.index, part);
+    if (part) {
+      const revision = revisions.get(part.index) ?? 0;
+      (batches[revision] ??= []).push(part);
+      revisions.set(part.index, revision + 1);
     }
   }
-  const ordered = [...parts.values()].toSorted((a, b) => a.index - b.index);
+  const recovered = new Map<SnapshotPart, string>();
+  for (const batch of batches) {
+    recoverTrimmedParts(
+      batch.toSorted((a, b) => a.index - b.index),
+      project,
+      recovered,
+    );
+  }
+  return recovered;
+}
+
+function recoverTrimmedParts(
+  ordered: SnapshotPart[],
+  project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
+  recovered: Map<SnapshotPart, string>,
+) {
   const raw = ordered.map((part) => part.text).join("");
   let offset = 0;
   const ends = ordered.map((part) => (offset += part.text.length));
   const text = project(raw, ends);
-  const recovered = new Map<SnapshotPart, string>();
   if (!text || text.length >= raw.length || ends.at(-1) !== text.length) {
-    return recovered;
+    return;
   }
   const ranges: number[] = [];
   const fragments: { part: SnapshotPart; text: string }[] = [];
@@ -131,13 +147,28 @@ function recoverTrimmedSeeds(
       }
     }
   }
-  return recovered;
+}
+
+function addTextRanges(
+  ranges: TextRange[],
+  candidate: Snapshot,
+  part: string,
+  offset: number,
+  seed: string,
+) {
+  if (!seed) {
+    return;
+  }
+  for (let at = part.indexOf(seed); at >= 0; at = part.indexOf(seed, at + seed.length)) {
+    ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
+  }
 }
 
 function settleTextRanges(
   raw: string,
   ranges: TextRange[],
   project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
+  visibility: TextVisibility,
 ) {
   const positions = new Set<number>();
   for (const { start, end } of ranges) {
@@ -170,12 +201,13 @@ function settleTextRanges(
   for (const { candidate, start, end } of ranges) {
     const from = mapped.get(start);
     const to = mapped.get(end);
-    if (!candidate.part && start === 0 && end === raw.length && visible) {
-      candidate.visible = true;
-    } else if (from && to && from.upper < to.lower) {
-      candidate.visible = true;
-    } else if (!from || !to || from.lower < to.upper) {
-      candidate.ambiguous = true;
+    if (
+      (!candidate.part && start === 0 && end === raw.length && visible) ||
+      (from && to && from.upper < to.lower)
+    ) {
+      visibility.set(candidate, "visible");
+    } else if ((!from || !to || from.lower < to.upper) && !visibility.has(candidate)) {
+      visibility.set(candidate, "ambiguous");
     }
   }
 }
@@ -224,12 +256,7 @@ export function createResponsesOutputTracker(
   const groups = new Map<number, TextRange[]>();
   const includeText = (key: number, candidate: Snapshot, part: string, offset = 0, seed = part) => {
     const group = groups.get(key) ?? [];
-    if (!seed) {
-      return;
-    }
-    for (let at = part.indexOf(seed); at >= 0; at = part.indexOf(seed, at + seed.length)) {
-      group.push({ candidate, start: offset + at, end: offset + at + seed.length });
-    }
+    addTextRanges(group, candidate, part, offset, seed);
     groups.set(key, group);
   };
   const observeProjectedEnd = (index: number, text: string) => {
@@ -303,19 +330,43 @@ export function createResponsesOutputTracker(
   };
   return {
     beforeTextDelta(item: ResponsesOutputIdentityItem, content: readonly unknown[]) {
-      if (
-        snapshot?.projected &&
-        snapshot.part &&
-        snapshot.previewHidden === undefined &&
-        options?.projectSnapshotText &&
-        byItem.get(item)?.[0] === snapshot
-      ) {
-        const source = content
-          .map(sourcePart)
-          .map((part) => part.text)
-          .join("");
-        snapshot.previewHidden = source.length > 0 && options.projectSnapshotText(source) === "";
+      const project = options?.projectSnapshotText;
+      if (!snapshot?.projected || !snapshot.part || snapshot.previewAt !== undefined || !project) {
+        return;
       }
+      const entries = byItem.get(item);
+      if (!entries || entries[0] !== snapshot) {
+        return;
+      }
+      const parts = new Map(content.map(sourcePart).entries());
+      for (const { part } of entries) {
+        if (part && !parts.get(part.index)?.text.includes(part.text)) {
+          parts.set(part.index, part);
+        }
+      }
+      const ranges: TextRange[] = [];
+      const offsets = new Map<number, number>();
+      const ordered = [...parts.values()].toSorted((a, b) => a.index - b.index);
+      let offset = 0;
+      for (const part of ordered) {
+        offsets.set(part.index, offset);
+        offset += part.text.length;
+      }
+      const previews: TextVisibility = new Map();
+      for (const candidate of entries) {
+        const seed = candidate.part;
+        const part = seed && parts.get(seed.index);
+        if (part && seed && seed.refusal === part.refusal) {
+          addTextRanges(ranges, candidate, part.text, offsets.get(part.index) ?? 0, seed.text);
+        }
+      }
+      settleTextRanges(
+        ordered.map((part) => part.text).join(""),
+        ranges,
+        (text, ends) => project(text, ends),
+        previews,
+      );
+      snapshot.previewAt = entries.find((candidate) => previews.has(candidate))?.timestamp ?? null;
     },
     observeTextSnapshot(
       item: ResponsesOutputIdentityItem,
@@ -419,22 +470,23 @@ export function createResponsesOutputTracker(
     },
     settleSnapshots() {
       if (candidates) {
+        const visibility: TextVisibility = new Map();
         if (options?.projectSnapshotText) {
           for (const [key, ranges] of groups) {
             const block = message.content[key];
             if (block?.type === "text") {
-              settleTextRanges(block.text, ranges, options.projectSnapshotText);
+              settleTextRanges(block.text, ranges, options.projectSnapshotText, visibility);
             }
           }
         }
         let first: Snapshot | undefined;
         let uncertain: Snapshot | undefined;
         for (const candidate of candidates) {
-          if (candidate.confirmed || candidate.visible) {
+          if (candidate.confirmed || visibility.get(candidate) === "visible") {
             first = candidate;
             break;
           }
-          if (candidate.ambiguous) {
+          if (visibility.get(candidate) === "ambiguous") {
             uncertain ??= candidate;
           }
         }
@@ -486,7 +538,9 @@ export function createResponsesOutputTracker(
           if (snapshot || projectedEnd || projectedReplay) {
             recordAssistantEventSnapshot(
               outgoing,
-              snapshot?.previewHidden ? undefined : snapshot?.timestamp,
+              snapshot?.previewAt === null
+                ? undefined
+                : (snapshot?.previewAt ?? snapshot?.timestamp),
               !snapshot?.confirmed,
               projectedEnd || projectedReplay,
             );

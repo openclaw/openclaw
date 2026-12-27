@@ -1,5 +1,8 @@
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
-import { createAssistantMessageEventStream } from "@openclaw/llm-core/event-stream";
+import {
+  createAssistantMessageEventStream,
+  getAssistantEventTimes,
+} from "@openclaw/llm-core/event-stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   installRealOtelSdkTestHarness,
@@ -43,6 +46,16 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  ...["Draft: ", "Draft: obsolete"].map((initial) => ({
+    outcome: "same-index revision after " + initial.trim(),
+    initial,
+    revision: "Draft: answer",
+    later: true,
+    raw: "answer",
+    id: "m",
+    bound: 70,
+    transforms: [{ from: "Draft: ", to: "" }],
+  })),
   ...["$&", "$1", "$<seed>"].flatMap((token) =>
     [true, false].map((leading) => ({
       outcome: "prefix copy " + (leading ? "before " : "after ") + token,
@@ -312,6 +325,17 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
             : []),
           ...(kind === "text" && seed === "output_item.added"
             ? [
+                ...["x", "kept"].map((initial) => ({
+                  outcome: "delta preview after " + initial,
+                  initial,
+                  preview: initial === "x" ? 60 : 20,
+                  raw: initial + "answer!",
+                  parts: [initial, "answer!"],
+                  id: "m",
+                  bound: initial === "x" ? 60 : 20,
+                  visible: initial === "x" ? "answer!" : "keptanswer!",
+                  transforms: [{ from: "x", to: "" }],
+                })),
                 ...[16, 256].flatMap((count) =>
                   ["hidden", "retained", "live"].map((mode) => {
                     const initialParts = Array.from({ length: count }, (_, index) =>
@@ -510,6 +534,8 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           prior: "prior" in row ? row.prior : undefined,
           citation: "citation" in row && row.citation,
           sequential: "sequential" in row ? row.sequential : undefined,
+          preview: "preview" in row ? row.preview : undefined,
+          revision: "revision" in row ? row.revision : undefined,
           disabled: "disabled" in row && row.disabled,
           interrupt: "interrupt" in row,
           measure: "measure" in row,
@@ -543,6 +569,8 @@ it.each(matrix)(
     prior,
     citation,
     sequential,
+    preview,
+    revision,
     disabled,
     interrupt,
     measure,
@@ -665,6 +693,24 @@ it.each(matrix)(
           text: initial,
         };
       }
+      if (preview) {
+        now = start + 60;
+        yield {
+          type: "response.content_part.added",
+          item_id: "m",
+          output_index: 0,
+          content_index: 1,
+          part: { type: "output_text", text: "answer", annotations: [] },
+        };
+        now = start + 80;
+        yield {
+          type: "response.output_text.delta",
+          item_id: "m",
+          output_index: 0,
+          content_index: 1,
+          delta: "!",
+        };
+      }
       if (live) {
         now = start + 60;
         yield {
@@ -688,7 +734,7 @@ it.each(matrix)(
           item_id: "m",
           output_index: 0,
           content_index: 0,
-          text: otherIndex ? "final draft" : "later",
+          text: revision ?? (otherIndex ? "final draft" : "later"),
         };
       }
       now = start + 100;
@@ -771,7 +817,14 @@ it.each(matrix)(
     source.push({ type: "done", reason: "stop", message }, terminalAt);
     source.end(message);
     if (!interrupt) {
-      for await (const _ of stream) {
+      const deltas = [];
+      for await (const event of stream) {
+        if (preview && event.type === "text_delta") {
+          deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt]);
+        }
+      }
+      if (preview) {
+        expect(deltas).toEqual([["!", start + preview]]);
       }
       const reply = await stream.result();
       expect(reply.stopReason).toBe("stop");
