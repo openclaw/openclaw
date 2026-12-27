@@ -16,7 +16,6 @@ enum ChatComposerPrimaryRole: Equatable {
     /// for a reply goes straight from Send to Stop; the message itself shows that it is sending.
     static func resolve(
         hasDraftToSend: Bool,
-        canSendDraft: Bool,
         // A stoppable reply, or one this client sent just now that has not registered yet.
         hasReplyToStop: Bool,
         hasReplyRunningElsewhere: Bool,
@@ -29,9 +28,9 @@ enum ChatComposerPrimaryRole: Equatable {
             return canStop ? .stop : nil
         }
         if hasReplyToStop {
-            // An eligible follow-up takes the slot. Clearing the draft restores Stop.
-            // If the draft cannot go out during this reply, keep Stop available.
-            return hasDraftToSend && canSendDraft ? .send : .stop
+            // A draft always shows Send, disabled while it cannot go out, so a tap meant for the message
+            // never stops the reply. Clearing the draft restores Stop.
+            return hasDraftToSend ? .send : .stop
         }
         if talk == .available, OpenClawChatComposer.showsCompactTalkControl(
             hasDraftToSend: hasDraftToSend,

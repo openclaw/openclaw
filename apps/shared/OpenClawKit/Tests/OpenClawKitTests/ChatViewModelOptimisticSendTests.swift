@@ -321,6 +321,40 @@ struct ChatViewModelOptimisticSendTests {
     }
     #endif
 
+    @Test(arguments: [false, true])
+    func `the next message sends while the accepted one waits for history`(withPhoto: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.historyGate = gate }
+        vm.input = "first"
+        let first = try #require(vm.send())
+        await gate.waitUntilStarted()
+        #expect(await transport.state.sentMessages == ["first"])
+        #expect(vm.hasAbortableRun)
+
+        vm.input = "second"
+        if withPhoto { vm.attachments = [Self.photo()] }
+        #expect(vm.canSend)
+        let second = try #require(vm.send())
+        #expect(vm.send() == nil)
+        await second.value
+        #expect(vm.input.isEmpty && vm.composerAttachments.isEmpty)
+
+        vm.input = "third"
+        await gate.release()
+        await first.value
+        for _ in 0..<500 where await transport.state.sentMessages.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await transport.state.sentMessages == ["first", "second"])
+        #expect(Self.userRows(vm).compactMap { $0.content.first?.text } == ["first", "second"])
+        #expect(vm.input == "third" && vm.canSend)
+    }
+
     @Test func `a held attachment returns to the draft beneath a history preview`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }

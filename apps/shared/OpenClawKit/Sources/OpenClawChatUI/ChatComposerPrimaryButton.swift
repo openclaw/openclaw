@@ -123,8 +123,6 @@ extension OpenClawChatComposer {
         return ChatComposerPrimaryRole.resolve(
             // A preparing or failed tile also counts as draft content, so it never offers Start Talk.
             hasDraftToSend: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
-            // A tile still preparing goes with the message, so Send works while it prepares.
-            canSendDraft: self.canSendMessage,
             hasReplyToStop: self.viewModel.hasAbortableRun ||
                 (self.primaryReplyMark != nil && !self.replyMarkEnded),
             hasReplyRunningElsewhere: self.viewModel.hasAdvertisedLiveRun ||
