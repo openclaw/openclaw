@@ -142,6 +142,10 @@ describe("operation timeout catalog", () => {
       [
         { file: "extensions/qa-lab/src/suite-runtime-probe.ts", text: suite },
         {
+          file: "extensions/knowledge/skills/knowledge-source-ingest/scripts/gmail-read.mjs",
+          text: 'import {resolveTimeoutMs} from "./ingest-options.mjs"; resolveTimeoutMs("plugin.knowledge.gmail-cli", 900_000);',
+        },
+        {
           file: "extensions/qa-lab/src/suite-runtime-probe.test.ts",
           text: suite.replace("qa.fetch", "qa.test-only"),
         },
@@ -160,6 +164,7 @@ describe("operation timeout catalog", () => {
     );
     expect(entries.map(({ surface, key, fallback }) => [surface, key, fallback])).toEqual([
       ["config", "tools.readTimeoutMs", 5000],
+      ["environment operation", "plugin.knowledge.gmail-cli", 900_000],
       ["operation", "qa.fetch", 2000],
     ]);
   });

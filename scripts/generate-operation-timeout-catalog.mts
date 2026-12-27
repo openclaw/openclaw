@@ -267,6 +267,10 @@ const owners = new Map<string, Surface>([
   ).map((name) => [name, "environment operation"] as const),
   ["scripts/lib/package-lifecycle-marker.mjs", "environment operation"],
   ["skills/create-template/scripts/inventory.mjs", "environment operation"],
+  [
+    "extensions/knowledge/skills/knowledge-source-ingest/scripts/ingest-options.mjs",
+    "environment operation",
+  ],
   ["ui/src/lib/ui-timeouts", "ui"],
   ["ui/public/sw.js", "ui"],
   ["ui/src/lib/operation-retry-window", "ui"],
