@@ -496,13 +496,15 @@ describe("diagnostic support redaction", () => {
       "agent:main:slack:slash:u0abcdef123",
       "slack:direct:team:t0abcdef123:user:u0abcdef123",
       "slack:channel:team:t0abcdef123:c0abcdef123",
+      "agent:main:slack:channel:c0abcdef123:thread:1766834000.123456",
+      "1766834000.123456",
       `npub1${"q".repeat(58)}`,
     ];
     const kept = [
       fakeCommitHash().slice(0, 12),
       fakeCommitHash(),
       `sha256:${hex}${hex}`,
-      `sha512-${"aB3+/".repeat(17)}w==`,
+      "sha512-4LCcse/U2MHZ63HAJVE+v71o7yOdIe4cZ70Wpf8D/IyjDKYQLV5GD46B+hSTjJsvV5PztjvHoU580EftxjDZFQ==",
       "2026.12.21-release-65b513ad4024-2026-12-25T07-14-20.000Z",
       hex,
       "49663ec3-27f8-489b-8a4c-b29a82edfcd2",
@@ -516,7 +518,7 @@ describe("diagnostic support redaction", () => {
       const sanitized = redactTextForSupport(`sender=${id} done`);
       expect(sanitized).toContain("<redacted-id> done");
       expect(sanitized).not.toContain(id);
-      expect(sanitized).not.toMatch(/[a-z]0abcdef123/iu);
+      expect(sanitized).not.toMatch(/[a-z]0abcdef123|123456/iu);
     }
     for (const value of kept) {
       expect(redactTextForSupport(`value ${value} done`)).toBe(`value ${value} done`);
