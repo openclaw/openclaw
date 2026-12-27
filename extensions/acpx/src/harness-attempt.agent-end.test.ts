@@ -3773,6 +3773,19 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       chunks: ["\n⚠ PERMISSION_DENIED (code 403): The caller", " does not have permission", "."],
       message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
     },
+    ...["Request con", "Request contains an invalid argument"].map((end) => {
+      const at = wrappedInvalidArgument.lastIndexOf(end) + end.length;
+      return {
+        name: `after "${end}" in a wrapped HTTP 400`,
+        chunks: [`\n⚠ ${wrappedInvalidArgument.slice(0, at)}`, wrappedInvalidArgument.slice(at)],
+        message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      };
+    }),
+    {
+      name: "inside a word of a coded error",
+      chunks: ["\n⚠ PERMISSION_DENIED (code 403): Request den", "ied"],
+      message: "PERMISSION_DENIED (code 403): Request denied",
+    },
     {
       name: "after a space inside a wrapped HTTP 400",
       chunks: [
@@ -3824,6 +3837,36 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    "⚠ PERMISSION_DENIED (code 403): Request denied ",
+    `⚠ ${wrappedInvalidArgument} `,
+    `⚠ ${generationExhausted} `,
+  ])("fails on %j before a wake-up whose blank line comes alone", async (warning) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: warning });
+        await params.onEvent?.(usageUpdate(10_000));
+        for (const text of ["\n\n", "NO_REPLY"]) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const { terminal } = await runAttempt(
+      makeInput({ onPartialReply }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|NO_REPLY/);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
 
   it.each([
     { name: "a silent wake-up", next: "NO_REPLY", failed: true },
@@ -3885,6 +3928,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     {
       name: "another reply follows a finished warning",
       chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "Try another model." }],
+    },
+    {
+      name: "a lowercase reply follows a finished warning without a full stop",
+      chunks: [
+        { text: `⚠ ${wrappedInvalidArgument.replaceAll("argument.", "argument")}` },
+        { text: "try another model." },
+      ],
     },
     {
       name: "a lowercase reply follows a finished warning",
