@@ -498,7 +498,13 @@ it.each([
   await vi.advanceTimersByTimeAsync(3_000);
   expect(JSON.stringify(message.edit.mock.calls.at(-1))).toContain("Run the whole suite");
   expect(message.edit.mock.calls.length).toBeLessThanOrEqual(2);
+  const settled = message.edit.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(message.edit).toHaveBeenCalledTimes(settled);
 
+  (style === "compact" ? message.remove : message.edit).mockRejectedValueOnce(
+    new Error("message_not_found"),
+  );
   draft?.retire();
   await vi.advanceTimersByTimeAsync(3_000);
   expect(message.remove).toHaveBeenCalledTimes(style === "compact" ? 1 : 0);
@@ -525,10 +531,20 @@ it.each([
 });
 
 it.each([
-  { native: true, progress: { nativeTaskCards: true, style: "card" } },
-  { native: false, progress: { style: "compact" } },
-])("sends the acknowledgment when no wait takes the card (native: $native)", async (params) => {
-  const { message } = await dispatchWait({ ...params, accept: false });
+  { reason: "no wait takes the card", native: true, progress: { nativeTaskCards: true } },
+  { reason: "no wait takes the compact draft", native: false, progress: { style: "compact" } },
+  {
+    reason: "Slack rejects the native close",
+    native: true,
+    progress: { nativeTaskCards: true },
+    closeRejected: true,
+  },
+])("sends the acknowledgment when $reason", async ({ closeRejected, ...params }) => {
+  if (closeRejected) {
+    stopSlackStreamMock.mockResolvedValueOnce({ rejected: "message_not_in_streaming_state" });
+  }
+  const { draft, message } = await dispatchWait({ ...params, accept: false });
+  expect(draft === undefined).toBe(closeRejected === true);
   const answers = [
     ...deliverRepliesMock.mock.calls.flatMap(([input]) => input.replies.map(({ text }) => text)),
     ...[startSlackStreamMock, appendSlackStreamMock, stopSlackStreamMock].flatMap((mock) =>

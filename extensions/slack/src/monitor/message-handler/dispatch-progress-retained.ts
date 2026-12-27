@@ -30,10 +30,10 @@ export function createSlackRetainedProgress(params: {
   card: ReturnType<typeof createSlackDraftProgressCardRuntime>;
   message: RetainedMessage;
   initialSnapshot: ChannelProgressDraftCompositorSnapshot;
-  ready: Promise<unknown>;
 }): RetainedDraft {
   const { card, message } = params;
-  let latest: RetainedRender = { text: "", snapshot: params.initialSnapshot };
+  const unsent: RetainedRender = { text: "", snapshot: params.initialSnapshot };
+  let latest = unsent;
   let retired = false;
 
   const editCard = (
@@ -56,7 +56,6 @@ export function createSlackRetainedProgress(params: {
       : message.remove();
   };
   const render = async (next: RetainedRender) => {
-    await params.ready;
     if (!params.compact) {
       await editCard(next, "working");
       return;
@@ -75,8 +74,8 @@ export function createSlackRetainedProgress(params: {
   const loop = createDraftStreamLoop<RetainedRender>({
     throttleMs: RETAINED_EDIT_INTERVAL_MS,
     coalesceInFlight: true,
-    emptyValue: latest,
-    isEmpty: () => false,
+    emptyValue: unsent,
+    isEmpty: (next) => next === unsent,
     isStopped: () => retired,
     sendOrEditStreamMessage: (next) => render(next).catch(report),
     onBackgroundFlushError: report,
@@ -112,16 +111,18 @@ export function createSlackRetainedProgress(params: {
         compositor.cancel();
         retired = true;
         loop.stop();
-        await loop.waitForInFlight();
-        await params.ready;
-        if (!params.compact) {
-          await editCard(latest, outcome === "failed" ? "error" : "success");
-        } else if (outcome === "failed") {
-          await render(latest);
-        } else {
-          await message.remove();
+        try {
+          await loop.waitForInFlight();
+          if (!params.compact) {
+            await editCard(latest, outcome === "failed" ? "error" : "success");
+          } else if (outcome === "failed") {
+            await render(latest);
+          } else {
+            await message.remove();
+          }
+        } finally {
+          message.release();
         }
-        message.release();
       }),
   };
 }

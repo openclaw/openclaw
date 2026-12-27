@@ -247,6 +247,7 @@ export function enqueueSessionEventForHost(
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
+  let answerFinal = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -555,7 +556,13 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
-      waitProgress?.leave(status === "failed" ? "failed" : undefined);
+      const answerUndelivered =
+        status === "completed" &&
+        answerFinal &&
+        delivery.channelRoute !== undefined &&
+        !delivery.delivered &&
+        !delivery.deliveryAmbiguous;
+      waitProgress?.leave(status === "failed" || answerUndelivered ? "failed" : undefined);
       if (
         options.scheduledAutomation &&
         status === "failed" &&
@@ -1027,13 +1034,12 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
-            if (
+            answerFinal =
               outcome === "completed" &&
               deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
               !deliveryEvidence.meta.yielded &&
-              !deliveryEvidence.meta.continuationPending &&
-              sourceDeliveryOutcome?.satisfiesSourceDelivery === true
-            ) {
+              !deliveryEvidence.meta.continuationPending;
+            if (answerFinal && sourceDeliveryOutcome?.satisfiesSourceDelivery === true) {
               setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
             }
           },

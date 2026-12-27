@@ -7,7 +7,10 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "../../agents/subagents/registry/subagent-registry-persistence.js";
-import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
+import type {
+  ProgressContinuationCapability,
+  ProgressContinuationDraft,
+} from "../../channels/progress-continuation.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -59,6 +62,36 @@ export function buildWaitingStatusPayload(params: {
   );
 }
 
+function shareProgressDraft(
+  draft: ProgressContinuationDraft,
+  owners: readonly ProgressContinuationCapability["adopt"][],
+): boolean {
+  let holders = owners.length;
+  let adopted = false;
+  let outcome: "failed" | undefined;
+  const release = () => {
+    holders--;
+    if (holders === 0 && adopted) {
+      draft.retire(outcome);
+    }
+  };
+  const shared: ProgressContinuationDraft = {
+    push: draft.push,
+    retire: (ownerOutcome) => {
+      outcome ??= ownerOutcome;
+      release();
+    },
+  };
+  for (const adopt of owners) {
+    if (adopt(shared)) {
+      adopted = true;
+    } else {
+      release();
+    }
+  }
+  return adopted;
+}
+
 export async function attachWaitingStatusProgressContinuation(params: {
   payload: ReplyPayload;
   runId: string;
@@ -67,24 +100,31 @@ export async function attachWaitingStatusProgressContinuation(params: {
   operation: ReplyOperation;
 }): Promise<void> {
   const { acceptedSessionSpawns, mediaRequester, operation } = params;
-  let adoptDraft: ProgressContinuationCapability["adopt"];
+  const owners: ProgressContinuationCapability["adopt"][] = [];
   if (mediaRequester) {
-    adoptDraft = (draft) =>
-      adoptMediaGenerationProgressDraft(mediaRequester.sessionKey, mediaRequester.agentId, draft);
-  } else if (acceptedSessionSpawns?.length) {
-    const { adoptSubagentProgressDraft } =
-      await import("../../agents/subagents/registry/subagent-progress-draft.js");
-    adoptDraft = (draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft);
-  } else if (listOwnedYieldWaits(params.runId).length > 0) {
-    adoptDraft = (draft) => adoptExecProgressDraft(params.runId, draft);
+    owners.push((draft) =>
+      adoptMediaGenerationProgressDraft(mediaRequester.sessionKey, mediaRequester.agentId, draft),
+    );
   } else {
+    if (acceptedSessionSpawns?.some((spawn) => spawn.expectsCompletionMessage === true)) {
+      const { adoptSubagentProgressDraft } =
+        await import("../../agents/subagents/registry/subagent-progress-draft.js");
+      owners.push((draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft));
+    }
+    if (listOwnedYieldWaits(params.runId).length > 0) {
+      owners.push((draft) => adoptExecProgressDraft(params.runId, draft));
+    }
+  }
+  if (owners.length === 0) {
     return;
   }
   let open = true;
   setReplyPayloadMetadata(params.payload, {
     progressContinuation: {
       adopt: (draft) =>
-        open && resolveReplyOperationAbortReason(operation) === undefined && adoptDraft(draft),
+        open &&
+        resolveReplyOperationAbortReason(operation) === undefined &&
+        shareProgressDraft(draft, owners),
       close: () => {
         open = false;
       },

@@ -18,9 +18,12 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as replyRoutes from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
+import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
+import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -55,6 +58,7 @@ import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -105,6 +109,14 @@ import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 // mock-isolation: Keep model inference outside the real process and session-event ownership fixture.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
+const childOwner = vi.hoisted(() => ({
+  adopt: vi.fn((_spawns: readonly unknown[], _draft: ProgressContinuationDraft) => true),
+}));
+// mock-isolation: The child side of a shared card is a second holder here; its registry has its own tests.
+vi.mock("./subagents/registry/subagent-progress-draft.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/registry/subagent-progress-draft.js")>()),
+  adoptSubagentProgressDraft: childOwner.adopt,
+}));
 const model = vi.mocked(runEmbeddedAgent);
 await Promise.all([
   import("../auto-reply/dispatch.js"),
@@ -1496,18 +1508,56 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
   await wait.settled();
 });
 
-test("a live card reports an answer that could not be delivered", async ({ signal }) => {
-  const wait = await startYieldedWait("undelivered", ["only"], signal);
+test.for([
+  { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
+  { reason: "withheld", route: { ok: true, delivered: false } },
+] as const)("a live card reports a $reason answer", async ({ reason, route }, { signal }) => {
+  const wait = await startYieldedWait(reason, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
-  wait.finalRoute.mockResolvedValue({ ok: false, delivered: false, error: "chat unavailable" });
+  wait.finalRoute.mockResolvedValue(route);
   model.mockImplementation(async (params) => {
     await admitModelTurn(params);
-    return { payloads: [{ text: "Finished." }], meta: { durationMs: 1 } };
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
   });
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(() => expect(wait.draft.retire.mock.calls).toEqual([["failed"]]), WAKE_WAIT);
   expect(wait.rows().at(-1)).toBe("The result could not be delivered: failed");
+});
+
+test.for([
+  { child: "settled", expectsCompletionMessage: false },
+  { child: "running", expectsCompletionMessage: true },
+])("a $child child does not end a command's card", async (params, { signal }) => {
+  const { child, expectsCompletionMessage } = params;
+  const wait = await startYieldedWait(`child-${child}`, ["only"], signal);
+  childOwner.adopt.mockClear();
+  const operation = createReplyOperation({
+    sessionKey: wait.key,
+    sessionId: `session-child-${child}`,
+    resetTriggered: false,
+  });
+  onTestFinished(() => operation.complete());
+  const payload = { text: "Still checking." };
+  await attachWaitingStatusProgressContinuation({
+    payload,
+    runId: wait.runId,
+    acceptedSessionSpawns: [
+      { runId: "child", childSessionKey: "agent:main:subagent:child", expectsCompletionMessage },
+    ],
+    operation,
+  });
+  expect(getReplyPayloadMetadata(payload)?.progressContinuation?.adopt(wait.draft)).toBe(true);
+  expect(childOwner.adopt).toHaveBeenCalledTimes(expectsCompletionMessage ? 1 : 0);
+  childOwner.adopt.mock.calls[0]?.[1].retire();
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  await wait.exit("only");
+  await wait.settled();
+  expect(wait.draft.retire).toHaveBeenCalledOnce();
 });
 
 test("stopping a yielded wait clears its card without reporting a failure", async ({ signal }) => {

@@ -12,7 +12,6 @@ import {
   type ChannelProgressDraftLine,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type {
   GetReplyOptions,
@@ -645,7 +644,22 @@ export function createSlackProgressRuntime(runtimeParams: {
     if (!retained) {
       return false;
     }
-    const closed = createDeferred<void>();
+    if (session) {
+      const { landed } = await delivery.finishStream(
+        buildNativeProgressCompletionChunks("waiting"),
+        true,
+      );
+      if (!session.stoppedBySlack) {
+        progressDraft.cancel();
+        nativeStream.completionSent = true;
+        delivery.usedReplyThreadTs ??= session.threadTs;
+        delivery.streamSession = null;
+        delivery.nativeProgressStreamStartPromise = null;
+      }
+      if (!landed) {
+        return false;
+      }
+    }
     const adopted = adopt(
       createSlackRetainedProgress({
         entry: account.config,
@@ -654,25 +668,19 @@ export function createSlackProgressRuntime(runtimeParams: {
         card: progressCard,
         message: retained,
         initialSnapshot: withCommentaryNotes(progressDraft.getSnapshot()),
-        ready: closed.promise,
       }),
     );
     if (!adopted) {
       if (!native) {
-        await retained.remove();
-        retained.release();
+        try {
+          await retained.remove();
+        } finally {
+          retained.release();
+        }
       }
       return false;
     }
     progressDraft.cancel();
-    if (session) {
-      await delivery.finishStream(buildNativeProgressCompletionChunks("waiting"), true);
-      nativeStream.completionSent = true;
-      delivery.usedReplyThreadTs ??= session.threadTs;
-      delivery.streamSession = null;
-      delivery.nativeProgressStreamStartPromise = null;
-    }
-    closed.resolve();
     delivery.observedReplyDelivery = true;
     return true;
   };
