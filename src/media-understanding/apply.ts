@@ -57,6 +57,8 @@ export async function applyMediaUnderstanding(params: {
   workspaceDir?: string;
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
+  /** Model that writes the reply, when overrides make it differ from `activeModel`. */
+  replyModel?: ActiveMediaModel;
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
@@ -88,9 +90,9 @@ export async function applyMediaUnderstanding(params: {
   };
   const media = normalizeMediaFacts(ctx.media);
   const audio = cfg.tools?.media?.audio;
-  const active = params.activeModel;
+  const reply = params.replyModel ?? params.activeModel;
   if (
-    active?.model &&
+    reply?.model &&
     params.processingMode !== "files-only" &&
     params.processingMode !== "audio-only" &&
     audio?.enabled === undefined &&
@@ -103,9 +105,9 @@ export async function applyMediaUnderstanding(params: {
     media.some((fact) => normalizeMimeType(fact.contentType) === "audio/ogg") &&
     configuredModelSupportsOgg({
       cfg,
-      provider: active.provider,
-      modelId: active.model,
-      api: active.api,
+      provider: reply.provider,
+      modelId: reply.model,
+      api: reply.api,
     }) &&
     (!cfg.tools?.media?.models?.length ||
       resolveModelEntries({
