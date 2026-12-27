@@ -106,6 +106,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   normalizedAttempt: NormalizedEmbeddedRunAttempt;
   runtimePlan: Dispatch["runtimePlan"];
   sessionPromptState: SessionPromptState;
+  onTranscriptContinuation: (
+    continuation: NonNullable<AgentRunContext["transcriptContinuation"]>,
+  ) => void;
   failoverRetryController: FailoverRetryController;
   compactionRuntime: CompactionRuntime;
   contextEngine: EmbeddedRunCompactionRecoveryInput["contextEngine"];
@@ -133,7 +136,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   | {
       action: "proceed";
       settledToolContinuation?: SettledToolContinuation;
-      rateLimitHandoff?: AgentRunContext["transcriptContinuation"];
       providerRefusalHandoff?: true;
     }
 > {
@@ -886,6 +888,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
+      input.onTranscriptContinuation(continuation);
     }
     if (refusalHandoff) {
       recordRecoveryDecision("accepted", "settled_tools_fallback");
@@ -913,7 +916,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
-        rateLimitHandoff: canFallback && failureReason === "rate_limit" ? continuation : undefined,
         settledToolContinuation: rotateProfile
           ? "profile_then_model"
           : canFallback

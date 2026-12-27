@@ -55,6 +55,9 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
+  onTranscriptContinuation?: Parameters<
+    typeof recoverEmbeddedRunAttempt
+  >[0]["onTranscriptContinuation"];
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -383,9 +386,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
     providerRuntimeHandle: scenario.providerOwner ? { plugin: scenario.providerOwner } : undefined,
   };
+  const onTranscriptContinuation = scenario.onTranscriptContinuation ?? vi.fn();
   const recover = () =>
     recoverEmbeddedRunAttempt({
       runtime,
+      onTranscriptContinuation,
       runInput: {
         runParams: {
           config: scenario.config ?? {},
@@ -473,6 +478,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   return {
     recovery,
     recover,
+    onTranscriptContinuation,
     attempt,
     erroredAssistant,
     markOwnedTranscriptRetry,

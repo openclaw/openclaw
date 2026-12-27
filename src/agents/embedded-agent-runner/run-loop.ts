@@ -542,6 +542,10 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt,
           runtimePlan,
           sessionPromptState,
+          onTranscriptContinuation: (handoff) => {
+            refresh.retainAttempt(attempt, handoff);
+            nextHandoff = handoff;
+          },
           failoverRetryController,
           compactionRuntime,
           contextEngine,
@@ -604,9 +608,6 @@ export async function runPreparedEmbeddedLoop(
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;
-        if (recovery.rateLimitHandoff) {
-          refresh.retainAttempt(attempt, recovery.rateLimitHandoff);
-        }
         const assistantFailureOutcome = await handleEmbeddedAssistantFailure({
           runInput: admittedRunInput,
           providerOutcomes:
@@ -638,7 +639,6 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
-          nextHandoff = recovery.rateLimitHandoff;
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

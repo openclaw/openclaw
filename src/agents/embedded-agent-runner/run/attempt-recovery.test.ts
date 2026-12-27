@@ -805,14 +805,19 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each([402, 429])("continues after a thrown %i following settled tools", async (status) => {
       const message = status === 402 ? "402 insufficient credits" : overCap.errorMessage;
+      const onTranscriptContinuation = vi.fn();
       await expect(
         recoverAfterTransportDrop({
           ...overCap,
+          onTranscriptContinuation,
           errorMessage: message,
           ...promptError(providerError(undefined, message, status)),
         }),
       ).rejects.toMatchObject({ reason: status === 402 ? "billing" : "rate_limit" });
-      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      const handoff = getAgentRunContext(runId)?.transcriptContinuation;
+      expect(handoff).toBeDefined();
+      expect(onTranscriptContinuation).toHaveBeenCalledOnce();
+      expect(onTranscriptContinuation.mock.calls[0]?.[0]).toBe(handoff);
     });
 
     it("resumes settled tools when a thrown rate limit rotates profiles", async () => {
@@ -927,6 +932,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       { errorMessage: "429 Organization-wide monthly usage limit reached" },
       { errorMessage: "429 Organization-wide monthly allowance exhausted" },
       { errorMessage: "429 Project monthly limit reached" },
+      { errorMessage: "429 Organization spending limit exceeded" },
       {
         errorMessage: "HTTP 429: Usage limit reached",
         errorBody: JSON.stringify({ detail: "Organization-wide monthly usage limit reached" }),
@@ -1037,9 +1043,11 @@ describe("recoverEmbeddedRunAttempt", () => {
         const fixture = await recoverAfterTransportDrop({ ...overCap, ...scenario });
         expect(fixture.recovery).toEqual({
           action: "proceed",
-          rateLimitHandoff: getAgentRunContext(runId)?.transcriptContinuation,
           settledToolContinuation: "model_fallback",
         });
+        expect(fixture.onTranscriptContinuation).toHaveBeenCalledExactlyOnceWith(
+          getAgentRunContext(runId)?.transcriptContinuation,
+        );
         expect(sleepWithAbort).not.toHaveBeenCalled();
         await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
           name: "FailoverError",

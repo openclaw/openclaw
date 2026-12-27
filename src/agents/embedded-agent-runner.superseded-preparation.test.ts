@@ -87,6 +87,7 @@ async function runWithPublicationDuringPreparation(params: {
     | "direct-limit-overlap"
     | "steered-limit"
     | "both-limited"
+    | "second-billing"
     | "intermediate-limit"
     | "fallback";
 }) {
@@ -100,7 +101,8 @@ async function runWithPublicationDuringPreparation(params: {
     const sessionId = "superseded-preparation";
     const intermediate = params.publishDuringInPlaceRetry === "intermediate-limit";
     const fallback = intermediate || params.publishDuringInPlaceRetry === "fallback";
-    const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
+    const secondBilling = params.publishDuringInPlaceRetry === "second-billing";
+    const bothLimited = secondBilling || params.publishDuringInPlaceRetry === "both-limited";
     const steered = params.publishDuringInPlaceRetry === "steered-limit";
     const overlap = params.publishDuringInPlaceRetry === "direct-limit-overlap";
     const cooldown = overlap || params.publishDuringInPlaceRetry === "direct-limit-cooldown";
@@ -113,13 +115,6 @@ async function runWithPublicationDuringPreparation(params: {
       direct ||
       steered ||
       params.publishDuringInPlaceRetry === "account-limit";
-    const names = ["first"];
-    if (usageLimit) {
-      names.push("second");
-    }
-    if (bothLimited || intermediate) {
-      names.push("third");
-    }
     const accounts = new Map<string, string>();
     const accountScope = randomUUID();
     const accountKey = (name: string) => `synthetic-${name}-${accountScope}`;
@@ -134,17 +129,24 @@ async function runWithPublicationDuringPreparation(params: {
         },
       });
     }
-    for (const name of names) {
+    const addAccount = async (name: string) => {
       const key = accountKey(name);
       accounts.set(`Bearer ${key}`, name);
       if (direct && name === "second") {
-        continue;
+        return;
       }
       await upsertAuthProfileAsync({
         profileId: name === "first" ? profileId : `openai:${name}`,
         credential: { type: "api_key", provider: "openai", key },
         agentDir: state.agentDir(),
       });
+    };
+    await addAccount("first");
+    if (usageLimit) {
+      await addAccount("second");
+    }
+    if ((bothLimited && !secondBilling) || intermediate) {
+      await addAccount("third");
     }
     const toolResult = {
       content: [{ type: "text", text: "synthetic tool result" }],
@@ -259,6 +261,9 @@ async function runWithPublicationDuringPreparation(params: {
           assert(await injection.acceptance);
         }
         const retryScript = usageLimit || params.publishDuringInPlaceRetry === "settled-tool";
+        if (secondBilling && turn === 3) {
+          return Response.json({ error: { message: "Insufficient credits" } }, { status: 402 });
+        }
         if ((usageLimit && turn === 2) || ((bothLimited || intermediate) && turn === 3)) {
           const message =
             fallback && turn === 2
@@ -394,8 +399,11 @@ async function runWithPublicationDuringPreparation(params: {
         expect(await injection?.outcome).toEqual({ status: "accepted" });
       }
       if (fallback || bothLimited) {
-        expect(outcome.error).toMatchObject({ reason: "rate_limit" });
+        expect(outcome.error).toMatchObject({ reason: secondBilling ? "billing" : "rate_limit" });
         expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+        if (secondBilling) {
+          await addAccount("third");
+        }
         outcome = await run({
           ...input,
           model: backupModel,
@@ -553,7 +561,13 @@ it.each([
   120_000,
 );
 
-it.each(["direct-limit", "direct-limit-superseded", "fallback", "both-limited"] as const)(
+it.each([
+  "direct-limit",
+  "direct-limit-superseded",
+  "fallback",
+  "both-limited",
+  "second-billing",
+] as const)(
   "keeps a pending tool attachment once during %s",
   async (scenario) => {
     const attachment = "https://example.test/result.png";
@@ -564,7 +578,7 @@ it.each(["direct-limit", "direct-limit-superseded", "fallback", "both-limited"] 
     });
     expect(error).toBeUndefined();
     expect(requestAccounts).toEqual(
-      scenario === "both-limited"
+      scenario === "both-limited" || scenario === "second-billing"
         ? ["first", "first", "second", "third"]
         : ["first", "first", "second"],
     );
