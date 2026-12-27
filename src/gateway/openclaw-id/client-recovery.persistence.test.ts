@@ -2081,6 +2081,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
 function liveFixture(stateDir: string) {
   let loseUpdateReply = true;
   const connection = {};
+  const memberConnection = {};
   const identity = { accountId: "owner", clawId: "example", generation: "g1" };
   const context = {
     ...identity,
@@ -2103,7 +2104,8 @@ function liveFixture(stateDir: string) {
   let sends = 0;
   const inputs: LiveAuthorityInputs = {
     localSetup: (c) => (c === connection ? context : null),
-    authenticatedAccount: (c) => (c === connection ? identity.accountId : null),
+    authenticatedAccount: (c) =>
+      c === connection ? identity.accountId : c === memberConnection ? "alice" : null,
     approvesSetup: (c, a) => c === connection && equal(a, approved),
     exclusiveRegistration: (signer) => {
       leaseSigner = signer;
@@ -2232,6 +2234,7 @@ function liveFixture(stateDir: string) {
       server = value;
     },
     connection,
+    memberConnection,
     identity,
     approve: (a: BindingApproval) => {
       approved = a;
@@ -2849,14 +2852,29 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       nativeRecoveryMlDsa87,
     );
     expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
+    const { signer: replacement } = await createBrowserDevice(nativeMlDsa87);
+    const replacing = (await api.prepareDevice(f.connection, replacement.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    }))!;
+    const replacementProof = await proveClientRecoveryEnrollment(
+      initial.kit,
+      await clientRecoveryEnrollmentForRequest(replacing),
+      replacement,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await api.commitDevice(f.connection, replacing.operationId, replacementProof)).toBe(
+      true,
+    );
     await service.publish();
     expect(await service.publish()).toMatchObject({ state: "published" });
+    expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
     const oldJob = await addRemote(cron, {
       v: 2,
       clawId: f.identity.clawId,
       generation: f.identity.generation,
     });
-    expect(api.status()?.revision).toBe(3);
+    expect(api.status()?.revision).toBe(4);
     const localJob = await cron.add(timer);
     activeJob = markCronJobActive(oldJob.id, {
       stateIdentityKey: captureOpenClawStateReadContext().admission.identity.key,
@@ -2927,10 +2945,22 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     expect(settled.status()).toMatchObject({ revision: 1, generation: "g2" });
     expect(settled.status()?.pendingResetOperationId).toBeUndefined();
     expect(f.pin()?.bindingDigest).toBe(settled.status()?.bindingDigest);
+    // The reset removes every device, including the replaced browser, and ends the old kit.
+    expect((await readStoredClaw())!.client_trust!.subjects).toMatchObject([{ devices: [] }]);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    expect(
-      await settled.prepareDevice(f.connection, signer.keys, { method: "kit", peerKey: peer(19) }),
-    ).not.toBeNull();
+    const rejoin = await settled.prepareDevice(f.connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    });
+    expect(rejoin).not.toBeNull();
+    await expect(
+      proveClientRecoveryEnrollment(
+        initial.kit,
+        await clientRecoveryEnrollmentForRequest(rejoin!),
+        signer,
+        nativeRecoveryMlDsa87,
+      ),
+    ).rejects.toThrow();
   } finally {
     if (activeJob) {
       clearCronJobActive(activeJob.jobId, activeJob);
@@ -3160,7 +3190,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(await live.commitDevice(connection, again.operationId, replacement)).toBe(true);
     expect(replacedSession.isCurrent()).toBe(false);
     expect(capture).toHaveBeenCalledWith([peer(19)]);
-    expect(close).toHaveBeenCalledWith(["browser"]);
+    expect(close).toHaveBeenCalledExactlyOnceWith(["browser"], "keys-replaced");
     await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["browser"]));
     await vi.waitFor(async () => {
       await service.publish();
@@ -3299,6 +3329,13 @@ it("ends saved member work when its device is removed but the membership stays",
   await checkMemberAndNodeGrants(state.stateDir, "endDevice");
 });
 
+it("ends a member's session and saved work when a browser replaced by kit is removed", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "endReplacedDevice");
+});
+
 it("retires member and node grants and pairings together on unlink", async ({ state }) => {
   state.applyEnv();
   await checkMemberAndNodeGrants(state.stateDir, "unlink");
@@ -3306,7 +3343,7 @@ it("retires member and node grants and pairings together on unlink", async ({ st
 
 async function checkMemberAndNodeGrants(
   stateDir: string,
-  action: "remove" | "endMember" | "endDevice" | "unlink",
+  action: "remove" | "endMember" | "endDevice" | "endReplacedDevice" | "unlink",
 ) {
   setRuntimeConfigSnapshot({
     gateway: {
@@ -3480,7 +3517,41 @@ async function checkMemberAndNodeGrants(
     const b = await admit(node);
     expect(a.grant.role).toBe("member");
     expect(b.grant.role).toBe("node");
-    if (action === "endMember" || action === "endDevice") {
+    if (action === "endMember" || action === "endDevice" || action === "endReplacedDevice") {
+      let session = a;
+      if (action === "endReplacedDevice") {
+        const context = { ...published.binding, role: "member" as const, accountId: "alice" };
+        const kit = await issueClientRecoveryKit(context);
+        const head = await live.membership.list(alice, guard);
+        await live.membership.mutate(
+          alice,
+          {
+            action: "setRecoveryKey",
+            recoveryKey: await clientRecoveryPublicKey(kit, context, nativeRecoveryMlDsa87),
+            revision: head.revision,
+            digest: head.digest,
+          },
+          guard,
+        );
+        const { signer } = await createBrowserDevice(nativeMlDsa87);
+        const request = (await live.prepareDevice(f.memberConnection, signer.keys, {
+          method: "kit",
+          peerKey: peer(20),
+        }))!;
+        const proof = await proveClientRecoveryEnrollment(
+          kit,
+          await clientRecoveryEnrollmentForRequest(request),
+          signer,
+          nativeRecoveryMlDsa87,
+        );
+        expect(await live.commitDevice(f.memberConnection, request.operationId, proof)).toBe(true);
+        expect(a.isCurrent()).toBe(false);
+        await vi.waitFor(async () =>
+          expect(await service.publish()).toMatchObject({ state: "published" }),
+        );
+        session = await admit({ ...member, signer });
+      }
+      expect(session.isCurrent()).toBe(true);
       await service.reconcileRuntimePolicy();
       const saved = {
         ...alice,
@@ -3508,9 +3579,10 @@ async function checkMemberAndNodeGrants(
         },
         guard,
       );
+      expect(session.isCurrent()).toBe(false);
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
-        action === "endDevice",
+        action !== "endMember",
       );
       expect(admitRecordedOpenClawIdPrincipal(saved)).toBeFalsy();
       expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
@@ -3679,6 +3751,13 @@ it("replaces a browser's own entry only when its recovery kit proof commits", as
     }),
     ...before.slice(1),
   ]);
+  // The replaced browser still counts toward the limit.
+  expect(
+    await recovery.decide(connection, (await createBrowserDevice(nativeMlDsa87)).signer.keys, {
+      method: "kit",
+      peerKey: peer(73),
+    }),
+  ).toEqual({ refusal: "device_limit" });
   expect(
     await recovery.complete(connection, replacement.pending.operationId, replacement.proof),
   ).toBe(false);

@@ -26,6 +26,11 @@ const CLOSE_POLICIES: Record<
   { reason: string; code: number; message: string }
 > = {
   removed: { reason: "openclaw-id-removed", code: 1008, message: "removed from this claw" },
+  "keys-replaced": {
+    reason: "openclaw-id-keys-replaced",
+    code: 1008,
+    message: "this browser was set up again with a recovery kit; reload to reconnect",
+  },
   "signed-out": {
     reason: "openclaw-id-signed-out",
     code: 1008,

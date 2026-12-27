@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import vector from "../../../packages/openclaw-id-protocol/fixtures/v2/grant-publication.json" with { type: "json" };
 import {
   bytesToBase64url,
@@ -7,6 +7,7 @@ import {
   createBrowserDevice,
   formatIrohEndpointKey,
   issueClientRecoveryKit,
+  memberScopeDigest,
   nativeMlDsa87,
   nativeRecoveryMlDsa87,
   nodeKeyId,
@@ -17,6 +18,10 @@ import {
   proveDeviceEnrollment,
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
@@ -32,7 +37,7 @@ import type { MembershipActor } from "./live-membership.js";
 
 const it = stateTest("openclaw-id-owner-devices");
 
-async function fixture() {
+async function fixture(withMember = false) {
   const initial = { ...vector.request.initial, role: "owner" as const };
   const { accountId, role, clawId, generation, rootPin } = initial;
   const scopeDigest = await ownerScopeDigest();
@@ -76,6 +81,22 @@ async function fixture() {
     },
     scopeDigest,
   });
+  const memberIdentity = { ...identity, role: "member" as const, accountId: "alice" };
+  const memberKit = await issueClientRecoveryKit(memberIdentity);
+  const memberGrant = {
+    role: memberIdentity.role,
+    accountId: memberIdentity.accountId,
+    grantId: "alice-grant",
+    scopeDigest: await memberScopeDigest("reader"),
+  };
+  const memberDevice = (label: string, approvedBy?: string) => ({
+    ...device(label, approvedBy),
+    scopeDigest: memberGrant.scopeDigest,
+  });
+  const m1 = memberDevice("M1", "owner");
+  const m2 = memberDevice("M2", m1.peerKey);
+  const m3 = memberDevice("M3", m2.peerKey);
+  const m4 = memberDevice("M4", "owner");
   const a = device("A");
   const b = device("B", a.peerKey);
   const c = device("C", b.peerKey);
@@ -104,7 +125,28 @@ async function fixture() {
   const trust = await advance(
     undefined,
     binding,
-    [{ registration: { ...registration, bindingDigest }, devices: [a, c, b, d], pending: null }],
+    [
+      { registration: { ...registration, bindingDigest }, devices: [a, c, b, d], pending: null },
+      ...(withMember
+        ? [
+            {
+              member: { role: "reader", scopeDigest: memberGrant.scopeDigest },
+              registration: {
+                ...memberIdentity,
+                grantId: memberGrant.grantId,
+                recoveryKey: await clientRecoveryPublicKey(
+                  memberKit,
+                  memberIdentity,
+                  nativeRecoveryMlDsa87,
+                ),
+                bindingDigest,
+              },
+              devices: [m1, m2, m3, m4],
+              pending: null,
+            },
+          ]
+        : []),
+    ],
     [
       await node("tools", a.peerKey),
       await node("child", c.peerKey),
@@ -143,6 +185,7 @@ async function fixture() {
     hostname: initial.hostname,
     client_trust: trust,
   });
+  let account: string = accountId;
   const run = Symbol("run");
   const instance = Symbol("instance");
   const open = () =>
@@ -152,9 +195,9 @@ async function fixture() {
         write: writeStoredClaw,
         clientRecovery: {
           exclusiveRegistration: { run, current: () => ({ run, instance, clawId, bindingDigest }) },
-          authenticatedAccount: () => accountId,
+          authenticatedAccount: () => account,
           approvedRegistration: () => null,
-          liveGrant: () => grant,
+          liveGrant: (_, id) => (id === accountId ? grant : memberGrant),
           notifyOwners: async () => false,
         },
       },
@@ -174,6 +217,19 @@ async function fixture() {
     b,
     c,
     d,
+    m1,
+    m2,
+    m3,
+    m4,
+    memberIdentity,
+    memberKit,
+    asMember: () => {
+      account = memberIdentity.accountId;
+    },
+    change: async (actor: MembershipActor, op: Record<string, unknown>) => {
+      const { revision, digest } = authority.current()!.client_trust!;
+      return api.mutate(actor, { ...op, revision, digest }, () => {});
+    },
     kit,
     list,
     remove,
@@ -272,17 +328,15 @@ it("records the approving owner peer on a new device and revokes it with that pe
   expect((await read()).subjects[0]?.devices).toEqual([d]);
 });
 
-it("still removes a browser with its approver after a recovery kit replaced its keys", async ({
-  state,
-}) => {
-  state.applyEnv();
-  const { authority, a, b, c, d, kit, read, remove } = await fixture();
-  await authority.load();
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type PeerKey = Fixture["a"]["peerKey"];
+
+async function kitRequest({ authority }: Fixture, kit: string, peerKey: PeerKey) {
   const { signer } = await createBrowserDevice(nativeMlDsa87);
   const connection = {};
   const request = (await authority.clientRecovery.prepare(connection, signer.keys, {
     method: "kit",
-    peerKey: b.peerKey,
+    peerKey,
   }))!;
   const proof = await proveClientRecoveryEnrollment(
     kit,
@@ -290,19 +344,179 @@ it("still removes a browser with its approver after a recovery kit replaced its 
     signer,
     nativeRecoveryMlDsa87,
   );
-  expect(await authority.clientRecovery.complete(connection, request.operationId, proof)).toBe(
-    true,
-  );
-  const replaced = await read();
-  expect(replaced.subjects[0]?.devices).toEqual([
-    a,
-    c,
-    expect.objectContaining({ peerKey: b.peerKey, keys: signer.keys, approvedBy: a.peerKey }),
-    d,
-  ]);
-  expect(replaced.nodes).toHaveLength(4);
-  await remove({ kind: "owner", peerKey: d.peerKey }, a.peerKey, replaced);
-  const next = await read();
-  expect(next.subjects[0]?.devices).toEqual([d]);
-  expect(next.nodes?.map((n) => n.nodeId)).toEqual(["other", "standalone"]);
+  return {
+    keys: signer.keys,
+    complete: () => authority.clientRecovery.complete(connection, request.operationId, proof),
+  };
+}
+
+/** Replaces a browser's keys with a kit, then approves another browser from it. */
+async function replaceThenApprove(
+  f: Fixture,
+  kit: string,
+  replaced: { peerKey: PeerKey; approvedBy: string },
+  memberAccountId?: string,
+) {
+  const attempt = await kitRequest(f, kit, replaced.peerKey);
+  expect(await attempt.complete()).toBe(true);
+  const { signer } = await createBrowserDevice(nativeMlDsa87);
+  const peerKey = formatIrohEndpointKey(randomBytes(32));
+  const recovery = f.authority.clientRecovery;
+  const connection = {};
+  const request = (await recovery.prepare(connection, signer.keys, {
+    method: "approval",
+    peerKey,
+  }))!;
+  const proof = await proveDeviceEnrollment(request, signer);
+  expect(
+    await recovery.complete(connection, request.operationId, proof, {
+      request,
+      assertCurrent: () => {},
+      approvedBy: replaced.peerKey,
+      ...(memberAccountId ? { memberAccountId } : {}),
+    }),
+  ).toBe(true);
+  const { devices } = f.authority
+    .current()!
+    .client_trust!.subjects.find((s) => s.devices.some((d) => d.peerKey === peerKey))!;
+  expect(devices.find((d) => d.peerKey === replaced.peerKey)).toMatchObject({
+    keys: attempt.keys,
+    approvedBy: replaced.approvedBy,
+  });
+  expect(devices.at(-1)).toMatchObject({ peerKey, approvedBy: replaced.peerKey });
+}
+
+const owner = { kind: "owner" as const };
+
+for (const [name, replace, target] of [
+  ["the replaced browser", "b", "b"],
+  ["the device that approved the replaced browser", "b", "a"],
+  ["a replaced browser with its own tools", "a", "a"],
+] as const) {
+  it(`removes everything that depends on ${name}`, async ({ state }) => {
+    state.applyEnv();
+    const f = await fixture();
+    const { a, b, c, d } = f;
+    const before = (await f.authority.load())!.client_trust!;
+    await replaceThenApprove(f, f.kit, f[replace]);
+    const replaced = f.authority.current()!.client_trust!;
+    expect(replaced.nodes).toEqual(before.nodes);
+    expect(replaced.invites).toEqual(before.invites);
+    expect(await f.list({ ...owner, peerKey: c.peerKey })).toMatchObject({
+      ownerDevices: [
+        { label: "A", removable: false },
+        { label: "C", removable: false, approvedByPeerKey: b.peerKey },
+        { label: "B", removable: false, approvedByPeerKey: a.peerKey },
+        { label: "D", removable: true },
+        { approvedByPeerKey: f[replace].peerKey },
+      ],
+    });
+    await expect(
+      f.remove({ ...owner, peerKey: c.peerKey }, f[target].peerKey, replaced),
+    ).rejects.toThrow(/different device/);
+
+    // Removal also ends a replacement that is still in progress.
+    const late = await kitRequest(f, f.kit, b.peerKey);
+    await f.change(
+      { ...owner, peerKey: d.peerKey },
+      {
+        action: "removeDevice",
+        peerKey: f[target].peerKey,
+      },
+    );
+    expect(await late.complete()).toBe(false);
+    const next = await f.read();
+    expect(next.subjects[0]?.devices).toEqual(target === "a" ? [d] : [a, d]);
+    expect(next.nodes?.map((n) => n.nodeId)).toEqual([
+      ...(target === "a" ? [] : ["tools"]),
+      "other",
+      "standalone",
+    ]);
+    expect(next.invites?.map((i) => i.inviteId)).toEqual(["D"]);
+
+    // The kit still works after a removal, but adds a device with no ties to the removed one.
+    expect(await (await kitRequest(f, f.kit, b.peerKey)).complete()).toBe(true);
+    expect((await f.read()).subjects[0]?.devices.at(-1)).toMatchObject({
+      peerKey: b.peerKey,
+      approvedBy: "kit",
+    });
+  });
+}
+
+async function memberFixture() {
+  setRuntimeConfigSnapshot({
+    gateway: {
+      roles: {
+        definitions: {
+          reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+        },
+      },
+    },
+  });
+  onTestFinished(() => clearRuntimeConfigSnapshot());
+  const f = await fixture(true);
+  await f.authority.load();
+  f.asMember();
+  await replaceThenApprove(f, f.memberKit, f.m2, "alice");
+  const member = () =>
+    f.authority.current()!.client_trust!.subjects.find((s) => s.registration.role === "member");
+  const refusal = async () => {
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    return f.authority.clientRecovery.decide({}, signer.keys, {
+      method: "kit",
+      peerKey: f.m2.peerKey,
+    });
+  };
+  return { ...f, member, refusal };
+}
+
+for (const [name, actor, op] of [
+  ["the member removes the replaced browser", "member", "m2"],
+  ["the owner removes the replaced browser", "owner", "m2"],
+  ["the owner removes the device that approved it", "owner", "m1"],
+  ["the owner removes the member", "owner", "member"],
+] as const) {
+  it(`ends a replaced member browser's access when ${name}`, async ({ state }) => {
+    state.applyEnv();
+    const f = await memberFixture();
+    const before = f.authority.current()!.client_trust!;
+    const late = await kitRequest(f, f.memberKit, f.m2.peerKey);
+    await f.change(
+      actor === "owner" ? owner : { kind: "member", accountId: "alice", peerKey: f.m4.peerKey },
+      op === "member"
+        ? { action: "removeMember", accountId: "alice" }
+        : { action: "removeDevice", peerKey: f[op].peerKey },
+    );
+    expect(await late.complete()).toBe(false);
+    const next = await f.read();
+    expect(next.subjects[1]?.devices).toEqual(
+      op === "member" ? undefined : op === "m1" ? [f.m4] : [f.m1, f.m4],
+    );
+    expect(next.subjects[0]?.devices).toEqual(before.subjects[0]?.devices);
+    expect(next.nodes).toEqual(before.nodes);
+    if (op === "member") {
+      expect(await f.refusal()).toEqual({ refusal: "not_available" });
+    }
+  });
+}
+
+it("stops a member's old kit once it is cleared or replaced, keeping the browser it set up", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const f = await memberFixture();
+  const { devices } = f.member()!;
+  const alice = { kind: "member" as const, accountId: "alice", peerKey: f.m4.peerKey };
+  const next = await issueClientRecoveryKit(f.memberIdentity);
+  const recoveryKey = await clientRecoveryPublicKey(next, f.memberIdentity, nativeRecoveryMlDsa87);
+  const duringReplace = await kitRequest(f, f.memberKit, f.m2.peerKey);
+  await f.change(alice, { action: "setRecoveryKey", recoveryKey });
+  expect(await duringReplace.complete()).toBe(false);
+  await expect(kitRequest(f, f.memberKit, f.m2.peerKey)).rejects.toThrow(/does not match/);
+  expect(f.member()?.devices).toEqual(devices);
+  const duringClear = await kitRequest(f, next, f.m2.peerKey);
+  await f.change(owner, { action: "clearMemberKit", accountId: "alice" });
+  expect(await duringClear.complete()).toBe(false);
+  expect(await f.refusal()).toEqual({ refusal: "no_recovery_kit" });
+  expect(f.member()?.devices).toEqual(devices);
 });
