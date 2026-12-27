@@ -1,3 +1,4 @@
+import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
@@ -24,11 +25,8 @@ type OwnedRun = Pick<
     >
   >;
 
-function inAdmittedStore(entry: OwnedRun, storePaths: readonly string[]): boolean {
-  const storePath = entry.controllerSessionKey?.trim()
-    ? entry.controllerStorePath
-    : entry.requesterStorePath;
-  return storePath === undefined || storePaths.includes(storePath);
+function controllerStore(entry: OwnedRun) {
+  return entry.controllerSessionKey?.trim() ? entry.controllerStorePath : entry.requesterStorePath;
 }
 
 function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner): boolean {
@@ -37,9 +35,10 @@ function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner)
     return false;
   }
   const agent = parseAgentSessionKey(controller)?.agentId ?? entry.requesterAgentId;
+  const store = controllerStore(entry);
   return (
     (!owner.agentId || (agent !== undefined && normalizeAgentId(agent) === owner.agentId)) &&
-    inAdmittedStore(entry, owner.storePaths) &&
+    (store === undefined || owner.storePaths.includes(store)) &&
     (!entry.completionRequesterSessionId ||
       matchesSubagentChildSessionIdentity(
         { childSessionIdentity: owner.sessionId ? { sessionId: owner.sessionId } : undefined },
@@ -66,12 +65,21 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
         sessionId: entry.completionRequesterSessionId,
         lifecycleRevision: entry.completionRequesterLifecycleRevision,
       });
-    return (
-      inAdmittedStore(entry, owner.storePaths) &&
-      (spawner === undefined || spawnedByParent) &&
-      (!recordsBoth || recordedForParent) &&
-      (spawnedByParent || recordedForParent)
-    );
+    if (spawner && !spawnedByParent) {
+      return false;
+    }
+    if (recordsBoth ? !recordedForParent : !spawnedByParent) {
+      return false;
+    }
+    const store = controllerStore(entry);
+    if (store === undefined) {
+      return true;
+    }
+    const key = parent.childSessionKey;
+    const agent = parseAgentSessionKey(key)?.agentId ?? parent.childAgentId;
+    return agent && agent !== owner.agentId
+      ? store === getSystemEventStorePath(key, agent)
+      : owner.storePaths.includes(store);
   };
 
   const belongs = (entry: SubagentRunRecord) =>

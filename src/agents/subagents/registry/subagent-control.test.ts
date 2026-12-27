@@ -2509,21 +2509,37 @@ describe("killSubagentRunAdmin", () => {
 
   it("force-kill reaches nested subagents only through a recorded parent", async () => {
     const owner = runOwner("agent:main:force-kill-nested-parent");
-    const child = await addRun(runFixture("force-kill-nested-child", owner));
-    const recorded = await addRun(
-      runFixture("force-kill-nested-recorded", {
-        ...runOwner(child.childSessionKey),
-        requesterTurnRunId: child.runId,
+    const child = await addRun(
+      runFixture("force-kill-nested-child", {
+        ...owner,
+        childSessionKey: "agent:research:subagent:child",
+        childAgentId: "research",
       }),
     );
-    const unrecorded = await addRun(
-      runFixture("force-kill-nested-unrecorded", runOwner(child.childSessionKey)),
+    const nested = {
+      ...runOwner(child.childSessionKey),
+      requesterAgentId: "research",
+      controllerStorePath: "/research/current.sqlite",
+      requesterTurnRunId: child.runId,
+    };
+    publishSystemEventStoreResolver((key) =>
+      key === child.childSessionKey ? nested.controllerStorePath : "/main/current.sqlite",
     );
-    const conflicting = await addRun(
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const recorded = await addRun(runFixture("force-kill-nested-recorded", nested));
+    await addRun(
+      runFixture("force-kill-nested-unrecorded", { ...nested, requesterTurnRunId: undefined }),
+    );
+    await addRun(
       runFixture("force-kill-nested-conflicting", {
-        ...runOwner(child.childSessionKey),
-        requesterTurnRunId: child.runId,
+        ...nested,
         completionRequesterSessionId: "another-session",
+      }),
+    );
+    await addRun(
+      runFixture("force-kill-nested-stale", {
+        ...nested,
+        controllerStorePath: "/research/earlier.sqlite",
       }),
     );
 
@@ -2533,11 +2549,9 @@ describe("killSubagentRunAdmin", () => {
       storePaths: [child.controllerStorePath ?? child.requesterStorePath ?? ""],
     });
 
-    expect(tree.live.map((entry) => entry.runId)).toEqual(
-      expect.arrayContaining([child.runId, recorded.runId]),
+    expect(tree.live.map((entry) => entry.runId).toSorted()).toEqual(
+      [child.runId, recorded.runId].toSorted(),
     );
-    expect(tree.live.map((entry) => entry.runId)).not.toContain(unrecorded.runId);
-    expect(tree.live.map((entry) => entry.runId)).not.toContain(conflicting.runId);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {
