@@ -247,6 +247,21 @@ describe("remote sandbox fs bridge", () => {
       expect(copyCall?.args?.[1]).toBe(await fs.realpath(fixture.workspaceDir));
       expect(copyCall?.args?.[2]).toBe("real");
       expect(copyCall?.args?.[3]).toBe("from.txt");
+      await expect(
+        fixture.bridge.readFile({
+          filePath: "real/from.txt",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "other.txt"),
+        }),
+      ).rejects.toThrow("changed after authorization");
+      await expect(
+        fixture.bridge.readFile({ filePath: "real/from.txt", expectedPolicyPath: admitted }),
+      ).resolves.toEqual(Buffer.from("admitted"));
+      await expect(fixture.bridge.resolveCopySourcePolicyPath!({ filePath: "." })).resolves.toBe(
+        fixture.workspaceDir,
+      );
+      await expect(
+        fixture.bridge.resolveCopySourcePolicyPath!({ filePath: "aliasdir" }),
+      ).resolves.toBe(path.join(fixture.workspaceDir, "real"));
     },
   );
 

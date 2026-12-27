@@ -110,6 +110,20 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
   ): Promise<string> {
     const target = this.resolveTarget(params);
+    if (await this.remotePathIsDirectory(target.containerPath, params.signal)) {
+      const canonical = await this.resolveCanonicalPath({
+        containerPath: target.containerPath,
+        mountRootPath: target.mountRootPath,
+        action: "authorize file reads",
+        signal: params.signal,
+      });
+      if (!resolveRemoteMountByContainerPath(this.getMounts(), canonical.logicalPath)) {
+        throw new Error(
+          `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+        );
+      }
+      return canonical.logicalPath;
+    }
     const { policyPath } = await this.resolveCanonicalCopyParent(
       target,
       "authorize file reads",
@@ -140,7 +154,34 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     ) {
       throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
     }
-    const pinned = await this.resolvePinnedTarget(target, "read files", params.signal);
+    let pinned: RemotePinnedTarget;
+    if (params.expectedPolicyPath !== undefined) {
+      const { parentCanonical, basename, policyPath } = await this.resolveCanonicalCopyParent(
+        target,
+        "read files",
+        params.signal,
+      );
+      if (policyPath !== normalizeContainerPath(params.expectedPolicyPath)) {
+        throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
+      }
+      const relativeParentPath = path.posix.relative(
+        parentCanonical.canonicalMountRoot,
+        parentCanonical.canonicalPath,
+      );
+      if (relativePathEscapesContainerRoot(relativeParentPath)) {
+        throw new Error(
+          `Sandbox path escapes allowed mounts; cannot read files: ${target.containerPath}`,
+        );
+      }
+      assertNotOpenClawIdKey(path.posix.join(parentCanonical.canonicalPath, basename));
+      pinned = {
+        mountRootPath: parentCanonical.canonicalMountRoot,
+        relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
+        basename,
+      };
+    } else {
+      pinned = await this.resolvePinnedTarget(target, "read files", params.signal);
+    }
     const result = await this.runMutation({
       args: buildPinnedMutationArgs({
         kind: "read",
@@ -574,6 +615,18 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   private async remotePathExists(containerPath: string, signal?: AbortSignal): Promise<boolean> {
     const result = await this.runtime.runRemoteShellScript({
       script: 'if [ -e "$1" ] || [ -L "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
+      args: [containerPath],
+      signal,
+    });
+    return result.stdout.toString("utf8").trim() === "1";
+  }
+
+  private async remotePathIsDirectory(
+    containerPath: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const result = await this.runtime.runRemoteShellScript({
+      script: 'if [ -d "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
       args: [containerPath],
       signal,
     });
