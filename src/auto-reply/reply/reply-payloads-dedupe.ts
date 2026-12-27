@@ -28,6 +28,7 @@ import {
   getReplyPayloadMetadata,
   hasExplicitReplyTarget,
   hasReplyPayloadSpeechContent,
+  isRenderablePayload,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -268,6 +269,9 @@ export function resolveMessagingToolPayloadDedupe(
     matchingRoute,
     routeSentTexts,
     routeSentMediaUrls,
+    allMediaDelivered: matchingTargets.every(
+      (target) => !target.mediaUrls?.length || target.allMediaDelivered,
+    ),
     useGlobalSentTextEvidenceFallback:
       allTargetsMatchRoute && routeSentTexts.length === 0 && !matchingTargets.some(getProgressPost),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
@@ -337,7 +341,13 @@ export function filterMessagingToolReplyPayload(
     const payloads = filterMessagingToolMediaDuplicates({
       payloads: [params.payload],
       sentMediaUrls: normalizedSentMediaUrls,
-    });
+    }).filter(
+      (next) =>
+        next === params.payload ||
+        !decision.allMediaDelivered ||
+        isRenderablePayload(next) ||
+        next.isError,
+    );
     const remaining =
       sentTexts.length === 0
         ? payloads

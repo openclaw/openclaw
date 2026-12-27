@@ -274,7 +274,7 @@ export function summarizeAgentEventForWsLog(payload: unknown): Record<string, un
       extra.aborted = data.aborted;
     }
     const error = typeof data.error === "string" ? data.error : undefined;
-    if (error?.trimStart()) {
+    if (error?.trimStart() && !(phase === "end" && data.stopReason === "aborted")) {
       extra.err = true;
     }
     return extra;

@@ -123,6 +123,7 @@ describe("OpenAI conversational turn detection", () => {
 
   it.each([
     ["profile", undefined, undefined, "cedar"],
+    ["unsupported configured voice", "nova", undefined, "cedar"],
     ["configured voice", " Ash ", undefined, "ash"],
     ["invalid request", "ash", "unknown", "ash"],
     ["request", "ash", " Verse ", "verse"],

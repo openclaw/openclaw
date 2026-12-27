@@ -10,6 +10,7 @@ import {
   getRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { TuiAgentsList, TuiBackend } from "./tui-backend.js";
 import { createTuiLastSessionRestore } from "./tui-last-session-restore.js";
@@ -117,7 +118,21 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
 
   return {
     backend,
-    agentsGate,
+    resolveAgents() {
+      agentsGate.resolve({
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: [{ id: "main" }],
+      });
+    },
+    resolveMainHistory() {
+      historyGate.resolve({
+        messages: [],
+        sessionId: "sess-1",
+        sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
+      });
+    },
     historyGate,
     questionsGate,
     approvalsGate,
@@ -125,6 +140,15 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
     commandsGate,
     sendChat,
   };
+}
+
+async function startTui(session: string) {
+  const ctrl = createControlledBackend();
+  const runPromise = runTui({ backend: ctrl.backend, config: {}, session });
+  await vi.waitFor(() => {
+    expect(terminalRef.current?.started).toBe(true);
+  });
+  return { ctrl, runPromise, term: terminalRef.current! };
 }
 
 afterEach(() => {
@@ -158,12 +182,7 @@ describe("runTui progressive non-blocking startup", () => {
     await vi.waitFor(() => {
       expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
     });
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
+    ctrl.resolveAgents();
     await vi.waitFor(() => {
       expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
     });
@@ -199,17 +218,7 @@ describe("runTui progressive non-blocking startup", () => {
   });
 
   it("queues a prompt submitted while connecting/hydrating and sends it once after history loads", async () => {
-    const ctrl = createControlledBackend();
-    const runPromise = runTui({
-      backend: ctrl.backend,
-      config: {},
-      session: "agent:main:main",
-    });
-
-    await vi.waitFor(() => {
-      expect(terminalRef.current?.started).toBe(true);
-    });
-    const term = terminalRef.current!;
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
 
     term.emitInput("early startup prompt");
     term.emitInput("\r");
@@ -219,17 +228,8 @@ describe("runTui progressive non-blocking startup", () => {
     expect(ctrl.sendChat).not.toHaveBeenCalled();
 
     ctrl.backend.onConnected?.();
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
-    ctrl.historyGate.resolve({
-      messages: [],
-      sessionId: "sess-1",
-      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
-    });
+    ctrl.resolveAgents();
+    ctrl.resolveMainHistory();
 
     await vi.waitFor(() => {
       expect(ctrl.sendChat).toHaveBeenCalledTimes(1);
@@ -246,17 +246,7 @@ describe("runTui progressive non-blocking startup", () => {
   });
 
   it("cancels a queued startup prompt on Escape and restores it to the editor without sending", async () => {
-    const ctrl = createControlledBackend();
-    const runPromise = runTui({
-      backend: ctrl.backend,
-      config: {},
-      session: "agent:main:main",
-    });
-
-    await vi.waitFor(() => {
-      expect(terminalRef.current?.started).toBe(true);
-    });
-    const term = terminalRef.current!;
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
 
     term.emitInput("cancel before connect");
     term.emitInput("\r");
@@ -270,17 +260,8 @@ describe("runTui progressive non-blocking startup", () => {
     });
 
     ctrl.backend.onConnected?.();
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
-    ctrl.historyGate.resolve({
-      messages: [],
-      sessionId: "sess-1",
-      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
-    });
+    ctrl.resolveAgents();
+    ctrl.resolveMainHistory();
 
     await vi.waitFor(() => {
       expect(term.renderedText()).toContain("local ready");
@@ -297,28 +278,13 @@ describe("runTui progressive non-blocking startup", () => {
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on("unhandledRejection", onUnhandled);
     try {
-      const ctrl = createControlledBackend();
-      const runPromise = runTui({
-        backend: ctrl.backend,
-        config: {},
-        session: "agent:main:main",
-      });
-
-      await vi.waitFor(() => {
-        expect(terminalRef.current?.started).toBe(true);
-      });
-      const term = terminalRef.current!;
+      const { ctrl, runPromise, term } = await startTui("agent:main:main");
 
       ctrl.backend.onConnected?.();
       await vi.waitFor(() => {
         expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
       });
-      ctrl.agentsGate.resolve({
-        defaultId: "main",
-        mainKey: "main",
-        scope: "per-sender",
-        agents: [{ id: "main" }],
-      });
+      ctrl.resolveAgents();
       await vi.waitFor(() => {
         expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
         expect(ctrl.backend.listQuestions).toHaveBeenCalledOnce();
@@ -341,28 +307,13 @@ describe("runTui progressive non-blocking startup", () => {
   });
 
   it("stays responsive and sends messages when background metadata RPCs fail", async () => {
-    const ctrl = createControlledBackend();
-    const runPromise = runTui({
-      backend: ctrl.backend,
-      config: {},
-      session: "agent:main:main",
-    });
-
-    await vi.waitFor(() => {
-      expect(terminalRef.current?.started).toBe(true);
-    });
-    const term = terminalRef.current!;
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
 
     ctrl.backend.onConnected?.();
     await vi.waitFor(() => {
       expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
     });
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
+    ctrl.resolveAgents();
     await vi.waitFor(() => {
       expect(ctrl.backend.listQuestions).toHaveBeenCalledOnce();
       expect(ctrl.backend.listPluginApprovals).toHaveBeenCalledOnce();
@@ -372,11 +323,7 @@ describe("runTui progressive non-blocking startup", () => {
     ctrl.questionsGate.reject(new Error("questions timeout"));
     ctrl.approvalsGate.reject(new Error("approvals timeout"));
     ctrl.suggestionsGate.reject(new Error("suggestions timeout"));
-    ctrl.historyGate.resolve({
-      messages: [],
-      sessionId: "sess-1",
-      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
-    });
+    ctrl.resolveMainHistory();
 
     await vi.waitFor(() => {
       expect(term.renderedText()).toContain("local ready");
@@ -465,12 +412,7 @@ describe("runTui progressive non-blocking startup", () => {
     await vi.waitFor(() => {
       expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
     });
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
+    ctrl.resolveAgents();
     await vi.waitFor(() => {
       expect(historyCalls).toBeGreaterThanOrEqual(1);
     });
@@ -592,46 +534,31 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it("cancels a startup-queued prompt on /stop and restores it without sending when history loads", async () => {
-    const ctrl = createControlledBackend();
-    const runPromise = runTui({
-      backend: ctrl.backend,
-      config: {},
-      session: "agent:main:work",
-    });
+  async function checkQueuedStop(draft: string, input: string) {
+    const { ctrl, runPromise, term } = await startTui("agent:main:work");
 
-    await vi.waitFor(() => {
-      expect(terminalRef.current?.started).toBe(true);
-    });
-    const term = terminalRef.current!;
-
-    term.emitInput("hello");
+    term.emitInput(draft);
     term.emitInput("\r");
     await vi.waitFor(() => {
       expect(term.renderedText()).toContain("queued — will send once connected");
     });
 
     const writesBeforeStop = term.writes.length;
-    term.emitInput("/stop");
+    term.emitInput(input);
     term.emitInput("\r");
     await vi.waitFor(() => {
       const renderedAfterStop = stripVTControlCharacters(
         term.writes.slice(writesBeforeStop).join(""),
       );
       expect(renderedAfterStop).toContain("canceled queued message");
-      expect(renderedAfterStop).toContain("hello");
+      expect(renderedAfterStop).toContain(draft);
     });
 
     ctrl.backend.onConnected?.();
     await vi.waitFor(() => {
       expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
     });
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
+    ctrl.resolveAgents();
     await vi.waitFor(() => {
       expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
     });
@@ -650,66 +577,17 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0004");
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
     expect(ctrl.sendChat).not.toHaveBeenCalled();
+  }
+
+  it("cancels a startup-queued prompt on /stop and restores it without sending when history loads", async () => {
+    await checkQueuedStop("hello", "/stop");
   });
 
   it("cancels a startup-queued prompt on multiline /stop and restores it without sending", async () => {
-    const ctrl = createControlledBackend();
-    const runPromise = runTui({
-      backend: ctrl.backend,
-      config: {},
-      session: "agent:main:work",
-    });
-
-    await vi.waitFor(() => {
-      expect(terminalRef.current?.started).toBe(true);
-    });
-    const term = terminalRef.current!;
-
-    term.emitInput("queued before multiline stop");
-    term.emitInput("\r");
-    await vi.waitFor(() => {
-      expect(term.renderedText()).toContain("queued — will send once connected");
-    });
-
-    const writesBeforeStop = term.writes.length;
-    term.emitInput("\u001b[200~/stop\nplease stop\u001b[201~");
-    term.emitInput("\r");
-    await vi.waitFor(() => {
-      const renderedAfterStop = stripVTControlCharacters(
-        term.writes.slice(writesBeforeStop).join(""),
-      );
-      expect(renderedAfterStop).toContain("canceled queued message");
-      expect(renderedAfterStop).toContain("queued before multiline stop");
-    });
-
-    ctrl.backend.onConnected?.();
-    await vi.waitFor(() => {
-      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
-    });
-    ctrl.agentsGate.resolve({
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    });
-    await vi.waitFor(() => {
-      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
-    });
-    ctrl.historyGate.resolve({
-      messages: [],
-      sessionId: "sess-work",
-      sessionInfo: { key: "agent:main:work", sessionId: "sess-work" },
-    });
-
-    await vi.waitFor(() => {
-      expect(term.renderedText()).toContain("local ready");
-    });
-    expect(ctrl.sendChat).not.toHaveBeenCalled();
-
-    term.emitInput("\u0003");
-    term.emitInput("\u0004");
-    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
-    expect(ctrl.sendChat).not.toHaveBeenCalled();
+    await checkQueuedStop(
+      "queued before multiline stop",
+      "\u001b[200~/stop\nplease stop\u001b[201~",
+    );
   });
 
   it("deduplicates concurrent preview and restore remembered-session reads", async () => {
@@ -911,22 +789,13 @@ describe("runTui progressive non-blocking startup", () => {
       });
     } finally {
       clearRuntimeConfigSnapshot();
+      await closeOpenClawStateDatabaseAsync();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
 
   it("stops startup queueing after an initial connect error before first connection", async () => {
-    const ctrl = createControlledBackend();
-    const runPromise = runTui({
-      backend: ctrl.backend,
-      config: {},
-      session: "agent:main:main",
-    });
-
-    await vi.waitFor(() => {
-      expect(terminalRef.current?.started).toBe(true);
-    });
-    const term = terminalRef.current!;
+    const { ctrl, runPromise, term } = await startTui("agent:main:main");
 
     ctrl.backend.onConnectError?.(new Error("connect ECONNREFUSED 127.0.0.1:18789"));
     term.emitInput("offline draft");

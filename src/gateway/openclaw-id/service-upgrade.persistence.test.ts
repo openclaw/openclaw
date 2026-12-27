@@ -738,7 +738,7 @@ it("delivers only recovery uses deferred by an interrupted upgrade", async ({ st
   };
   await recover(2, "Phone");
   await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
-  expect(received).toEqual(["Alex used a recovery kit to add Phone."]);
+  expect(received).toEqual(["Alex used a recovery kit to set up Phone."]);
   await setup.run(signal, { action: "setup_key", hostname: prep.hostname }, () => {});
   await recover(3, "Tablet");
   expect(onOwnerAttention).toHaveBeenCalledOnce();
@@ -754,8 +754,8 @@ it("delivers only recovery uses deferred by an interrupted upgrade", async ({ st
     expect(await restarted.isOwnerClient("tunnel", w1)).toBe(true);
     await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
     expect(received).toEqual([
-      "Alex used a recovery kit to add Phone.",
-      "Alex used a recovery kit to add Tablet.",
+      "Alex used a recovery kit to set up Phone.",
+      "Alex used a recovery kit to set up Tablet.",
     ]);
   } finally {
     await restarted.stop();
@@ -1294,7 +1294,7 @@ for (const scenario of [
               expect.any(Function),
             );
             await alerts.mock.results[0]!.value;
-            expect(received).toEqual(["Prior used a recovery kit to add Phone."]);
+            expect(received).toEqual(["Prior used a recovery kit to set up Phone."]);
           }
           expect(reconcileNodes).not.toHaveBeenCalled();
           expect(posts).toHaveLength(1);

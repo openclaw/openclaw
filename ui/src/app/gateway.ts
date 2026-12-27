@@ -30,6 +30,7 @@ export type ApplicationGatewaySnapshot = {
   client: GatewayBrowserClient | null;
   phase: ApplicationGatewayPhase;
   offlineStable: boolean;
+  accessLost?: boolean;
   deferredIntentCount?: number;
   deferredIntentDraining?: boolean;
   restartPending?: boolean;
@@ -48,6 +49,7 @@ export type ApplicationGatewaySnapshot = {
   lastErrorAuthReason?: string | null;
   lastErrorPairing?: ReturnType<typeof readPairingConnectErrorDetails>;
   selfUser?: AuthenticatedUser | null;
+  selfProfileFailed?: boolean;
 };
 
 export type ApplicationGatewayConnection = {

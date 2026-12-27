@@ -528,7 +528,11 @@ describe("memory actor transcript", () => {
     expect(context.serializedBytes).toBeLessThan(4096);
     expect(context.parents.get("final")).toBe("display");
     expect(context.opaqueParents.get("display")).toBe("user-2");
-    expect(context.firstKeptRanges.get("reset")).toEqual({ startIndex: 1, endIndex: 1 });
+    expect(context.firstKeptRanges.get("reset")).toEqual({
+      startIndex: 1,
+      endIndex: 1,
+      truncated: true,
+    });
     expect(context).toMatchObject({
       boundaryCount: 1,
       activeLeafEntryId: "final",

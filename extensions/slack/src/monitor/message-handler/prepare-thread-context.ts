@@ -448,22 +448,20 @@ export async function resolveSlackThreadContextData(params: {
           });
         const formatted = format(historyBody(historyMsg));
         historyParts.push(formatted);
-        if (
-          (excludedBotRootTs === undefined || historyMsg.ts !== excludedBotRootTs) &&
-          (historyMsg.files?.length ||
-            historyMsg.attachments?.length ||
-            remainingMessageIds?.has(historyMsg.ts))
-        ) {
-          const index = reusedHistoryParts.push(formatted) - 1;
-          if (params.forceInitialHistory && historyMsg.ts === params.threadTs) {
-            renderQueuedHistory = (text) => {
-              const parts =
-                text === null
-                  ? reusedHistoryParts.toSpliced(index, 1)
-                  : reusedHistoryParts.with(index, format(text));
-              return parts.join("\n\n") || null;
-            };
-          }
+        if (excludedBotRootTs !== undefined && historyMsg.ts === excludedBotRootTs) {
+          continue;
+        }
+        const retained = Boolean(
+          historyMsg.files?.length ||
+          historyMsg.attachments?.length ||
+          remainingMessageIds?.has(historyMsg.ts),
+        );
+        const index = retained ? reusedHistoryParts.push(formatted) - 1 : reusedHistoryParts.length;
+        if (params.forceInitialHistory && historyMsg.ts === params.threadTs) {
+          renderQueuedHistory = (text) =>
+            reusedHistoryParts
+              .toSpliced(index, retained ? 1 : 0, ...(text === null ? [] : [format(text)]))
+              .join("\n\n") || null;
         }
       }
       if (historyParts.length > 0) {

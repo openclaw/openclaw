@@ -1,5 +1,5 @@
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -76,7 +76,7 @@ function transcriptExportSliceSource(
     transaction: <T>(read: (database: Pick<OpenClawAgentDatabase, "db" | "path">) => T) =>
       withOpenClawAgentDatabaseReadOnly(
         (database) =>
-          runSqliteReadSnapshotSync(database.db, () => read(database), {
+          runOwnedReadSnapshotSync(database.db, () => read(database), {
             operationLabel: "session transcript export snapshot",
           }),
         toDatabaseOptions(resolved),

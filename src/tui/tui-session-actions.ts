@@ -521,9 +521,12 @@ export function createSessionActions(context: SessionActionContext) {
             includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
-      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
+      const keepBtw = incarnation?.isCurrent() === true;
+      const restoreBtw = keepBtw ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
-      btw.clear();
+      if (!keepBtw) {
+        btw.clear();
+      }
       chatLog.addSystem(`session ${state.currentSessionKey}`);
       const activityByMessageId = new Map(
         record.activity?.map((entry) => [entry.messageId, entry.items]),

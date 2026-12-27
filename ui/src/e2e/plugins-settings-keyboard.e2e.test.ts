@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { pluginResponses } from "./plugins-settings-admin.test-support.ts";
+import { pluginResponses, workboard } from "./plugins-settings-admin.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Plugin settings keyboard dismissal" });
 const viewport = { width: 1280, height: 900 };
@@ -18,6 +18,37 @@ async function openSettings(page: Page, responses = pluginResponses()) {
 }
 
 suite.define(() => {
+  it("returns to the originating installed plugin beyond the first batch", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const responses = pluginResponses();
+      const plugins = Array.from({ length: 24 }, (_, index) => ({
+        ...workboard,
+        id: `report-${index}`,
+        name: `Report ${index}`,
+        packageName: `@openclaw/report-${index}`,
+      }));
+      await installMockGateway(page, {
+        methodResponses: {
+          ...responses,
+          "plugins.list": { ...responses["plugins.list"], plugins: [...plugins, workboard] },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/plugins`);
+      const search = page.getByRole("searchbox", { name: "Search installed plugins" });
+      await search.fill("@openclaw/");
+      const link = page.getByRole("link", { name: /^Workboard / });
+      await link.press("Enter");
+      await page.getByRole("heading", { level: 1, name: "Workboard" }).waitFor();
+      await page.keyboard.press("Escape");
+      await link.waitFor();
+      expect(await search.inputValue()).toBe("@openclaw/");
+      await expect.poll(() => link.evaluate((element) => element.matches(":focus"))).toBe(true);
+      const bounds = await link.boundingBox();
+      expect(bounds!.y).toBeGreaterThanOrEqual(0);
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
+    });
+  });
+
   it("lets the Settings sidebar clear its search without closing plugin details", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await openSettings(page);

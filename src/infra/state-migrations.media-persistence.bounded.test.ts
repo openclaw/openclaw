@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { makeTempDir } from "../../test/helpers/temp-dir.js";
+import { expect, it } from "vitest";
 import { prepareDoctorDatabaseMigrations } from "../commands/doctor-schema-migrations.js";
 import { withDoctorSqliteMaintenanceLock } from "../commands/doctor-sqlite-maintenance-lock.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -24,15 +24,13 @@ import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import { prepareAgentDatabaseMigrationDiscovery } from "./state-migrations.media-persistence-targets.js";
 import {
-  cleanupMediaPersistenceFixtures,
   createEvent,
   createLegacyDatabaseFixture,
 } from "./state-migrations.media-persistence.test-support.js";
 import { buildLegacyStateMigrationPreludeSteps } from "./state-migrations.prelude.js";
 import { runLegacyStateMigrationSteps } from "./state-migrations.steps.js";
 
-const tempDirs: string[] = [];
-afterEach(() => cleanupMediaPersistenceFixtures(tempDirs));
+const tempDirs = useAgentDatabaseDirectories();
 const content = (event: unknown) => JSON.parse(String(event)).message.content;
 const legacyEntry = '{"sessionId":"retained","updatedAt":1,"memoryFlushCompactionCount":3}';
 const makeEvent = (id: string, extra: Record<string, unknown> = {}, text = id) =>
@@ -48,7 +46,7 @@ const makeEvent = (id: string, extra: Record<string, unknown> = {}, text = id) =
   });
 
 function retainedDatabase(version: 25 | 26) {
-  const stateDir = makeTempDir(tempDirs, `media-bounded-v${version}-`);
+  const stateDir = tempDirs.make(`media-bounded-v${version}-`);
   const env = { OPENCLAW_STATE_DIR: stateDir };
   openOpenClawStateDatabase({ env });
   const pathname = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
@@ -236,8 +234,7 @@ it.each([
   { name: "completes entry and media repair after quarantine recovery", malformedMedia: false },
   { name: "reports committed entry repair when resumed media refuses", malformedMedia: true },
 ])("$name", async ({ malformedMedia }) => {
-  const stateDir = makeTempDir(
-    tempDirs,
+  const stateDir = tempDirs.make(
     `media-bounded-quarantine-${malformedMedia ? "refusal" : "success"}-`,
   );
   const env = { OPENCLAW_STATE_DIR: stateDir };

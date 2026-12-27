@@ -335,13 +335,13 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       messageId: optionalStringSchema(
         "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
       ),
-      message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
+      message_id: optionalStringSchema(),
       emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
       remove: optionalBooleanSchema(),
       trackToolCalls: optionalBooleanSchema(
         "Use the reacted message for this turn's status reaction lifecycle.",
       ),
-      track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
+      track_tool_calls: optionalBooleanSchema(),
       groupId: optionalStringSchema(),
     }),
     actions: [
@@ -546,7 +546,7 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     final: Type.Optional(
       Type.Boolean({
         description:
-          "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply, else false/omit. Confirmed final ends turn.",
+          "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply (if only asked to react, even to an older message, add no text), else false/omit. Confirmed final ends turn.",
       }),
     ),
   });

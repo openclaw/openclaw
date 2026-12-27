@@ -8,6 +8,7 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { isConfiguredSessionStoreAgentId } from "../../config/sessions/targets-configured-agents.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -41,6 +42,7 @@ import {
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { createChatAbortSignalReason } from "../chat-abort.js";
 import { formatStopRequest } from "../control-plane-audit.js";
+import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -152,13 +154,23 @@ export async function handleChatAbortRequestWithLifecycle(
   const { requiredSessionId } = restriction;
   const ops = createChatAbortOps(context);
 
-  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) =>
-    prepareChatAbortSessionSnapshot({
+  const abortPointRead = (agentId: string): true | undefined =>
+    lifecycle.pointRead ??
+    (isBrowserSessionStop(options.req.method, params, options.client) &&
+    isConfiguredSessionStoreAgentId(abortCfg, agentId)
+      ? true
+      : undefined);
+  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) => {
+    const pointRead = abortPointRead(agentId);
+    return prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
+      pointRead,
+      reuseAdmittedStore: pointRead,
       cfg: abortCfg,
       key,
       agentId,
     });
+  };
   const stopHookContext = lifecycle.hookContext ?? {
     sessionKey: canonicalAbortSessionKey,
     sessionId: requiredSessionId,
@@ -185,6 +197,7 @@ export async function handleChatAbortRequestWithLifecycle(
         preserveSideRuns,
         cascadeDescendants: lifecycle.cascadeDescendants,
         keepQueued: lifecycle.keepQueued,
+        onSessionQueueClearApplied: options.onSessionQueueClearApplied,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
         markPhase: lifecycle.markPhase,
@@ -404,12 +417,14 @@ export async function handleChatAbortRequestWithLifecycle(
             throw new Error("Run changed before input removal; refresh and retry.");
           }
         },
+        abortPointRead(captured.agentId),
       );
       if (inputWithdrawn) {
         active.adapter.abortStopReason ??= "rpc";
         active.adapter.abortDiagnosticReason ??= params.userInitiated ? "user-stop" : "rpc";
         inputWithdrawn = hold.commit("rpc");
         if (inputWithdrawn) {
+          options.onSessionQueueClearApplied?.();
           emitSessionsChanged(
             context,
             { ...captured, reason: "agent.input.settled" },
@@ -659,7 +674,10 @@ export async function handleChatAbortRequestWithLifecycle(
     afterParent: cancelWorker,
     stoppedSession: { agentId: agentId ?? abortAgentId, sessionKey },
     notifyStoppedSubagents: true,
-    onAborted: () => lifecycle.onExactRunAborted?.(runId),
+    onAborted: () => {
+      options.onSessionQueueClearApplied?.();
+      lifecycle.onExactRunAborted?.(runId);
+    },
   });
   const descendantError = descendantAbortError(descendants, "Parent run");
   const errors: unknown[] = failure ? [failure.error] : [];

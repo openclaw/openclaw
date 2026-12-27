@@ -20,6 +20,7 @@ import {
   promoteSidebarPanel,
   sidebarMainPanel,
 } from "./sidebar-layout.ts";
+import { insertPane, singlePaneLayout } from "./split-layout.ts";
 
 const panelCases = [
   { key: "b", slot: "workspace", altKey: false },
@@ -122,16 +123,26 @@ describe("chat pane sidebar toggles", () => {
     const createResult = vi.fn();
     state.sessions.createResult = createResult;
     const onPaneSessionChange = vi.fn(
-      (_paneId: string, _key: string, options?: PaneSessionChangeOptions) => {
-        options?.splitRight?.pending?.({
-          visible: () => true,
-          activate: vi.fn(),
-          selected: () => true,
-          isOpen: () => true,
-          open: vi.fn(),
+      (_paneId: string, key: string, options?: PaneSessionChangeOptions) => {
+        const next = insertPane(singlePaneLayout("c1", "p1", state.sessionKey), "p1", key, "right");
+        let layout = next;
+        return options?.splitRight?.({
+          context: () => pane.context,
+          paneId: "p1",
+          sourceSessionKey: state.sessionKey,
+          sessionKey: key,
+          next,
+          sources: new Map(),
+          layout: () => layout,
+          narrow: () => false,
+          navigable: () => true,
+          routeSessionKey: () => state.sessionKey,
+          persist: (saved) => {
+            layout = saved;
+          },
+          navigate: vi.fn(),
           close: vi.fn(),
         });
-        return true;
       },
     );
     pane.onPaneSessionChange = onPaneSessionChange;
