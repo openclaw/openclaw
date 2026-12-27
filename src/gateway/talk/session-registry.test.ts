@@ -98,7 +98,7 @@ it("joins a late transcription relay on the same connection while early cleanup 
     }
   }));
 
-it.each(["realtime-relay", "browser-control", "transcription-relay"])(
+it.each(["realtime-relay", "browser-control", "transcription-relay"] as const)(
   "joins a late %s cleanup after the early provider close rejects",
   (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -163,6 +163,23 @@ it("starts the Talk persistence grace period at close, not at early provider cle
       await Promise.allSettled([close.drain()]);
       vi.useRealTimers();
     }
+  }));
+
+it("does not enter voice-session settlement for an empty final scan", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const early = vi.fn(() => Promise.resolve());
+    const close = prepareClose([{ connId: "empty-final" }], log);
+    register("empty-final", "realtime-relay", early);
+    close.beginProviderClose();
+    await early.mock.results[0]?.value;
+    // Seal admissions the way the shutdown prelude does after the early provider
+    // close: an empty final scan must skip the settlement entry entirely.
+    const accepted = captureClientVoiceSessionSettlement();
+    const beginClose = accepted.run(() => AsyncLocalStorage.bind(close.beginClose));
+    accepted.release();
+    beginClose();
+    await expect(close.drain()).resolves.toBeUndefined();
+    expect(log.warn).not.toHaveBeenCalled();
   }));
 
 it.each(["reopened", "revoked"])("drains cleanup with %s admission", (admission) =>

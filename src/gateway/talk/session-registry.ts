@@ -154,10 +154,51 @@ export function prepareTalkConnectionClose(
   const started = new WeakSet<TalkConnectionCleanup>();
   let early: Promise<void> | undefined;
   let final: Promise<void> | undefined;
+  const selectUnstartedCleanups = (connIds: Iterable<string>) => {
+    const selected: Array<{
+      connId: string;
+      kind: TalkConnectionCleanupKind;
+      cleanup: TalkConnectionCleanup;
+    }> = [];
+    for (const connId of connIds) {
+      const cleanups = [...(talkConnectionCleanups.get(connId) ?? [])];
+      for (const [kind, cleanup] of cleanups) {
+        if (started.has(cleanup)) {
+          continue;
+        }
+        started.add(cleanup);
+        selected.push({ connId, kind, cleanup });
+      }
+    }
+    return selected;
+  };
+  const closeSelectedCleanups = async (
+    selected: Array<{
+      connId: string;
+      kind: TalkConnectionCleanupKind;
+      cleanup: TalkConnectionCleanup;
+    }>,
+  ): Promise<void> => {
+    const pending: Promise<void>[] = [];
+    for (const { connId, kind, cleanup } of selected) {
+      try {
+        pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup)));
+      } catch (error) {
+        pending.push(Promise.reject(error instanceof Error ? error : new Error(String(error))));
+      }
+    }
+    const results = await Promise.allSettled(pending);
+    throwSettledAggregate(results, "Talk provider cleanup did not complete");
+  };
   const startProviderClose = () => {
     const connIds = Array.from(clients, (client) => client.connId);
-    const cleanup = () => closeTalkConnections(connIds, started);
-    const pending = withClientVoiceSessionSettlement(cleanup, async (error) => {
+    // Select unstarted callbacks BEFORE entering voice-session settlement: an empty
+    // final scan must not enter (and fail on) the sealed state-read admission.
+    const selected = selectUnstartedCleanups(connIds, started);
+    const cleanup = () => closeSelectedCleanups(selected);
+    const pending = selected.length === 0
+      ? Promise.resolve()
+      : withClientVoiceSessionSettlement(cleanup, async (error) => {
       try {
         await cleanup();
       } catch (cleanupError) {
