@@ -28,6 +28,18 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "inner-finally",
+      "async function run(){const opts={};while(true){try{try{opts.timeout=5000;await connect();return;}finally{opts.timeout=configured;}}catch{break;}finally{close();}}return axios.get(url,opts);}",
+      null,
+    ],
+    [
+      "ts",
+      "config-read",
+      "async function run(){const opts={timeout:5000};while(true){try{opts.timeout=settings.network.timeout;await connect();return;}catch{break;}finally{close();}}return axios.get(url,opts);}",
+      true,
+    ],
+    [
+      "ts",
       "catch-fallback",
       "async function run(){ const opts={};while(true){try{opts.timeout=5000;await connect();return;}catch{break;}finally{close();}}return axios.get(url,opts);}",
       true,

@@ -1099,26 +1099,31 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       state = new Map(entered);
       const outerExceptions = exceptions;
       const failures: State[] = [];
-      if (node.catchClause) {
-        exceptions = failures;
-      }
+      exceptions = failures;
       const normal = collectRequestObjects(node.tryBlock, pending);
-      exceptions = outerExceptions;
       const afterTry = state;
       if (node.catchClause) {
         state = failures.length
           ? failures.reduce((left, right) => joinWrites(entered, left, right))
           : new Map(entered);
+        failures.length = 0;
       }
       const recovered = node.catchClause && collectRequestObjects(node.catchClause.block, pending);
+      exceptions = outerExceptions;
       const fallthrough =
         normal && recovered ? joinWrites(entered, afterTry, state) : normal ? afterTry : state;
-      for (const exit of pending) {
-        state = exit;
-        if (collectRequestObjects(node.finallyBlock, breaks)) {
-          breaks.push(state);
+      const cleanup = node.finallyBlock;
+      const propagate = (paths: State[], target: State[] | undefined) => {
+        if (!target || paths.length === 0) {
+          return;
         }
-      }
+        state = paths.reduce((left, right) => joinWrites(entered, left, right));
+        if (collectRequestObjects(cleanup, breaks)) {
+          target.push(state);
+        }
+      };
+      propagate(pending, breaks);
+      propagate(failures, outerExceptions);
       state = fallthrough;
       return collectRequestObjects(node.finallyBlock, breaks) && Boolean(normal || recovered);
     }
@@ -1205,6 +1210,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       (ts.isCallExpression(node) ||
         ts.isNewExpression(node) ||
         ts.isAwaitExpression(node) ||
+        ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+          !(
+            ts.isBinaryExpression(node.parent) &&
+            node.parent.left === node &&
+            node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+          )) ||
         ts.isThrowStatement(node))
     ) {
       exceptions.push(new Map(state));
