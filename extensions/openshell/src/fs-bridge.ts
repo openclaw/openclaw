@@ -507,11 +507,20 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         : listingHostRoot;
     try {
       const hasNestedPublishedRoot = this.hasNestedPublishedRoot(target.containerPath);
+      const shadowPaths = this.mirrorShadowPathsForRoot(listingHostRoot);
       const hostDirectoryExists = await this.mirrorHostDirectoryExistsForListing(
         listingHostRoot,
         directoryPath,
       );
-      if (!hostDirectoryExists && !hasNestedPublishedRoot) {
+      let hostDirectoryVisible = false;
+      if (hostDirectoryExists) {
+        hostDirectoryVisible = await isMirrorPublishedPath({
+          hostRoot: listingHostRoot,
+          hostPath: directoryPath,
+          shadowPaths,
+        });
+      }
+      if (!hostDirectoryVisible && !hasNestedPublishedRoot) {
         throw new Error(
           `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
         );
@@ -523,8 +532,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         directoryPath,
         directoryRemotePath: target.containerPath,
         publishedRoots: containerMounts.map((mount) => mount.remote),
-        shadowPaths: this.mirrorShadowPathsForRoot(listingHostRoot),
-        hostDirectoryMissing: !hostDirectoryExists,
+        shadowPaths,
+        hostDirectoryMissing: !hostDirectoryVisible,
       });
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Sandbox copy listing failed")) {

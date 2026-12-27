@@ -534,6 +534,34 @@ it("omits workspace shadow paths from mirror copy sources and listings", async (
   ).rejects.toThrow("boundary checks failed");
 });
 
+it("lists only published children beneath an excluded mirror parent", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox/hooks/agent";
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await seedLocal("hooks/hostonly.txt", "secret");
+  await seedLocal("readme.txt", "ok");
+  await fs.mkdir(agentDir(), { recursive: true });
+  await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([
+    { name: "hooks", isDirectory: true, isFile: false },
+    { name: "readme.txt", isDirectory: false, isFile: true },
+  ]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/hooks",
+      expectedPolicyPath: "/sandbox/hooks",
+    }),
+  ).resolves.toEqual([{ name: "agent", isDirectory: true, isFile: false }]);
+});
+
 it("removes host entries that block workspace shadow ancestors", async () => {
   await seedLocal(".openclaw", "blocking-host-file");
   await seedLocal("visible.txt", "visible");

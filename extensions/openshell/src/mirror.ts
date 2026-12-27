@@ -58,6 +58,33 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
     : undefined;
 }
 
+type MirrorResolvedEntry = {
+  name: string;
+  stats: NonNullable<Awaited<ReturnType<typeof lstatIfExists>>>;
+};
+
+async function mirrorResolveEntry(
+  parentDir: string,
+  requestedName: string,
+): Promise<MirrorResolvedEntry | undefined> {
+  const requestedPath = path.join(parentDir, requestedName);
+  const requestedStats = await lstatIfExists(requestedPath, "ENOENT");
+  if (!requestedStats) {
+    return undefined;
+  }
+  const entries = await fs.readdir(parentDir);
+  if (entries.includes(requestedName)) {
+    return { name: requestedName, stats: requestedStats };
+  }
+  const lower = normalizeLowercaseStringOrEmpty(requestedName);
+  const actualName = entries.find((entry) => normalizeLowercaseStringOrEmpty(entry) === lower);
+  if (!actualName) {
+    return { name: requestedName, stats: requestedStats };
+  }
+  const actualStats = await lstatIfExists(path.join(parentDir, actualName), "ENOENT");
+  return { name: actualName, stats: actualStats ?? requestedStats };
+}
+
 async function mirrorRemovedShadowPrefixes(
   hostRoot: string,
   shadowPaths: readonly string[],
@@ -66,17 +93,22 @@ async function mirrorRemovedShadowPrefixes(
   for (const shadow of shadowPaths) {
     const parts = shadow.split("/").filter(Boolean);
     let cursor = hostRoot;
+    const actualParts: string[] = [];
     for (const [index, part] of parts.entries()) {
-      const next = path.join(cursor, part);
-      const stats = await lstatIfExists(next, "ENOENT");
-      if (!stats) {
+      const entry = await mirrorResolveEntry(cursor, part);
+      if (!entry) {
         break;
       }
-      if (index === parts.length - 1 || stats.isSymbolicLink() || !stats.isDirectory()) {
-        removed.push(parts.slice(0, index + 1).join("/"));
+      actualParts.push(entry.name);
+      if (
+        index === parts.length - 1 ||
+        entry.stats.isSymbolicLink() ||
+        !entry.stats.isDirectory()
+      ) {
+        removed.push(actualParts.join("/"));
         break;
       }
-      cursor = next;
+      cursor = path.join(cursor, entry.name);
     }
   }
   return removed;
@@ -91,17 +123,6 @@ export async function isMirrorPublishedPath(params: {
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return false;
   }
-  const relativePosix = relative.split(path.sep).join("/");
-  const removedShadowPrefixes = params.shadowPaths
-    ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
-    : [];
-  if (
-    removedShadowPrefixes.some(
-      (prefix) => relativePosix === prefix || relativePosix.startsWith(`${prefix}/`),
-    )
-  ) {
-    return false;
-  }
   const rootStats = await lstatIfExists(params.hostRoot, "ENOENT");
   if (!rootStats || !rootStats.isDirectory() || rootStats.isSymbolicLink()) {
     return false;
@@ -109,30 +130,47 @@ export async function isMirrorPublishedPath(params: {
   if (await isOwnedMirrorStage(params.hostRoot)) {
     return false;
   }
+  const removedShadowPrefixes = params.shadowPaths
+    ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+    : [];
   const segments = relative.split(path.sep).filter(Boolean);
   let currentPath = params.hostRoot;
+  const actualParts: string[] = [];
   for (const [index, segment] of segments.entries()) {
-    const parentRelative = segments.slice(0, index).join("/");
+    const entry = await mirrorResolveEntry(currentPath, segment);
+    if (!entry) {
+      return false;
+    }
+    const parentRelative = actualParts.join("/");
     const excludeDirs =
       index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
     const isExcluded = createExcludeMatcher(params.hostRoot, parentRelative, excludeDirs);
-    if (await isExcluded(segment)) {
+    if (await isExcluded(entry.name)) {
       return false;
     }
-    currentPath = path.join(currentPath, segment);
-    const stats = await lstatIfExists(currentPath, "ENOENT");
-    if (!stats || stats.isSymbolicLink()) {
+    actualParts.push(entry.name);
+    const actualRelative = actualParts.join("/");
+    if (
+      removedShadowPrefixes.some(
+        (prefix) => actualRelative === prefix || actualRelative.startsWith(`${prefix}/`),
+      )
+    ) {
       return false;
     }
+    if (entry.stats.isSymbolicLink()) {
+      return false;
+    }
+    const entryPath = path.join(currentPath, entry.name);
     if (index === segments.length - 1) {
-      if (stats.isDirectory()) {
-        return !(await isOwnedMirrorStage(currentPath));
+      if (entry.stats.isDirectory()) {
+        return !(await isOwnedMirrorStage(entryPath));
       }
-      return stats.isFile();
+      return entry.stats.isFile();
     }
-    if (!stats.isDirectory() || (await isOwnedMirrorStage(currentPath))) {
+    if (!entry.stats.isDirectory() || (await isOwnedMirrorStage(entryPath))) {
       return false;
     }
+    currentPath = entryPath;
   }
   return true;
 }
