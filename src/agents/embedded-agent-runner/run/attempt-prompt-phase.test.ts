@@ -95,8 +95,11 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
-  it.each(["replayed", "edited", "remapped"])("prepares a %s client conversation", async (kind) => {
+  it.each(["replayed", "edited", "remapped", "forked"])("prepares a %s chat", async (kind) => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    if (kind === "forked") {
+      input.preparedStreamRuntime.history.explicitChatFork = true;
+    }
     const runtime = input.prepared.sessionRuntime;
     runtime.agentSession.activeSession.agent.state.messages = [
       { role: "user", content: "Which file?", timestamp: 1 },

@@ -144,9 +144,12 @@ export async function runEmbeddedAttemptPromptPhase(
       input.sessionLock.ownedTranscriptWriteContext.assertCommitAllowed?.();
       return { promptStartedAt, transcriptLeafId };
     }
+    const shouldBoundForkHistory =
+      preparedStreamRuntime.history.explicitChatFork || attempt.sessionForkRequest?.recentHistory;
     const recorder = attempt.userTurnTranscriptRecorder;
     if (
       attempt.clientConversation &&
+      !shouldBoundForkHistory &&
       preparedUserTurnMessage?.content === attempt.prompt &&
       recorder?.replaceTextBeforePersistence &&
       !recorder.hasPersisted() &&
@@ -469,10 +472,7 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      if (
-        preparedStreamRuntime.history.explicitChatFork ||
-        attempt.sessionForkRequest?.recentHistory
-      ) {
+      if (shouldBoundForkHistory) {
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
