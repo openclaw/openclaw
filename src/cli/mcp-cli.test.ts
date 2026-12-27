@@ -263,6 +263,62 @@ it("prints only the resolved launch fingerprint or HTTP origin for trace opt-in"
   expect(await readJson("show", "remote", "--trace-target")).toBe("https://mcp.example.test");
 });
 
+it.each(["included", "mixed", "root"] as const)(
+  "saves a root MCP launch beside an include (grant map: %s)",
+  async (layout) => {
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+    const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
+    const local = { command: process.execPath, args: ["initial.mjs"] };
+    const replacement = { ...local, args: ["next.mjs"] };
+    await writeMcpServers({ local });
+    const grant: string = await readJson("show", "local", "--trace-target");
+    const file = path.join(path.dirname(configPath), "tracing.json");
+    const sibling = { other: "https://mcp.example.test" };
+    const included = layout === "root" ? sibling : { local: grant };
+    await writeFixtureJson(file, { traceContextTargets: included });
+    const before = await fs.readFile(file, "utf8");
+    const root = layout === "root" ? { local: grant } : layout === "mixed" ? sibling : undefined;
+    const directive = { $include: "./tracing.json" };
+    await writeFixtureJson(configPath, {
+      mcp: { ...directive, servers: { local }, traceContextTargets: root },
+    });
+    const current = async () => {
+      const saved = await listConfiguredMcpServers();
+      if (!saved.ok) {
+        throw new Error(saved.error);
+      }
+      return saved.config.mcp;
+    };
+    expect(resolveMcpTraceTarget(await current(), "local", local)?.target).toBe("stdio");
+    await setServer(replacement, "local");
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp).toEqual({
+      ...directive,
+      servers: { local: replacement },
+      ...(layout === "included" ? {} : { traceContextTargets: layout === "mixed" ? sibling : {} }),
+    });
+    const saved = await current();
+    expect(saved?.traceContextTargets).toEqual(
+      layout === "root" ? sibling : { ...root, local: grant },
+    );
+    expect(resolveMcpTraceTarget(saved, "local", replacement)).toBeUndefined();
+  },
+);
+
+it("revokes a same-file grant when the whole MCP section is included", async () => {
+  const local = { command: process.execPath, args: ["initial.mjs"] };
+  const replacement = { ...local, args: ["next.mjs"] };
+  await writeMcpServers({ local });
+  const grant: string = await readJson("show", "local", "--trace-target");
+  const file = path.join(path.dirname(configPath), "mcp.json");
+  await writeFixtureJson(file, { servers: { local }, traceContextTargets: { local: grant } });
+  await writeFixtureJson(configPath, { mcp: { $include: "./mcp.json" } });
+  const before = await fs.readFile(configPath, "utf8");
+  await setServer(replacement, "local");
+  expect(await fs.readFile(configPath, "utf8")).toBe(before);
+  expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ servers: { local: replacement } });
+});
+
 it("prints a trace target for an extensionless Windows command in the child directory", async () => {
   const cwd = path.dirname(configPath);
   await fs.writeFile(path.join(cwd, "probe.exe"), "", { mode: 0o755 });

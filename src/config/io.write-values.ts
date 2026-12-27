@@ -3,9 +3,13 @@ import { resolveStdioMcpServerLaunchConfig, sameMcpStdioLaunch } from "../agents
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
+import { getConfigValueAtPath } from "./config-paths.js";
 import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from "./env-preserve.js";
 import { resolveConfigEnvVars } from "./env-substitution.js";
-import { collectChangedConfigPaths } from "./include-write-boundary.js";
+import {
+  collectChangedConfigPaths,
+  resolveIncludeWriteBoundary,
+} from "./include-write-boundary.js";
 import { coerceConfig, resolveConfigForRead } from "./io.read-helpers.js";
 import type { ConfigWriteInputBasis, ConfigWriteOptions } from "./io.types.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -83,18 +87,20 @@ export function prepareProjectedConfigWriteValues(
   const candidate = coerceConfig(resolution.resolvedConfigRaw);
   const authoredSourceConfig = restore(snapshot.sourceConfig);
   const previous = snapshot.sourceConfig.mcp;
-  let changedPaths: ReturnType<typeof collectChangedConfigPaths> | undefined;
+  let writePath: readonly string[] | undefined;
   const canClearTarget = (name: string) => {
     if (!snapshot.includeProvenance?.length) {
       return true;
     }
-    const { paths } = (changedPaths ??= collectChangedConfigPaths(authoredSourceConfig, restored));
+    writePath ??=
+      resolveIncludeWriteBoundary({
+        provenance: snapshot.includeProvenance,
+        changed: collectChangedConfigPaths(authoredSourceConfig, restored),
+      })?.boundaryPath ?? [];
     const targetPath = ["mcp", "traceContextTargets", name];
-    return snapshot.includeProvenance.every(({ path }) => {
-      const owns = (key: readonly string[]) => path.every((part, i) => key[i] === part);
-      const ownsTarget = owns(targetPath);
-      return paths.every((key) => owns(key) === ownsTarget);
-    });
+    return writePath.length > 0
+      ? writePath.every((part, i) => targetPath[i] === part)
+      : typeof getConfigValueAtPath(coerceConfig(snapshot.parsed), targetPath) === "string";
   };
   const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
     if (
