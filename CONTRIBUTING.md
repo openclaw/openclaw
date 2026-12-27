@@ -112,7 +112,7 @@ This rule covers deadlines that stop work or stop waiting for it. Test harness l
 
 For a new operation, use a stable name in the [timeout map](docs/gateway/configuration-reference.md#operation-timeouts). Resolve it when the operation starts, not when its module loads. For example, pass `explicitMs ?? resolveTimeoutMs("session-title", 15_000, cfg)` to the title generator. Reuse the name for callers that share the same budget. Give independent work its own name, even if the defaults match.
 
-Run `pnpm timeouts:catalog:gen` when adding or moving a deadline and `pnpm timeouts:catalog:check` to verify the [reference](docs/reference/operation-timeouts.json). Run `pnpm check:configurable-timeouts` to catch new fixed timeout options, abort signals, and cancellation timers in JavaScript and TypeScript, plus common literal waits in Swift, Kotlin, Rust, Python and shell scripts. The check blocks fixed deadlines at recognized calls. For other calls, it reports a possible timeout for review. Trace each value to the operation: a fallback in a data object is fine, but a downstream client that ignores the setting is not.
+Run `pnpm timeouts:catalog:gen` when adding or moving a deadline and `pnpm timeouts:catalog:check` to verify the [reference](docs/reference/operation-timeouts.json). Run `pnpm check:configurable-timeouts` to catch new fixed timeout options, abort signals, and cancellation timers in JavaScript and TypeScript, plus common literal waits in Swift, Kotlin, Rust, Python and shell scripts. The check blocks fixed timeout options passed to calls and constructors. Data inspection alone produces an advisory. Trace each value to the operation: a fallback in a data object is fine, but a downstream client that ignores the setting is not.
 
 ## Before You PR
 

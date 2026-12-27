@@ -73,45 +73,29 @@ function isObjectFreeze(callee: ts.Expression) {
   );
 }
 
-function takesDeadlineOptions(
-  callee: ts.Expression,
-  constants: ReadonlyMap<string, ts.Expression>,
-): boolean {
-  let node = unwrapExpression(callee);
-  const seen = new Set<ts.Node>();
-  while (!seen.has(node)) {
-    seen.add(node);
-    if (ts.isCallExpression(node)) {
-      node = unwrapExpression(node.expression);
-      continue;
-    }
-    const name = ts.isPropertyAccessExpression(node)
-      ? node.name.text
-      : ts.isIdentifier(node)
-        ? node.text
-        : "";
-    if (
-      name
-        .split(/(?=[A-Z])/u)
-        .some((word) =>
-          /^(?:request|fetch|connect|send|call|invoke|probe|wait|run|exec|spawn|download|upload|client|transport|socket|worker|server|axios|got|http|https|api|browser|page|frame|locator|goto|navigate|launch|click|dblclick|fill|hover|press|tap)$/iu.test(
-            word,
-          ),
-        )
-    ) {
-      return true;
-    }
-    const receiver = ts.isPropertyAccessExpression(node)
-      ? node.expression
-      : ts.isIdentifier(node)
-        ? constants.get(node.text)
-        : undefined;
-    if (!receiver) {
-      return false;
-    }
-    node = unwrapExpression(receiver);
+function inspectsData(callee: ts.Expression): boolean {
+  const node = unwrapExpression(callee);
+  if (ts.isIdentifier(node)) {
+    return node.text === "inspect";
   }
-  return false;
+  if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) {
+    return false;
+  }
+  const method = node.name.text;
+  switch (node.expression.text) {
+    case "Object":
+      return /^(?:keys|values|entries|hasOwn|getOwnProperty(?:Names|Symbols|Descriptors?)|isFrozen|isSealed|isExtensible)$/u.test(
+        method,
+      );
+    case "Reflect":
+      return method === "ownKeys";
+    case "JSON":
+      return method === "stringify";
+    case "console":
+      return /^(?:log|info|warn|error|debug|dir|table|trace)$/u.test(method);
+    default:
+      return false;
+  }
 }
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
@@ -202,9 +186,10 @@ function fixedTimeouts(source: ts.SourceFile) {
       (ts.isCallExpression(node) && !isObjectFreeze(node.expression)) ||
       ts.isNewExpression(node)
     ) {
-      const properties = takesDeadlineOptions(node.expression, constants)
-        ? requestProperties
-        : otherProperties;
+      const properties =
+        ts.isCallExpression(node) && inspectsData(node.expression)
+          ? otherProperties
+          : requestProperties;
       for (const argument of node.arguments ?? []) {
         collectOptions(argument, new Set(), new Set(), properties);
       }
