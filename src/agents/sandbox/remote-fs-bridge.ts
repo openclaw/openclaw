@@ -27,6 +27,7 @@ import {
 } from "./fs-bridge-stat-parse.js";
 import type {
   AdmittedDirectoryEntry,
+  CopySourceAdmission,
   SandboxFsBridge,
   SandboxFsStat,
   SandboxResolvedPath,
@@ -75,6 +76,11 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     (target, action) => this.ensureWritable(target, action),
   );
 
+  readonly copySourceAdmission: CopySourceAdmission = {
+    resolvePolicyPath: async (params) => await this.resolveCopySourcePolicyPath(params),
+    readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
+  };
+
   constructor(
     private readonly sandbox: SandboxFsBridgeContext,
     private readonly runtime: RemoteShellSandboxHandle,
@@ -111,9 +117,11 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
-  async resolveCopySourcePolicyPath(
-    params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
-  ): Promise<string> {
+  private async resolveCopySourcePolicyPath(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }): Promise<string> {
     const target = this.resolveTarget(params);
     if (await this.remotePathIsDirectory(target.containerPath, params.signal)) {
       const canonical = await this.resolveCanonicalPath({
@@ -249,10 +257,20 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           params.signal,
         );
         if (policyPath !== normalizeContainerPath(params.expectedPolicyPath)) {
-          if (await this.remotePathIsSymbolicLink(target.containerPath, params.signal)) {
+          const trailingSlash =
+            target.containerPath.length > 1 && target.containerPath.endsWith("/");
+          const symlinkProbe = trailingSlash
+            ? target.containerPath.replace(/\/+$/u, "") || "/"
+            : target.containerPath;
+          const finalSymlink = await this.remotePathIsSymbolicLink(symlinkProbe, params.signal);
+          if (!finalSymlink) {
+            throw new Error(
+              `Sandbox directory changed after authorization: ${target.containerPath}`,
+            );
+          }
+          if (!trailingSlash) {
             return [];
           }
-          throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
         }
       }
       pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
@@ -286,9 +304,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return visibleEntries;
   }
 
-  async readAdmittedDirectory(
-    params: Parameters<NonNullable<SandboxFsBridge["readAdmittedDirectory"]>>[0],
-  ): Promise<AdmittedDirectoryEntry[]> {
+  private async readAdmittedDirectoryEntries(params: {
+    filePath: string;
+    cwd?: string;
+    expectedPolicyPath: string;
+    signal?: AbortSignal;
+  }): Promise<AdmittedDirectoryEntry[]> {
     const entries = await this.readDirectoryInternal({
       filePath: params.filePath,
       cwd: params.cwd,

@@ -25,6 +25,7 @@ import {
 import { parseSandboxStatMtimeMs, parseSandboxStatSize } from "./fs-bridge-stat-parse.js";
 import type {
   AdmittedDirectoryEntry,
+  CopySourceAdmission,
   SandboxFsBridge,
   SandboxFsStat,
   SandboxResolvedPath,
@@ -40,6 +41,7 @@ import { resolveSandboxTmpfsMounts } from "./workspace-mounts.js";
 
 export type {
   AdmittedDirectoryEntry,
+  CopySourceAdmission,
   SandboxFsBridge,
   SandboxFsStat,
   SandboxResolvedPath,
@@ -72,6 +74,12 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   private readonly mounts: ReturnType<typeof buildSandboxFsMounts>;
   private readonly pathGuard: SandboxFsPathGuard;
   private readonly containerOnlyMounts: readonly string[];
+
+  readonly copySourceAdmission: CopySourceAdmission = {
+    resolvePolicyPath: async (params) =>
+      await this.pathGuard.resolveReadPolicyPath(this.resolveResolvedPath(params), params.signal),
+    readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
+  };
 
   constructor(sandbox: MountedSandboxFsBridgeContext, containerOnlyMounts?: readonly string[]) {
     this.sandbox = sandbox;
@@ -125,12 +133,6 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       this.resolveResolvedPath(params),
       params.signal,
     );
-  }
-
-  async resolveCopySourcePolicyPath(
-    params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
-  ): Promise<string> {
-    return await this.resolveReadPolicyPath(params);
   }
 
   async resolvePinnedMutationTarget(
@@ -213,9 +215,12 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     return visibleEntries;
   }
 
-  async readAdmittedDirectory(
-    params: Parameters<NonNullable<SandboxFsBridge["readAdmittedDirectory"]>>[0],
-  ): Promise<AdmittedDirectoryEntry[]> {
+  private async readAdmittedDirectoryEntries(params: {
+    filePath: string;
+    cwd?: string;
+    expectedPolicyPath: string;
+    signal?: AbortSignal;
+  }): Promise<AdmittedDirectoryEntry[]> {
     const entries = await this.readDirectoryInternal({
       filePath: params.filePath,
       cwd: params.cwd,

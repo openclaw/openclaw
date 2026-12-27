@@ -26,12 +26,11 @@ export function createSandboxContext(overrides: {
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
   readDirectory?: FsBridge["readDirectory"];
-  readAdmittedDirectory?: FsBridge["readAdmittedDirectory"];
+  copySourceAdmission?: FsBridge["copySourceAdmission"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
   resolveReadPolicyPath?: FsBridge["resolveReadPolicyPath"];
-  resolveCopySourcePolicyPath?: FsBridge["resolveCopySourcePolicyPath"];
   stat?: FsBridge["stat"];
   writeFile?: FsBridge["writeFile"];
 }): SandboxContext {
@@ -76,12 +75,11 @@ export function createSandboxContext(overrides: {
       writeFile: overrides.writeFile ?? (async () => undefined),
       mkdirp: overrides.mkdirp ?? (async () => undefined),
       readDirectory: overrides.readDirectory,
-      readAdmittedDirectory: overrides.readAdmittedDirectory,
+      copySourceAdmission: overrides.copySourceAdmission,
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,
       resolveReadPolicyPath: overrides.resolveReadPolicyPath,
-      resolveCopySourcePolicyPath: overrides.resolveCopySourcePolicyPath,
       stat:
         overrides.stat ??
         (async ({ filePath }) => ({

@@ -37,6 +37,20 @@ export type AdmittedDirectoryEntry = {
   isFile: boolean;
 };
 
+export type CopySourceAdmission = {
+  resolvePolicyPath(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }): Promise<string>;
+  readDirectory(params: {
+    filePath: string;
+    cwd?: string;
+    expectedPolicyPath: string;
+    signal?: AbortSignal;
+  }): Promise<AdmittedDirectoryEntry[]>;
+};
+
 export type SandboxFsBridge = {
   readonly pathMappings?: readonly { readonly hostRoot: string; readonly containerRoot: string }[];
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath;
@@ -45,11 +59,7 @@ export type SandboxFsBridge = {
     cwd?: string;
     signal?: AbortSignal;
   }): string | Promise<string>;
-  resolveCopySourcePolicyPath?(params: {
-    filePath: string;
-    cwd?: string;
-    signal?: AbortSignal;
-  }): string | Promise<string>;
+  copySourceAdmission?: CopySourceAdmission;
   resolvePinnedMutationTarget?(params: {
     filePath: string;
     cwd?: string;
@@ -61,12 +71,6 @@ export type SandboxFsBridge = {
     cwd?: string;
     signal?: AbortSignal;
   }): Promise<DirectoryEntry[]>;
-  readAdmittedDirectory?(params: {
-    filePath: string;
-    cwd?: string;
-    expectedPolicyPath: string;
-    signal?: AbortSignal;
-  }): Promise<AdmittedDirectoryEntry[]>;
   readFile(params: {
     filePath: string;
     cwd?: string;

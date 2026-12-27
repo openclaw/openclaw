@@ -102,7 +102,8 @@ async function authorizePhysicalCopySourceReadPath(
   if (!policy || policy.unrestricted) {
     return {};
   }
-  const resolveCopySourcePolicyPath = fsBridge.resolveCopySourcePolicyPath?.bind(fsBridge);
+  const admission = fsBridge.copySourceAdmission;
+  const resolveCopySourcePolicyPath = admission?.resolvePolicyPath.bind(admission);
   if (!resolveCopySourcePolicyPath) {
     return {};
   }
@@ -653,9 +654,15 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
-      const readAdmittedDirectory = fsBridge.readAdmittedDirectory?.bind(fsBridge);
+      const admission = fsBridge.copySourceAdmission;
+      const readAdmittedDirectory = admission?.readDirectory.bind(admission);
       let entries: DirectoryEntry[];
-      if (readPolicy.expectedPolicyPath !== undefined && readAdmittedDirectory) {
+      if (readPolicy.expectedPolicyPath !== undefined) {
+        if (!readAdmittedDirectory) {
+          throw new Error(
+            `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
+          );
+        }
         const listed = await readAdmittedDirectory({
           filePath: params.sourcePath,
           expectedPolicyPath: readPolicy.expectedPolicyPath,

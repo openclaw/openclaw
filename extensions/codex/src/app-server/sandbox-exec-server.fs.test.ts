@@ -198,7 +198,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const socket = await connect({
       copyFile,
       stat,
-      resolveCopySourcePolicyPath: async () => "/workspace/private/secret.txt",
+      copySourceAdmission: {
+        resolvePolicyPath: async () => "/workspace/private/secret.txt",
+        readDirectory: async () => [],
+      },
     });
     let error: Error | undefined;
     try {
@@ -224,7 +227,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const copyFile = vi.fn(async () => undefined);
     const socket = await connect({
       copyFile,
-      resolveCopySourcePolicyPath: async () => "/workspace/public/ok.txt",
+      copySourceAdmission: {
+        resolvePolicyPath: async () => "/workspace/public/ok.txt",
+        readDirectory: async () => [],
+      },
     });
     await expect(
       copy(socket, "public/alias.txt", "public/copied.txt", {
@@ -258,7 +264,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       mkdirp,
       readFile,
       stat,
-      resolveCopySourcePolicyPath: async () => "/workspace/public/drafts",
+      copySourceAdmission: {
+        resolvePolicyPath: async () => "/workspace/public/drafts",
+        readDirectory: async () => [],
+      },
     });
     await expect(
       copy(socket, "public/drafts-link", "public/backup", {
@@ -280,11 +289,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const readAdmittedDirectory = vi.fn(async () => [
       { name: "child.txt", isDirectory: false, isFile: true },
     ]);
+    const copySourceAdmission = {
+      resolvePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      readDirectory: readAdmittedDirectory,
+    };
     const socket = await connect({
       copyFile,
       mkdirp,
-      readAdmittedDirectory,
-      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      copySourceAdmission,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
         pinnedPath: filePath,
@@ -329,10 +341,13 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const readAdmittedDirectory = vi.fn(async () => {
       throw new Error("Sandbox directory changed after authorization: /workspace/public/dir");
     });
+    const copySourceAdmission = {
+      resolvePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      readDirectory: readAdmittedDirectory,
+    };
     const socket = await connect({
       mkdirp,
-      readAdmittedDirectory,
-      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      copySourceAdmission,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
         pinnedPath: filePath,
@@ -358,11 +373,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const copyFile = vi.fn(async () => undefined);
     const mkdirp = vi.fn(async () => undefined);
     const readAdmittedDirectory = vi.fn(async () => []);
+    const copySourceAdmission = {
+      resolvePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      readDirectory: readAdmittedDirectory,
+    };
     const socket = await connect({
       copyFile,
       mkdirp,
-      readAdmittedDirectory,
-      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      copySourceAdmission,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
         pinnedPath: filePath,
@@ -407,7 +425,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         stderr: Buffer.alloc(0),
         code: 0,
       }),
-      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
         pinnedPath: filePath,

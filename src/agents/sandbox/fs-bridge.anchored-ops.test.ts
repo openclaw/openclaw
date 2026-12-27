@@ -137,7 +137,10 @@ describe("sandbox fs bridge anchored ops", () => {
     const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "nested" });
     expect(expectedPolicyPath).toBe("/workspace/nested");
     await expect(
-      bridge.readAdmittedDirectory!({ filePath: "nested", expectedPolicyPath: "/workspace/other" }),
+      bridge.copySourceAdmission!.readDirectory({
+        filePath: "nested",
+        expectedPolicyPath: "/workspace/other",
+      }),
     ).rejects.toThrow("changed after authorization");
     const run = mockedExecDockerRaw.getMockImplementation()!;
     mockedExecDockerRaw.mockImplementation(async (args, options) =>
@@ -146,7 +149,7 @@ describe("sandbox fs bridge anchored ops", () => {
         : run(args, options),
     );
     await expect(
-      bridge.readAdmittedDirectory!({ filePath: "nested", expectedPolicyPath }),
+      bridge.copySourceAdmission!.readDirectory({ filePath: "nested", expectedPolicyPath }),
     ).resolves.toEqual([{ name: "child.txt", isDirectory: false, isFile: true }]);
   });
 
@@ -167,7 +170,7 @@ describe("sandbox fs bridge anchored ops", () => {
       { name: "status.json", isDirectory: false },
     ]);
     await expect(
-      bridge.readAdmittedDirectory!({
+      bridge.copySourceAdmission!.readDirectory({
         filePath: "openclaw-id",
         expectedPolicyPath: "/workspace/openclaw-id",
       }),
