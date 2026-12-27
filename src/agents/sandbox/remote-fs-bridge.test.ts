@@ -385,6 +385,40 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "sanitizes admitted directory listing failures",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("real/file.txt", "ok");
+      const original = fixture.runtime.runRemoteShellScript.bind(fixture.runtime);
+      const runtime = {
+        ...fixture.runtime,
+        async runRemoteShellScript(command: Parameters<typeof original>[0]) {
+          if (command.script.includes("openclaw-admitted-directory-listing")) {
+            return {
+              stdout: Buffer.alloc(0),
+              stderr: Buffer.from("Traceback (most recent call last): PermissionError"),
+              code: 1,
+            };
+          }
+          return await original(command);
+        },
+      };
+      const bridge = createWorkspaceBridge(fixture.workspaceDir, runtime);
+      let error: Error | undefined;
+      try {
+        await bridge.copySourceAdmission!.readDirectory({
+          filePath: "real",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
+        });
+      } catch (caught) {
+        error = caught as Error;
+      }
+      expect(error?.message).toContain("Cannot copy sandbox directory");
+      expect(error?.message).not.toContain("Traceback");
+    },
+  );
+
   it.each([false, true])("resolves equal-root ownership (protected=%s)", (protectedRoot) => {
     const workspaceDir = path.resolve("mapping-workspace");
     const agentWorkspaceDir = path.resolve("mapping-agent");

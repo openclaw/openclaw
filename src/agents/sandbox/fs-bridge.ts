@@ -212,9 +212,8 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         signal: params.signal,
       });
       if (listingResult.code !== 0) {
-        const stderr = listingResult.stderr.toString("utf8").trim();
         throw new Error(
-          stderr || `sandbox directory listing failed with code ${listingResult.code}`,
+          `Cannot copy sandbox directory ${target.containerPath}: enumeration failed because the directory changed or is not readable; verify the source directory and retry.`,
         );
       }
       const entries = parseAdmittedDirectoryOutput(listingResult.stdout.toString("utf8"));

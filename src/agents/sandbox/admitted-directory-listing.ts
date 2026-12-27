@@ -11,7 +11,7 @@ export const ADMITTED_DIRECTORY_PYTHON = [
   "import errno, json, os, stat, sys",
   "root = sys.argv[1]",
   "relative = sys.argv[2]",
-  "expected = os.path.realpath(sys.argv[3])",
+  "expected = sys.argv[3]",
   "o_path = getattr(os, 'O_PATH', None)",
   "dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
   "path_flags = (o_path if o_path is not None else os.O_RDONLY) | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",

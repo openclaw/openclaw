@@ -292,6 +292,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           listingPin.mountRootPath,
           listingPin.relativeParentPath,
           canonical.canonicalPath,
+          target.containerPath,
           params.signal,
         );
         const visibleEntries = omitOpenClawIdKeys(
@@ -333,6 +334,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     mountRootPath: string,
     relativeParentPath: string,
     expectedPath: string,
+    displayPath: string,
     signal?: AbortSignal,
   ): Promise<AdmittedDirectoryEntry[]> {
     const result = await this.runtime.runRemoteShellScript({
@@ -342,8 +344,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       allowFailure: true,
     });
     if (result.code !== 0) {
-      const stderr = result.stderr.toString("utf8").trim();
-      throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
+      throw new Error(
+        `Cannot copy sandbox directory ${displayPath}: enumeration failed because the directory changed or is not readable; verify the source directory and retry.`,
+      );
     }
     return parseAdmittedDirectoryOutput(result.stdout.toString("utf8"));
   }

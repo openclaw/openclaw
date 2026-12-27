@@ -178,6 +178,31 @@ describe("sandbox fs bridge anchored ops", () => {
     ).rejects.toThrow("protected entries are omitted");
   });
 
+  it("sanitizes admitted directory listing failures", async () => {
+    await fs.mkdir(path.join(workspaceDir, "nested"), { recursive: true });
+    const run = mockedExecDockerRaw.getMockImplementation()!;
+    mockedExecDockerRaw.mockImplementation(async (args, options) =>
+      getDockerScript(args).includes("openclaw-admitted-directory-listing")
+        ? {
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from("Traceback (most recent call last): PermissionError"),
+            code: 1,
+          }
+        : run(args, options),
+    );
+    let error: Error | undefined;
+    try {
+      await bridge.copySourceAdmission!.readDirectory({
+        filePath: "nested",
+        expectedPolicyPath: "/workspace/nested",
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error?.message).toContain("Cannot copy sandbox directory /workspace/nested");
+    expect(error?.message).not.toContain("Traceback");
+  });
+
   it("rejects final file symlink copy sources when the expected policy path is supplied", async () => {
     mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
     const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias-leaf.txt" });
