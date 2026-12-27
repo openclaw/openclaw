@@ -193,7 +193,6 @@ export async function prepareSessionFileWorkspace(
                 rootDir: layout.workspaceRoot,
                 workspaceDir: layout.sandboxWorkspaceDir,
                 create: layout.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none",
-                assertCurrent,
                 guard: { assertHost: assertCurrent, beforeLegacyApply: assertCurrent },
                 ...(layout.scopeKey === "shared"
                   ? {
