@@ -462,6 +462,17 @@ function optionValue(property: ts.Node) {
   return undefined;
 }
 
+function constantAt(value: ts.Identifier, constants: Map<string, ts.Expression>, checker: Checker) {
+  const initializer = constants.get(value.text);
+  if (!initializer) {
+    return undefined;
+  }
+  const symbol = ts.isShorthandPropertyAssignment(value.parent)
+    ? checker.getShorthandAssignmentValueSymbol(value.parent)
+    : checker.getSymbolAtLocation(value);
+  return symbol?.valueDeclaration?.resolve() === initializer.parent ? initializer : undefined;
+}
+
 function namedJsonLists(
   source: ts.SourceFile,
   constants: Map<string, ts.Expression>,
@@ -471,19 +482,8 @@ function namedJsonLists(
     const seen = new Set<ts.Expression>();
     let value: ts.Expression = expression;
     while (ts.isIdentifier(value)) {
-      const initializer = constants.get(value.text);
+      const initializer = constantAt(value, constants, checker);
       if (!initializer || seen.has(initializer)) {
-        return undefined;
-      }
-      const symbol = ts.isShorthandPropertyAssignment(value.parent)
-        ? checker.getShorthandAssignmentValueSymbol(value.parent)
-        : checker.getSymbolAtLocation(value);
-      const declaration = symbol?.valueDeclaration?.resolve();
-      if (
-        !declaration ||
-        !ts.isVariableDeclaration(declaration) ||
-        declaration.initializer !== initializer
-      ) {
         return undefined;
       }
       seen.add(initializer);
@@ -764,7 +764,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     const seen = new Set<string>();
     let value: ts.Expression = binding;
     while (ts.isIdentifier(value)) {
-      const initial = constants.get(value.text);
+      const initial = constantAt(value, constants, checker);
       if (!initial) {
         const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
         if (
@@ -1146,7 +1146,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       return node.text;
     }
     if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
-      const initializer = constants.get(node.text);
+      const initializer = constantAt(node, constants, checker);
       return initializer && fixedValue(initializer, false);
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {

@@ -28,6 +28,18 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "lexical-json",
+      "function timeout(){} function local(){const timeout=0;}axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
+      true,
+    ],
+    [
+      "ts",
+      "lexical-zero",
+      "const timeout=0;axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout}))})",
+      false,
+    ],
+    [
+      "ts",
       "known-options",
       "const body=JSON.stringify({timeoutMs:5000});const init=JSON.parse(body);client.request(init);",
       true,
