@@ -89,11 +89,8 @@ export class GatewayPendingRequests {
 
   deadlineNow = () => this.opts.nowMs?.() ?? performance.now();
 
-  receiveHello(frame: ResponseFrame, at: number) {
-    if (frame.ok && this.#pending.get(frame.id)?.method === "connect") {
-      this.helloAt = at;
-      this.settleCursor?.();
-    }
+  isHello(frame: ResponseFrame) {
+    return frame.ok && this.#pending.get(frame.id)?.method === "connect";
   }
 
   setSuspensionPhase(phase: unknown): void {
@@ -195,7 +192,6 @@ export class GatewayPendingRequests {
       let startupRetry: ReturnType<typeof setTimeout> | undefined;
       let startupRetryDelayMs = 0;
       let inFlight = false;
-      let deadline: number | undefined;
       const pending: GatewayPendingRequest = {
         resolve: (value) => resolve(value as T),
         reject,
@@ -253,8 +249,10 @@ export class GatewayPendingRequests {
         return;
       }
       pending.cleanup = cleanup;
+      let deadline: number | undefined;
       const mode = options?.initialHistoryResponseWindow;
-      const split = mode === "afterHello" || typeof mode === "object";
+      const cursorWindow = deferUntilHello === "cursor" && mode !== false;
+      const split = cursorWindow || mode === "afterHello" || typeof mode === "object";
       const armTimeout = (start = this.deadlineNow(), timeoutMs = requestMs) => {
         clearTimeout(timeout);
         if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
@@ -284,14 +282,14 @@ export class GatewayPendingRequests {
             if (retire(error.code)) {
               reject(error);
             }
-          } else if (isPending() && mode !== false) {
+          } else if (isPending() && cursorWindow) {
             armTimeout(this.helloAt);
           }
         };
       }
       if (deferUntilHello && typeof mode === "object") {
         armTimeout(undefined, resolveSafeTimeoutDelayMs(mode.beforeHelloMs, { minMs: 0 }));
-      } else if (!split && (deferUntilHello !== "cursor" || mode === false)) {
+      } else if (!split) {
         armTimeout();
       }
       signal?.addEventListener("abort", onAbort, { once: true });

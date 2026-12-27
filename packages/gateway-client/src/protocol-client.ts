@@ -464,7 +464,9 @@ export class GatewayProtocolClient<TPlan> {
         if (decision.keepOpen) {
           this.#clearHandshakeTimer();
           this.#requests.settleCursor?.(requestError);
-          this.#requests.flush(requestError);
+          if (this.#isActive(socket, generation)) {
+            this.#requests.flush(requestError);
+          }
           return;
         }
         if (decision.stop) {
@@ -547,8 +549,9 @@ export class GatewayProtocolClient<TPlan> {
     if (!isGatewayResponseFrame(parsed)) {
       return;
     }
-    if (this.#handshake < Handshake.Hello && socket.isOpen()) {
-      this.#requests.receiveHello(parsed, receivedAt);
+    if (this.#handshake < Handshake.Hello && socket.isOpen() && this.#requests.isHello(parsed)) {
+      this.#requests.helloAt = receivedAt;
+      this.#requests.settleCursor?.();
       if (!this.#canDeliver(socket, generation)) {
         return;
       }
