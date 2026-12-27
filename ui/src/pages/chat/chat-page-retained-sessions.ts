@@ -30,6 +30,8 @@ export const QUEUED_EDIT_RETENTION_CHANGE_EVENT = "openclaw:queued-edit-retentio
 
 const RETAINED_SESSIONS_PER_PANE = 3;
 const SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS = 5_000;
+// Longest the current pane stays up while the target's stored snapshot is read.
+const SESSION_SNAPSHOT_HOLD_MS = 150;
 
 type RetentionBindings = {
   context: () => ApplicationContext | undefined;
@@ -39,6 +41,7 @@ type RetentionBindings = {
   narrow: () => boolean;
   selectReplacement: (paneId: string, sourceSessionKey: string, sessionKey: string) => void;
   adoptNavigation: (paneId: string, sessionKey: string, agentId?: string) => void;
+  warmSnapshot: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
 };
 
 export class ChatPageRetainedSessions {
@@ -49,6 +52,7 @@ export class ChatPageRetainedSessions {
   private preview: (SessionNavigationIntent & { href: string; paneId: string }) | null = null;
   private previewFrame: number | undefined;
   private previewTimer: number | undefined;
+  private snapshotHold: number | undefined;
   private finishTyping?: () => (() => void) | undefined;
   private stopEvents: (() => void)[] = [];
 
@@ -415,6 +419,33 @@ export class ChatPageRetainedSessions {
       (key) => areUiSessionKeysEquivalent(key, intent.sessionKey),
     );
     if (
+      activePane &&
+      !retainedKey &&
+      intent.face === "chat" &&
+      !areUiSessionKeysEquivalent(activePane.sessionKey, intent.sessionKey)
+    ) {
+      // A new pane paints its stored snapshot in its mount frame only if the read finished first.
+      const warming = this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
+      if (warming) {
+        event.preventDefault();
+        const href = window.location.href;
+        const release = () => {
+          if (this.snapshotHold !== hold) {
+            return;
+          }
+          window.clearTimeout(hold);
+          this.snapshotHold = undefined;
+          if (this.host.isConnected && window.location.href === href) {
+            intent.commit();
+          }
+        };
+        const hold = window.setTimeout(release, SESSION_SNAPSHOT_HOLD_MS);
+        this.snapshotHold = hold;
+        void warming.finally(release);
+      }
+      return;
+    }
+    if (
       !activePane ||
       !retainedKey ||
       (this.findPane(activePane.id, retainedKey)?.routeFace ?? "chat") !== intent.face ||
@@ -487,6 +518,9 @@ export class ChatPageRetainedSessions {
       window.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
     }
+    // A newer intent, history step, suspension or disposal retires a held open.
+    window.clearTimeout(this.snapshotHold);
+    this.snapshotHold = undefined;
     this.preview = null;
     this.finishTyping?.();
     this.finishTyping = undefined;

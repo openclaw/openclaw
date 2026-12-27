@@ -9,7 +9,15 @@ export type AgentStepSession = {
   lifecycleRevision?: string;
 };
 
+export type SessionsSendReplyDestination = {
+  channel: string;
+  to: string;
+  accountId?: string;
+  threadId?: string;
+};
+
 export type SessionsSendToolOptions = {
+  replyDestination?: SessionsSendReplyDestination;
   swarmCollector?: boolean;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   execOverrides?: ExecPolicyOverrides;

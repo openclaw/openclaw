@@ -356,7 +356,7 @@ async function prepareCodexInferenceRoute(params: {
             bindModelExecution: params.boundedModel
               ? createCodexBoundedInferenceModelBinding({
                   model: params.boundedModel,
-                  assertCurrent,
+                  assertCurrent: assertClient,
                 })
               : createCodexInferenceModelBinding({
                   client,

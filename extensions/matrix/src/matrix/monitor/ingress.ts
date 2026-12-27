@@ -21,6 +21,7 @@ type MatrixIngressEvent = {
 type MatrixIngressPayload = MatrixIngressEvent & { version: 1 };
 
 const MatrixIngressPayloadError = createChannelIngressError("MatrixIngressPayloadError");
+const MATRIX_DECRYPT_RETRY_INTERVAL_MS = 3 * 60_000;
 
 function inspectMatrixIngressEvent(raw: MatrixIngressEvent) {
   if (
@@ -38,7 +39,7 @@ function inspectMatrixIngressEvent(raw: MatrixIngressEvent) {
 
 export function createMatrixIngressMonitor(params: {
   accountId: string;
-  client: Pick<MatrixClient, "hydrateEvents" | "crypto">;
+  client: Pick<MatrixClient, "hydrateEvents" | "crypto" | "on" | "off">;
   startupMs: number;
   shouldAwaitDecryption: (roomId: string, event: MatrixRawEvent) => Promise<boolean>;
   dispatch: (
@@ -56,6 +57,42 @@ export function createMatrixIngressMonitor(params: {
     }));
   let lastReceivedAt = 0;
   let initializeOrder: Promise<void> | undefined;
+  const pendingDecryptions = new Map<string, { roomId: string; retry: () => Promise<void> }>();
+  const deferDecryption = (
+    roomId: string,
+    event: MatrixRawEvent,
+    lifecycle: ChannelIngressMonitorLifecycle,
+  ): ChannelIngressMonitorDeliveryResult => {
+    lifecycle.onDeferred();
+    let settled = false;
+    const retry = async () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(retryTimer);
+      clearInterval(heartbeatTimer);
+      pendingDecryptions.delete(event.event_id);
+      lifecycle.abortSignal.removeEventListener("abort", scheduleRetry);
+      await lifecycle.onCancelled?.();
+      monitor.requestDrain();
+    };
+    const scheduleRetry = () => {
+      void retry().catch((error: unknown) => params.onError?.(error));
+    };
+    const retryTimer = setTimeout(scheduleRetry, MATRIX_DECRYPT_RETRY_INTERVAL_MS);
+    retryTimer.unref?.();
+    const heartbeatTimer = lifecycle.deferredHeartbeatIntervalMs
+      ? setInterval(() => lifecycle.onDeferredHeartbeat?.(), lifecycle.deferredHeartbeatIntervalMs)
+      : undefined;
+    heartbeatTimer?.unref?.();
+    pendingDecryptions.set(event.event_id, { roomId, retry });
+    lifecycle.abortSignal.addEventListener("abort", scheduleRetry, { once: true });
+    if (lifecycle.abortSignal.aborted) {
+      scheduleRetry();
+    }
+    return { kind: "deferred" };
+  };
   const monitor = createChannelIngressMonitor<
     MatrixIngressEvent,
     MatrixIngressEvent,
@@ -95,7 +132,7 @@ export function createMatrixIngressMonitor(params: {
         if (!(await params.shouldAwaitDecryption(roomId, event))) {
           return;
         }
-        throw new Error("Matrix ingress event is waiting for decryption");
+        return deferDecryption(roomId, event, lifecycle);
       }
       return await params.dispatch(roomId, hydrated, lifecycle);
     },
@@ -112,6 +149,13 @@ export function createMatrixIngressMonitor(params: {
     },
     onError: params.onError,
   });
+  const onDecrypted = (roomId: string, event: MatrixRawEvent) => {
+    const pending = pendingDecryptions.get(event.event_id);
+    if (pending?.roomId === roomId) {
+      void pending.retry().catch((error: unknown) => params.onError?.(error));
+    }
+  };
+  params.client.on("room.decrypted_event", onDecrypted);
 
   const admitSync: MatrixSyncIngressHandler = async (sync, { hasSavedSync, cached }) => {
     const events: MatrixIngressEvent[] = [];
@@ -182,7 +226,10 @@ export function createMatrixIngressMonitor(params: {
   return {
     admitSync,
     start: monitor.start,
-    stop: monitor.stop,
+    stop: async () => {
+      params.client.off("room.decrypted_event", onDecrypted);
+      await monitor.stop();
+    },
     waitForIdle: monitor.waitForIdle,
   };
 }

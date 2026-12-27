@@ -1,7 +1,7 @@
 import { isMemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { roleText } from "./access-text.ts";
 import { roleName } from "./people-format.ts";
-import type { Role } from "./types.ts";
+import type { GuestCodeModeAgent, Role } from "./types.ts";
 
 function sortedRoles(roles: Role[]): Array<Extract<Role, { defined: true }>> {
   return roles
@@ -25,6 +25,26 @@ export function definedRoles(roles: Role[]) {
 
 export function unreadySandboxRoles(roles: Role[]) {
   return definedRoles(roles).filter((role) => role.sandbox?.ready === false);
+}
+
+export function guestCodeModeAgents(roles: Role[]) {
+  const agents = new Map<string, GuestCodeModeAgent>();
+  for (const role of definedRoles(roles)) {
+    if (role.codeMode?.ready === false) {
+      for (const agent of role.codeMode.agents) {
+        agents.set(agent.agentId, agent);
+      }
+    }
+  }
+  return [...agents.values()];
+}
+
+export function switchableQuickjsAgents(roles: Role[]) {
+  return guestCodeModeAgents(roles).flatMap((agent) =>
+    agent.reason === "node_executor" && agent.quickjsUnavailable === undefined
+      ? [agent.agentId]
+      : [],
+  );
 }
 
 export function grantableRoles(roles: Role[]) {

@@ -95,6 +95,9 @@ function transformContentText(
   const next = { ...content };
   if (mode === "content" && typeof next.text === "string") {
     next.text = applyPluginTextReplacements(next.text, replacements);
+    if (next.type === "text" && next.text === content.text && !Object.hasOwn(next, "content")) {
+      return content;
+    }
   }
   if (Object.hasOwn(next, "content")) {
     next.content = transformContentText(next.content, replacements);

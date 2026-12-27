@@ -126,7 +126,7 @@ describe("project registry persistence", () => {
     });
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      await createWorktreeGitMaintenance(env)({ progress });
+      await createWorktreeGitMaintenance(env, () => ({}))({ progress });
       expect(progress.result.gitMaintenance?.stage).toBe("completed");
       expect(sql).toBeDefined();
       expect(

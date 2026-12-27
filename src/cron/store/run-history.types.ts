@@ -29,7 +29,8 @@ export type CronRunHistoryWrite = {
   runId: string;
   agentId?: string;
   startedAt: number;
-  endedAt: number;
+  endedAt?: number;
+  lastEventAt?: number;
   sessionKey?: string;
   status: string;
   error?: string;

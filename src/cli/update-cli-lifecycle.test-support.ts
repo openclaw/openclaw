@@ -13,6 +13,7 @@ import type * as GatewayEntrypoints from "../daemon/gateway-entrypoint.js";
 import * as taskProbe from "../daemon/schtasks-state-probe.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
+import * as packageJson from "../infra/package-json.js";
 import * as sqliteHeaderProbe from "../infra/sqlite-header-probe.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../infra/supervisor-markers.js";
 import * as updateTempRoot from "../infra/tmp-openclaw-dir.js";
@@ -262,9 +263,7 @@ export function registerUpdateCliLifecycle(fixture: UpdateCliLifecycleFixture): 
       return commandResult();
     });
     vi.spyOn(update.updateCliShared, "readPackageName").mockImplementation(mocks.readPackageName);
-    vi.spyOn(update.updateCliShared, "readPackageVersion").mockImplementation(
-      mocks.readPackageVersion,
-    );
+    vi.spyOn(packageJson, "readPackageVersion").mockImplementation(mocks.readPackageVersion);
     vi.spyOn(update.updateCliShared, "resolveGlobalManager").mockImplementation(
       mocks.resolveGlobalManager,
     );

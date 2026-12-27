@@ -92,9 +92,8 @@ async function setVisionModel(models = [VISION_AGENT_MODEL]) {
 }
 async function setExplicitOwnership() {
   testState.agentsConfig = { ownership: "explicit", entries: { ops: {}, research: {} } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/io.js");
+  const { clearRuntimeConfigSnapshot } = await import("../config/io.js");
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 }
 
 async function setGatewayModelCatalogForTest(

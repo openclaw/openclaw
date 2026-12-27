@@ -195,6 +195,20 @@ it.each<AuditCliCase>([
       ],
     },
   ],
+  [
+    "redirects to pages outside the docs site",
+    "[moved](/moved#section)\n[after](/missing-page)",
+    1,
+    {
+      redirects: [
+        {
+          source: "/moved",
+          destination: "https://github.com/openclaw/openclaw/blob/main/contributing/moved.md",
+        },
+      ],
+      diagnostics: ["page.mdx:2 :: /missing-page :: route/file not found"],
+    },
+  ],
   ...[false, true].map<AuditCliCase>((anchors) => [
     `malformed emitted paths (anchors=${anchors})`,
     '<Card href="/bad%" title="Component" />\n\n<a href="/bad%FF">HTML</a>\n\n<img src="/bad%2" />\n\n<CTA primaryHref="/bad%zz" secondaryHref="https://docs.openclaw.ai/bad%" />\n\n[markdown](/bad%FF)\n[reference][bad]\n\n[bad]: /bad%FF\n\n[after](/missing-page)\n[valid](/page)',

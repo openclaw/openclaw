@@ -34,7 +34,6 @@ describe("the media send core routes around the payload owner", () => {
             meta: { messageCount: 1 },
           },
         ],
-        threadId: "Coutbound",
         kind: "text",
       }),
     });

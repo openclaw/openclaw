@@ -42,6 +42,7 @@ function stripTrustedUpstreamPrefix(modelId: string, prefix: string): string | n
 
 export function resolveVercelAiGatewayThinkingProfile(
   modelId: string,
+  params?: Record<string, unknown>,
 ): ProviderThinkingProfile | undefined {
   const openAiModelId = stripTrustedUpstreamPrefix(modelId, UPSTREAM_OPENAI_PREFIX);
   if (openAiModelId) {
@@ -62,7 +63,7 @@ export function resolveVercelAiGatewayThinkingProfile(
 
   const anthropicModelId = stripTrustedUpstreamPrefix(modelId, UPSTREAM_ANTHROPIC_PREFIX);
   if (anthropicModelId) {
-    const profile = resolveClaudeThinkingProfile(anthropicModelId);
+    const profile = resolveClaudeThinkingProfile(anthropicModelId, params);
     return profile.defaultLevel ||
       profile.levels.some(
         (level) => level.id === "adaptive" || level.id === "xhigh" || level.id === "max",

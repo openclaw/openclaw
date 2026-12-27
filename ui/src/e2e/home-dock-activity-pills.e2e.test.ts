@@ -119,6 +119,10 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), colorScheme: "dark", deviceScaleFactor: 2 },
       async ({ page }) => {
+        await page.addInitScript(
+          (key) => localStorage.setItem(key, JSON.stringify({ chatFollowUpMode: "queue" })),
+          controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+        );
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         const gateway = await installMockGateway(page, {
@@ -144,6 +148,7 @@ suite.define(() => {
             "chat.history",
             "chat.metadata",
             "chat.startup",
+            "chat.steerNow",
             "progressCard.get",
             SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
           ],
@@ -176,10 +181,18 @@ suite.define(() => {
         expect(await subagents.textContent()).toContain("2");
         // The dock pills navigate instead of opening a sheet over the conversation.
         expect(await progress.getAttribute("aria-haspopup")).toBeNull();
-        // The strip sits directly above the dock composer input.
+        const composer = dock.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Check the examples, too.");
+        await composer.press("Enter");
+        const queued = dock.locator(".chat-queue__item", { hasText: "Check the examples, too." });
+        await queued.locator(".chat-queue__steer").waitFor();
         const strip = (await pills.boundingBox())!;
         const input = (await dock.locator(".agent-chat__input").boundingBox())!;
-        expect(strip.y + strip.height).toBeLessThanOrEqual(input.y + 1);
+        const row = (await queued.boundingBox())!;
+        expect(strip.y + strip.height).toBeLessThanOrEqual(row.y);
+        expect(row.y + row.height).toBeLessThanOrEqual(input.y);
+        await queued.locator(".chat-queue__remove").click();
+        await queued.waitFor({ state: "detached" });
         // The dock sizes the task pill to its title instead of the fixed mobile width.
         const short = await progressGeometry(progress);
         expect(short.labelToCount).toBeLessThanOrEqual(12);

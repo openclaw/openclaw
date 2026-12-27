@@ -101,6 +101,7 @@ describe("planner measurement dispatch", () => {
   const workloadPins = [
     { sha: "79f5aeb133830a1db60b55cff3cf7a617086aa07", selection: "historical" },
     { sha: "ba284782cf1705d7e5f1f085b9cdefbb55932af6", selection: "reviewed" },
+    { sha: "1b3297c99cd5eb1710aa00fcf0bf9641c5997068", selection: "december-reviewed" },
   ] as const;
   const workloadSha = workloadPins[0].sha;
   const workloadCheckouts = steps.filter((step) => step.with?.path === "workload");
@@ -160,7 +161,7 @@ describe("planner measurement dispatch", () => {
       REPETITIONS: "${{ inputs.repetitions }}",
       LC_ALL: "C",
     });
-    expect(workloadCheckouts).toHaveLength(2);
+    expect(workloadCheckouts).toHaveLength(3);
     for (const [index, pin] of workloadPins.entries()) {
       expect(workloadCheckouts[index]?.if).toBe(
         `\${{ steps.selection.outputs.workload == '${pin.selection}' }}`,

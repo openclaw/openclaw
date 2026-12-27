@@ -35,7 +35,44 @@ function CodePointCount(value) {
   }
   return result;
 }
-var isAutomationResult = (() => {
+var isAutomationCheckList = (() => {
+    let External = [
+        /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u,
+        /\S/u,
+        /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u,
+      ],
+      check_0 = (value) =>
+        Array.isArray(value) &&
+        value.every(
+          (unique_0, index) =>
+            (typeof unique_0 == "object" &&
+              unique_0 !== null &&
+              !Array.isArray(unique_0) &&
+              "id" in unique_0 &&
+              "requestRepair" in unique_0 &&
+              Object.getOwnPropertyNames(unique_0).length === 2 &&
+              typeof unique_0.id == "string" &&
+              External[0].test(unique_0.id) &&
+              typeof unique_0.requestRepair == "string" &&
+              (unique_0.requestRepair.length <= 500 ||
+                (unique_0.requestRepair.length <= 1e3 &&
+                  CodePointCount(unique_0.requestRepair) <= 500)) &&
+              External[1].test(unique_0.requestRepair)) ||
+            (typeof unique_0 == "object" &&
+              unique_0 !== null &&
+              !Array.isArray(unique_0) &&
+              "id" in unique_0 &&
+              "verified" in unique_0 &&
+              Object.getOwnPropertyNames(unique_0).length === 2 &&
+              typeof unique_0.id == "string" &&
+              External[2].test(unique_0.id) &&
+              typeof unique_0.verified == "boolean" &&
+              unique_0.verified === !0),
+        ) &&
+        value.length <= 32;
+    return (value) => check_0(value);
+  })(),
+  isAutomationResult = (() => {
     let External = [/(^outcome$|^summary$)/u, /\S/u, /\S/u],
       check_0 = (value) =>
         (typeof value == "object" &&
@@ -106,4 +143,9 @@ var isAutomationResult = (() => {
         (typeof value == "string" && value === "daybreak_red");
     return (value) => check_0(value);
   })();
-export { isAutomationLastMeaningfulResult, isAutomationResult, isCronCyberAccessProgram };
+export {
+  isAutomationCheckList,
+  isAutomationLastMeaningfulResult,
+  isAutomationResult,
+  isCronCyberAccessProgram,
+};

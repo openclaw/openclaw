@@ -21,6 +21,7 @@ export type ProcessRunActivity = {
   readonly deadlineAtMs?: number;
   readonly resultSettled: boolean;
   readonly lastOutputAtMs: number;
+  readonly escalateCancellation?: () => boolean;
 };
 
 export type RunExit = {
@@ -164,6 +165,10 @@ export type SpawnInput =
   | (SpawnBaseInput & {
       mode: "anchored-shell";
       command: string;
+    })
+  | (SpawnBaseInput & {
+      mode: "adapter";
+      start: (signal: AbortSignal) => Promise<SpawnProcessAdapter>;
     });
 
 export type ProcessScopeCleanupPolicy = "required-all" | "owned-only" | "transport-only";

@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import { openSqliteReadOnlyDatabase as openReader } from "../../infra/sqlite-snapshot-source.js";
 import { readDatabasePathIdentitySync as pathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { readAuthProfileRowsReadOnly as readRows } from "./sqlite-json.js";
@@ -73,3 +74,34 @@ it.skipIf(process.platform === "win32")("does not reuse credentials from a repla
     closeAuthProfileReadPool({ kind: "database", databasePath });
   }
 });
+
+it.each(["ordinary", "aggregate", "cleanup"] as const)(
+  "keeps opener cleanup failure distinct from unavailable auth (%s)",
+  (kind) => {
+    const file = path.join(tempDirs.make("auth-opener-failure-"), "agent.sqlite");
+    withDatabase(file, credentials("preserved"), () => {
+      const failure =
+        kind === "ordinary"
+          ? new Error("source unavailable")
+          : new AggregateError(
+              [
+                new Error("read failed"),
+                ...(kind === "cleanup" ? [new SqliteSnapshotCleanupError("cleanup denied")] : []),
+              ],
+              "read failed",
+            );
+      const opening = () =>
+        readRows(file, () => {
+          throw failure;
+        });
+      if (kind === "cleanup") {
+        expect(opening).toThrow(failure);
+      } else {
+        expect(opening()).toMatchObject({
+          store: { status: "unreadable" },
+          state: { status: "unreadable" },
+        });
+      }
+    });
+  },
+);

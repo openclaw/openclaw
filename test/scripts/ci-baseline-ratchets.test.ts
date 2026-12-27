@@ -45,6 +45,7 @@ it("keeps large database checks apart while two slots drain all checks", async (
     ["check:assertion-safety", "--base", "exact-base", "--no-merge-base"],
     ["check:session-identity-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:provider-branching-ratchet", "--base", "exact-base", "--no-merge-base"],
+    ["check:ui-server-owned-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:runtime-process-lifecycle", "--base", "exact-base", "--no-merge-base"],
     ["check:test-timeout-race-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:test-mock-exports", "--base", "exact-base", "--no-merge-base"],

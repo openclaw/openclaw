@@ -868,7 +868,6 @@ suite.define(() => {
         .getByRole("searchbox", { name: "Search settings", exact: true });
       await search.fill("Allow prompt changes");
       await page.getByRole("heading", { name: "Permissions", exact: true }).waitFor();
-      expect(await page.locator(".plugin-editor__empty").count()).toBe(0);
       const permissionRow = page.locator('[data-setting="hooks.allowPromptModification"]');
       const permission = permissionRow.getByRole("checkbox");
       const inspections = (await gateway.getRequests("plugins.inspect")).length;

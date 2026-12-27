@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
+import { readPackageReleaseLeases } from "./package-release-lease.js";
 import { startPackageReleaseLeaseHolder } from "./package-release-lease.test-support.js";
 import {
   collectPackageReleases,
@@ -14,11 +16,12 @@ import {
 import {
   capturePackageReleaseSlot,
   isOpenClawOwnedPackagePrefix,
+  readPackageReleaseIdentity,
   resolvePackageReleaseTarget,
   switchPackageReleaseLink,
 } from "./package-release-slot.js";
 import { createPackageReleasePrefixFixture } from "./package-release-slot.test-support.js";
-import type { UpdateRunRecord } from "./update-run-record.js";
+import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 
 let dir: string;
 beforeEach(() => {
@@ -29,6 +32,11 @@ afterEach(() => {
 });
 
 const noOpenRuns = async () => [];
+const LEASED_MANIFEST = JSON.stringify({
+  name: "openclaw",
+  version: "1.0.0",
+  openclaw: { releaseLeaseProtocol: 1 },
+});
 const releasesOf = (prefix: string) =>
   fs
     .readdirSync(path.join(prefix, "releases"))
@@ -51,46 +59,228 @@ async function switchTo(
   });
 }
 
+function createGitRepository() {
+  const repo = path.join(dir, "repo");
+  fs.mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-C",
+        repo,
+        ...args,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_DIR: undefined,
+          GIT_COMMON_DIR: undefined,
+          GIT_WORK_TREE: undefined,
+        },
+      },
+    );
+  git("init", "--quiet");
+  fs.writeFileSync(path.join(repo, "package.json"), LEASED_MANIFEST);
+  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "fixture");
+  return { repo, git };
+}
+
 describe.skipIf(process.platform === "win32")("release collection", () => {
+  it("reclaims only surplus published builds through a symlinked prefix", async () => {
+    const fixture = createPackageReleasePrefixFixture(dir);
+    const prefix = path.join(dir, "alias");
+    fs.symlinkSync(fixture.prefix, prefix);
+    const container = (id: string) => path.join(fixture.prefix, "releases", id);
+    const surplus = [randomUUID(), "git-abc123", "2026.12.1.42"];
+    const kept = [
+      "selected",
+      "running",
+      "previous",
+      "source",
+      "from",
+      "to",
+      "stage",
+      "retired",
+      "bound",
+      "repair",
+      "private",
+      "linked",
+      "unleased",
+      ".staging-new",
+    ];
+    for (const id of [...surplus, ...kept]) {
+      fixture.addRelease(id, "2026.12.1");
+    }
+    const root = fixture.releaseRoot;
+    for (const id of surplus) {
+      fs.writeFileSync(path.join(root(id), "package.json"), LEASED_MANIFEST);
+    }
+    const archive = path.join(dir, "archive.tgz");
+    const link = path.join(prefix, "releases", "source", "link.tgz");
+    fs.writeFileSync(archive, "archive");
+    fs.symlinkSync(archive, link);
+    fs.writeFileSync(path.join(root("private"), "package.json"), '{"name":"other"}');
+    const linked = path.join(root("linked"), "package.json");
+    fs.unlinkSync(linked);
+    fs.symlinkSync(path.join(root("selected"), "package.json"), linked);
+    const identity = { dev: 1, ino: 2, birthtimeMs: 3 };
+    const manifestSha256 = "a".repeat(64);
+    const location = { stateDir: dir, configPath: path.join(dir, "config.json") };
+    const run = createUpdateRunRecordFixture("active", {
+      status: "running",
+      phase: "staging",
+      finishedAtMs: null,
+      origin: {
+        packageRelease: {
+          slot: fixture.slot,
+          from: await readPackageReleaseIdentity(root("from")),
+          to: await readPackageReleaseIdentity(root("to")),
+        },
+        packageStage: { prefix: container("stage"), packageRoot: root("stage"), identity },
+        updateRecoveryCapture: {
+          manifestSha256,
+          configWrites: [],
+          status: "pending",
+          retirement: {
+            ...location,
+            directory: dir,
+            installRoot: root("retired"),
+            identity,
+            outcome: "committed",
+          },
+          forwardResolution: {
+            kind: "forward-resolved",
+            completedAtMs: 3,
+            binding: {
+              ...location,
+              runId: "active",
+              failedAtMs: 2,
+              manifestSha256,
+              candidateSha256: null,
+              preparedSha256: null,
+              installRoot: root("bound"),
+            },
+            repair: {
+              root: root("repair"),
+              packageSha256: manifestSha256,
+              node: process.execPath,
+              nodeVersion: process.versions.node,
+              build: "fixture",
+              artifact: {
+                rootIdentity: "fixture",
+                module: path.join(root("repair"), "module.js"),
+                entry: path.join(root("repair"), "openclaw.mjs"),
+                inventorySha256: manifestSha256,
+                executableIdentity: "node",
+                executableSha256: manifestSha256,
+              },
+            },
+          },
+        },
+      },
+    });
+    fixture.linkTo("running");
+    const stop = await startPackageReleaseLeaseHolder(root("running"));
+    try {
+      await switchTo(fixture, root("selected"));
+      const now = Date.now();
+      const future = new Date(now + 5_000);
+      fs.utimesSync(container("git-abc123"), future, future);
+      const options = {
+        prefix,
+        slot: fixture.slot,
+        now,
+        reclaimSurplus: true,
+        keep: [path.join(prefix, "releases", "previous"), link],
+      };
+      expect(
+        await collectPackageReleases({
+          ...options,
+          readOpenRuns: async () =>
+            Array.from({ length: 100 }, (_, i) => ({ ...run, runId: String(i) })),
+        }),
+      ).toMatchObject({ removed: [], warnings: [expect.stringContaining("100")] });
+      const result = await collectPackageReleases({ ...options, readOpenRuns: async () => [run] });
+      expect(result.warnings).toEqual([]);
+      expect(fs.readFileSync(link, "utf8")).toBe("archive");
+      expect(result.removed.toSorted()).toEqual(surplus.map(container).toSorted());
+      for (const id of kept) {
+        expect(fs.existsSync(root(id)), id).toBe(true);
+      }
+    } finally {
+      await stop();
+    }
+  });
+
+  it.each(["leased", "selected"])(
+    "unlocks a Git release %s during retirement and retires it once free",
+    async (race) => {
+      const prefix = path.join(dir, "prefix");
+      const slot = path.join(prefix, "openclaw");
+      const container = path.join(prefix, "releases", "git-unused");
+      const checkout = path.join(container, "openclaw");
+      const selected = path.join(prefix, "releases", "selected", "openclaw");
+      fs.mkdirSync(selected, { recursive: true });
+      fs.symlinkSync(selected, slot);
+      const { git } = createGitRepository();
+      git("worktree", "add", "--quiet", "--detach", checkout);
+      const admin = git("-C", checkout, "rev-parse", "--absolute-git-dir").trim();
+      const lease = path.join(
+        prefix,
+        "releases",
+        ".leases",
+        "git-unused",
+        `${process.pid}-unknown-abcd`,
+      );
+      const open = fs.openSync;
+      const spy = vi.spyOn(fs, "openSync").mockImplementation((...args) => {
+        const fd = open(...args);
+        if (args[0] === path.join(admin, "locked") && args[1] === "wx") {
+          if (race === "selected") {
+            fs.unlinkSync(slot);
+            fs.symlinkSync(checkout, slot);
+          } else {
+            fs.mkdirSync(path.dirname(lease), { recursive: true });
+            fs.writeFileSync(lease, "");
+          }
+        }
+        return fd;
+      });
+      const collect = () =>
+        collectPackageReleases({ prefix, slot, reclaimSurplus: true, readOpenRuns: noOpenRuns });
+      expect(await collect().finally(() => spy.mockRestore())).toEqual({
+        removed: [],
+        warnings: [],
+      });
+      expect(fs.existsSync(path.join(admin, "locked"))).toBe(false);
+      expect(fs.existsSync(path.join(checkout, "package.json"))).toBe(true);
+      if (race === "selected") {
+        expect(fs.realpathSync(slot)).toBe(checkout);
+        fs.unlinkSync(slot);
+        fs.symlinkSync(selected, slot);
+      } else {
+        fs.unlinkSync(lease);
+      }
+      expect(await collect()).toEqual({ removed: [container], warnings: [] });
+      expect(git("worktree", "list", "--porcelain")).not.toContain(checkout);
+    },
+  );
+
   it.each(["aliases", "lock", "publication", "repair", "missing"] as const)(
     "retires only collectible Git worktrees and preserves locks and outside checkouts (%s)",
     async (race) => {
-      const repo = path.join(dir, "repo");
-      fs.mkdirSync(repo);
-      const git = (...args: string[]) =>
-        execFileSync(
-          "git",
-          [
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-C",
-            repo,
-            ...args,
-          ],
-          {
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              GIT_DIR: undefined,
-              GIT_COMMON_DIR: undefined,
-              GIT_WORK_TREE: undefined,
-            },
-          },
-        );
-      git("init", "--quiet");
-      fs.writeFileSync(
-        path.join(repo, "package.json"),
-        JSON.stringify({ name: "openclaw", version: "1.0.0" }),
-      );
-      fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n");
-      git("add", ".");
-      git("commit", "--quiet", "-m", "fixture");
+      const { repo, git } = createGitRepository();
 
       const prefix = path.join(dir, "prefix");
       const releasePrefix = (id: string) => path.join(prefix, "releases", id);
@@ -98,7 +288,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         id === "raced"
           ? path.join(releasePrefix(id), "lib", "node_modules", "openclaw")
           : path.join(releasePrefix(id), "openclaw");
-      for (const id of ["old", "selected", "young", "locked"]) {
+      for (const id of ["old", "selected", "young", "locked", ".staging-killed"]) {
         git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
       }
       fs.symlinkSync(path.relative(prefix, root("selected")), path.join(prefix, "openclaw"));
@@ -210,6 +400,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         "forged",
         "unrepaired",
         "pruned",
+        ".staging-killed",
         ...(race === "publication" || race === "missing" ? [] : ["raced"]),
       ]) {
         fs.utimesSync(releasePrefix(id), past, past);
@@ -287,6 +478,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         .filter((field) => field.startsWith("worktree "))
         .map((field) => field.slice("worktree ".length));
       expect(registrations).not.toContain(root("old"));
+      expect(registrations).not.toContain(root(".staging-killed"));
       expect(registrations.filter((rootPath) => rootPath === root("interrupted"))).toHaveLength(1);
       expect(fs.existsSync(interruptedAdmin)).toBe(false);
       expect(fs.existsSync(replacementAdmin)).toBe(true);
@@ -330,7 +522,9 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       expect(fs.existsSync(root("forged"))).toBe(true);
       expect(fs.readFileSync(path.join(broken, ".git"), "utf8")).toBe("gitdir: missing\n");
       expect(outcome.removed.toSorted()).toEqual(
-        ["alias", "broken-alias", "old", "unrepaired", "pruned"].map(releasePrefix).toSorted(),
+        ["alias", "broken-alias", "old", "unrepaired", "pruned", ".staging-killed"]
+          .map(releasePrefix)
+          .toSorted(),
       );
       expect(outcome.warnings).toHaveLength(race === "publication" || race === "missing" ? 6 : 7);
       expect(outcome.warnings).toEqual(
@@ -359,14 +553,15 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     const installed = new Date(Date.now() - 30 * PACKAGE_RELEASE_MIN_AGE_MS);
     fs.utimesSync(path.join(fixture.prefix, "releases", "previous"), installed, installed);
     await switchTo(fixture, selected);
-    const openRun = {
+    const openRun = createUpdateRunRecordFixture("active", {
       origin: {
         packageRelease: {
-          from: { path: fixture.releaseRoot("named") },
-          to: { path: fixture.releaseRoot("selected") },
+          slot: fixture.slot,
+          from: await readPackageReleaseIdentity(fixture.releaseRoot("named")),
+          to: await readPackageReleaseIdentity(selected),
         },
       },
-    } as unknown as UpdateRunRecord;
+    });
     fs.mkdirSync(path.join(fixture.prefix, "releases", ".collecting-x-00"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
     for (const id of ["old", "named"]) {
@@ -391,6 +586,29 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     });
     expect(later.removed).toEqual([path.join(fixture.prefix, "releases", "previous")]);
     expect(releasesOf(fixture.prefix)).toEqual(["named", "selected"]);
+  });
+
+  it("removes what a killed update staged once it is a day old", async () => {
+    const fixture = createPackageReleasePrefixFixture(dir);
+    fixture.addRelease("selected", "2026.12.1");
+    fixture.linkTo("selected");
+    const releases = path.join(fixture.prefix, "releases");
+    const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+    for (const id of [".staging-old", ".staging-young", ".collecting-.staging-x-00", ".trial"]) {
+      fs.mkdirSync(path.join(releases, id, "npm-prefix"), { recursive: true });
+    }
+    for (const id of [".staging-old", ".trial"]) {
+      fs.utimesSync(path.join(releases, id), past, past);
+    }
+
+    const outcome = await collectPackageReleases({
+      slot: fixture.slot,
+      prefix: fixture.prefix,
+      readOpenRuns: noOpenRuns,
+    });
+
+    expect(outcome).toEqual({ removed: [path.join(releases, ".staging-old")], warnings: [] });
+    expect(fs.readdirSync(releases).toSorted()).toEqual([".staging-young", ".trial", "selected"]);
   });
 
   it("keeps a release a live process leases, and collects it after the lease is released", async () => {
@@ -460,16 +678,28 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(releasesOf(fixture.prefix)).toEqual(["orphan"]);
   });
 
-  it("takes no lease for a release its link does not select", async () => {
+  it("leases a retained release after its link selects another, but not hidden or unlinked trees", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
-    const unselected = fixture.addRelease("staged", "2026.12.1");
+    const retained = fixture.addRelease("retained", "2026.12.1");
+    const hidden = fixture.addRelease(".staging-pending", "2026.12.2");
     fixture.addRelease("selected", "2026.11.3");
     fixture.linkTo("selected");
-    const stop = await startPackageReleaseLeaseHolder(unselected);
+    const unlinked = createPackageReleasePrefixFixture(path.join(dir, "unlinked"));
+    const orphan = unlinked.addRelease("orphan", "2026.12.1");
+    const stops = [];
     try {
-      expect(fs.existsSync(path.join(fixture.prefix, "releases", ".leases"))).toBe(false);
+      for (const root of [hidden, orphan, retained]) {
+        stops.push(await startPackageReleaseLeaseHolder(root));
+      }
+      expect(fs.readdirSync(path.join(fixture.prefix, "releases", ".leases"))).toEqual([
+        "retained",
+      ]);
+      expect(readPackageReleaseLeases(fixture.prefix, "retained").live).toBe(1);
+      expect(fs.existsSync(path.join(unlinked.prefix, "releases", ".leases"))).toBe(false);
     } finally {
-      await stop();
+      for (const stop of stops) {
+        await stop();
+      }
     }
   });
 });

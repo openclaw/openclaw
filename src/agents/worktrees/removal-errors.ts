@@ -34,6 +34,8 @@ export function worktreePreservationReason(error: unknown): WorktreePreservation
 
 export class WorktreeBranchMovedError extends Error {}
 
+export class WorktreePendingMergeError extends Error {}
+
 export class RetiredCheckoutInUseError extends Error {}
 
 export class RetiredCheckoutPressureError extends Error {}

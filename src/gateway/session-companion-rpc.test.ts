@@ -3,12 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GatewayErrorDetailCodes } from "../../packages/gateway-protocol/src/index.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
@@ -118,6 +118,7 @@ it("keeps a memory incognito source current through operator authority for durab
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       const authority = expectDefined(request.operatorAuthority, "Captured operator authority");
       expect(authority.profileId).toBe(profile.id);
+      expect(request.readOnlyViewer).toBe(false);
       await patchSessionEntryCore(target, () => ({ label: "private source accepted" }));
       return { answer: "Private source accepted.", ts: 125 };
     });
@@ -153,10 +154,11 @@ it("carries the authenticated model policy", async () => {
     const sessionKey = "agent:main:policy";
     await createDraft(sessionKey, "policy-session", client.authenticatedUserProfile?.profileId);
     let captured: AdmittedRunOperatorAuthority | undefined;
+    let readOnlyViewer: boolean | undefined;
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       captured = request.operatorAuthority;
+      readOnlyViewer = request.readOnlyViewer;
       expect(request.signal).toBe(controller.signal);
-      expect(request.connId).toBe("policy-connection");
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
       expect(captured?.modelPolicy?.models).toEqual([
         { provider: "test-provider", model: "allowed" },
@@ -171,8 +173,47 @@ it("carries the authenticated model policy", async () => {
     );
     expect(respond).toHaveBeenCalledExactlyOnceWith(true, { answer: "Allowed answer.", ts: 125 });
     expect(captured).toBeDefined();
+    // The reader created this draft, so it may run the session and keeps read-only tools.
+    expect(readOnlyViewer).toBe(false);
   });
 });
+
+it("gives a viewer of someone else's shared session conversation-only answers on its runtime", () =>
+  withProfiles(async () => {
+    const owner = ensureProfileForEmail("companion-tools-owner@example.test");
+    const client = viewer("companion-tools-viewer", "tools-connection");
+    using _ = {
+      [Symbol.dispose]: (await profileReader.prepareUserProfileCatalog()).release,
+    };
+    const cfg = rolePolicyConfig();
+    cfg.agents = { entries: { main: {} } };
+    const sessionKey = "agent:main:companion-tools-shared";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      // Execution facts the sharing read omits; the fork needs them to pick the runtime.
+      {
+        ...sessionEntry("companion-tools", owner.id, "shared"),
+        agentHarnessId: "codex",
+        thinkingLevel: "high",
+      },
+    );
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
+      const entry = await request.readEntry();
+      return {
+        answer: `readOnlyViewer=${request.readOnlyViewer} harness=${entry?.agentHarnessId} thinking=${entry?.thinkingLevel}`,
+        ts: 1,
+      };
+    });
+
+    const respond = await invoke(
+      "ask",
+      { sessionKey, question: "Why?" },
+      { ask },
+      { client, config: cfg },
+    );
+
+    success(respond, { answer: "readOnlyViewer=true harness=codex thinking=high", ts: 1 });
+  }));
 
 it.each(["params", "connection"] as const)(
   "retains the original side chat request while profile preparation waits for %s",
@@ -185,8 +226,7 @@ it.each(["params", "connection"] as const)(
         question: "Original question",
         attachments: [attachment],
       };
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       const originalPrepare = profileReader.prepareUserProfileIdentity;
       const release = vi.fn();
       const spy = vi
@@ -195,14 +235,13 @@ it.each(["params", "connection"] as const)(
           const prepared = await originalPrepare(...args);
           release.mockImplementation(prepared.release);
           prepared.release = release;
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
           return prepared;
         });
       const ask = vi.fn(async () => ({ answer: "Original answer", ts: 1 }));
       const running = invoke("ask", params, { ask }, { client });
       try {
-        await entered.promise;
+        await gate.entered;
         if (change === "params") {
           params.sessionKey = "agent:main:replacement";
           params.question = "Replacement question";
@@ -210,14 +249,13 @@ it.each(["params", "connection"] as const)(
         } else {
           client.connId = "replacement-connection";
         }
-        resume.resolve();
+        gate.release();
         const respond = await running;
         if (change === "params") {
           expect(ask).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
               sessionKey: "agent:main:original",
               question: "Original question",
-              connId: "original-connection",
               attachments: [{ mimeType: "image/png", content: "b3JpZ2luYWw=" }],
             }),
           );
@@ -228,7 +266,7 @@ it.each(["params", "connection"] as const)(
         }
         expect(release).toHaveBeenCalledOnce();
       } finally {
-        resume.resolve();
+        gate.release();
         await running;
         spy.mockRestore();
       }
@@ -258,6 +296,26 @@ it.each([
   const respond = await invoke("ask", askParams, { ask });
   expectError(respond, "UNAVAILABLE", { retryable: true, details });
 });
+
+it("withholds execution facts when another session takes the key after selection", () =>
+  withProfiles(async () => {
+    const client = viewer("companion-replacement", "replacement-connection");
+    using _ = {
+      [Symbol.dispose]: (await profileReader.prepareUserProfileCatalog()).release,
+    };
+    const sessionKey = "agent:main:companion-replacement";
+    const observed = vi.fn();
+    const profileId = client.authenticatedUserProfile?.profileId;
+    await createDraft(sessionKey, "original", profileId);
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
+      await createDraft(sessionKey, "replacement", profileId);
+      observed(await request.readEntry());
+      return { answer: "No session", ts: 1 };
+    });
+    await invoke("ask", { sessionKey, question: "Why?" }, { ask }, { client });
+    expect(loadSessionEntry({ agentId: "main", sessionKey })?.sessionId).toBe("replacement");
+    expect(observed).toHaveBeenCalledExactlyOnceWith(undefined);
+  }));
 
 it("stops only the named ask and refuses a stop that did not match", async () => {
   const reset = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
@@ -313,15 +371,11 @@ it("reads companion visibility while an unrelated writer remains admitted", asyn
     await read(keys[0]!);
     state.mockClear();
 
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const writer = runOpenClawAgentWriteAdmission({ agentId: "main", env }, async () => {
-      entered.resolve();
-      await release.promise;
-    });
+    const gate = createEnteredGate();
+    const writer = runOpenClawAgentWriteAdmission({ agentId: "main", env }, gate.wait);
     const reads: Array<ReturnType<typeof read>> = [];
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       reads.push(...keys.map(read));
       const results = await withinTest(Promise.all(reads), signal);
       const visible = expectDefined(results[0], "visible response");
@@ -335,7 +389,7 @@ it("reads companion visibility while an unrelated writer remains admitted", asyn
         ownerId: `profile:${client.authenticatedUserProfile?.profileId}`,
       });
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([writer, ...reads]);
     }
   });

@@ -13,6 +13,7 @@
   gap: 6px;
   list-style: none;
   min-height: 30px;
+  overflow-wrap: anywhere;
   padding: 4px 8px;
   width: fit-content;
   &::-webkit-details-marker {

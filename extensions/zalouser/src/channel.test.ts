@@ -44,9 +44,9 @@ vi.mock("./send.js", async () => {
   const actual = (await vi.importActual("./send.js")) as Record<string, unknown>;
   return {
     ...actual,
-    sendMessageZalouser: vi.fn(async () => ({
+    sendMessageZalouser: vi.fn(async (conversationId: string) => ({
       messageId: "mid-1",
-      receipt: createZalouserSendReceipt({ messageId: "mid-1" }),
+      receipt: createZalouserSendReceipt({ messageId: "mid-1", conversationId }),
     })),
   };
 });

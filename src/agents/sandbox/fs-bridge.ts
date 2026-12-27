@@ -6,6 +6,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { readFileDescriptorBounded } from "../../infra/boundary-file-read.js";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { isMissingPathError } from "../../infra/errors.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
@@ -142,20 +143,23 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   async readDirectory(
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
-    const target = this.resolveResolvedPath(params);
+    const { target, canonicalHostPath } = await this.pathGuard.resolveCanonicalReadTarget(
+      this.resolveResolvedPath(params),
+      "list directories",
+      params.signal,
+    );
     const result = await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind: "readdir",
         target,
-        pinned: await this.pathGuard.resolveAnchoredPinnedDirectoryEntry(
-          target,
-          "list directories",
-          params.signal,
-        ),
+        pinned: this.pathGuard.resolvePinnedDirectoryEntry(target, "list directories"),
       }),
       signal: params.signal,
     });
-    return parseDirectoryEntries(result.stdout.toString("utf8"));
+    return omitOpenClawIdKeys(
+      canonicalHostPath,
+      parseDirectoryEntries(result.stdout.toString("utf8")),
+    );
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -430,7 +434,9 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   }
 
   private resolveResolvedPath(params: { filePath: string; cwd?: string }): SandboxResolvedFsPath {
-    return resolveSandboxFsPathWithMounts(this.pathInput(params));
+    const target = resolveSandboxFsPathWithMounts(this.pathInput(params));
+    assertNotOpenClawIdKey(target.hostPath);
+    return target;
   }
 
   private pathInput(params: { filePath: string; cwd?: string }) {

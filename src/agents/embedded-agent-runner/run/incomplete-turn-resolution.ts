@@ -5,9 +5,10 @@ import {
 } from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import {
   formatProviderCyberPolicyText,
-  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+  withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
@@ -21,7 +22,10 @@ import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-hel
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  renderAuthProfileFailoverCopy,
+} from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -221,9 +225,15 @@ export function resolveIncompleteTurnPayloadText(params: {
       ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
       : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText = promptFailureText ?? assistantFailureText ?? suppressedReasoningText;
+    const failureText =
+      textToolCallFailureText ??
+      preflightFailureText ??
+      (classifyGatewayStorageFailure(promptError) ? promptFailureText : undefined) ??
+      assistantFailureText ??
+      promptFailureText ??
+      suppressedReasoningText;
     return failureText
-      ? `${failureText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
+      ? withToolSideEffectsNotice(failureText)
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
   }
   if (textToolCallFailureText) {
@@ -249,6 +259,9 @@ export function resolveIncompleteTurnPayloadText(params: {
         env: process.env,
       }),
     });
+  }
+  if (promptError && !assistant && !promptFailureText) {
+    return GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
   }
   return (
     promptFailureText ??
@@ -308,9 +321,6 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
 
 export const TRUNCATED_REPLY_NOTICE_TEXT =
   "⚠️ This reply is incomplete because it reached the length limit. Ask the assistant to continue.";
-
-export const CUT_OFF_SUMMARY_NOTICE_TEXT =
-  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 
 export function resolveReplayInvalidFlag(params: {
   attempt: RunLivenessAttempt;

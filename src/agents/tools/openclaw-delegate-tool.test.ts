@@ -78,9 +78,19 @@ function committedSnapshot(config: OpenClawConfig) {
 type Options = Omit<Parameters<typeof createTools>[0], "sessionAgentId">;
 const runSessionKey = "agent:main:main";
 function delegate(options: Options = {}) {
-  const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options });
+  const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options }).tools;
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
+
+it("shows the requesting agent how to connect a provider without asking for a key", () => {
+  const { description } = delegate();
+  expect(description).toContain("configure model provider <id>");
+  expect(description).toContain("Only with the exact path it returns");
+  expect(description).toContain("config set-ref <path> <source> <ref-id> provider <alias>");
+  expect(description).not.toContain("models.providers.<id>");
+  expect(description).toContain("masked entry");
+  expect(description).toContain("Never request or echo keys");
+});
 
 it("returns the sign-in link only after the Gateway applies the committed server", async () => {
   const cfg = {};
@@ -392,8 +402,8 @@ it.each<[string, Options, boolean]>([
 
 it("keeps setup self-delegation unavailable even when the configured user agent collides", () => {
   const config = { agents: { entries: { openclaw: { tools: { alsoAllow: ["openclaw"] } } } } };
-  expect(createTools({ sessionAgentId: "openclaw", config })).toEqual([]);
-  expect(createTools({ sessionAgentId: "openclaw" })).toEqual([]);
+  expect(createTools({ sessionAgentId: "openclaw", config })).toEqual({ tools: [] });
+  expect(createTools({ sessionAgentId: "openclaw" })).toEqual({ tools: [] });
   expect(callGateway).not.toHaveBeenCalled();
 });
 

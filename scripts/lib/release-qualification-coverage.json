@@ -81,9 +81,9 @@
       "requiredJobs": [
         "Resolve target ref",
         "OpenClaw source performance probes",
-        "Kova mock provider performance",
-        "Kova mock provider deep profile",
-        "Kova live OpenAI GPT 5.6 agent turn",
+        "QA Lab mock provider performance",
+        "QA Lab mock provider deep profile",
+        "QA Lab live OpenAI agent turn",
         "Verify artifact-only report mode"
       ]
     }

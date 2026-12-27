@@ -1,3 +1,5 @@
+import type { TransportStream } from "@openclaw/ai/transports";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -7,10 +9,11 @@ import {
 } from "./provider-request-config.js";
 import type { StreamFn } from "./runtime/index.js";
 
+function appliesToModel(model: Parameters<StreamFn>[0]): boolean {
+  return model.api === "openai-completions";
+}
+
 function shouldStripOpenAICompletionsStore(model: Parameters<StreamFn>[0]): boolean {
-  if (model.api !== "openai-completions") {
-    return false;
-  }
   const capabilities =
     getModelProviderRequestRouteFacts(model)?.capabilities ??
     resolveProviderRequestPolicyConfig({
@@ -45,26 +48,30 @@ function resolveExtraBodyRecord(
   return Object.keys(record).length > 0 ? record : undefined;
 }
 
+export const CHAT_TEMPLATE_KWARGS_KEYS = ["chat_template_kwargs", "chatTemplateKwargs"] as const;
+export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
+
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
 export function createOpenAICompletionsPayloadPolicyWrapper(
   streamFn: StreamFn,
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
-): StreamFn {
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"],
+): TransportStream {
   const configuredChatTemplateKwargs = resolveExtraBodyRecord(
-    resolveAliasedParamValue(sources, ["chat_template_kwargs", "chatTemplateKwargs"]),
+    resolveAliasedParamValue(sources, CHAT_TEMPLATE_KWARGS_KEYS),
     "chat_template_kwargs",
   );
   const extraBody = resolveExtraBodyRecord(
-    resolveAliasedParamValue(sources, ["extra_body", "extraBody"]),
+    resolveAliasedParamValue(sources, EXTRA_BODY_KEYS),
     "extra_body",
   );
-  return (model, context, options) => {
+  const wrapped: TransportStream = (model, context, options) => {
+    if (!appliesToModel(model)) {
+      return streamFn(model, context, options);
+    }
     const stripStore = shouldStripOpenAICompletionsStore(model);
-    if (
-      model.api !== "openai-completions" ||
-      (!configuredChatTemplateKwargs && !extraBody && !stripStore)
-    ) {
+    if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
     return streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
@@ -97,4 +104,49 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       }
     });
   };
+  const format = asOptionalRecord(
+    resolveAliasedParamValue(sources, ["response_format", "responseFormat"]),
+  );
+  const replacesInput =
+    extraBody &&
+    ["model", "messages", "tools", "functions", "response_format"].some((key) =>
+      Object.hasOwn(extraBody, key),
+    );
+  const overridesLimit =
+    extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody);
+  if (format || replacesInput || overridesLimit || extraBody?.options !== undefined) {
+    const override = extraBody?.max_tokens ?? extraBody?.max_completion_tokens;
+    const bounded =
+      !replacesInput &&
+      extraBody &&
+      !("max_tokens" in extraBody && "max_completion_tokens" in extraBody) &&
+      typeof override === "number" &&
+      Number.isFinite(override) &&
+      override > 0;
+    wrapped.resolveOutputTokens = async (model, options) => {
+      const applies = appliesToModel(model);
+      const base = await resolveOutputTokens?.(
+        model,
+        applies
+          ? {
+              ...options,
+              ...(extraBody ? { extraBody } : {}),
+              ...(format && !options.responseFormat ? { responseFormat: format } : {}),
+            }
+          : options,
+      );
+      const omitsFormat = base && typeof base === "object" && base.omitsResponseFormat;
+      const unpricedFormat = format && !omitsFormat;
+      if (!unpricedFormat && (!applies || (!replacesInput && !overridesLimit))) {
+        return base;
+      }
+      const prior = base && typeof base === "object" ? base.maxTokens : base;
+      const maxTokens =
+        !unpricedFormat && bounded && prior != null ? Math.max(prior, override) : null;
+      return base && typeof base === "object" ? { ...base, maxTokens } : maxTokens;
+    };
+  } else {
+    wrapped.resolveOutputTokens = resolveOutputTokens;
+  }
+  return wrapped;
 }

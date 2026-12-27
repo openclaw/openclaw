@@ -713,6 +713,22 @@ describe("plugin-owned CLI same-turn input", () => {
           throw new Error("running CLI backend did not expose a registry injection target");
         }
         const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
+        const recording = await beginReplyMessageInjectionTarget(
+          target,
+          "What is making this sound?",
+          {
+            media: [
+              { url: "media://inbound/clip.wav", nativeAudio: true, contentType: "audio/wav" },
+            ],
+            ...(acceptsImages ? { images: [image] } : {}),
+          },
+        );
+        await expect(recording.acceptance).resolves.toBe(false);
+        await expect(recording.outcome).resolves.toMatchObject({
+          status: "rejected",
+          reason: "audio_input_unsupported",
+        });
+        expect(received).toEqual([]);
         const steered = await beginReplyMessageInjectionTarget(target, "look at this", {
           images: [image],
         });

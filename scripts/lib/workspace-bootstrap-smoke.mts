@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -67,69 +67,73 @@ function collectMissingBootstrapWorkspaceFiles(workspaceDir: string): string[] {
   );
 }
 
-function describeExecFailure(error: unknown): string {
-  if (!(error instanceof Error)) {
-    return String(error);
-  }
-  const output = [
-    "stdout" in error ? error.stdout : undefined,
-    "stderr" in error ? error.stderr : undefined,
-  ].map((value) =>
-    typeof value === "string"
-      ? value.trim()
-      : value instanceof Uint8Array
-        ? Buffer.from(value).toString("utf8").trim()
-        : "",
-  );
-  return [error.message, ...output].filter(Boolean).join(" | ");
-}
-
 export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: string }): void {
+  const started = performance.now();
   const tempRoot = mkdtempSync(join(tmpdir(), "openclaw-workspace-bootstrap-smoke-"));
   const homeDir = join(tempRoot, "home");
   const cwd = join(tempRoot, "cwd");
-  mkdirSync(homeDir, { recursive: true });
-  mkdirSync(cwd, { recursive: true });
 
   const workspaceDir = join(cwd, "workspace");
   try {
-    try {
-      execFileSync(
-        process.execPath,
-        [
-          join(params.packageRoot, "openclaw.mjs"),
-          "agents",
-          "add",
-          "workspace-bootstrap-smoke",
-          "--non-interactive",
-          "--workspace",
-          workspaceDir,
-          "--json",
-        ],
-        {
-          cwd,
-          encoding: "utf8",
-          maxBuffer: 1024 * 1024 * 16,
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: WORKSPACE_BOOTSTRAP_SMOKE_TIMEOUT_MS,
-          env: createWorkspaceBootstrapSmokeEnv(process.env, homeDir),
-        },
-      );
-    } catch (error) {
-      throw new Error(`installed workspace bootstrap failed: ${describeExecFailure(error)}`, {
-        cause: error,
-      });
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    const childStarted = performance.now();
+    console.error(
+      `[workspace-bootstrap] setupMs=${Math.round(childStarted - started)} arch=${process.arch} node=${process.version}`,
+    );
+    const child = spawnSync(
+      process.execPath,
+      [
+        join(params.packageRoot, "openclaw.mjs"),
+        "agents",
+        "add",
+        "workspace-bootstrap-smoke",
+        "--non-interactive",
+        "--workspace",
+        workspaceDir,
+        "--json",
+      ],
+      {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: 1024 * 1024 * 16,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: WORKSPACE_BOOTSTRAP_SMOKE_TIMEOUT_MS,
+        env: createWorkspaceBootstrapSmokeEnv(process.env, homeDir),
+      },
+    );
+    const childMs = Math.round(performance.now() - childStarted);
+    const errorCode = child.error && "code" in child.error ? String(child.error.code) : "none";
+    console.error(
+      `[workspace-bootstrap] childMs=${childMs} status=${child.status ?? "none"} signal=${child.signal ?? "none"} error=${errorCode}`,
+    );
+    if (child.error || child.status !== 0 || child.signal) {
+      const reason = child.error?.message ?? `exit ${child.status ?? child.signal}`;
+      const details = [reason, child.stdout?.trim(), child.stderr?.trim()]
+        .filter(Boolean)
+        .join(" | ");
+      throw new Error(`installed workspace bootstrap failed: ${details}`, { cause: child.error });
     }
 
+    const verifyStarted = performance.now();
     const missingFiles = collectMissingBootstrapWorkspaceFiles(workspaceDir);
+    console.error(
+      `[workspace-bootstrap] verifyMs=${Math.round(performance.now() - verifyStarted)} missing=${missingFiles.length}`,
+    );
     if (missingFiles.length > 0) {
       throw new Error(
         `installed workspace bootstrap did not create required files in ${workspaceDir}: ${missingFiles.join(", ")}`,
       );
     }
   } finally {
+    const cleanupStarted = performance.now();
     try {
       rmSync(tempRoot, { force: true, recursive: true });
-    } catch {}
+    } catch {
+      console.error("[workspace-bootstrap] cleanup failed");
+    }
+    console.error(
+      `[workspace-bootstrap] cleanupMs=${Math.round(performance.now() - cleanupStarted)}`,
+    );
   }
 }

@@ -101,7 +101,7 @@ suite.define(() => {
         expect
           .soft(await dialog.textContent())
           .toContain(
-            'Automations linked to "Backup maintenance" may keep running after deletion. Disable or remove them separately.',
+            'Automations linked to "Backup maintenance" may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.',
           );
         await ui.button(dialog, "Cancel").click();
         await dialog.waitFor({ state: "detached" });

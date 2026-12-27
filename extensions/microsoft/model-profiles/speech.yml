@@ -17,3 +17,4 @@ spec:
       synthesis:
         voice: en-US-MichelleNeural
         language: en-US
+        outputFormat: mp3

@@ -83,7 +83,7 @@ export async function sendZaloTextWithApi(
           messageId: textMessageId,
           receipt: createZalouserSendReceipt({
             messageId: textMessageId,
-            threadId: trimmedThreadId,
+            conversationId: trimmedThreadId,
             kind: "text",
           }),
         });
@@ -114,7 +114,7 @@ export async function sendZaloTextWithApi(
         messageId: voiceMessageId ?? textMessageId,
         receipt: createZalouserSendReceipt({
           platformMessageIds: [textMessageId, voiceMessageId],
-          threadId: trimmedThreadId,
+          conversationId: trimmedThreadId,
           kind: "voice",
         }),
       };
@@ -134,7 +134,7 @@ export async function sendZaloTextWithApi(
       messageId,
       receipt: createZalouserSendReceipt({
         messageId,
-        threadId: trimmedThreadId,
+        conversationId: trimmedThreadId,
         kind: media ? "media" : "text",
       }),
     };

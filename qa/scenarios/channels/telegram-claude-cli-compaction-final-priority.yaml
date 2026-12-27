@@ -27,7 +27,8 @@ scenario:
     providerMode: live-frontier
     retryCount: 0
     suiteIsolation: isolated
-    isolationReason: Replaces the ephemeral gateway model route with a source-shaped Claude CLI fixture and enables session verbose mode.
+    parallelSafe: false
+    isolationReason: The live CLI needs host memory headroom for session admission without competing Gateway and native workers.
     transportPolicy:
       directMessageOnly: true
     summary: Run source-shaped Claude compaction and commentary records through the real parser and Telegram Test Server, then prove one bounded progress draft precedes one final.

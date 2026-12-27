@@ -33,7 +33,7 @@ import {
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-export type NotificationsSectionProps = Pick<
+type NotificationsSectionProps = Pick<
   ConfigProps,
   | "connected"
   | "presentationRetired"

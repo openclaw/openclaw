@@ -161,7 +161,7 @@ export const { resolveGatewayInstallEntrypoint } = await import("../daemon/gatew
 export const { updateFinalizeCommand } = await import("./update-cli/update-command-finalize.js");
 const { updateCommand } = await import("./update-cli/update-command.js");
 const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
-const shared = await import("./update-cli/shared.js");
+const packageJson = await import("../infra/package-json.js");
 const postCorePluginConvergence =
   await import("../commands/doctor/shared/post-core-plugin-convergence.js");
 export const runPostCorePluginConvergenceSpy = vi.spyOn(
@@ -235,7 +235,7 @@ export function installDeferredCompletionFixture() {
     ]) {
       vi.stubEnv(key, undefined);
     }
-    vi.spyOn(shared, "readPackageVersion").mockImplementation(readPackageVersion);
+    vi.spyOn(packageJson, "readPackageVersion").mockImplementation(readPackageVersion);
     readPackageVersion.mockResolvedValue("1.0.0");
     vi.mocked(defaultRuntime.exit).mockImplementation(() => {});
     vi.mocked(readConfigFileSnapshot).mockResolvedValue(baseSnapshot);

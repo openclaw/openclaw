@@ -217,8 +217,17 @@ function readStored(id: string) {
     .get(id);
 }
 
-async function registerHooks() {
+async function registerHooks(knowledge?: "full" | "memory-backend") {
   const config: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
+  if (knowledge) {
+    config.plugins = {
+      slots: { memory: "knowledge" },
+      entries: {
+        knowledge: { enabled: true },
+        "memory-core": { memoryBackend: knowledge === "memory-backend" },
+      },
+    };
+  }
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const builder = createPluginRegistry({
     logger,
@@ -231,8 +240,9 @@ async function registerHooks() {
     kind: "memory",
     contracts: manifest.contracts,
   });
+  record.memoryBackend = knowledge === "memory-backend";
   builder.registry.plugins.push(record);
-  plugin.register(builder.createApi(record, { config, registrationMode: "full" }));
+  plugin.register(builder.createApi(record, { config, registrationMode: knowledge ?? "full" }));
   setActivePluginRegistry(builder.registry);
   initializeGlobalHookRunner(builder.registry);
   const runner = getGlobalHookRunner();
@@ -476,6 +486,31 @@ describe("standing-intent admitted operations", () => {
           expect(storedStatus(db, existing.id)).toBe("cancelled");
         }
       });
+    },
+  );
+
+  it.each(["full", "memory-backend"] as const)(
+    "fires an armed intent only on active workspace registration alongside Knowledge (%s)",
+    async (mode) => {
+      const existing = await seed();
+      const { runner, registry } = await registerHooks(mode);
+      if (mode === "memory-backend") {
+        expect(registry.memoryBackends.map(({ pluginId }) => pluginId)).toEqual(["memory-core"]);
+        expect(registry.tools).toEqual([]);
+        expect(registry.typedHooks).toEqual([]);
+        expect(registry.services).toEqual([]);
+        expect(registry.cliRegistrars).toEqual([]);
+        expect(Object.keys(registry.gatewayHandlers)).toEqual([]);
+        expect((await promptHook(runner))?.prependContext).toBeUndefined();
+        expect(readStored(existing.id)).toMatchObject({ fire_count: 0, status: "armed" });
+        return;
+      }
+      expect(registry.tools.flatMap((tool) => tool.names)).toEqual(["intent"]);
+      expect(registry.services.map(({ service }) => service.id)).toEqual([
+        "memory-core-standing-intents",
+      ]);
+      expect((await promptHook(runner))?.prependContext).toContain("Confirm the rollback owner.");
+      expect(readStored(existing.id)).toMatchObject({ fire_count: 1, status: "done" });
     },
   );
 

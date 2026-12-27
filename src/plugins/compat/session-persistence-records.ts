@@ -47,6 +47,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
       "GatewayRequestHandlerOptions.context.githubPublicationService.deferOrphanedRequests",
       "GatewayRequestHandlerOptions.context.githubPublicationService.listUnreportedResults",
       "GatewayRequestHandlerOptions.context.githubPublicationService.markReported",
+      "GatewayRequestHandlerOptions.context.githubPublicationService.read",
       "GatewayRequestHandlerOptions.context.githubPublicationService.personalStatus",
       "GatewayRequestHandlerOptions.context.githubOAuthService.cancelAuthorization",
       "GatewayRequestHandlerOptions.context.githubOAuthService.retireProfile",
@@ -58,7 +59,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
       "getPluginRuntimeGatewayRequestScope().context.githubOAuthService.personal",
     ],
     diagnostics: [
-      "TypeScript @deprecated annotations naming the V2 or Async replacement; one shared runtime DEP_PLUGIN_SDK warning per plugin and github-publication family per process, including bounded unscoped SDK use",
+      "TypeScript @deprecated annotations naming the V2 or Async replacement; one DEP_PLUGIN_SDK warning per plugin and method in the github-publication family per process. Unscoped callers share one warning per method.",
     ],
   },
   {
@@ -272,7 +273,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",
     replacement:
-      "Pass participants from createNativeSessionBindingLifecycleV2.withDeletion for reversible stored bindings or createNativeSessionCommitFinalizer for commit-only cleanup. Factory-produced participants and the existing harness hooks remain supported; direct unbound callbacks retain synchronous commit and rollback through 2026-12-31.",
+      "Use createNativeSessionBindingLifecycleV2.withDeletion for reversible bindings or createNativeSessionCommitFinalizer for post-commit cleanup. Both harness hooks and factory participants remain supported. Keep unbound callback signatures through 2026-12-31. For durable changes, the Gateway calls unbound commit only after worker acknowledgement and skips unbound rollback. Offline maintenance, incognito deletion and incognito resets can still roll back.",
     docsPath:
       "/plugins/sdk-migration/how-to-migrate#replace-unbound-native-session-deletion-callbacks",
     surfaces: [
@@ -281,7 +282,7 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
       "AgentHarness.withSessionContextReset unbound mutation argument",
     ],
     diagnostics: [
-      "TypeScript contract documentation and one shared DEP_SESSION_PERSISTENCE warning per plugin and native-session-deletion family per process, emitted only for unbound callbacks",
+      "Unbound harness hooks emit DEP_SESSION_PERSISTENCE. Worker adaptation separately emits DEP_PLUGIN_SDK. Each process warns once per plugin, family and method, with a separate key for unattributed calls.",
     ],
   },
   {

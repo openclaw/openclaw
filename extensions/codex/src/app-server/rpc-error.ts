@@ -1,4 +1,5 @@
 import { coerceErrorMessage, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { parse as parseSemver } from "semver";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 
 export const CODEX_APP_SERVER_OVERLOADED_ERROR_CODE = -32_001;
@@ -55,6 +56,37 @@ export function isCodexThreadReadMissingError(error: unknown, threadId: string):
     error.method === "thread/read" &&
     error.code === -32_600 &&
     error.message === `thread not loaded: ${threadId}`
+  );
+}
+
+const CODEX_RESUME_MISSING_REPLY_VERSION = "0.180.0";
+
+export function isCodexThreadMissingError(
+  error: unknown,
+  threadId: string,
+  serverVersion: string | undefined,
+): boolean {
+  const version = serverVersion ? parseSemver(serverVersion) : null;
+  const resumeReplyIsReliable = (version?.compare(CODEX_RESUME_MISSING_REPLY_VERSION) ?? -1) >= 0;
+  return (
+    isCodexThreadReadMissingError(error, threadId) ||
+    (resumeReplyIsReliable &&
+      error instanceof CodexAppServerRpcError &&
+      error.method === "thread/resume" &&
+      error.code === -32_600 &&
+      (error.message === `no rollout found for thread id ${threadId}` ||
+        (error.message.startsWith("failed to resolve rollout path `") &&
+          error.message.endsWith(`-${threadId}.jsonl\`: file does not exist`))))
+  );
+}
+
+export function isCodexThreadArchivedError(error: unknown, threadId: string): boolean {
+  return (
+    error instanceof CodexAppServerRpcError &&
+    error.method === "thread/resume" &&
+    error.code === -32_600 &&
+    error.message ===
+      `session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`
   );
 }
 

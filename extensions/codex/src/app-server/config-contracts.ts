@@ -61,6 +61,8 @@ export type ResolvedCodexAppServerNetworkProxyConfig = {
 };
 
 export type CodexAppServerStartOptions = {
+  launchReason?: string;
+  boundedTurnAdmission?: "operator" | "no-operator-authority" | "unspecified";
   transport: CodexAppServerTransportMode;
   homeScope?: CodexAppServerHomeScope;
   codexHome?: string;
@@ -69,6 +71,7 @@ export type CodexAppServerStartOptions = {
   managedCommandOrder?: CodexManagedCommandOrder;
   managedComputerUsePluginNames?: string[];
   managedFallbackCommandPaths?: string[];
+  managedNodePath?: string;
   args: string[];
   cwd?: string;
   url?: string;

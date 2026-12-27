@@ -88,9 +88,14 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const UI_E2E_SHARED_WORKER_FILES = new Set([
   "extensions/team-reports/browser/avatar.e2e.test.ts",
   "extensions/team-reports/browser/navigation.e2e.test.ts",
+  "extensions/team-reports/browser/return-context.e2e.test.ts",
+  "extensions/telegram/browser/portal.e2e.test.ts",
+  "ui/src/e2e/chat-background-run-lifecycle.e2e.test.ts",
   "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
   "ui/src/e2e/guest-person-identities.e2e.test.ts",
+  "ui/src/e2e/mcp-app-standalone-roundtrip.e2e.test.ts",
   "ui/src/e2e/model-providers-profile-outcomes.e2e.test.ts",
+  "ui/src/e2e/mount-fallback.e2e.test.ts",
   "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
   "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
   "ui/src/e2e/question-guest.e2e.test.ts",
@@ -109,6 +114,11 @@ function estimateFileSeconds(moduleId: string): number {
     (statSync(moduleId).size / 1024) * UI_E2E_FALLBACK_SECONDS_PER_KB;
   return seconds + perFileOverheadSeconds;
 }
+
+const FRV_UI_OVERFLOW = new Set([
+  "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
+  "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
+]);
 
 export class UiE2eSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
@@ -137,6 +147,13 @@ export class UiE2eSequencer extends BaseSequencer {
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const shard = this.ctx.config.shard!;
+    const overflow = process.env.OPENCLAW_FRV_UI_E2E_OVERFLOW === "1";
+    const isOverflow = (file: TestSpecification) =>
+      file.project.config.sequence.groupOrder === 1 &&
+      FRV_UI_OVERFLOW.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"));
+    if (overflow && shard.index === 5 && shard.count === 5) {
+      return files.filter(isOverflow);
+    }
     const webkitFiles = new Set(
       (process.env.OPENCLAW_UI_E2E_WEBKIT_FILES ?? "")
         .split("\n")
@@ -155,7 +172,7 @@ export class UiE2eSequencer extends BaseSequencer {
       }
     }
     const groupWebkit = webkitWeight <= totalWeight / shard.count;
-    return selectWeightedShard(
+    const stock = selectWeightedShard(
       files,
       shard,
       (file) => weights.get(file)!,
@@ -168,6 +185,7 @@ export class UiE2eSequencer extends BaseSequencer {
         return groupWebkit && webkitFiles.has(file.moduleId) ? "webkit" : undefined;
       },
     );
+    return overflow && shard.count === 4 ? stock.filter((file) => !isOverflow(file)) : stock;
   }
 }
 

@@ -73,7 +73,7 @@ function refuseMarkerCleanup(markerPath: string, failure: Error) {
   );
 }
 
-function createReplacement(rootDir: string, pluginId: string, packageName = pluginId) {
+function createReplacement(rootDir: string, pluginId: string, packageName: string) {
   fs.mkdirSync(rootDir, { recursive: true });
   createColdPluginFixture({ rootDir, pluginId, packageName });
 }

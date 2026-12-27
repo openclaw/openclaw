@@ -1,11 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { tryFastAbortFromMessage } from "../../../auto-reply/reply/abort.js";
 import { handleStopCommand } from "../../../auto-reply/reply/commands-session-abort.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
@@ -47,6 +43,7 @@ import {
   waitForExecSession,
   type ProcessSession,
 } from "../../bash-process-registry.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createLazyExecTool } from "../../lazy-exec-tool.js";
 import {
   killAllControlledSubagentRuns,
@@ -207,8 +204,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
       const commandReady = createDeferred<ProcessSession>();
       void commandReady.promise.catch(() => undefined);
       const completeModel = createDeferred();
-      const cleanupEntered = createDeferred();
-      const releaseCleanup = createDeferred();
+      const cleanupGate = createEnteredGate();
       const terminal = createDeferred<SubagentRunRecord>();
       let childRunId: string | undefined;
       let childSessionKey: string | undefined;
@@ -266,8 +262,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
               waitForExtinction: async () => {
                 await managed.wait();
                 const outcome = await managed.waitForExtinction?.();
-                cleanupEntered.resolve();
-                await releaseCleanup.promise;
+                await cleanupGate.hold();
                 return outcome;
               },
             };
@@ -510,17 +505,14 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             assertCurrent: authority.assertCurrent,
             suppressTaskDelivery: true,
           });
-          await withinTest(
-            awaitGateBeforeSettlement(
-              cleanupEntered.promise,
-              activeStop,
-              "Native Stop returned before accepted command cleanup",
-            ),
+          await cleanupGate.waitForEntry(
+            activeStop,
+            "Native Stop returned before accepted command cleanup",
             signal,
           );
           expect(source.signal.aborted).toBe(true);
           expect(subagentRuns.get(childRunId)?.killIntent).toBeDefined();
-          releaseCleanup.resolve();
+          cleanupGate.release();
           const stopped = await withinTest(activeStop, signal);
           expect(stopped).toMatchObject({ status: "ok", killed: 1 });
         } else if (replacedGeneration) {
@@ -664,7 +656,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         }
       });
       completeModel.resolve();
-      releaseCleanup.resolve();
+      cleanupGate.release();
       restorePreparation?.();
       stopLifecycle();
       stopObserving();

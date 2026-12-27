@@ -536,7 +536,7 @@ it("asks speed policy about the implicit OpenClaw runtime a row will use", async
     expect(row?.agentRuntime).toMatchObject({
       id: "openclaw",
       source: "implicit",
-      cloudPlacementExecutionMode: "worker-turn",
+      cloudPlacementExecutionMode: "remote-exec",
     });
     expect(row?.supportsFastMode).toBe(supportsFastMode);
   }

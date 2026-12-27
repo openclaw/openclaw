@@ -5,7 +5,7 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { runAgentTurnWithOutcome } from "../../../auto-reply/reply/agent-runner-execution-outcome.js";
 import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.test-fixtures.js";
@@ -39,11 +39,11 @@ import { chatRef } from "../../../sessions/chat-ref.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { hasNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import { adoptSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { ensureGatewayOwnerProfile } from "../../../state/user-profiles.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
+import { createTestCheckpoint, createEnteredGate } from "../../entered-gate.test-support.js";
 import * as output from "../announce/subagent-announce-output.js";
 import * as announceRuntime from "../announce/subagent-announce.runtime.js";
 import { withUnreadableReceipt } from "./subagent-announcement.test-support.js";
@@ -566,9 +566,8 @@ describe("late command completion", () => {
       let readbackUnavailable = expiresDuringReadback;
       const { target, original } = f;
       const fullReport = "Detailed tainted execution result. ".repeat(200).trim();
-      const reached = createDeferredCore();
-      const retrying = createDeferredCore();
-      const release = createDeferredCore();
+      const reached = createTestCheckpoint();
+      const retryingGate = createEnteredGate();
       const writes: NonNullable<ReturnType<typeof writtenCorrection>>[] = [];
       let injected = false;
       const select: Parameters<typeof withUnreadableReceipt>[4] = (command) => {
@@ -585,6 +584,7 @@ describe("late command completion", () => {
       };
       const persistence = await import("./subagent-registry-persistence.js");
       const restore = persistence.restoreSubagentRunsFromDisk;
+      const restoreUncertain = persistence.restoreUncertainSubagentWrites;
       if (unknown) {
         loseReceipt(
           (command) => {
@@ -596,14 +596,26 @@ describe("late command completion", () => {
           },
           () => reached.resolve(),
         );
-        vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
-          retrying.resolve();
-          await release.promise;
+        const waitForReadback = async () => {
+          await retryingGate.hold();
           if (readbackUnavailable) {
             throw new Error("Registry readback unavailable across the correction deadline");
           }
+        };
+        vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
+          await waitForReadback();
           return restore(params);
         });
+        vi.spyOn(persistence, "restoreUncertainSubagentWrites").mockImplementation(
+          (runs, runReadback) =>
+            restoreUncertain(runs, async (readback) => {
+              const gatedReadback = async () => {
+                await waitForReadback();
+                return readback();
+              };
+              return runReadback ? runReadback(gatedReadback) : gatedReadback();
+            }),
+        );
       } else {
         sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
           if (select(command)) {
@@ -612,8 +624,7 @@ describe("late command completion", () => {
               reached.resolve();
               throw new Error("First correction write unavailable");
             }
-            retrying.resolve();
-            await release.promise;
+            await retryingGate.hold();
           }
           return scope.execute(command, options);
         });
@@ -651,14 +662,11 @@ describe("late command completion", () => {
       void running.catch(() => {});
       let restoreClock: (() => void) | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(reached.promise, running, "capture never started"),
-          signal,
-        );
+        await reached.waitBefore(running, "capture never started", signal);
         if (mode === "stop") {
           await f.stop();
         } else if (mode !== "deadline") {
-          await withinTest(retrying.promise, signal);
+          await withinTest(retryingGate.entered, signal);
           expect(linking ? execute : event.onTerminal).toHaveBeenCalledOnce();
         }
         if (mode === "deadline" || expiresDuringReadback) {
@@ -677,7 +685,7 @@ describe("late command completion", () => {
             payloads: [{ text: fullReport }],
           }),
         );
-        release.resolve();
+        retryingGate.release();
         await fixture.settle();
         if (mode === "deadline") {
           await f.deliver();
@@ -688,6 +696,7 @@ describe("late command completion", () => {
           ).rejects.toMatchObject({ outcome: "committed" });
           readbackUnavailable = false;
           await testing.sweepOnceForTests();
+          await fixture.settle();
           const dispatch = successfulDispatch();
           await f.deliver();
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
@@ -723,7 +732,7 @@ describe("late command completion", () => {
         f.expectOriginalUnchanged();
       } finally {
         readbackUnavailable = false;
-        release.resolve();
+        retryingGate.release();
         await Promise.allSettled([running]);
         await fixture.settle();
         restoreClock?.();

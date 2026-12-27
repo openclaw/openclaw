@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -55,11 +56,7 @@ const SYSTEMD_NODE_DOTENV_FILENAME = "node.systemd.env";
 
 export function resolveSystemdUnitPathForName(env: GatewayServiceEnv, name: string): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  const configHome =
-    env.XDG_CONFIG_HOME && path.posix.isAbsolute(env.XDG_CONFIG_HOME)
-      ? env.XDG_CONFIG_HOME
-      : path.posix.join(home, ".config");
-  return path.posix.join(configHome, "systemd", "user", `${name}.service`);
+  return path.posix.join(resolveSystemdUserUnitDir(home, env.XDG_CONFIG_HOME), `${name}.service`);
 }
 
 export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
@@ -91,6 +88,7 @@ async function isSameRegularFileDirectoryAlias(
   candidate: string,
   target: string,
   checkDeadline?: () => void,
+  allowSymlink = false,
 ): Promise<boolean> {
   if (candidate === target) {
     return true;
@@ -105,8 +103,7 @@ async function isSameRegularFileDirectoryAlias(
       fs.lstat(target, { bigint: true }),
     ]);
     if (
-      !candidateStat.isFile() ||
-      !targetStat.isFile() ||
+      !(candidateStat.isFile() || (allowSymlink && candidateStat.isSymbolicLink())) ||
       !sameFileIdentity(candidateStat, targetStat)
     ) {
       return false;
@@ -122,7 +119,7 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
-type SystemdCommandOptions = GatewayServiceReadOptions & { requireHostLauncher?: boolean };
+type SystemdCommandOptions = GatewayServiceReadOptions;
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
@@ -222,6 +219,9 @@ async function readSystemdManagerCommand(
       refuseManualStart: refuseManualStart === true,
     });
     if (startRefusal && loadState === "masked") {
+      if (locationOnly && !opts?.requireLoaded && activeState === "inactive") {
+        return null;
+      }
       throw new ServiceStartRefusalError(startRefusal);
     }
     if (loadState === "not-found") {
@@ -361,6 +361,7 @@ async function readSystemdManagerCommand(
                 dropInPath,
                 candidate,
                 opts?.checkDeadline,
+                true,
               ))
                 ? candidate
                 : dropInPath;
@@ -576,10 +577,14 @@ async function readSystemdServiceCommand(
     let inlineEnvironment: Record<string, string> = {};
     const environmentFileSpecs: SystemdEnvironmentFileSpec[] = [];
     const unsetEnvironment: string[] = [];
+    let section = "";
     for (const rawLine of splitSystemdLogicalLines(content ?? "")) {
       const line = rawLine.trim();
       const separator = line.indexOf("=");
-      if (separator < 0 || line.startsWith("#")) {
+      if (line.startsWith("[")) {
+        section = line;
+      }
+      if (separator < 0 || line.startsWith("#") || section !== "[Service]") {
         continue;
       }
       const directive = line.slice(0, separator).trim();

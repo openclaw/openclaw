@@ -62,6 +62,8 @@ type OpenClawPluginNodeHostCommandBase = {
   ) => (() => void | Promise<void>) | void;
   onDisconnect?: () => Promise<void> | void;
   hasActiveWork?: () => boolean;
+  /** Reads this machine's agent databases; node updates wait until the new release can read them. */
+  readsLocalAgentSessions?: boolean;
   computerUse?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => unknown;
   agentTool?: {
     name: string;

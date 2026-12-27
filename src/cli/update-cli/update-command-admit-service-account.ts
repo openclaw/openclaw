@@ -79,7 +79,16 @@ export function formatSystemServiceAccountRefusal(
   };
 }
 
-export async function findSystemServiceAccountMismatch(params: {
+// Root updating a system unit that runs as another account replaces its package in place.
+export async function findSystemServicePackageUnit(env: NodeJS.ProcessEnv, root: string) {
+  if (process.geteuid?.() !== 0) {
+    return undefined;
+  }
+  const unit = await findSystemServiceAccountMismatch({ env, root });
+  return unit?.serviceUser && !["root", "0"].includes(unit.serviceUser) ? unit : undefined;
+}
+
+async function findSystemServiceAccountMismatch(params: {
   env: NodeJS.ProcessEnv;
   root: string;
 }): Promise<SystemdServiceAccountMismatch | undefined> {

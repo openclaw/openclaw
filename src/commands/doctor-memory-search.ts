@@ -39,6 +39,7 @@ import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
@@ -226,6 +227,15 @@ export async function noteMemorySearchHealth(
   cfg: OpenClawConfig,
   opts?: MemorySearchHealthOptions,
 ): Promise<void> {
+  if (
+    cfg.agents?.defaults?.workspaceFileMode ||
+    Object.values(cfg.agents?.entries ?? {}).some((agent) => agent.workspaceFileMode)
+  ) {
+    note(
+      "Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing files keep their permissions.",
+      "Memory file permissions",
+    );
+  }
   await inspectMemorySearchHealth(cfg, opts ?? {}, ({ text }) => note(text, "Memory search"));
 }
 
@@ -491,7 +501,7 @@ async function inspectMemorySearchHealthForAgent(
     const setupFix = setup?.fixHint?.trim();
     const updateFix =
       !ownerPolicyBlock && !inspectSetup
-        ? `Fix: Update the installed plugin: ${formatCliCommand(`openclaw plugins update ${installedOwner.id}`)}`
+        ? `Fix: Update the installed plugin. ${formatOfflinePluginUpdateHint([installedOwner.id], { env })}`
         : null;
     const policyBlock = ownerPolicyBlock
       ? resolveLocalProviderPolicyBlockGuidance(ownerPolicyBlock, installedOwner.id)

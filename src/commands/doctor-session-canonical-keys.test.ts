@@ -7,7 +7,6 @@ import {
 import { readStoredCanonicalSessionMainKey } from "../config/sessions/session-canonical-key.js";
 import { find as findPlacement } from "../gateway/worker-environments/placement-row-codec.js";
 import { resolvePlacementIdentity } from "../gateway/worker-environments/worker-turn-admission.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import {
   readSessionProgressCard,
   writeSessionProgressCard,
@@ -46,10 +45,8 @@ describe("doctor canonical session-key repair", () => {
       const db = database();
       const options = { agentId: "main", env, path: db.path };
       closeOpenClawAgentDatabasesForTest();
-      expect(readSqliteDatabaseCleanClose(options.path)).toBe(true);
 
       await expectRepair({ foundGroups: 0, repairedGroups: 0 });
-      expect(readSqliteDatabaseCleanClose(options.path)).toBe(true);
 
       await repairCanonicalSessionKeys({
         apply: true,

@@ -6,12 +6,15 @@ import {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { capturePlacementStartupConnection } from "../../app/session-placement-startup.ts";
+import { activeElement } from "../../components/focus-navigation.ts";
 import { findMenuSearch, menuOwnsShortcut } from "../../components/menu-shortcuts.ts";
 import { hasModalSurface, registryFor } from "../../components/overlay-registry.ts";
 import type { BoardProvider } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { BoardSnapshot } from "../../lib/board/types.ts";
+import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import { composedAncestors } from "../../lib/navigation-click.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
   PANE_SESSION_HANDOFF_TTL_MS,
@@ -21,8 +24,40 @@ import {
   type PendingPaneSessionHandoff,
 } from "./chat-pane-handoff-lifecycle.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatSplitLayout, SplitPaneSource } from "./split-layout-types.ts";
 
-export type PaneSessionChangeOptions = { replace?: boolean };
+export type SplitPaneRestore = {
+  attachments: ChatAttachment[];
+  mentions?: readonly HumanMention[];
+  dictate?: boolean;
+};
+export type PendingSplitPane = {
+  visible: () => boolean;
+  activate: () => void;
+  selected: () => boolean;
+  isOpen: () => boolean;
+  open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
+  close: () => void;
+};
+export type SplitPanePage = {
+  context: () => ApplicationContext;
+  paneId: string;
+  sourceSessionKey: string;
+  sessionKey: string;
+  next: ChatSplitLayout;
+  sources: Map<string, SplitPaneSource>;
+  layout: () => ChatSplitLayout | undefined;
+  narrow: () => boolean;
+  navigable: () => boolean;
+  routeSessionKey: () => string;
+  persist: (layout: ChatSplitLayout) => void;
+  navigate: (sessionKey: string) => void;
+  close: (layout: ChatSplitLayout, paneId: string, provisional: boolean) => void;
+};
+export type PaneSessionChangeOptions = {
+  replace?: boolean;
+  splitRight?: (page: SplitPanePage) => boolean;
+};
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 
 function paneHandoffs(
@@ -153,6 +188,12 @@ function questionOwnsNumericShortcut(target: HTMLElement, key: string): boolean 
     target.matches(
       `[data-chat-autotype-shortcuts="active"]:has([data-shortcut="${key}"]:not(:disabled))`,
     )
+  );
+}
+
+export function chatEditorHasFocus(root: HTMLElement): boolean {
+  return composedAncestors(activeElement(root)).some(
+    (node) => node instanceof HTMLElement && node.matches(CHAT_PRINTABLE_KEY_TARGET_SELECTOR),
   );
 }
 

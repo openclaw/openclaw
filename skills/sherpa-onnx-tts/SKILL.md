@@ -101,7 +101,7 @@ export PATH="{baseDir}/bin:$PATH"
 ## Usage
 
 ```bash
-{baseDir}/bin/sherpa-onnx-tts -o ./tts.wav "Hello from local TTS."
+"{baseDir}/bin/sherpa-onnx-tts" -o ./tts.wav "Hello from local TTS."
 ```
 
 Notes:
@@ -109,4 +109,4 @@ Notes:
 - For another voice, choose a VITS model supported by this wrapper, including its tokens and data directory.
 - If the model dir has multiple `.onnx` files, set `SHERPA_ONNX_MODEL_FILE` or pass `--model-file`.
 - You can also pass `--tokens-file` or `--data-dir` to override the defaults.
-- Windows: run `node {baseDir}\\bin\\sherpa-onnx-tts -o tts.wav "Hello from local TTS."`
+- Windows: run `node "{baseDir}/bin/sherpa-onnx-tts" -o tts.wav "Hello from local TTS."`

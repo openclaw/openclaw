@@ -15,6 +15,7 @@ export async function reconcileRevokedDeviceWorker(
   const environmentIds = await reconcileDeviceWorker(context.workerEnvironmentService, deviceId);
   for (const environmentId of environmentIds) {
     try {
+      context.workerPlacementDispatchService?.cancelEnvironmentSetup?.(environmentId);
       await context.workerPlacementDispatchService?.reconcileActive?.(environmentId);
     } catch {
       context.logGateway.warn(

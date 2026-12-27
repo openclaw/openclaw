@@ -352,6 +352,44 @@ it.each([
   expect(read).toHaveBeenCalledOnce();
 });
 
+it.each(["dist/worker/target-helper.mjs", `dist/worker-artifacts/${"a".repeat(64)}.tar.gz`])(
+  "requires the installed worker file listed by the package: %s",
+  (entry) => {
+    const root = makeInstalledPackageRoot({ version, dependencies: {} });
+    writePackageFile(root, "dist/postinstall-inventory.json", [entry]);
+    writeInstalledFile(root, "dist/facade-activation-check.runtime.js");
+    const check = () =>
+      collectInstalledPackageErrors({
+        expectedVersion: version,
+        installedVersion: version,
+        packageRoot: root,
+      });
+    expect(check()).toContainEqual(expect.stringContaining(entry));
+    fs.mkdirSync(join(root, entry), { recursive: true });
+    expect(check()).toContainEqual(expect.stringContaining(entry));
+    fs.rmdirSync(join(root, entry));
+    writeInstalledFile(root, entry);
+    expect(check()).toEqual([]);
+  },
+);
+
+it("uses the installed worker inventory rather than the tooling checkout for scan limits", () => {
+  const root = makeInstalledPackageRoot();
+  const helper = "dist/worker/target-helper.mjs";
+  writePackageFile(root, "dist/postinstall-inventory.json", [helper]);
+  fs.truncateSync(writeInstalledFile(root, helper), 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([]);
+  const chunk = "dist/worker/worker-chunk-abc.mjs";
+  writePackageFile(root, "dist/postinstall-inventory.json", [helper, chunk]);
+  const chunkPath = writeInstalledFile(root, chunk);
+  fs.truncateSync(chunkPath, 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([expect.stringContaining("exceeds 6291456 bytes")]);
+  fs.truncateSync(chunkPath, 0);
+  const extra = `dist/worker/${WORKER_BUNDLE_ENTRY_PATH}`;
+  fs.truncateSync(writeInstalledFile(root, extra), 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([expect.stringContaining("exceeds 6291456 bytes")]);
+});
+
 it.each([
   `worker/${WORKER_BUNDLE_ENTRY_PATH}`,
   "managed-handoff-runtime.mjs",
@@ -360,6 +398,7 @@ it.each([
   const packageRoot = makeInstalledPackageRoot();
 
   writeInstalledFile(packageRoot, "package.json", '{"version":"2026.3.23"}\n');
+  writePackageFile(packageRoot, "dist/postinstall-inventory.json", [`dist/${entry}`]);
   const workerPath = writeInstalledFile(
     packageRoot,
     `dist/${entry}`,

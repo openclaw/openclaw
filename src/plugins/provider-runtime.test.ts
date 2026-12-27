@@ -342,10 +342,14 @@ describe("provider-runtime", () => {
 
   it("auto-discovers only usage providers declared by their owning plugin", () => {
     resolveUsageHookProviderPluginContractsMock.mockReturnValue([
-      { pluginId: "multi-provider", providerIds: ["declared"] },
+      {
+        pluginId: "multi-provider",
+        providerIds: ["declared"],
+        profileTypes: { declared: ["api_key"], other: ["token"] },
+      },
     ]);
     expect(runtime.listProviderUsagePluginDescriptors({ env: process.env })).toEqual([
-      { provider: "declared", displayName: "declared" },
+      { provider: "declared", displayName: "declared", profileTypes: ["api_key"] },
     ]);
     expect(resolvePluginProvidersMock).not.toHaveBeenCalled();
   });
@@ -1036,7 +1040,12 @@ describe("provider-runtime", () => {
         stablePrefix: "provider overlay",
         sectionOverrides: {
           execution_bias: ctx.baseOverlay?.stablePrefix ? "saw built-in overlay" : "missing",
+          tool_call_style: "overlay",
         },
+      }),
+      resolveSystemPromptContribution: () => ({
+        stablePrefix: "provider overlay",
+        sectionOverrides: { tool_call_style: "contribution" },
       }),
     });
 
@@ -1050,7 +1059,8 @@ describe("provider-runtime", () => {
     });
 
     expect(contribution?.stablePrefix).toContain("<persona_latch>");
-    expect(contribution?.stablePrefix).toContain("provider overlay");
+    expect(contribution?.stablePrefix?.match(/provider overlay/gu)).toHaveLength(1);
+    expect(contribution?.sectionOverrides?.tool_call_style).toBe("contribution");
     expect(contribution?.sectionOverrides?.execution_bias).toBe("saw built-in overlay");
   });
 

@@ -1,12 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as delivery from "../agents/tools/sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import { drainSystemEvents } from "../infra/system-events.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   drainSessionToolsFixture,
   withSessionToolsFixture,
@@ -23,32 +22,26 @@ const TARGET = "agent:main:dashboard:notify-child";
 const FOREIGN = "agent:main:dashboard:notify-foreign";
 
 async function withSlowProjectionStartup(run: () => Promise<void>) {
-  const entered = createDeferredCore();
-  const resume = createDeferredCore();
+  const gate = createEnteredGate();
   const createProjection = sessionRowProjection.createSessionRowProjection;
   const prepare = vi
     .spyOn(sessionRowProjection, "createSessionRowProjection")
     .mockImplementationOnce(async (...args) => {
-      entered.resolve();
-      await resume.promise;
+      await gate.hold();
       return createProjection(...args);
     });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = run();
   void pending.catch(() => {});
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Notification settled before projection startup",
-    );
+    await gate.waitForEntry(pending, "Notification settled before projection startup");
     await vi.advanceTimersByTimeAsync(10_001);
     vi.useRealTimers();
-    resume.resolve();
+    gate.release();
     await pending;
   } finally {
     vi.useRealTimers();
-    resume.resolve();
+    gate.release();
     await pending.catch(() => {});
     prepare.mockRestore();
   }
@@ -196,8 +189,7 @@ describe("session notification authority", () => {
         "operator.sessions.write",
         async ({ notify, revoke, changeRole, deleteTarget }) => {
           const context = sessionToolsContext();
-          const entered = createDeferredCore();
-          const resume = createDeferredCore();
+          const gate = createEnteredGate();
           const prepare = context.ensureSessionRowProjection;
           const originalNotify = delivery.notifySessionsSendSession;
           const spy = vi
@@ -205,19 +197,14 @@ describe("session notification authority", () => {
             .mockImplementationOnce((params) => {
               context.ensureSessionRowProjection = async () => {
                 await prepare?.();
-                entered.resolve();
-                await resume.promise;
+                await gate.hold();
               };
               return originalNotify(params);
             });
           const pending = notify();
           void pending.catch(() => {});
           try {
-            await awaitGateBeforeSettlement(
-              entered.promise,
-              pending,
-              "Notification settled before mutation admission",
-            );
+            await gate.waitForEntry(pending, "Notification settled before mutation admission");
             expect(spy).toHaveBeenCalledOnce();
             if (change === "source revoked") {
               revoke();
@@ -226,14 +213,14 @@ describe("session notification authority", () => {
             } else {
               await deleteTarget();
             }
-            resume.resolve();
+            gate.release();
             if (change !== "target deleted") {
               await expect(pending).resolves.toMatchObject({ details: { status: "queued" } });
             } else {
               await expect(pending).rejects.toThrow(/session target is unavailable/i);
             }
           } finally {
-            resume.resolve();
+            gate.release();
             await pending.catch(() => {});
             context.ensureSessionRowProjection = prepare;
             spy.mockRestore();

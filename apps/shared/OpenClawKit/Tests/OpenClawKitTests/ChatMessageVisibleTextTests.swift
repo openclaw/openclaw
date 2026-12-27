@@ -3,36 +3,84 @@ import Testing
 @testable import OpenClawChatUI
 
 private func textContent(_ text: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(type: "text", text: text, mimeType: nil, fileName: nil, content: nil)
+    OpenClawChatMessageContent(type: "text", text: text)
 }
 
 private func typedTextContent(_ type: String?, _ text: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(type: type, text: text, mimeType: nil, fileName: nil, content: nil)
+    OpenClawChatMessageContent(type: type, text: text)
 }
 
 private func toolCallContent(name: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(
-        type: "toolCall",
-        text: nil,
-        mimeType: nil,
-        fileName: nil,
-        content: nil,
-        id: "call-1",
-        name: name)
+    OpenClawChatMessageContent(type: "toolCall", id: "call-1", name: name)
 }
 
 private func thinkingContent(_ thinking: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(
-        type: "thinking",
-        text: nil,
-        thinking: thinking,
-        mimeType: nil,
-        fileName: nil,
-        content: nil)
+    OpenClawChatMessageContent(type: "thinking", thinking: thinking)
 }
 
 @Suite("ChatMessageVisibleText")
 struct ChatMessageVisibleTextTests {
+    @Test func `inline assistant previews keep their identity and only accept complete matching replies`() {
+        var preview = OpenClawChatMessage(
+            role: "assistant", content: [textContent("SQLite wo\n...(truncated)...")], timestamp: 42,
+            transcriptMessageID: "reply", isTruncated: true)
+        #expect(preview.inlinePreview().content.first?.text == "SQLite wo")
+        #expect(preview.expandingPreview(with: preview) == nil)
+        var full = OpenClawChatMessage(
+            role: "assistant", content: [textContent("SQLite workers")], timestamp: nil, transcriptMessageID: "reply")
+        let expanded = preview.expandingPreview(with: full)
+        #expect(expanded?.id == preview.id)
+        #expect(expanded?.content.first?.text == "SQLite workers")
+        #expect(expanded?.isTruncated == false)
+        full.transcriptMessageID = "other"
+        #expect(preview.expandingPreview(with: full) == nil)
+        preview.role = "user"
+        #expect(preview.inlinePreviewID == nil)
+        preview.role = "assistant"
+        preview.transcriptMessageID = nil
+        #expect(preview.inlinePreviewID == nil)
+    }
+
+    @Test func `only the truncated part of a split reply expands`() throws {
+        let preview = OpenClawChatMessage(
+            role: "assistant", content: [toolCallContent(name: "read"), textContent("SQLite wo\n...(truncated)...")],
+            timestamp: nil, transcriptMessageID: "reply", isTruncated: true)
+        let parts = preview.workPresentationParts
+        #expect(parts.first?.inlinePreviewID == nil)
+        let answer = try #require(parts.last)
+        var full = preview
+        full.isTruncated = false
+        full.content[1] = textContent("SQLite workers")
+        #expect(answer.expandingPreview(with: full)?.content == [textContent("SQLite workers")])
+    }
+
+    @Test func `commentary expands only its own text from a combined reply`() {
+        let preview = OpenClawChatMessage(
+            role: "assistant", content: [textContent("Checking file B\n...(truncated)...")], timestamp: nil,
+            transcriptMessageID: "shared", isTruncated: true,
+            streamFallback: .init(source: "segment", itemId: "second", runId: "active"))
+        var full = OpenClawChatMessage(
+            role: "assistant", content: [textContent("Checking file A"), textContent("Checking file B now")],
+            timestamp: nil, transcriptMessageID: "shared")
+        #expect(preview.expandingPreview(with: full)?.content == [textContent("Checking file B now")])
+        full.content.append(textContent("Checking file B again"))
+        #expect(preview.expandingPreview(with: full) == nil)
+    }
+
+    @Test func `markdown beyond the cutoff does not change the expanded row boundaries`() throws {
+        let preview = OpenClawChatMessage(
+            role: "assistant",
+            content: [textContent("Intro"), toolCallContent(name: "read"), textContent("Result\n...(truncated)...")],
+            timestamp: nil, transcriptMessageID: "reply", isTruncated: true)
+        let answer = try #require(preview.workPresentationParts.last)
+        #expect(answer.presentationBlockIndex == 2)
+        var full = preview
+        full.isTruncated = false
+        full.content[2] = textContent("Result **complete**")
+        #expect(full.workPresentationParts.count == 1)
+        #expect(answer.expandingPreview(with: full)?.content == [textContent("Result **complete**")])
+    }
+
     @Test func `assistant citation controls`() {
         let marker = "\u{E200}cite\u{E202}turn1view0\u{E202}turn1view1\u{E201}"
         let link = "[Source](https://example.org/guide)"
@@ -79,10 +127,7 @@ struct ChatMessageVisibleTextTests {
     }
 
     @Test func `user text passes through without assistant parsing`() {
-        let message = OpenClawChatMessage(
-            role: "user",
-            content: [textContent("What is <final>up</final>?")],
-            timestamp: 1)
+        let message = testChatText(role: "user", text: "What is <final>up</final>?", at: 1)
 
         #expect(ChatMessageVisibleText.visibleText(in: message) == "What is <final>up</final>?")
     }
@@ -92,10 +137,7 @@ struct ChatMessageVisibleTextTests {
             role: "assistant",
             content: [textContent("<think>private reasoning</think>\nVisible **answer**")],
             timestamp: 1)
-        let user = OpenClawChatMessage(
-            role: "user",
-            content: [textContent("Keep <think>this literal tag</think>")],
-            timestamp: 1)
+        let user = testChatText(role: "user", text: "Keep <think>this literal tag</think>", at: 1)
 
         #expect(ChatMessageVisibleText.copyText(in: assistant) == "Visible **answer**")
         #expect(ChatMessageVisibleText.copyText(in: user) == "Keep <think>this literal tag</think>")
@@ -238,18 +280,9 @@ struct ChatMessageVisibleTextTests {
             role: "assistant",
             content: [toolCallContent(name: "exec")],
             timestamp: 1)
-        let blank = OpenClawChatMessage(
-            role: "assistant",
-            content: [textContent("   ")],
-            timestamp: 1)
-        let spoken = OpenClawChatMessage(
-            role: "assistant",
-            content: [textContent("Say this")],
-            timestamp: 1)
-        let thinkingOnly = OpenClawChatMessage(
-            role: "assistant",
-            content: [textContent("<think>Do not speak this</think>")],
-            timestamp: 1)
+        let blank = testChatText(role: "assistant", text: "   ", at: 1)
+        let spoken = testChatText(role: "assistant", text: "Say this", at: 1)
+        let thinkingOnly = testChatText(role: "assistant", text: "<think>Do not speak this</think>", at: 1)
 
         #expect(!ChatMessageVisibleText.hasVisibleText(in: toolOnly))
         #expect(!ChatMessageVisibleText.hasVisibleText(in: blank))

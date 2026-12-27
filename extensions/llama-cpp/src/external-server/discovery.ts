@@ -9,7 +9,11 @@ import {
   type LlamaServerIdentity,
 } from "./defaults.js";
 import { resolveLlamaServerEndpoint } from "./endpoint.js";
-import { mapLlamaServerModel } from "./models.js";
+import {
+  isLlamaServerCatalogModel,
+  mapLlamaServerModel,
+  readLlamaServerServingLimit,
+} from "./models.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
@@ -22,6 +26,7 @@ export async function discoverLlamaServer(params: {
   signal?: AbortSignal;
   useRuntimeDefaults?: boolean;
   requireAppListener?: boolean;
+  captureServingLimits?: boolean;
   availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
 }) {
@@ -43,9 +48,19 @@ export async function discoverLlamaServer(params: {
     healthPath: "/health",
     modelsPathOrder: "server-first",
     routerModelProps: true,
+    isCatalogModel: isLlamaServerCatalogModel,
     discoverRuntimeContext: !params.availabilityOnly,
     timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
     signal: params.signal,
+    captureServingLimits: params.captureServingLimits,
+    onDiscoveryResult(listing) {
+      // Publish the per-slot runtime budget separately from authored ceilings.
+      if (params.captureServingLimits && listing.kind === "success") {
+        for (const row of listing.catalogRows) {
+          row.servingTokens = readLlamaServerServingLimit(row.model, row.props, row.peers);
+        }
+      }
+    },
     rawResult: true,
   });
   if (result.kind !== "success") {
@@ -64,7 +79,7 @@ export async function discoverLlamaServer(params: {
       : { kind: "unreachable" as const, endpoint, error: new Error("Llama is not ready") };
   }
   const catalog = buildOpenAICompatibleLiveModels(
-    result.rows.map(({ model }) => model),
+    result.catalogRows.map(({ model }) => model),
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },
   );
   const catalogById = new Map(catalog.map((model) => [model.id, model]));
@@ -84,12 +99,13 @@ export async function discoverLlamaServer(params: {
       ? { appLoading: true as const }
       : {}),
     ...(download ? { download } : {}),
-    models: result.rows.flatMap(({ model, props }) => {
+    models: result.catalogRows.flatMap(({ model, props, peers }) => {
       const mapped = mapLlamaServerModel(
         model,
         props,
         params.useRuntimeDefaults,
         configuredModelIds,
+        peers,
       );
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
@@ -99,7 +115,19 @@ export async function discoverLlamaServer(params: {
         mapped.config.name = entry.name;
       }
       if (entry.inference) {
-        mapped.config.inference = entry.inference;
+        if (!entry.inference.chat) {
+          mapped.config.inference = entry.inference;
+          mapped.config.input = mapped.config.input.filter((modality) => modality !== "audio");
+          if (mapped.config.input.length === 0) {
+            mapped.config.input = ["text"];
+          }
+        } else {
+          mapped.config.inference =
+            mapped.config.inference?.audioInput === false &&
+            entry.inference.audioInput === undefined
+              ? { ...entry.inference, audioInput: false }
+              : entry.inference;
+        }
       }
       return [mapped];
     }),

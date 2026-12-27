@@ -6,7 +6,6 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import * as directoryObservation from "../infra/owned-directory-observation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -32,6 +31,7 @@ import {
 } from "./auth-profiles/store.js";
 import type { OAuthCredential } from "./auth-profiles/types.js";
 import { persistAuthProfileBatch } from "./auth-profiles/upsert-with-lock.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureMcpAuthProfileAuthorization as captureMcp } from "./mcp-auth-profile-authorization.js";
 import { mcpImportRuntimeEntrypoints } from "./mcp-import-runtime.test-support.js";
 
@@ -220,12 +220,10 @@ it("keeps the same lifetime through the real refresh owner's claim and settlemen
     };
     await persistAuthProfileBatch({ profiles: [{ profileId: "fixture:oauth", credential }] });
     const authority = await root.capture("fixture:oauth", root.agentDir, true);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     mockOAuthProviderOperations({
       refreshCredential: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return {
           access: "new-access",
           refresh: "new-refresh",
@@ -242,15 +240,15 @@ it("keeps the same lifetime through the real refresh owner's claim and settlemen
       agentDir: root.agentDir,
     });
     try {
-      await entered.promise;
+      await gate.entered;
       await expect(authority.revalidate()).rejects.toMatchObject(unavailableCode);
-      release.resolve();
+      gate.release();
       await expect(refresh).resolves.toMatchObject({ apiKey: "new-access" });
       await authority.revalidate();
       expect(authority.assertCurrent).not.toThrow();
       expect((await root.capture("fixture:oauth")).authorizationId).toBe(authority.authorizationId);
     } finally {
-      release.resolve();
+      gate.release();
       await refresh;
     }
   });

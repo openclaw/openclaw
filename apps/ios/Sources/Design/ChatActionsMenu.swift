@@ -91,7 +91,6 @@ struct ChatActionsMenu: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.primary)
-                .openClawToolbarGlyphScale()
                 .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
                 .openClawToolbarHitTarget()
                 .contentShape(Rectangle())
@@ -99,6 +98,7 @@ struct ChatActionsMenu: View {
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .tint(.primary)
+        .openClawToolbarHitTarget()
         .accessibilityLabel("Chat actions")
         .glassEffect(.regular.interactive(), in: Circle())
         .alert(self.editorTitle, isPresented: self.editorBinding) {

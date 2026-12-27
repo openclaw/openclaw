@@ -373,6 +373,19 @@ it("keeps the actual routing inventory on smoke-only Linux lint commands", async
   expect(leaves.flatMap(({ args }) => args.slice(2)).toSorted()).toEqual(smokeRoots);
 });
 
+it.each([
+  "scripts/lib/extension-import-boundary-checker.mts",
+  "scripts/lib/extension-import-profile.mts",
+])("keeps standalone extension tools on smoke-only Linux lint commands (%s)", async (file) => {
+  const { selection, leaves } = await plannedExtensionLeaves(file);
+  expect(selection).toMatchObject({
+    mode: "selected",
+    extensionRoots: smokeRoots,
+    fullReasons: [],
+  });
+  expect(leaves.flatMap(({ args }) => args.slice(2)).toSorted()).toEqual(smokeRoots);
+});
+
 it("retains every Linux lint leaf for the import-graph owner", async () => {
   const { selection, leaves, canonical } = await plannedExtensionLeaves(graphOwner);
   expect(selection).toMatchObject({ mode: "full", extensionRoots: [] });
@@ -393,13 +406,25 @@ const selectedCases: [string[], string[]][] = [
   [[`${alpha}/test/fixtures/README.md`], [alpha]],
   [[`${alpha}/prompts/runtime.md`], [alpha]],
   [["scripts/lib/settings.mts"], smokeRoots],
+  [
+    ["scripts/lib/extension-import-boundary-checker.mts", `${alpha}/index.ts`],
+    [alpha, ...smokeRoots],
+  ],
 ];
 const fullCases: [string, { forceFull?: boolean; baseRef?: string }?, string?][] = [
   ["pnpm-lock.yaml"],
   ["scripts/check-changed.mts"],
+  ["scripts/run-oxlint-shards.mts"],
+  ["scripts/lib/native-typescript.mts"],
+  ["scripts/lib/ci-extension-lint-plan.mts"],
   ["config/tsconfig/oxlint.scripts.json"],
   ["extensions/shared.ts", {}, "direct shared extension source: extensions/shared.ts"],
   ["docs/example.md", { forceFull: true }, "OPENCLAW_CI_EXTENSION_LINT_FULL"],
+  [
+    "scripts/lib/extension-import-boundary-checker.mts",
+    { forceFull: true },
+    "OPENCLAW_CI_EXTENSION_LINT_FULL",
+  ],
   [
     "src/plugin-sdk/public.ts",
     { baseRef: "a".repeat(40) },
