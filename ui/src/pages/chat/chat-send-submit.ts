@@ -53,7 +53,7 @@ import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbo
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { readParkedChatQueueRows } from "./chat-queue-parked.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -732,7 +732,8 @@ async function submitChat(
       submissionOwnerIsCurrent() &&
       (!reservation?.ordered || (accountIsCurrent() && isLiveSubmitPane(host)));
     const earlier = reservation?.earlier;
-    const isParked = () => parkedChatQueueRows(host, admission.scope)?.has(queued.id);
+    const isParked = () =>
+      readParkedChatQueueRows(owner.ownerGatewayKey, admission.scope)?.has(queued.id);
     const releaseAdmittedInput = () => {
       guard.releaseAdmission();
       if (!fromComposer || rawParsedCommand || intent || !foreground()) {
@@ -759,6 +760,7 @@ async function submitChat(
       );
     if (reservation) {
       reservation.row = queued;
+      reservation.isParked = isParked;
       reservation.parkable ||= directRun;
       if (attachments && !earlier) {
         const original = host.captureComposerRecoveryOwner?.();
@@ -802,8 +804,8 @@ async function submitChat(
     let recovery =
       earlier && !reservation?.cancelled && payload?.status !== "failed" ? clear() : undefined;
     const failWaiting = (error: string) => {
-      const stopped = reservation?.interruptedWith;
-      if (reservation?.cancelled && (!stopped || !reservation.displaced?.())) {
+      const stopped = reservation?.cancelled;
+      if (stopped && (stopped !== "interrupted" || !reservation.displaced?.())) {
         return false;
       }
       if (!stopped && foreground()) {
@@ -828,7 +830,6 @@ async function submitChat(
           { ...queued, sendState: "failed", sendError: error },
           true,
           {
-            interruptedWith: stopped,
             draftText: rawMessage,
             attachments: attachmentsToSend,
             mentions: draftMentions,

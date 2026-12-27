@@ -13,21 +13,14 @@ function sameScope(a: RequestScope, b: RequestScope) {
   return a.sessionKey === b.sessionKey && a.agentId === b.agentId;
 }
 
-export function clearsInterruptedInput(
-  stopped: ReadonlySet<string> | undefined,
-  clearing: ReadonlySet<string> | undefined,
-) {
-  return stopped && clearing && [...stopped].some((id) => clearing.has(id));
-}
-
 type Reservation = {
   scope: RequestScope;
   runId: string;
   ordered: boolean;
   parkable: boolean;
   settled: Deferred;
-  cancelled: boolean;
-  interruptedWith?: ReadonlySet<string>;
+  cancelled?: "discarded" | "interrupted";
+  isParked?: () => boolean | undefined;
   displaced?: () => boolean;
   row?: ChatQueueItem;
   discard?: () => void;
@@ -54,17 +47,15 @@ export class ChatOutboxAdmissions {
 
   get hasWaitingInput(): boolean {
     return [...this.reservations].some(
-      (entry) => entry.interruptedWith || (entry.ordered && !entry.cancelled),
+      (entry) =>
+        entry.cancelled === "interrupted" ||
+        (!entry.cancelled && (entry.ordered || entry.parkable)),
     );
   }
 
-  *waitingRows(clearing?: ReadonlySet<string>) {
-    for (const { row, ordered, parkable, cancelled, interruptedWith } of this.reservations) {
-      if (
-        row &&
-        (clearsInterruptedInput(interruptedWith, clearing) ||
-          (ordered && parkable && !cancelled && (!clearing || clearing.has(row.id))))
-      ) {
+  *waitingRows() {
+    for (const { row, parkable, cancelled } of this.reservations) {
+      if (row && parkable && !cancelled) {
         yield row;
       }
     }
@@ -72,7 +63,7 @@ export class ChatOutboxAdmissions {
 
   reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
     const earlier = [...this.reservations].filter(
-      (entry) => !entry.cancelled && sameScope(entry.scope, scope),
+      (entry) => !entry.cancelled && sameScope(entry.scope, scope) && !entry.isParked?.(),
     );
     if (!earlier.length && kind === "text") {
       return undefined;
@@ -87,7 +78,6 @@ export class ChatOutboxAdmissions {
       ordered: earlier.length > 0,
       parkable: earlier.length > 0,
       settled: createDeferredCore(),
-      cancelled: false,
     };
     this.reservations.add(entry);
     return Object.assign(entry, {
@@ -133,19 +123,19 @@ export class ChatOutboxAdmissions {
       : undefined;
     if (target) {
       for (const entry of this.reservations) {
-        if (
-          sameScope(entry.scope, target) &&
-          (!runId || entry.runId === runId) &&
-          !(entry.row && parked?.has(entry.row.id))
-        ) {
-          if (!entry.cancelled || !parked) {
-            entry.interruptedWith = parked && entry.displaced?.() ? parked : undefined;
-          }
-          entry.cancelled = true;
-          entry.settled.resolve();
-          if (runId) {
-            entry.discard?.();
-          }
+        if (!sameScope(entry.scope, target) || (runId && entry.runId !== runId)) {
+          continue;
+        }
+        if (entry.row && parked?.has(entry.row.id)) {
+          entry.ordered = true;
+          continue;
+        }
+        if (!entry.cancelled || !parked) {
+          entry.cancelled = parked && entry.displaced?.() ? "interrupted" : "discarded";
+        }
+        entry.settled.resolve();
+        if (runId) {
+          entry.discard?.();
         }
       }
     }

@@ -418,6 +418,30 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       }
     }
   }
+  const composer = registerChatComposerEnglish.catalog.chat;
+  const recovery = registerChatOutboxRecoveryEnglish.catalog.chat;
+  const { resumeAfterReview, resumeUnavailable, states, ...queueActions } =
+    registerChatQueueBlockedEnglish.catalog.chat.queue;
+  const queue: TranslationMap = {};
+  for (const [key, value] of Object.entries(composer.queue)) {
+    queue[key] = key === "states" ? { ...states, ...composer.queue.states } : value;
+    if (key === "memoryOnlyReview") {
+      Object.assign(queue, recovery.queue);
+    }
+    if (key === "steerQueuedMessage") {
+      Object.assign(queue, queueActions);
+    }
+  }
+  Object.assign(queue, { resumeAfterReview, resumeUnavailable });
+  const { blocked, review, changed, unavailable } = composer.privateDraftReload;
+  const privateDraftReload: TranslationMap = { blocked, review };
+  for (const [key, value] of Object.entries(recovery.privateDraftReload)) {
+    if (key === "copyFailed") {
+      privateDraftReload.changed = changed;
+    }
+    privateDraftReload[key] = value;
+  }
+  privateDraftReload.unavailable = unavailable;
   const mentions: TranslationMap = {};
   for (const [key, value] of Object.entries(registerChatComposerEnglish.catalog.chat.mentions)) {
     mentions[key] = value;
@@ -732,7 +756,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
-        privateDraftReload: registerChatComposerEnglish.catalog.chat.privateDraftReload,
+        privateDraftReload,
         pullRequests,
       },
       sessionHovercard: registerGitHubEnglish.catalog.sessionHovercard,
@@ -779,6 +803,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerChatComposerEnglish.catalog.chat,
+        queue,
         mentions,
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,

@@ -1,7 +1,7 @@
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
-import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+import { registerChatOutboxRecoveryEnglish } from "../../i18n/locales/en-chat-outbox-recovery.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
@@ -16,7 +16,7 @@ import {
   reviewPrivateComposerDraft,
 } from "./components/private-composer-recovery-dialog.tsx";
 
-registerChatComposerEnglish();
+registerChatOutboxRecoveryEnglish();
 
 export async function recoverPrivateDraft(
   state: ChatPageHost,
