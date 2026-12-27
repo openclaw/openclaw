@@ -30,6 +30,15 @@ describe("commandSpanHasSeparator", () => {
     expect(commandSpanHasSeparator(source)).toBe(false);
   });
 
+  it("ignores parser-masked subshell syntax", () => {
+    const source = "time (printf ready; )";
+    expect(
+      commandSpanHasSeparator(source, [
+        { startIndex: source.indexOf("("), endIndex: source.lastIndexOf(")") + 1 },
+      ]),
+    ).toBe(false);
+  });
+
   it("ignores parser-masked array formatting", () => {
     const source = "declare -a values=(\n one\n two\n)";
     expect(

@@ -335,6 +335,7 @@ const PARSER_OWNED_COMMAND_SPAN_NODE_TYPES = new Set([
   "arithmetic_expansion",
   "expansion",
   "array",
+  "subshell",
   "heredoc_body",
 ]);
 

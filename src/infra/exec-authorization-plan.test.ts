@@ -41,6 +41,7 @@ it.each([
   wrapper("if git diff --quiet; then git clean -fd; fi"),
   direct("bash -c '{ true; } && true'", ["bash", "-c", "{ true; } && true"]),
   direct("bash -c '(true; )'", ["bash", "-c", "(true; )"]),
+  direct("bash -c 'time (printf ready; )'", ["bash", "-c", "time (printf ready; )"]),
   direct("bash -c 'for item in a; do true; done'", ["bash", "-c", "for item in a; do true; done"]),
   direct("bash -c 'if true; then true; fi | cat'", ["bash", "-c", "if true; then true; fi | cat"]),
   direct("bash -c 'case x in x|y) true ;; esac && true'", [
