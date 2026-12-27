@@ -394,6 +394,82 @@ class ChatCompletedWorkLayoutTest {
     group.assert(hasText(nativeString("Blocked")))
     group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     capture("blocked-tools-collapsed")
+    for ((index, rawName) in listOf("mcp__openclaw__dispatch_action", "mcp_openclaw_tool_call").withIndex()) {
+      for (session in listOf(OTHER_SESSION, SESSION)) {
+        composeRule.runOnIdle { model.switchChatSession(session, "main") }
+        composeRule.waitUntil {
+          composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() }
+        }
+      }
+      val clear = index == 1
+      val id = "wrapped-live-progress-$index"
+      val inner = if (clear) """{"markdown":"","plan":[]}""" else """{"markdown":"Reading project files.","plan":[{"step":"Check files","status":"in_progress"}]}"""
+      val outer = Json.parseToJsonElement("""{"id":"progress_card","args":$inner}""").jsonObject
+      val output = if (clear) "Progress card cleared" else "Progress card updated (rev 9, 0/1 done)"
+      showToolResults(
+        listOf(toolResult(id, rawName, output, false)),
+        activity = Json.parseToJsonElement("""[{"messageId":"$id","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed"}]}]""").jsonArray,
+      )
+      val receipt = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      receipt.assertIsDisplayed()
+      composeRule.runOnIdle {
+        val tool =
+          checkNotNull(
+            model.chatMessages.value
+              .single()
+              .content
+              .single()
+              .toolActivity,
+          )
+        assertEquals(id, tool.toolCallId)
+        assertEquals(rawName, tool.name)
+        assertEquals(null, tool.arguments)
+        assertEquals(output, tool.result)
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"$rawName","toolCallId":"$id","args":$outer}}""")
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","status":"completed"}}""")
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"$rawName","toolCallId":"$id","isError":false}}""")
+      }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatToolActivities.value
+            .singleOrNull()
+            ?.let { it.toolCallId == id && it.isComplete && it.activity?.name == "progress_card" } == true
+        }
+      }
+      composeRule.runOnIdle {
+        val live = model.chatToolActivities.value.single()
+        assertEquals(rawName, live.name)
+        assertEquals(outer, live.args)
+        assertEquals("completed", live.activity?.status)
+        assertTrue(model.chatPendingToolCalls.value.isEmpty())
+        val retained =
+          checkNotNull(
+            model.chatMessages.value
+              .single()
+              .content
+              .single()
+              .toolActivity,
+          )
+        assertEquals(live.toolCallId, retained.toolCallId)
+        assertEquals(null, retained.arguments)
+        assertEquals(output, retained.result)
+      }
+      capture("live-wrapped-progress-$index-collapsed")
+      if (clear) {
+        composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+      } else {
+        assertions.checkSucceeds {
+          receipt.assertIsDisplayed().assert(hasText("Progress Card").not())
+          receipt.performClick()
+          val raw = composeRule.onNode(hasClickAction() and hasText("Mcp Openclaw Dispatch Action", substring = true))
+          raw.assertIsDisplayed().performClick()
+          composeRule.onNodeWithText(output).assertIsDisplayed()
+          capture("live-wrapped-progress-output")
+          raw.performClick()
+          receipt.performClick()
+        }
+      }
+    }
   }
 
   @Test
@@ -812,15 +888,29 @@ class ChatCompletedWorkLayoutTest {
       listOf(
         Triple("read", "", nativeString("No output — tool failed.")),
         Triple("mcp__openclaw__progress_card", "validation error", "validation error"),
+        Triple("mcp_openclaw_tool_call", "wrapped validation error", "wrapped validation error"),
       )
     for ((index, case) in cases.withIndex()) {
       val (name, result, expected) = case
-      showToolResults(listOf(toolResult("inspectable-error-$index", name, result, isError = true)))
+      val id = "inspectable-error-$index"
+      val calls =
+        if (name == "mcp_openclaw_tool_call") {
+          listOf(Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$name","arguments":{"id":"progress_card","args":{"markdown":"Check files"}}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject)
+        } else {
+          emptyList()
+        }
+      showToolResults(calls + toolResult(id, name, result, isError = true))
       val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
       group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       group.performClick()
       val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")))
-      capture(if (index == 0) "failed-read-collapsed" else "failed-prefixed-progress-collapsed")
+      capture(
+        when (index) {
+          0 -> "failed-read-collapsed"
+          1 -> "failed-prefixed-progress-collapsed"
+          else -> "failed-wrapped-progress-collapsed"
+        },
+      )
       row.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       if (name == "read") row.assert(hasText("Read"))
       composeRule.onNodeWithText(expected, useUnmergedTree = true).assertDoesNotExist()
