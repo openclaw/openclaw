@@ -428,6 +428,33 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun savedOutcomeReplacesPreparedLiveStatusInTheOpenRow() = assertSavedOutcome(folded = false)
+
+  @Test fun savedOutcomeKeepsRetiredLiveFailuresInsideWorked() = assertSavedOutcome(folded = true)
+
+  private fun assertSavedOutcome(folded: Boolean) {
+    val item = ChatAgentActivity("tool:exec", "tool", "end", "Exec", toolCallId = "exec")
+    val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
+    for ((previous, saved) in listOf("blocked" to "completed", "failed" to "skipped", "skipped" to "completed")) {
+      val live = second.copy(activity = item.copy(status = previous), result = "old", isComplete = true, isError = true)
+      for (output in listOf(null, "saved")) {
+        val recorded = result("exec", output = output).copy(activity = listOf(item.copy(status = saved)))
+        val history = listOf(user.copy(runId = "run"), recorded) + listOfNotNull(answer.takeIf { folded })
+        val rows = timeline(history, listOf(live), runs = if (folded) 0 else 1).items
+        val tools = rows.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools }
+        if (folded) {
+          assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+          assertTrue(tools.isEmpty())
+        } else {
+          val tool = tools.single().activity
+          assertEquals(saved, tool.activity?.status)
+          assertEquals(output, tool.result)
+          assertFalse(tool.hasFailedOutcome)
+        }
+      }
+    }
+  }
+
   @Test fun distinctCallIdentitiesKeepTheirRowsWhenDisplayKeysMatch() {
     val calls =
       ChatMessage(

@@ -613,8 +613,11 @@ private class TranscriptTool(
   var lastFailureMessageIndex: Int,
 ) {
   val pending: Boolean
-    get() = !hasSavedResult && activity.activity?.takeIf { it.phase == "end" }?.status !in setOf("completed", "failed", "blocked", "skipped")
+    get() = !hasSavedResult && !activity.hasTerminalOutcome
 }
+
+internal val ChatToolActivity.hasTerminalOutcome: Boolean
+  get() = activity?.takeIf { it.phase == "end" }?.status in setOf("completed", "failed", "blocked", "skipped")
 
 private class TranscriptMessageTools {
   val displayedTools = mutableListOf<TranscriptTool>()

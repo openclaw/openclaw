@@ -1239,6 +1239,20 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun attachedDispatcherWithoutAStartUsesThePreparedTarget() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":true,"result":"Not permitted"}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"blocked"}""")
+      val row = controller.attachedRows().single()
+      assertEquals("exec", row.name)
+      assertNull(completedCommandText(row))
+      assertEquals("Not permitted", row.result)
+      assertEquals("Blocked", completedToolResultPresentation(row).outcome)
+    }
+
+  @Test
   fun hiddenChildFramesLeaveOnlyTheDispatchersCommandAndResult() =
     runTest {
       val controller = loadSubscribedController()

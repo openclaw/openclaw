@@ -47,15 +47,14 @@ internal fun PreparedChatHistory.projectToolActivity(
         }
       }
     val key = matches.singleOrNull()?.identity ?: call.presentationKey()
-    val hasSavedResult = matches.any { it.identity == key && it.hasSavedResult }
-    val liveFailure = !hasSavedResult && call.isError == true && call.activity?.status !in setOf("blocked", "skipped", "completed")
+    val saved = matches.firstOrNull { it.identity == key && it.hasSavedResult }
+    val liveActivity = call.activity.takeUnless { saved?.activity?.hasTerminalOutcome == true }
+    val liveFailure = saved == null && call.isError == true && liveActivity?.status !in setOf("blocked", "skipped", "completed")
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
-    if (folded) {
-      if (!liveFailure && call.activity?.status !in setOf("blocked", "failed")) return@forEach
-    }
+    if (folded && !liveFailure && liveActivity?.status !in setOf("blocked", "failed")) return@forEach
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
@@ -63,7 +62,7 @@ internal fun PreparedChatHistory.projectToolActivity(
       } ?: groups[liveKey] ?: ChatTimelineItem.ToolActivity(liveKey, emptyList(), toolScope = scope)
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
-    val displayCall = unwrapToolCallForDisplay(call.name, call.args)
+    val displayCall = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
     if (index < 0) {
       tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)))
       index = tools.lastIndex
@@ -77,16 +76,16 @@ internal fun PreparedChatHistory.projectToolActivity(
         activity =
           tool.copy(
             detail = tool.detail ?: toolDetail(displayCall.args),
-            result = if (hasSavedResult) tool.result else call.result,
+            result = if (saved != null) tool.result else call.result,
             arguments = tool.arguments ?: displayCall.args,
             isError = tool.isError || showLiveFailure,
             activityPrepared = tool.activityPrepared && !showLiveFailure,
             activity =
               when {
-                call.activity?.status in setOf("blocked", "failed", "skipped") -> call.activity
+                liveActivity?.status in setOf("blocked", "failed", "skipped") -> liveActivity
                 showLiveFailure -> null
                 tool.activityPrepared -> tool.activity
-                else -> call.activity ?: tool.activity
+                else -> liveActivity ?: tool.activity
               },
           ),
       )
