@@ -32,7 +32,11 @@ afterEach(() => {
   resetLogger();
 });
 
-async function dispatchFailure(method: string, handler?: GatewayRequestHandler) {
+async function dispatchFailure(
+  method: string,
+  handler?: GatewayRequestHandler,
+  client = createOperatorWsClient(),
+) {
   const events: DiagnosticEventPayload[] = [];
   onTestFinished(
     onInternalDiagnosticEvent((event) => events.push(event), { include: ["gateway.rpc"] }),
@@ -43,7 +47,7 @@ async function dispatchFailure(method: string, handler?: GatewayRequestHandler) 
     extraHandlers: handler ? { [method]: handler } : {},
   });
   harness.send.mockReturnValue({ kind: "sent", bytes: 64 });
-  await harness.dispatcher.dispatch(requestFrame("req-1", method), createOperatorWsClient());
+  await harness.dispatcher.dispatch(requestFrame("req-1", method), client);
   await waitForDiagnosticEventsDrained();
   const responses = events.filter(
     (event) => event.type === "gateway.rpc" && event.phase === "response",
@@ -55,6 +59,7 @@ async function dispatchFailure(method: string, handler?: GatewayRequestHandler) 
     warnLines: responseLine(sinks.warn),
     infoLines: responseLine(sinks.log),
     handlerErrors: harness.logGateway.error.mock.calls.length,
+    handlerDebugs: harness.logGateway.debug.mock.calls.length,
   };
 }
 
@@ -89,19 +94,35 @@ it("bounds unknown method names and non-protocol error codes", async () => {
   expect(JSON.stringify(unknown.responses)).not.toContain("private.unregistered");
   const custom = await dispatchFailure(
     "sessions.create",
-    respondWith(errorShape("PLUGIN_SPECIFIC_CODE" as never, "custom")),
+    respondWith({ code: "PLUGIN_SPECIFIC_CODE", message: "custom" }),
   );
   expect(custom.responses).toMatchObject([{ method: "sessions.create", errorCode: "other" }]);
 });
 
-it("does not repeat a thrown handler failure as a warning", async () => {
-  const result = await dispatchFailure("sessions.create", () => {
-    throw new Error("synthetic handler failure");
-  });
-  expect(result.handlerErrors).toBe(1);
-  expect(result.responses).toMatchObject([
-    { method: "sessions.create", outcome: "error", errorCode: "UNAVAILABLE" },
-  ]);
-  expect(result.warnLines).toEqual([]);
-  expect(result.infoLines).toEqual([expect.stringContaining("sessions.create")]);
-});
+it.each([
+  ["while the connection is open", false],
+  ["after the connection closed", true],
+] as const)(
+  "does not raise a thrown handler failure %s to a warning",
+  async (_state, disconnect) => {
+    const client = createOperatorWsClient();
+    const connection = new AbortController();
+    client.connectionSignal = connection.signal;
+    const result = await dispatchFailure(
+      "sessions.create",
+      () => {
+        if (disconnect) {
+          connection.abort();
+        }
+        throw new Error("Gateway requester profile changed");
+      },
+      client,
+    );
+    expect([result.handlerErrors, result.handlerDebugs]).toEqual(disconnect ? [0, 1] : [1, 0]);
+    expect(result.responses).toMatchObject([
+      { method: "sessions.create", outcome: "error", errorCode: "UNAVAILABLE" },
+    ]);
+    expect(result.warnLines).toEqual([]);
+    expect(result.infoLines).toEqual([expect.stringContaining("sessions.create")]);
+  },
+);

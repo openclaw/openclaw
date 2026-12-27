@@ -656,6 +656,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             logGateway.debug(
               `request handler failed after disconnect: ${formatRequestHandlerErrorForLog(err)}`,
             );
+            failureLogged = true;
           } else if (!startTimedOut) {
             logGateway.error(`request handler failed: ${formatRequestHandlerErrorForLog(err)}`);
             failureLogged = true;
