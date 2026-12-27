@@ -206,12 +206,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       if (providerSetUp()) {
         return "connected";
       }
-      if (props.renderCatalog) {
+      if (props.renderCatalog && previous !== "new") {
         if (
           props.cards.length > 0 &&
           (props.localDiscoveryAvailable ||
-            (previous !== "new" &&
-              props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)))
+            props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0))
         ) {
           return "listed";
         }

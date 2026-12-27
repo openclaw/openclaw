@@ -74,14 +74,18 @@ describe("renderModelProviders", () => {
     },
   );
 
-  it("keeps installed model choices visible while the empty catalog waits for config", () => {
+  it("keeps installed model choices visible and the empty catalog in place as providers arrive", () => {
+    const catalog = document.createElement("button");
+    const pull = document.createElement("input");
     const initial = props({
       cards: [],
       configuredModels: [{ provider: "acp-opencode", id: "cedar", name: "Cedar", available: true }],
       defaultModels: { primary: "", fallbacks: [], utilityModel: null },
       thinkingOverridden: false,
       fastModeOverridden: false,
-      renderCatalog: () => document.createElement("section"),
+      modelPull: pull,
+      renderCatalog: () => catalog,
+      localDiscoveryAvailable: true,
       initialConfigPending: true,
     });
     const container = mount(initial);
@@ -89,9 +93,23 @@ describe("renderModelProviders", () => {
     expect(behavior).not.toBeNull();
     expect(container.querySelector(".model-providers__loading")).not.toBeNull();
 
-    mount({ ...initial, initialConfigPending: false }, container);
+    const loaded = { ...initial, initialConfigPending: false };
+    mount(loaded, container);
     expect(container.querySelector(".model-providers__loading")).toBeNull();
     expect(container.querySelector("#settings-model-behavior")).toBe(behavior);
+    expect(pull.nextElementSibling).toBe(catalog);
+    catalog.focus();
+
+    const pending = card({
+      checkingModels: true,
+      modelCount: 0,
+      availableModelCount: 0,
+      apiKey: undefined,
+    });
+    mount({ ...loaded, cards: [pending] }, container);
+    expect(catalog.nextElementSibling?.id).toBe("settings-model-providers");
+    expect(pull.nextElementSibling).toBe(catalog);
+    expect(document.activeElement).toBe(catalog);
   });
 
   it("keeps the focused catalog search when a configured provider appears", () => {
