@@ -18,9 +18,9 @@ import { isPidAlive, isPidDefinitelyDead } from "../../src/shared/pid-alive.js";
 
 async function sendReply(stdin: ManagedRunStdin): Promise<string> {
   const reply = randomBytes(16).toString("hex");
-  await new Promise<void>((resolve, reject) =>
-    stdin.write(`${reply}\n`, (error) => (error ? reject(error) : resolve())),
-  );
+  await new Promise<void>((resolve, reject) => {
+    stdin.write(`${reply}\n`, (error) => (error ? reject(error) : resolve()));
+  });
   return reply;
 }
 
