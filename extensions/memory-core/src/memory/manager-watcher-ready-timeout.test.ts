@@ -34,9 +34,7 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (origina
   };
 });
 
-// mock-isolation: This suite must withhold the production watcher's startup handshake.
-// The local watcher never acknowledges startup here, the same way an unobservable watch
-// root (for example a macOS TCC-protected extra path) leaves a real worker silent.
+// mock-isolation: the local watcher never acknowledges startup, the same way an unobservable watch root (a macOS TCC-protected extra path) leaves a real worker silent.
 vi.mock("./local-file-watcher.js", () => ({
   LocalMemoryFileWatcher: class {
     constructor(options: WatcherOptions) {
