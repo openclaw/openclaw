@@ -221,9 +221,11 @@ extension OpenClawChatViewModel {
         let current = self.legacySessions[index]
         guard let next = apply([current], agentID)?.first else { return false }
         if next != current {
-            self.legacySessions[index] = next
-            if next.key != current.key || next.agentId != current.agentId {
-                self.sessionRosterIndex = nil
+            self.updateLegacySessions {
+                self.legacySessions[index] = next
+                if next.key != current.key || next.agentId != current.agentId {
+                    self.sessionRosterIndex = nil
+                }
             }
         }
         // Even an unchanged row can confirm that a previously live run has ended.
@@ -1167,9 +1169,9 @@ extension OpenClawChatViewModel {
                 markdown: explanation?.isEmpty == false ? explanation : nil,
                 steps: steps))
         case "item":
-            Self.applyActivityItem(evt, to: &self.turnToolCallsById)
+            self.updateTurnToolCalls { Self.applyActivityItem(evt, to: &$0) }
         case "tool":
-            self.applyToolEvent(evt, to: &self.turnToolCallsById)
+            self.updateTurnToolCalls { self.applyToolEvent(evt, to: &$0) }
         default:
             break
         }
