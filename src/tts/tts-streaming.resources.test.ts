@@ -5,10 +5,6 @@ import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
-import {
-  pluginFixtureConfig,
-  writeFixtureJson,
-} from "../plugins/loader-fixture-builders.test-support.js";
 import { acquirePluginRegistryForInspection, loadPluginRegistryHandle } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -22,6 +18,7 @@ import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-reque
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { writeNativePlugin } from "./tts-native-resource.test-support.js";
 import { textToSpeechStream } from "./tts-streaming.js";
 
 const pcm = new Uint8Array([0, 0, 32, 0]);
@@ -70,10 +67,7 @@ function createFixture(
     calls: 0,
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = { dir, file: path.join(dir, `${id}.cjs`), id };
-  fs.writeFileSync(
-    plugin.file,
-    `const { DatabaseSync } = require("node:sqlite");
+  const body = `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const file = require("node:path").join(state.dir, "stream-" + state.connections.length + ".sqlite");
@@ -123,15 +117,14 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       };
     }
   });
-} };`,
-  );
-  writeFixtureJson(dir, "openclaw.plugin.json", {
+} };`;
+  const { plugin, plugins } = writeNativePlugin(dir, body, {
     id,
     contracts: { speechProviders: [id] },
     configSchema: { type: "object", additionalProperties: false, properties: {} },
   });
   const cfg: OpenClawConfig = {
-    ...pluginFixtureConfig(plugin),
+    plugins,
     tts: { provider: id, providers: { [id]: {} } },
   };
   const prefsPath = path.join(dir, "prefs.json");

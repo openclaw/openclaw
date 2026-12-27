@@ -10,10 +10,6 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
-import {
-  pluginFixtureConfig,
-  writeFixtureJson,
-} from "../plugins/loader-fixture-builders.test-support.js";
 import { acquirePluginRegistryForInspection, loadPluginRegistryHandle } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -33,6 +29,7 @@ import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { SpeechTelephonySynthesisRequest } from "./provider-types.js";
+import { writeNativePlugin } from "./tts-native-resource.test-support.js";
 import { synthesizeSpeech, synthesizeTalkSpeech } from "./tts-synthesis.js";
 import { textToSpeechTelephony } from "./tts-telephony.js";
 
@@ -76,10 +73,7 @@ function createNativeSpeechFixture(
     tails,
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = { dir, file: path.join(dir, `${id}.cjs`), id };
-  fs.writeFileSync(
-    plugin.file,
-    `const { DatabaseSync } = require("node:sqlite");
+  const body = `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const registrationVoice = api.pluginConfig?.voiceId;
@@ -141,9 +135,8 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       return { audioBuffer: state.pcm, outputFormat: "pcm", get sampleRate() { read(); return 8000; } };
     },
   });
-} };`,
-  );
-  writeFixtureJson(dir, "openclaw.plugin.json", {
+} };`;
+  const { plugin, plugins } = writeNativePlugin(dir, body, {
     id,
     contracts: { speechProviders: [id] },
     configSchema: {
@@ -153,7 +146,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     },
   });
   const cfg: OpenClawConfig = {
-    ...pluginFixtureConfig(plugin),
+    plugins,
     tts: { provider: id, providers: { [id]: {} } },
   };
   const prefsPath = path.join(dir, "prefs.json");
@@ -524,10 +517,7 @@ function createPreparationFixture() {
     dir,
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = { dir, file: path.join(dir, `${id}.cjs`), id };
-  fs.writeFileSync(
-    plugin.file,
-    `const { DatabaseSync } = require("node:sqlite");
+  const body = `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const database = new DatabaseSync(require("node:path").join(state.dir, "preparation-" + state.connections.length + ".sqlite"));
@@ -562,15 +552,14 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       return { audioBuffer: Buffer.from([42, 0]), sampleRate: 8000, outputFormat: "pcm" };
     }
   });
-} };`,
-  );
-  writeFixtureJson(dir, "openclaw.plugin.json", {
+} };`;
+  const { plugins } = writeNativePlugin(dir, body, {
     id,
     contracts: { speechProviders: [id] },
     configSchema: { type: "object" },
   });
   const cfg: OpenClawConfig = {
-    ...pluginFixtureConfig(plugin),
+    plugins,
     tts: { provider: id, providers: { [id]: {} }, modelOverrides: { allowProvider: true } },
   };
   const host = new LegacyPluginSdkResourceHost();

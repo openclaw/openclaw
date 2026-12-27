@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
@@ -16,10 +15,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Context, Model, ProviderStreamOptions } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { summarizeText } from "../plugin-sdk/speech-core.js";
-import {
-  pluginFixtureConfig,
-  writeFixtureJson,
-} from "../plugins/loader-fixture-builders.test-support.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -35,6 +30,7 @@ import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generatio
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { writeNativePlugin } from "./tts-native-resource.test-support.js";
 import { resolveTtsConfig } from "./tts-settings.js";
 
 type SummaryConnection = {
@@ -164,10 +160,7 @@ function nativeSummaryFixture() {
     dbPath: () => path.join(dir, `source-${connections.length}.sqlite`),
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = { dir, file: path.join(dir, `${id}.cjs`), id };
-  fs.writeFileSync(
-    plugin.file,
-    `const { DatabaseSync } = require("node:sqlite");
+  const body = `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const dbPath = state.dbPath();
@@ -181,9 +174,8 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     prepareRuntimeAuth() { return state.prepare(connection, read); },
     createStreamFn() { return (model, context, options) => state.stream(model, context, options, connection, read); }
   });
-}};`,
-  );
-  writeFixtureJson(dir, "openclaw.plugin.json", {
+}};`;
+  const { plugins } = writeNativePlugin(dir, body, {
     id,
     providers: [id],
     configSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -212,7 +204,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         },
       },
     },
-    ...pluginFixtureConfig(plugin),
+    plugins,
   };
   const agentDir = path.join(dir, "agent");
   const parent = new AsyncWorkScope();
