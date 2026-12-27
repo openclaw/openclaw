@@ -11,10 +11,7 @@ import {
 } from "../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import {
-  isExecCompletionInputProvenance,
-  isHostGeneratedInputProvenance,
-} from "../sessions/input-provenance.js";
+import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -69,7 +66,7 @@ import {
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
 import {
-  isClaudeCliBackendId,
+  isBundledClaudeCliBackend,
   loadCliPromptImagesOrDegrade,
   selectCliForkImages,
 } from "./cli-runner/helpers.js";
@@ -857,10 +854,7 @@ async function runPreparedCliAgentOwned(
       });
     };
 
-    if (
-      isExecCompletionInputProvenance(params.inputProvenance) &&
-      isClaudeCliBackendId(context.backendResolved.id)
-    ) {
+    if (params.execCompletion && isBundledClaudeCliBackend(context.backendResolved)) {
       assertCliLiveSessionCapacity(context);
     }
     if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {

@@ -56,7 +56,7 @@ import {
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { withCliExitUsage } from "./exit-usage.js";
-import { isClaudeCliBackendId } from "./helpers.js";
+import { isBundledClaudeCliBackend } from "./helpers.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
 import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
@@ -416,7 +416,7 @@ export async function executeCliProcess(params: {
   const signalOnActivation =
     !onLaunch &&
     params.useManagedClaudeLiveSession &&
-    isClaudeCliBackendId(context.backendResolved.id);
+    isBundledClaudeCliBackend(context.backendResolved);
   if (!onLaunch && !signalOnActivation) {
     signalSpawn();
   }

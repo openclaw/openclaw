@@ -1733,21 +1733,26 @@ describe("runCliAgent reliability", () => {
 
     await expect(
       runPreparedCliAgentCore(
-        withParams(context, { inputProvenance: { kind: "internal_system", sourceTool: "exec" } }),
+        withParams(context, {
+          execCompletion: true,
+          inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        }),
       ),
     ).rejects.toMatchObject({ code: "cli_live_session_limit" });
     expect(runBeforeAgentRun).not.toHaveBeenCalled();
 
-    const blocked = await runPreparedCliAgentCore(context);
+    const blocked = await runPreparedCliAgentCore(
+      withParams(context, { inputProvenance: { kind: "internal_system", sourceTool: "exec" } }),
+    );
     expect(blocked.meta.livenessState).toBe("blocked");
     expect(runBeforeAgentRun).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["claude-cli", 0],
-    ["other-cli", 1],
-  ])("records a failed %s handoff as started %i times", async (backendId, started) => {
+    ["anthropic", 0],
+    ["replacement-plugin", 1],
+  ])("records a failed %s handoff as started %i times", async (pluginId, started) => {
     const { admission, context } = await usePluginLiveBackend(
       makeClaudePreparedContext(),
       async function* () {
@@ -1755,7 +1760,7 @@ describe("runCliAgent reliability", () => {
         throw new Error("transport preparation failed");
       },
     );
-    context.backendResolved.id = backendId;
+    context.backendResolved.pluginId = pluginId;
     const onExecutionPhase = vi.fn();
     context.params.onExecutionPhase = onExecutionPhase;
     try {

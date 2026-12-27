@@ -4,9 +4,11 @@ import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execut
 import type { CliBackendLiveSessionHandle } from "../../plugins/cli-backend.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover-error.js";
 import { markFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
+import * as sessionSuspension from "../session-suspension.js";
 import {
   createCliLiveSessionCapability,
   ensureCliLiveSessionMemory,
@@ -214,6 +216,48 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     expect(await presentFailure(summary, true, { started: true })).not.toHaveProperty("retry");
     expect(await presentFailure(summary, true, { stall: true })).not.toHaveProperty("retry");
   });
+
+  it.each([
+    { backup: "skipped", retryable: true, suspended: 0, handedOver: 1 },
+    { backup: "skipped", retryable: false, suspended: 1, handedOver: 0 },
+    { backup: "over quota", retryable: true, suspended: 1, handedOver: 0 },
+  ])(
+    "suspends $suspended times with the backup $backup and retryable=$retryable",
+    async ({ backup, retryable, suspended, handedOver }) => {
+      const refusal = refuseAtCapacity();
+      using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+      const sessionId = `suspension-${backup}-${retryable}`;
+      if (backup === "skipped") {
+        markFallbackCandidateSkipped({
+          sessionId,
+          provider: "backup-provider",
+          model: "backup",
+          reason: "auth",
+          ttlMs: 60_000,
+        });
+      }
+      const onCliSlotSuspension = vi.fn();
+      await expect(
+        runWithModelFallback({
+          cfg: {},
+          provider: "claude-cli",
+          model: "sonnet",
+          fallbacksOverride: ["backup-provider/backup"],
+          manifestPlugins: [],
+          sessionId,
+          skipAuthProfileRuntime: true,
+          onCliSlotSuspension: retryable ? onCliSlotSuspension : undefined,
+          run: async (provider, model) => {
+            throw provider === "claude-cli"
+              ? refusal
+              : new FailoverError("Quota exhausted", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow("All models failed");
+      expect(suspend).toHaveBeenCalledTimes(suspended);
+      expect(onCliSlotSuspension).toHaveBeenCalledTimes(handedOver);
+    },
+  );
 
   it("explains the host's session limit instead of blaming the provider", async () => {
     const refusal = refuseAtCapacity();
