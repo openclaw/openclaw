@@ -12,6 +12,7 @@ const {
   enqueueSystemEventEntry: enqueue,
   enqueueSessionEventForHost: handoff,
   loadSessionEntry: lookupSession,
+  getRuntimeConfig,
 } = runtimeMocks;
 const realQueue = await vi.importActual<typeof import("../infra/system-events.js")>(
   "../infra/system-events.js",
@@ -86,10 +87,29 @@ describe("posted notification updates", () => {
     expect(handoff).toHaveBeenCalledTimes(1);
   });
 
+  it("show when the phone posted a late notification without affecting deduplication", async () => {
+    const { notify } = phone("phone-a");
+    const postTimeMs = Date.UTC(2026, 11, 24, 12);
+    const cfg = {
+      session: { mainKey: "main" },
+      agents: { defaults: { userTimezone: "Asia/Tokyo" } },
+    };
+    getRuntimeConfig.mockReturnValueOnce(cfg);
+    await notify({ text: "Sign-in", postTimeMs });
+    await notify({ text: "Sign-in", postTimeMs: postTimeMs + 60_000 });
+    await notify({ key: "invalid", text: "No time", postTimeMs: "yesterday" });
+
+    expect(pendingLines()).toEqual([
+      'Notification posted (node=phone-a, posted=Thu 2026-12-24 21:00:00 GMT+9): key="ongoing": Sign-in',
+      'Notification posted (node=phone-a): key="invalid": No time',
+    ]);
+    expect(handoff).toHaveBeenCalledTimes(2);
+  });
+
   it("never replace a pending removal", async () => {
     const { notify } = phone("phone-a");
     await notify({ text: "Received 13 KB" });
-    await notify({ change: "removed" });
+    await notify({ change: "removed", postTimeMs: Date.UTC(2026, 11, 24, 12) });
     await notify({ text: "Received 26 KB" });
 
     expect(pendingLines()).toEqual([

@@ -124,6 +124,7 @@ import {
 } from "../cli-session.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
+import { FailoverError } from "../failover-error.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
@@ -144,6 +145,7 @@ import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
@@ -258,6 +260,8 @@ function setCliBackendForPrepareTest(
     prepareExecution?: CliBackendPlugin["prepareExecution"];
     sessionMode?: "always" | "existing" | "none";
     reseedFromRawTranscriptWhenUncompacted?: boolean;
+    maxPromptArgChars?: number;
+    imageArg?: string;
   } = {},
 ) {
   const id = params.id ?? "claude-cli";
@@ -283,6 +287,8 @@ function setCliBackendForPrepareTest(
           sessionMode: params.sessionMode ?? "existing",
           ...(params.modelAliases ? { modelAliases: params.modelAliases } : {}),
           ...(params.liveSession ? { liveSession: "claude-stdio" as const } : {}),
+          ...(params.maxPromptArgChars ? { maxPromptArgChars: params.maxPromptArgChars } : {}),
+          ...(params.imageArg ? { imageArg: params.imageArg } : {}),
           ...(params.reseedFromRawTranscriptWhenUncompacted
             ? { reseedFromRawTranscriptWhenUncompacted: true }
             : {}),
@@ -3879,6 +3885,98 @@ describe("prepareCliRunContext", () => {
     });
   });
 
+  it("recovers completed reads up to the parent checkpoint in a fresh Claude fork", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest({ reseedFromRawTranscriptWhenUncompacted: true });
+    const project = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(project, { recursive: true });
+    const tool = (id: string, name: string, text: string) => [
+      {
+        type: "assistant",
+        uuid: id,
+        message: { role: "assistant", content: [{ type: "tool_use", id, name }] },
+      },
+      {
+        type: "user",
+        uuid: `${id}-result`,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }],
+        },
+      },
+    ];
+    const answer = { role: "assistant", content: [{ type: "text", text: "Recorded" }] };
+    const rows = [
+      ...tool("first", "Read", "BATCH-784"),
+      { type: "assistant", uuid: "reply", message: answer },
+      { type: "user", uuid: "next", message: { role: "user", content: "Check the next batch." } },
+      ...tool("second", "Read", "BATCH-785"),
+      ...tool("send", "mcp__openclaw__message", "Sent."),
+      ...tool("later", "Read", "PARENT-ONLY"),
+    ];
+    fs.writeFileSync(
+      path.join(project, "parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n"),
+    );
+    const mirror = {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: [{ type: "text", text: "Display only" }],
+    };
+    for (const externalId of ["reply", "send-result"]) {
+      fixture.appendTranscript({
+        id: externalId,
+        parentId: externalId === "reply" ? null : "reply",
+        timestamp: new Date(1).toISOString(),
+        message: {
+          ...(externalId === "reply" ? { ...answer, provider: "claude-cli" } : mirror),
+          __openclaw: { importedFrom: "claude-cli", cliSessionId: "parent", externalId },
+        },
+      });
+    }
+    const childDir = path.join(dir, "child");
+    fs.mkdirSync(childDir);
+    const prepare = (resumeCheckpointId: string, forceReuse = false) =>
+      fixture.prepare({
+        provider: "claude-cli",
+        sessionKey: sessionTarget.sessionKey,
+        sessionEntry: { sessionId: sessionTarget.sessionId, updatedAt: 1, forkedFromParent: true },
+        cliSessionBinding: {
+          sessionId: "parent",
+          forkNextResume: true,
+          resumeCheckpointId,
+          forceReuse,
+        },
+        cwd: forceReuse ? dir : childDir,
+        forkCliSessionOnResume: forceReuse,
+        requireExplicitMessageTarget: true,
+        prompt: "Which batch did the parent read?",
+      });
+    const fresh = await prepare("send-result");
+    expect(fresh.openClawHistoryPrompt).toContain("Recorded");
+    expect(fresh.openClawHistoryPrompt).toContain("Tool result (Read): BATCH-784");
+    expect(fresh.openClawHistoryPrompt).toContain("Tool result (Read): BATCH-785");
+    expect(fresh.openClawHistoryPrompt).not.toContain("Display only");
+    expect(fresh.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
+    expect((await prepare("missing")).openClawHistoryPrompt).not.toContain("BATCH-784");
+
+    const retry = await prepare("send-result", true);
+    expect(retry.reusableCliSession.mode).toBe("reuse");
+    expect(retry.openClawHistoryPrompt).not.toContain("BATCH-785");
+    await runCliRecovery({
+      context: retry,
+      executeAttempt: async (sessionId) => {
+        if (sessionId) {
+          throw new FailoverError("Checkpoint expired", { reason: "session_expired" });
+        }
+        expect(retry.openClawHistoryPrompt).toContain("BATCH-785");
+      },
+      finishAttempt: async () => ({ meta: { durationMs: 1 } }),
+    });
+  });
+
   it("redelivers conversation and tool results after a native transcript disappears", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {
       const recoveredAt = "2020-01-02T03:04:05.000Z";
@@ -4047,6 +4145,99 @@ describe("prepareCliRunContext", () => {
     expect(context.preparedBackend.resetEnv).toEqual(
       expect.arrayContaining(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
     );
+  });
+
+  it.each([
+    { name: "a single-use session", singleUse: true, sessionId: "deleted-gemini-sid" },
+    { name: "a long message", singleUse: true, sessionId: undefined, padding: "文".repeat(37_000) },
+    {
+      name: "a long message full of quotes",
+      singleUse: true,
+      sessionId: undefined,
+      padding: '"'.repeat(50_000),
+    },
+    {
+      name: "a long message full of apostrophes",
+      singleUse: true,
+      sessionId: undefined,
+      padding: "'".repeat(27_000),
+    },
+    {
+      name: "a long message full of file mentions",
+      singleUse: true,
+      sessionId: undefined,
+      padding: " @a".repeat(18_000),
+      note: "'".repeat(40),
+    },
+    {
+      name: "a history full of apostrophes",
+      singleUse: true,
+      sessionId: undefined,
+      note: "'".repeat(40),
+    },
+    { name: "the turn after a single-use session", singleUse: false, sessionId: undefined },
+    { name: "recovery of a session it resumes", singleUse: false, sessionId: "live-gemini-sid" },
+  ])("prepares history for $name", async ({ singleUse, sessionId, padding = "", note }) => {
+    await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
+      const { dir, sessionTarget } = fixture.session;
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
+        makeUserMessage("old note ".repeat(4_000), 1),
+      );
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
+        makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 2),
+      );
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
+        makeUserMessage((note ?? "long note ").repeat(1_000), 3),
+      );
+      setCliBackendForPrepareTest({
+        id: "google-gemini-cli",
+        pluginId: "google",
+        modelProvider: "google",
+        sessionMode: "existing",
+        reseedFromRawTranscriptWhenUncompacted: true,
+        maxPromptArgChars: 24_000,
+        imageArg: "@",
+        prepareExecution: async () => (singleUse ? { singleUseSession: true as const } : {}),
+      });
+      const runAuthorizedPromptBuild = vi.fn(async () => undefined);
+      mockGetGlobalHookRunner.mockReturnValue({
+        hasHooks: () => false,
+        runAuthorizedPromptBuild,
+      } as never);
+
+      const context = await prepare({
+        toolAuthorityFingerprint: "turn-authority",
+        sessionKey: "agent:main:main",
+        prompt: `limited follow-up on @current.txt${padding}`,
+        provider: "google-gemini-cli",
+        model: "gemini-3.1-pro-preview",
+        cliSessionId: sessionId,
+      });
+
+      expect(context.reusableCliSession).toEqual(
+        sessionId && !singleUse ? { mode: "reuse", sessionId } : { mode: "none" },
+      );
+      expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
+      expect(runAuthorizedPromptBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          continuity:
+            sessionId && !singleUse
+              ? { state: "resumed", history: "none" }
+              : { state: "fresh", history: "included" },
+        }),
+        expect.any(Object),
+        expect.any(Object),
+      );
+      expect(context.openClawHistoryPrompt).toContain(
+        padding || note
+          ? (note ?? "long note ").repeat(2)
+          : "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
+      );
+      expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
+      const sent = context.openClawHistoryPrompt?.replaceAll(" @a", " \\@a");
+      const quoted = JSON.stringify(sent).replaceAll("'", "''''");
+      expect(Buffer.byteLength(quoted)).toBeLessThan(padding || note ? 116_000 : 30_000);
+    });
   });
 
   it("keeps a warm claude-cli binding when its managed stdio child is still live", async () => {

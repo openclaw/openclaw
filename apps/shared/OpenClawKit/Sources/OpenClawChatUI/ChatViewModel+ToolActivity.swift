@@ -15,18 +15,34 @@ extension OpenClawChatViewModel {
         self.updateStreamingAssistantText(nil)
     }
 
+    /// One run ended. Another run's text and tools stay until it settles too.
+    func clearStreamingActivity(ofEndedRun runID: String) {
+        self.clearLiveText(ofEndedRun: runID)
+        self.turnToolCallsById = self.turnToolCallsById.filter { !Self.belongs($0.value.runID, toEndedRun: runID) }
+    }
+
+    private func clearLiveText(ofEndedRun runID: String) {
+        if Self.belongs(self.cliAssistantStream?.runID, toEndedRun: runID) { self.cliAssistantStream = nil }
+        if Self.belongs(self.runStartup?.runID, toEndedRun: runID) { self.runStartup = nil }
+        if Self.belongs(self.streamingAssistantRunID, toEndedRun: runID) { self.updateStreamingAssistantText(nil) }
+    }
+
+    /// Activity without a run ID goes with whichever run ends.
+    private static func belongs(_ owner: String?, toEndedRun runID: String) -> Bool {
+        owner == nil || owner == runID
+    }
+
     #if os(iOS)
-    func settleToolActivitiesAfterStop() {
-        self.cliAssistantStream = nil
-        self.runStartup = nil
-        self.stoppedToolRunIDs.formUnion(self.turnToolCallsById.values.compactMap(\.runID))
+    func settleToolActivities(ofStoppedRun runID: String) {
+        self.stoppedToolRunIDs.insert(runID)
         self.turnToolCallsById = self.turnToolCallsById.mapValues { call in
+            guard Self.belongs(call.runID, toEndedRun: runID) else { return call }
             var settled = call
             settled.isComplete = true
             return settled
         }
         self.retireRecordedStoppedTools()
-        self.updateStreamingAssistantText(nil)
+        self.clearLiveText(ofEndedRun: runID)
     }
 
     /// A stopped run's settled step leaves once history records its own run's call.
@@ -49,6 +65,12 @@ extension OpenClawChatViewModel {
 
     public func endPendingToolActivities() {
         self.turnToolCallsById = [:]
+    }
+
+    func updateTurnToolCalls(_ update: (inout [String: OpenClawChatPendingToolCall]) -> Void) {
+        var calls = self.turnToolCallsById
+        update(&calls)
+        if calls != self.turnToolCallsById { self.turnToolCallsById = calls }
     }
 
     static func applyActivityItem(

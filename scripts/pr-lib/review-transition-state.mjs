@@ -315,7 +315,12 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         "-z",
       ),
     ]);
-    for (const pathname of new Set([...from.keys(), ...to.keys(), ...index.keys()])) {
+    const paths = new Set(from.keys());
+    if (to !== from) {
+      to.forEach((_, pathname) => paths.add(pathname));
+    }
+    index.forEach((_, pathname) => paths.add(pathname));
+    for (const pathname of paths) {
       const entry = index.get(pathname);
       if (entry !== from.get(pathname) && entry !== to.get(pathname)) {
         throw new Error(

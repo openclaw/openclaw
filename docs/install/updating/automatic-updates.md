@@ -68,7 +68,7 @@ can differ.
 
 ### Update a node by hand
 
-Run these on the node machine, with the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR` as the node.
+Run these on the node machine, with the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the node.
 
 **Service, with `openclaw` installed.** Run the last command even if the update fails, because the node stays offline until you do:
 
@@ -84,7 +84,11 @@ openclaw node start
 npx -y openclaw@latest node install --force
 ```
 
-Pairing, the Gateway address, the name, session hosting, saved Cloudflare Access credentials, and the `NODE_EXTRA_CA_CERTS` file path are kept. To use another CA file, set `NODE_EXTRA_CA_CERTS` when you run the command. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+Pairing, the Gateway address, the name, session hosting, saved Cloudflare Access credentials, the `NODE_EXTRA_CA_CERTS` file path, and the `NODE_USE_SYSTEM_CA` setting are kept. To use another CA file or change the system CA setting, set that variable when you run the command. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+
+On Linux, the node keeps a proxy you set in the shell with `OPENCLAW_PROXY_URL`. If an older installation uses a different proxy from the one in `.env` or `gateway.env`, set the one you want in the shell on the first reinstall. On macOS and Windows, the service uses the current environment each time you reinstall.
+
+To stop using the [proxy](/security/network-proxy), first remove `proxy.proxyUrl` from config and `OPENCLAW_PROXY_URL` from the state directory's `.env` if present. If you use the default state directory, also remove `OPENCLAW_PROXY_URL` from `~/.config/openclaw/gateway.env` if present. Then clear the service's saved value with `OPENCLAW_PROXY_URL= npx -y openclaw@latest node install --force`.
 
 **Node in a terminal.** Stop it there, run `openclaw update`, then run `openclaw node run`. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved. If you started it with `npx`, skip `openclaw update` and run `npx -y openclaw@latest node run`.
 

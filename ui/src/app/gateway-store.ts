@@ -114,7 +114,7 @@ export function createApplicationGateway(
   const selfProfile = createGatewaySelfProfile({
     getSnapshot: () => snapshot,
     getConnection: () => connection,
-    publish: (selfUser) => setSnapshot({ selfUser }),
+    publish: (selfUser) => setSnapshot({ selfUser, selfProfileFailed: false }),
     resourceBasePath: options.resourceBasePath,
   });
   const canvasSurface = createGatewayCanvasSurfaceLease(
@@ -201,6 +201,8 @@ export function createApplicationGateway(
       pluginCapabilities: null,
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
+      selfProfileFailed: false,
+      accessLost: false,
       ...CLEARED_CONNECT_FAILURE,
       ...patch,
     });
@@ -235,7 +237,7 @@ export function createApplicationGateway(
             }
           }, error.retryAfterMs);
         } else {
-          setSnapshot({ lastError: formatUiError(error) });
+          setSnapshot({ lastError: formatUiError(error), selfProfileFailed: true });
         }
       },
     );
@@ -588,6 +590,11 @@ export function createApplicationGateway(
         setConnectionSnapshot({
           client: nextClient,
           offlineStable: true,
+          accessLost:
+            !retainPresentation ||
+            code === 4001 ||
+            reason === "event sequence gap" ||
+            (code === 1008 && snapshot.phase === "connected" && reason !== "slow consumer"),
           hello: retainPresentation ? snapshot.hello : null,
           pluginCapabilities: retainPresentation ? snapshot.pluginCapabilities : null,
           phase: buildMismatch
@@ -645,7 +652,7 @@ export function createApplicationGateway(
       client?.gatewayUrl === clientOptions.url &&
       client.offlineRecoveryScope === clientOptions.offlineRecoveryScope
     ) {
-      nextClient.inheritFeatureCatalog(client);
+      nextClient.inheritReconnectState(client);
     }
     client?.stop();
     client = nextClient;

@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,11 +9,24 @@ import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 import { createGoogleVertexTransportStreamFn } from "./transport-stream.js";
 
-const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
-vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal) => ({
-  ...(await importOriginal()),
-  buildGuardedModelFetch: () => guardedFetch,
+const { guardedFetch, beforeConsume } = vi.hoisted(() => ({
+  guardedFetch: vi.fn(),
+  beforeConsume: vi.fn<() => void>(),
 }));
+vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal) => {
+  const runtime =
+    await importOriginal<typeof import("openclaw/plugin-sdk/provider-transport-runtime")>();
+  return {
+    ...runtime,
+    buildGuardedModelFetch: () => guardedFetch,
+    consumeGoogleGenerateContentStream(
+      params: Parameters<typeof runtime.consumeGoogleGenerateContentStream>[0],
+    ) {
+      beforeConsume();
+      return runtime.consumeGoogleGenerateContentStream(params);
+    },
+  };
+});
 
 const terminal = {
   candidates: [{ content: { parts: [{ text: "complete" }] }, finishReason: "STOP" }],
@@ -62,6 +76,7 @@ async function advanceResponse(ms: number, id: string, expected: object = comple
 describe("Google stream lifecycle", () => {
   beforeEach(() => {
     guardedFetch.mockReset();
+    beforeConsume.mockReset();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -90,6 +105,30 @@ describe("Google stream lifecycle", () => {
     guardedFetch.mockResolvedValueOnce(response(events, cancel, true));
     await advanceResponse(1, "gemini-3.1-pro-preview", expected);
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("releases the prefetched SSE reader when aborted before reduction", async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const reply = response([terminal], cancel, true);
+    guardedFetch.mockResolvedValueOnce(reply);
+    let lockedAtHandoff = false;
+    beforeConsume.mockImplementationOnce(() => {
+      lockedAtHandoff = reply.body?.locked === true;
+      controller.abort();
+    });
+    const stream = await startStream(controller.signal);
+    const events: string[] = [];
+    for await (const event of stream) {
+      events.push(event.type);
+    }
+    expect(guardedFetch).toHaveBeenCalledOnce();
+    expect(lockedAtHandoff).toBe(true);
+    expect(events).toEqual(["error"]);
+    expect(await stream.result()).toMatchObject({ stopReason: "aborted", content: [] });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(reply.body?.locked).toBe(false);
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 
   it("aborts before dispatch while the payload hook is pending", async () => {

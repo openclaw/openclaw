@@ -105,11 +105,12 @@ type SessionPrincipalRunParams = {
   profileId: string;
   agentId: string;
   sessionKey: string;
-  sessionId: string;
+  sessionId?: string;
   storePath?: string;
   operation?: "activity-summary";
   sessionPrincipal?: true;
   preserveRecordedSource?: true;
+  retainForRun?: true;
   restored?: RestoredGatewayOperatorAuthority;
   participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   assertCurrent?: () => void;
@@ -300,7 +301,9 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     if (
       !sharing ||
-      !captureSessionEntryView(params, ["sessionId"]).matches(sharing.admittedTarget)
+      !captureSessionEntryView(params, params.retainForRun ? [] : ["sessionId"]).matches(
+        sharing.admittedTarget,
+      )
     ) {
       throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
@@ -315,7 +318,7 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!storePath) {
       throw new SessionAccessRefusedError("Session is unavailable for this principal.");
     }
-    if (recap) {
+    if (recap || (params.retainForRun && !ceiling && sharing.participationCeiling)) {
       admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
     }
     return {
