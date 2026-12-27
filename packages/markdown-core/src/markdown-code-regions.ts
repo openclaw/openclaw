@@ -12,10 +12,15 @@ export function findMarkdownCodeRegions(
   text: string,
   options?: {
     includeFenceBounds?: boolean;
+    includeImageDescriptionCode?: boolean;
+    includeLinkResourceRegions?: boolean;
     ignoreInlineCode?: (start: number, end: number) => boolean;
   },
 ): MarkdownCodeRegion[] {
-  if (!/[`~\t]| {4}/u.test(text)) {
+  if (
+    !/[`~\t]| {4}/u.test(text) &&
+    !(options?.includeLinkResourceRegions === true && /[[<]/u.test(text))
+  ) {
     return [];
   }
   const parser = parse({
@@ -64,13 +69,20 @@ export function findMarkdownCodeRegions(
     }
     if (
       phase === "enter" &&
-      imageDepth === 0 &&
-      (token.type === "codeText" || token.type === "codeFenced" || token.type === "codeIndented")
+      (((imageDepth === 0 || options?.includeImageDescriptionCode === true) &&
+        (token.type === "codeText" ||
+          token.type === "codeFenced" ||
+          token.type === "codeIndented")) ||
+        (options?.includeLinkResourceRegions === true &&
+          (token.type === "resource" ||
+            token.type === "reference" ||
+            token.type === "definition" ||
+            token.type === "autolink")))
     ) {
       regions.push({
         start: token.start.offset,
         end: token.end.offset,
-        block: token.type !== "codeText",
+        block: token.type === "codeFenced" || token.type === "codeIndented",
       });
     }
   }

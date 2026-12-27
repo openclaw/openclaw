@@ -480,18 +480,34 @@ it.each(["commit", "rollback"] as const)(
       await fixture.reload();
     }
     assert(serviceGetter && hookGetter);
-    expect(hookGetter()).toBe(first);
+    const firstHook = hookGetter();
+    assert(firstHook);
+    expect(firstHook).not.toBe(first);
+    expect(hookGetter()).toBe(firstHook);
+    const firstList = vi.spyOn(first, "list").mockResolvedValue([]);
+    await firstHook.list();
+    expect(firstList).toHaveBeenCalledOnce();
     const stale = serviceGetter();
     assert(stale);
+    expect(stale).not.toBe(first);
+    expect(serviceGetter()).toBe(stale);
 
     fixture.runtime.runtimeState.cronState.cron = next;
-    expect(hookGetter()).toBe(next);
+    const nextHook = hookGetter();
+    assert(nextHook);
+    expect(nextHook).not.toBe(next);
+    expect(nextHook).not.toBe(firstHook);
+    expect(hookGetter()).toBe(nextHook);
     const current = serviceGetter();
     assert(current);
     expect(current).not.toBe(stale);
     const list = vi.spyOn(next, "list").mockResolvedValue([]);
     await current.list();
-    expect(list).toHaveBeenCalledOnce();
+    await nextHook.list();
+    expect(list).toHaveBeenCalledTimes(2);
+    fixture.runtime.runtimeState.cronState.cron = first;
+    expect(serviceGetter()).toBe(stale);
+    expect(hookGetter()).toBe(firstHook);
     expect(hookSignal?.aborted).toBe(false);
     if (outcome === "commit") {
       fixture.runtime.requestEntryLifetime.beginClose();

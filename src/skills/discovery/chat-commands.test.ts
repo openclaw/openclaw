@@ -413,6 +413,20 @@ describe("skill commands", () => {
     ["reference after a closed fence", "```\ncode\n```\nRun $hidden-skill", true],
     ["CRLF fence", "```\r\n$hidden-skill\r\n```", false],
     ["tab indented code block", "Para\n\n\t$hidden-skill code", false],
+    ["resolved image description code", "![`$hidden-skill`](/image)", false],
+    ["reference image description code", "![`$hidden-skill`][id]\n\n[id]: /image", false],
+    ["image description code inside a link", "[![`$hidden-skill`](/image)](/link)", false],
+    ["link text code", "[`$hidden-skill`](/link)", false],
+    ["html comment code", "<!-- `$hidden-skill` -->", false],
+    ["image code plus bare reference", "![`$hidden-skill`](/image) run $manual-skill", true],
+    ["image title code", '![alt](/image "`$hidden-skill`")', false],
+    ["link title code", "[a](/link '`$hidden-skill`')", false],
+    ["link destination", "[a]($hidden-skill)", false],
+    ["image destination", "![a]($hidden-skill)", false],
+    ["reference definition title", '[id]: /image "`$hidden-skill`"\n\n![alt][id]', false],
+    ["reference label", "[a][$hidden-skill]\n\n[$hidden-skill]: /link", false],
+    ["autolink", "<https://example.test/$hidden-skill>", false],
+    ["bare image description", "![$hidden-skill](/image)", true],
   ])("detached code-region candidate detection: %s", (_name, text, expected) => {
     expect(hasSkillReferenceCandidate(text, { markdownCodeLiteral: true })).toBe(expected);
   });
@@ -439,6 +453,13 @@ describe("skill commands", () => {
     const result = expand("Run `$hidden-skill` now", [], [hidden]);
     expect(result.error).toContain('Skill "hidden-skill" is not available');
     expect(result.skills).toEqual([]);
+  });
+
+  it("detached image description code stays literal and does not refuse an excluded skill", () => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const text = "![`$hidden-skill`](/image)";
+    expect(expand(text, [], [hidden], true)).toEqual({ body: text, skills: [] });
+    expect(expand(text, [], [hidden]).error).toContain('Skill "hidden-skill" is not available');
   });
 
   it.each([

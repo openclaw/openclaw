@@ -95,23 +95,27 @@ function importSources(
         input,
       );
     }
+    const nextDefinition: Record<string, unknown> = {
+      ...definition,
+      ...(next.operatorSource !== previous.operatorSource
+        ? { operatorSource: next.operatorSource }
+        : {}),
+      ...(next.streamOperatorSource !== previous.streamOperatorSource
+        ? { streamOperatorSource: next.streamOperatorSource }
+        : {}),
+      ...(next.streamSandbox !== previous.streamSandbox
+        ? { streamSandbox: next.streamSandbox }
+        : {}),
+    };
+    if (!next.skillReferenceSemantics) {
+      delete nextDefinition.skillReferenceSemantics;
+    }
     executeSqliteQuerySync(
       db,
       stateDb
         .updateTable("cron_jobs")
         .set({
-          job_json: JSON.stringify({
-            ...definition,
-            ...(next.operatorSource !== previous.operatorSource
-              ? { operatorSource: next.operatorSource }
-              : {}),
-            ...(next.streamOperatorSource !== previous.streamOperatorSource
-              ? { streamOperatorSource: next.streamOperatorSource }
-              : {}),
-            ...(next.streamSandbox !== previous.streamSandbox
-              ? { streamSandbox: next.streamSandbox }
-              : {}),
-          }),
+          job_json: JSON.stringify(nextDefinition),
           ...(validProjection
             ? { grant_definition_revision: resolveCronJobGrantDefinitionRevision(next) }
             : {}),

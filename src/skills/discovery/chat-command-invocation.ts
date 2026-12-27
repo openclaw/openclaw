@@ -83,7 +83,9 @@ function* skillReferenceNames(
   text: string,
   markdownCodeLiteral: boolean,
 ): IterableIterator<string> {
-  const codeRanges = markdownCodeLiteral ? findCodeRegions(text) : [];
+  const codeRanges = markdownCodeLiteral
+    ? findCodeRegions(text, { includeImageDescriptionCode: true, includeLinkResourceRegions: true })
+    : [];
   const inCode = (index: number) => isInsideCode(index, codeRanges);
   for (const match of text.matchAll(/\$([-a-zA-Z0-9_:]+)/gu)) {
     const name = match[1]?.replace(/:+$/gu, "");
@@ -115,7 +117,16 @@ export function hasLeadingSlashInvocation(
   if (index < 0 || text[index] !== "/") {
     return false;
   }
-  return options?.markdownCodeLiteral !== true || !isInsideCode(index, findCodeRegions(text));
+  return (
+    options?.markdownCodeLiteral !== true ||
+    !isInsideCode(
+      index,
+      findCodeRegions(text, {
+        includeImageDescriptionCode: true,
+        includeLinkResourceRegions: true,
+      }),
+    )
+  );
 }
 
 export function resolveSkillCommandInvocation(params: {

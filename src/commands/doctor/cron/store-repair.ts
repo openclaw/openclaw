@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
+import { stripInvalidSkillReferenceMarker } from "../../../cron/skill-reference-semantics.js";
 import { noteCronJobsStoreCommit } from "../../../cron/store.js";
 import {
   resolveCronStoreKeyInDatabase,
@@ -96,7 +97,9 @@ export async function repairLegacyCronJobOwnersForDoctor(
       );
     }
     const agentId = normalizeOptionalString(row.agent_id) ?? legacyAgentId;
-    changes.push({ jobId: row.job_id, agentId, definition: JSON.stringify({ ...job, agentId }) });
+    const definition = { ...job, agentId };
+    stripInvalidSkillReferenceMarker(definition);
+    changes.push({ jobId: row.job_id, agentId, definition: JSON.stringify(definition) });
   }
   if (changes.length === 0) {
     return { changed: 0 };
