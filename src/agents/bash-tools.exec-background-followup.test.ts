@@ -1374,19 +1374,19 @@ async function startYieldedWait(name: string, commands: string[], signal: AbortS
   await seedOrigin(key);
   const runId = `${name}-asker`;
   const identity = { agentId: "main", sessionKey: key, sessionId: key.replaceAll(":", "-"), runId };
-  const exec = createExecTool({
-    config,
-    ...fullGatewayExec,
-    ...identity,
-    scopeKey: key,
-    notifyOnExit: true,
-    allowBackground: true,
-    sessionsYieldAvailabilityRef: { value: true },
-    messageProvider: "telegram",
-    currentChannelId: "telegram:1001",
-  });
   const release = (command: string) => path.join(state.workspaceDir, `release-${name}-${command}`);
   await withExecRequestTurn({ identity }, async () => {
+    const exec = createExecTool({
+      config,
+      ...fullGatewayExec,
+      ...identity,
+      scopeKey: key,
+      notifyOnExit: true,
+      allowBackground: true,
+      sessionsYieldAvailabilityRef: { value: true },
+      messageProvider: "telegram",
+      currentChannelId: "telegram:1001",
+    });
     for (const command of commands) {
       const result = await exec.execute(command, {
         command: nodeCommand(waitForRelease(release(command))),
