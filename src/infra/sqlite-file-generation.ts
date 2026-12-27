@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
 import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasErrnoCode } from "./errno.js";
 import {
   hashFileDescriptorSync,
   sameFileMutationFingerprint,
@@ -73,7 +74,7 @@ export function hasDefiniteSqliteFileGenerationMismatch(
         return false;
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (!hasErrnoCode(error, "ENOENT")) {
         return false;
       }
     }
@@ -216,7 +217,7 @@ function readOptionalFile(
   try {
     return fingerprintFile(pathname, verified);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (hasErrnoCode(error, "ENOENT")) {
       verified.delete(pathname);
       return undefined;
     }

@@ -28,6 +28,7 @@ import { requireNodeSqlite } from "./node-sqlite.js";
 import { readStableSqliteFileGeneration } from "./sqlite-file-generation.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
+import { planAgentDatabaseMigration } from "./state-migrations.agent-database-plan.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
 import {
   cleanupMediaPersistenceFixtures,
@@ -143,6 +144,17 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
   const other = readPersistedQuarantineRow(sibling, { env });
   expect(before?.reason).toBe("historical corruption");
   expect(other?.reason).toBe("other failure");
+  async function quarantinePlan(integrityCheck?: "quick") {
+    const plan = await planAgentDatabaseMigration({
+      env,
+      configuredAgentDatabaseTargets: [],
+      integrityCheck,
+    });
+    return plan.databases.find((target) => target.path === databasePath)?.conditions.quarantine;
+  }
+  expect(await quarantinePlan()).toBe("none");
+  expect(await quarantinePlan("quick")).toBe("work");
+
   let fullChecks = 0;
   using _ = interceptStatements((database, sql) => {
     if (database.location() !== databasePath || !/^PRAGMA\s+integrity_check;?$/iu.test(sql)) {
@@ -167,6 +179,7 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
   expect(fullChecks).toBeGreaterThan(1);
   expect(readPersistedQuarantineRow(databasePath, { env })).toBeUndefined();
   expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
+  expect(await quarantinePlan("quick")).toBe("none");
 });
 
 it.each(["quick", "full"] as const)("honors %s during pre-v17 media migration", async (mode) => {
