@@ -305,11 +305,14 @@ export function renderChatPaneComposerControls(params: {
     sessionKey,
   })?.composer;
   const snapshot =
-    !cachedSessionStatePending && state.chatModelCatalogInitialized
+    modelCatalogState.retired || (!cachedSessionStatePending && state.chatModelCatalogInitialized)
       ? undefined
       : (savedComposer ?? undefined);
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
-  const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
+  const snapshotReason =
+    snapshot || (modelCatalogState.retired && state.chatModelsLoading)
+      ? t("chat.modelControls.refreshingSettings")
+      : undefined;
   const canOpenFailureModelPicker = () =>
     Boolean(
       state.client &&

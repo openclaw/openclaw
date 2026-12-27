@@ -209,14 +209,13 @@ export function publishModelCatalogResult(
       return false;
     }
   }
+  if (result.refreshFailed && isModelCatalogRetired(client, params)) {
+    return false;
+  }
   const entry: ModelCatalogEntry = Object.assign(cache.entries.get(key) ?? { scope: params }, {
     result,
   });
   const discoverySucceeded = !result.refreshFailed;
-  const agentId = catalogAgent(params);
-  if (discoverySucceeded && agentId) {
-    cache.retiredAgents?.delete(agentId);
-  }
   if (params.refresh && discoverySucceeded) {
     for (const other of cache.entries.values()) {
       if (other !== entry) {
@@ -321,16 +320,10 @@ export function isModelCatalogRetired(
   scope: ModelsListParams,
 ): boolean {
   const cache = modelCatalogCache.get(client);
-  if (!cache) {
-    return false;
-  }
-  const agentId = catalogAgent(scope);
-  if (agentId && cache.retiredAgents?.has(agentId)) {
-    return true;
-  }
-  return (
-    cache.requiresSnapshot === true &&
-    !cache.entries.has(modelCatalogKey(modelCatalogParams(scope)))
+  return Boolean(
+    cache &&
+    (cache.requiresSnapshot || cache.retiredAgents?.has(catalogAgent(scope) ?? "")) &&
+    !cache.entries.has(modelCatalogKey(modelCatalogParams(scope))),
   );
 }
 

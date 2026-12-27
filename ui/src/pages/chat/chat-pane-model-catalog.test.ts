@@ -44,6 +44,7 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(installModelPickerLayout);
 
@@ -140,6 +141,54 @@ describe("chat pane composer controls", () => {
     present(false, true);
     await menuReady(container);
     expect(container.querySelector('[data-chat-model-option="fixture/s-42"]')).toBeNull();
+  });
+
+  it("withdraws a saved restricted model until the affected picker reloads", async () => {
+    const replacement = createDeferred<ModelCatalogResult>();
+    const request = makeRequestMock({
+      "models.list": () => replacement.promise,
+      "chat.metadata": { commands: [] },
+    });
+    const client = createTestGatewayClient(request);
+    const { state } = createRefreshChatPane(client);
+    state.sessionKey = "main";
+    const restricted = (model: typeof cachedModel): ModelCatalogResult => ({
+      models: [model],
+      modelSelectionPolicy: { restricted: true, defaultModel: `openai/${model.id}` },
+    });
+    seedCatalog(client, state.sessionKey, restricted(cachedModel));
+    await refreshChatModelCatalogOnDemand(state);
+    cacheChatSessionSnapshot(
+      state.chatMessagesBySession,
+      state,
+      { sessionKey: state.sessionKey },
+      {
+        sessionId: "saved",
+        messages: [],
+        pagination: { hasMore: false },
+        composer: cachedModel,
+      },
+    );
+    const container = mountPicker(state, false, () => replacement.resolve(restricted(freshModel)));
+    const trigger = () => container.querySelector<HTMLElement>("[data-chat-model-select]")!;
+    await waitForSolid(() => expect(trigger().textContent).toContain(cachedModel.name));
+    trigger().click();
+    await menuReady(container);
+    invalidateChatMetadataStore(client, { agentId: "main" }, undefined, "clear", {
+      commandsChanged: false,
+      refreshSessionFacts: false,
+    });
+    await waitForFast(() => expect(requestCalls(request, "models.list")).toHaveLength(1));
+    flush();
+    expect(state.chatModelCatalogRetired).toBe(true);
+    expect.soft(trigger().textContent).not.toContain(cachedModel.name);
+    expect
+      .soft(container.querySelector('[data-chat-model-option="openai/cached-model"]'))
+      .toBeNull();
+    expect(trigger().getAttribute("aria-disabled")).toBe("true");
+    replacement.resolve(restricted(freshModel));
+    await waitForSolid(() => expect(trigger().textContent).toContain(freshModel.name));
+    expect(requestCalls(request, "sessions.patch")).toHaveLength(0);
   });
 
   it("shares a pending picker catalog when session facts change before reopening", async () => {

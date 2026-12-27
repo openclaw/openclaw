@@ -14,6 +14,7 @@ import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
+  readAgentModelCatalog,
   subscribeModelCatalogChanges,
 } from "../lib/model-catalog-store.ts";
 import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
@@ -287,8 +288,16 @@ it("withdraws only the moved agent's picker and rejects stale replies", async ()
   expect.soft(isModelCatalogRetired(client, { agentId: "other" })).toBe(false);
   await loadModelCatalog(client, { agentId: "other" });
   expect.soft(isModelCatalogRetired(client, moved)).toBe(true);
+  const movedChat = { ...moved, sessionKey: "agent:writer:main" };
+  await loadModelCatalog(client, movedChat);
+  expect(isModelCatalogRetired(client, movedChat)).toBe(false);
+  const defaults = () => readAgentModelCatalog(client, moved.agentId);
+  expect.soft(defaults()).toMatchObject({ retired: true, hasSnapshot: false });
+  request.mockResolvedValueOnce({ models: [], refreshFailed: true });
   await loadModelCatalog(client, moved);
-  expect(isModelCatalogRetired(client, moved)).toBe(false);
+  expect.soft(defaults()).toMatchObject({ retired: true, hasSnapshot: false });
+  await loadModelCatalog(client, moved);
+  expect(defaults()).toMatchObject({ ...result, retired: false, hasSnapshot: true });
 });
 
 it("keeps a pending agent catalog read when another agent publishes changes", async () => {
