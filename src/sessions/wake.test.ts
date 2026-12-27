@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -716,6 +719,29 @@ test("a restart leaves every result for the next start", async () => {
   expect(turns()).toEqual([]);
   expect([...rows.keys()]).toEqual(["a", "b", "c"]);
   expect(withheld).toEqual([]);
+});
+
+test.each([
+  { ending: "a restart", kept: ["a", "b"], ended: [] },
+  { ending: "a Stop", kept: [], ended: ["a", "b"] },
+])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const admit = async () => {
+    if (ending === "a restart") {
+      gatewayWork.markGatewayRestartDraining();
+      request.controller.abort(createAgentRunRestartAbortError());
+    } else {
+      request.controller.abort(createAgentRunDirectAbortError("user-stop"));
+    }
+    return { target };
+  };
+  owed("a", { request, admit });
+  owed("b", { request, admit });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(Object.fromEntries(withheld)).toEqual(
+    Object.fromEntries(ended.map((id) => [id, "user-stop"])),
+  );
+  expect([...rows.values()].flatMap((text) => text.split("\n"))).toEqual(kept);
 });
 
 test("a new Gateway in the same process does not reuse the old one's retry", async () => {

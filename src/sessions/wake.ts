@@ -7,6 +7,7 @@
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -244,6 +245,9 @@ async function wakeOnce(
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));
     }
+    if (gateway.aborted) {
+      return finish(waiting, head, false);
+    }
     const turn = runTurn(head, target);
     // From here on the turn counts as work itself.
     onHandedOver();
@@ -467,7 +471,10 @@ const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
 const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
 
 const isStopped = (item: Waiting) =>
-  isWithdrawn(item) || ownersOf(item).some((owner) => owner.signal.aborted);
+  isWithdrawn(item) ||
+  ownersOf(item).some(
+    ({ signal }) => signal.aborted && !isAgentRunRestartAbortReason(signal.reason),
+  );
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
   resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
