@@ -3,10 +3,6 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -234,7 +230,6 @@ describe("session hook context wiring", () => {
         (!automatic && hookName === "before_reset"),
     );
 
-    setRuntimeConfigSnapshot(cfg);
     try {
       const body = automatic ? "Start the next turn" : `/${reason}`;
       const ctx = { Body: body, SessionKey: sessionKey };
@@ -279,7 +274,6 @@ describe("session hook context wiring", () => {
         });
       }
     } finally {
-      clearRuntimeConfigSnapshot();
       await flushSessionMemoryWritesForTest();
     }
   });
