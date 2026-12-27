@@ -2711,6 +2711,56 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
+  it("keeps before_message_write footers on a runtime-owned CLI media rewrite", async () => {
+    await withTranscriptFixtureState("openclaw-chat-send-cli-hook-footer-", async (fixtureDir) => {
+      const mediaUrl = writeSavedPng(fixtureDir, "reply.png");
+      const persistedText = `Caption.\n\nMEDIA:${mediaUrl}\n\nFOOTER LINE`;
+      await appendSourceReplyMirrorEntry({
+        idempotencyKey: "cli-assistant:run-hook-footer",
+        text: persistedText,
+        content: [{ type: "text", text: persistedText }],
+        provider: "claude-cli",
+        model: "claude-opus-4-6",
+      });
+      setAgentRunReplies([
+        {
+          kind: "final",
+          payload: setReplyPayloadMetadata(
+            {
+              text: "Caption.",
+              mediaUrl,
+              mediaUrls: [mediaUrl],
+            },
+            {
+              assistantTranscriptOwned: true,
+              assistantTranscriptIdempotencyKey: "cli-assistant:run-hook-footer",
+            },
+          ),
+        },
+      ]);
+      await createChatRequestFixture().send({
+        idempotencyKey: "idem-cli-hook-footer",
+        expectBroadcast: false,
+        waitFor: "dedupe",
+      });
+
+      const messages = await readActiveAssistantTranscriptMessages();
+      expect(messages.map((message) => message.idempotencyKey)).toEqual([
+        "cli-assistant:run-hook-footer",
+      ]);
+      const content = Array.isArray(messages[0]?.content)
+        ? (messages[0].content as Array<Record<string, unknown>>)
+        : [];
+      expect(content.map((block) => block.type)).toEqual(["text", "image", "text"]);
+      expect(content[0]?.text).toBe("Caption.\n");
+      expect(content[2]?.text).toBe("FOOTER LINE");
+      expect((await readRawActiveAssistantTranscriptMessages())[0]?.content).toEqual([
+        { type: "text", text: persistedText },
+      ]);
+      expect(JSON.stringify(content)).not.toContain("MEDIA:");
+    });
+  });
+
   it("persists agent media only after a disposed attempt transcript owner has unwound", async () => {
     await withTranscriptFixtureState(
       "openclaw-chat-send-disposed-media-owner-",
