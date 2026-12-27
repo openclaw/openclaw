@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { BROWSER_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -174,21 +175,31 @@ it("renders plugin artwork for accepted history absent from the capped session l
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
 });
 
-it("retries failed discovery only when the same tool is reopened", async () => {
-  const { request, openTool, reads } = mountHistory([namedTool]);
-  await vi.dynamicImportSettled();
-  await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).not.toBeNull());
-  request.mockRejectedValueOnce(new Error("Unavailable"));
-  await openTool();
-  await waitForSolid(() => expect(reads("tools.effective")).toHaveLength(1));
-  await openTool(1, 0);
-  await waitForSolid(() =>
-    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledOnce(),
-  );
-  expect(reads("tools.effective")).toHaveLength(2);
-});
+it.each(["rejected", "empty"])(
+  "retries %s discovery only when the tool is reopened",
+  async (result) => {
+    const { request, openTool, reads } = mountHistory([namedTool]);
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(document.querySelector(".chat-tool-msg-summary")).not.toBeNull(),
+    );
+    if (result === "empty") {
+      request.mockResolvedValueOnce({ groups: [] });
+    } else {
+      request.mockRejectedValueOnce(new Error("Unavailable"));
+    }
+    await openTool();
+    await waitForSolid(() => expect(reads("tools.effective")).toHaveLength(1));
+    await openTool(1, 0);
+    await waitForSolid(() =>
+      expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledOnce(),
+    );
+    expect(reads("tools.effective")).toHaveLength(2);
+    expect(reads("plugins.list")).toHaveLength(result === "empty" ? 2 : 1);
+  },
+);
 
-it.each(["retained pane", "hidden document"])(
+it.each(["retained pane", "hidden document", "covered conversation"])(
   "retires settled artwork on reconnect and waits for demand after a %s",
   async (scenario) => {
     const setVisibility = mockDocumentVisibility();
@@ -202,6 +213,10 @@ it.each(["retained pane", "hidden document"])(
       if (scenario === "retained pane") {
         pane.active = visible;
         pane.presented = visible;
+      } else if (scenario === "covered conversation") {
+        const detail = { sessionKey, open: !visible, expanded: !visible };
+        window.dispatchEvent(new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail }));
+        await waitForSolid(() => expect(pane.conversationHidden).toBe(!visible));
       } else {
         setVisibility(visible ? "visible" : "hidden");
       }

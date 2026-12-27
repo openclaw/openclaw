@@ -228,23 +228,19 @@ function preparedOutcome(
 
 it("admits artwork only for rows revealed by each activity disclosure", async () => {
   const runId = "nested-artwork";
-  const tools = [
-    { id: "parent", name: "parent_tool" },
-    { id: "child", name: "child_tool", parent: "parent" },
-    { id: "grandchild", name: "grandchild_tool", parent: "child" },
-    { id: "sibling", name: "sibling_tool" },
-  ];
-  const blocks = tools.flatMap(({ id, name, parent }) => {
-    const context = { runId, ...(parent ? { parentToolCallId: parent } : {}) };
-    return [
-      createToolCall(id, name, {}, context),
-      createToolResultBlock(id, name, "done", { ...context, isError: false }),
-    ];
-  });
-  const message = createAssistantMessage(blocks, {
-    runId,
-    activity: tools.map(({ id, name }) => preparedOutcome("completed", id, { name, title: name })),
-  });
+  const parents = {
+    parent_tool: "",
+    child_tool: "parent_tool",
+    grandchild_tool: "child_tool",
+    sibling_tool: "",
+  };
+  const blocks = Object.entries(parents).map(([id, parentToolCallId]) =>
+    createToolCall(id, id, {}, { runId, parentToolCallId: parentToolCallId || undefined }),
+  );
+  const activity = Object.keys(parents).map((name) =>
+    preparedOutcome("completed", name, { name, title: name }),
+  );
+  const message = createAssistantMessage(blocks, { runId, activity });
   const groups = [createToolGroup("nested", [createMessageEntry("nested-entry", message)])];
   const get = vi.fn((_name: string, _mode?: "cached" | "open") => undefined);
   const expanded = new Set<string>();

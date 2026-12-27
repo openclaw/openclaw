@@ -137,65 +137,43 @@ function setup(isPresented?: () => boolean) {
 useMockCleanup({ unstubGlobals: true });
 
 describe("chat tool icon ownership", () => {
-  it("cancels interrupted images and rediscovers ownership only on an explicit reopen", async () => {
-    let visible = true;
-    const { icon, request, context, update, setInventory, fetch } = setup(() => visible);
-    context.gateway.snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
+  it.each(["hidden", "disconnected"])("cancels unfinished images when %s", async (reason) => {
+    const [visible, show] = createSignal(true);
+    const { icon, request, context, update, fetch, revoke } = setup(visible);
+    const { snapshot } = context.gateway;
+    snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
     update();
     const image = createDeferred<string | null>();
     fetch.mockReturnValueOnce(image.promise);
     icon("read");
     icon("meeting_status");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-    const snapshot = context.gateway.snapshot;
-    visible = false;
-    snapshot.phase = "reconnecting";
+    const reconnect = reason === "disconnected";
+    if (reconnect) {
+      snapshot.phase = "reconnecting";
+    }
+    show(false);
     update();
     expect(fetch.mock.calls[0]?.[0].signal?.aborted).toBe(true);
-    image.reject(new Error("offline"));
-    await vi.dynamicImportSettled();
-    snapshot.phase = "connected";
-    snapshot.hello = { ...snapshot.hello! };
-    update();
+    if (reconnect) {
+      image.reject(new Error("offline"));
+      snapshot.phase = "connected";
+      snapshot.hello = { ...snapshot.hello! };
+      update();
+    } else {
+      image.resolve("blob:retired");
+      await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
+    }
     expect(icon("meeting_status")).toBeUndefined();
-    visible = true;
+    show(true);
+    flush();
     expect(icon("read", "cached")).toBeUndefined();
     expect(icon("meeting_status", "cached")).toBeUndefined();
     await vi.dynamicImportSettled();
-    expect(fetch).toHaveBeenCalledOnce();
-    icon("meeting_join");
-    visible = false;
-    await Promise.resolve();
     expect(request).toHaveBeenCalledTimes(2);
-    visible = true;
-    setInventory(
-      [...group.tools, { ...namedTool("meeting_join"), pluginId: "calendar" }],
-      [...plugins.plugins, { ...plugins.plugins[0]!, id: "calendar" }],
-    );
+    expect(fetch).toHaveBeenCalledTimes(reconnect ? 1 : 2);
     await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(request).toHaveBeenCalledTimes(4);
-    await vi.waitFor(() => expect(icon("meeting_join")).toBeDefined());
-    const owners = fetch.mock.calls.map(([params]) => params.pluginId);
-    expect(owners).toEqual(["meetings", "meetings", "calendar"]);
-  });
-
-  it("cancels pending artwork when hidden and reuses the mapping on return", async () => {
-    const [visible, show] = createSignal(true);
-    const { icon, request, fetch, revoke } = setup(visible);
-    const image = createDeferred<string | null>();
-    fetch.mockReturnValueOnce(image.promise);
-    icon("meeting_status");
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-    show(false);
-    flush();
-    expect(fetch.mock.calls[0]?.[0].signal?.aborted).toBe(true);
-    image.resolve("blob:retired");
-    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
-    show(true);
-    flush();
-    await vi.waitFor(() => expect(icon("meeting_status", "cached")?.url).toBe("blob:plugin-icon"));
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(reconnect ? 4 : 2);
   });
 
   it.each(["socket", "reader", "plugin generation"])(

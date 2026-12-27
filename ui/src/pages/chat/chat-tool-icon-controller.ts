@@ -61,7 +61,7 @@ export function createChatToolIcons(
       loading?: boolean;
     } = { ...current, controller: new AbortController() };
     let disposed = false;
-    const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
+    const [toolKeys, setToolKeys] = createSignal<Map<string, string[]>>();
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
     const known = new Set<string>();
@@ -119,7 +119,6 @@ export function createChatToolIcons(
             },
           );
           const keys = resolveToolArtwork(tools, plugins, artwork);
-          known.forEach((name) => keys.set(name, keys.get(name) ?? []));
           for (const key of keys.keys()) {
             pending.delete(key);
           }
@@ -156,7 +155,10 @@ export function createChatToolIcons(
         }
         requested.add(name);
         const retry = mode === "open" && !owner.loading;
-        if (!cached && !keys.has(name) && (retry || !known.has(name))) {
+        if (!cached && !keys?.has(name) && (retry || !known.has(name))) {
+          if (retry && keys && owner.generation === undefined) {
+            owner.plugins = undefined;
+          }
           const scheduled = pending.size > 0;
           pending.add(name);
           if (!scheduled) {
@@ -167,7 +169,7 @@ export function createChatToolIcons(
         if (!currentLoader) {
           return undefined;
         }
-        for (const key of keys.get(name) ?? []) {
+        for (const key of keys?.get(name) ?? []) {
           if (currentLoader.isUnavailable(key)) {
             continue;
           }

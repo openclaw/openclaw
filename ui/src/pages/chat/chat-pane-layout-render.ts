@@ -3,12 +3,13 @@ import { createMemo, createSignal, lazyModule, merge } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
-import "./components/chat-details.tsx";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
+import "./components/chat-details.tsx";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
 import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
@@ -95,7 +96,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   private toolIcons?: PluginToolIcons;
 
   mountToolIcons(readGateway: () => unknown): void {
-    const isPresented = () => this.presented && this.presentation.documentVisible;
     const readSource = () => {
       readGateway();
       return {
@@ -104,6 +104,10 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       };
     };
     const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
+    const transcript = { owner: this.element, isPresented: () => this.conversationPresented };
+    const conversation = createMemo(() => source() && projectPresentation(transcript));
+    const isPresented = () =>
+      this.presentation.documentVisible && (conversation()?.read() ?? this.conversationPresented);
     const icons = createMemo(() => source()?.createChatToolIcons(readSource, isPresented));
     const open = async (name: string) => {
       const scope = this.captureConnectionScope();
