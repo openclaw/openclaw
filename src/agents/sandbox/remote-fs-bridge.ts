@@ -83,7 +83,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   );
 
   readonly copySourceAdmission: CopySourceAdmission = {
-    resolvePolicyPath: async (params) => (await this.resolveCopySourcePolicyPaths(params))[0] ?? "",
     resolvePolicyPaths: async (params) => await this.resolveCopySourcePolicyPaths(params),
     readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
   };

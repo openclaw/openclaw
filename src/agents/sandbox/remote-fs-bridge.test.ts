@@ -126,9 +126,11 @@ describe("remote pinned read sources", () => {
       await expect(
         bridge.copySourceAdmission!.readDirectory({
           filePath: "openclaw-id",
-          expectedPolicyPath: await bridge.copySourceAdmission!.resolvePolicyPath({
-            filePath: "openclaw-id",
-          }),
+          expectedPolicyPath: (
+            await bridge.copySourceAdmission!.resolvePolicyPaths({
+              filePath: "openclaw-id",
+            })
+          )[0],
         }),
       ).rejects.toThrow("protected entries are omitted");
       await contents("openclaw-id/gateway-v2.key", "fixture");
@@ -265,11 +267,11 @@ describe("remote sandbox fs bridge", () => {
         fixture.bridge.readFile({ filePath: "real/from.txt", expectedPolicyPath: admitted }),
       ).resolves.toEqual(Buffer.from("admitted"));
       await expect(
-        fixture.bridge.copySourceAdmission!.resolvePolicyPath({ filePath: "." }),
-      ).resolves.toBe(fixture.workspaceDir);
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "." }),
+      ).resolves.toEqual([fixture.workspaceDir]);
       await expect(
-        fixture.bridge.copySourceAdmission!.resolvePolicyPath({ filePath: "aliasdir" }),
-      ).resolves.toBe(path.join(fixture.workspaceDir, "real"));
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "aliasdir" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "real")]);
       await expect(
         fixture.bridge.copySourceAdmission!.readDirectory({
           filePath: `${fixture.workspaceDir}/`,
@@ -304,8 +306,8 @@ describe("remote sandbox fs bridge", () => {
       ).resolves.toEqual([]);
       const trailingAliasPath = `${fixture.workspaceDir}/aliasdir/`;
       await expect(
-        fixture.bridge.copySourceAdmission!.resolvePolicyPath({ filePath: trailingAliasPath }),
-      ).resolves.toBe(path.join(fixture.workspaceDir, "real"));
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: trailingAliasPath }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "real")]);
       await expect(
         fixture.bridge.copySourceAdmission!.readDirectory({
           filePath: trailingAliasPath,
@@ -370,7 +372,7 @@ describe("remote sandbox fs bridge", () => {
       const team = fixture.at("team");
       await fs.chmod(team, 0o111);
       try {
-        const expectedPolicyPath = await fixture.bridge.copySourceAdmission!.resolvePolicyPath({
+        const [expectedPolicyPath] = await fixture.bridge.copySourceAdmission!.resolvePolicyPaths({
           filePath: "team/inbox",
         });
         await expect(
@@ -407,7 +409,7 @@ describe("remote sandbox fs bridge", () => {
         runtime,
       });
       await expect(
-        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "team/inbox" }),
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
       ).resolves.toEqual(
         expect.arrayContaining([
           path.join(fixture.workspaceDir, "team/inbox"),
@@ -446,7 +448,7 @@ describe("remote sandbox fs bridge", () => {
         runtime,
       });
       await expect(
-        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "team/inbox" }),
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
       ).rejects.toThrow("remote mount lookup failed");
     },
   );

@@ -191,8 +191,9 @@ describe("sandbox effective filesystem mounts", () => {
   });
 
   it("excludes policy paths shadowed by deeper mounts", async () => {
-    await withTempDir("openclaw-shadowed-policy-", async (workspace) => {
-      const other = path.join(path.dirname(workspace), `${path.basename(workspace)}-other`);
+    await withTempDir("openclaw-shadowed-policy-", async (root) => {
+      const workspace = path.join(root, "workspace");
+      const other = path.join(root, "other");
       await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
       await fs.mkdir(other, { recursive: true });
       await fs.writeFile(path.join(workspace, "reports/summary.txt"), "workspace");

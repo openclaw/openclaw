@@ -172,7 +172,7 @@ function resolveFsAccessEntry(
     // compared meaningfully against path entries: treat a match as decisive so
     // a directory allow cannot reopen a denied path.
     if (entry.kind === "glob" && entry.access === "none") {
-      return "none";
+      return { access: "none" };
     }
     const prefix = entry.kind === "path" ? entry.path : entry.literalPrefix;
     const candidate = {

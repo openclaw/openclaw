@@ -199,7 +199,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       copyFile,
       stat,
       copySourceAdmission: {
-        resolvePolicyPath: async () => "/workspace/private/secret.txt",
+        resolvePolicyPaths: async () => ["/workspace/private/secret.txt"] as [string, ...string[]],
         readDirectory: async () => [],
       },
     });
@@ -228,7 +228,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const socket = await connect({
       copyFile,
       copySourceAdmission: {
-        resolvePolicyPath: async () => "/workspace/public/ok.txt",
+        resolvePolicyPaths: async () => ["/workspace/public/ok.txt"] as [string, ...string[]],
         readDirectory: async () => [],
       },
     });
@@ -256,7 +256,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const socket = await connect({
       copyFile,
       copySourceAdmission: {
-        resolvePolicyPath: async () => "/workspace/public/dir",
         resolvePolicyPaths: async () =>
           ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
         readDirectory,
@@ -281,13 +280,44 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(copyFile).not.toHaveBeenCalled();
   });
 
+  it("honors a decisive deny glob on an alternate copy source path", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: { type: "path", path: "file:///workspace/public" }, access: "write" },
+        { path: globPath("/workspace/private/**"), access: "deny" },
+      ],
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: policy,
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(readDirectory).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
   it("allows an unmentioned alternate mount name for an admitted directory", async () => {
     const copyFile = vi.fn(async () => undefined);
     const readDirectory = vi.fn(async () => []);
     const socket = await connect({
       copyFile,
       copySourceAdmission: {
-        resolvePolicyPath: async () => "/workspace/public/dir",
         resolvePolicyPaths: async () =>
           ["/workspace/public/dir", "/workspace/agent/dir"] as [string, ...string[]],
         readDirectory,
@@ -323,7 +353,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const socket = await connect({
       copyFile,
       copySourceAdmission: {
-        resolvePolicyPath: async () => "",
         resolvePolicyPaths: async () => [] as unknown as [string, ...string[]],
         readDirectory,
       },
@@ -357,7 +386,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       readFile,
       stat,
       copySourceAdmission: {
-        resolvePolicyPath: async () => "/workspace/public/drafts",
+        resolvePolicyPaths: async () => ["/workspace/public/drafts"] as [string, ...string[]],
         readDirectory: async () => [],
       },
     });
@@ -382,7 +411,8 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       { name: "child.txt", isDirectory: false, isFile: true },
     ]);
     const copySourceAdmission = {
-      resolvePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
       readDirectory: readAdmittedDirectory,
     };
     const socket = await connect({
@@ -434,7 +464,8 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       throw new Error("Sandbox directory changed after authorization: /workspace/public/dir");
     });
     const copySourceAdmission = {
-      resolvePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
       readDirectory: readAdmittedDirectory,
     };
     const socket = await connect({
@@ -466,7 +497,8 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const mkdirp = vi.fn(async () => undefined);
     const readAdmittedDirectory = vi.fn(async () => []);
     const copySourceAdmission = {
-      resolvePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
+      resolvePolicyPaths: async ({ filePath }: { filePath: string }) =>
+        [filePath] as [string, ...string[]],
       readDirectory: readAdmittedDirectory,
     };
     const socket = await connect({
