@@ -317,6 +317,15 @@ it("resetLiveAssistantText emits empty replace projection after completed reply 
       text: "Checking\n\nChecking the result\n\nNOTE-TWO",
       delta: "\n\nNOTE-TWO",
     });
+    const withGap = "Checking\n\nChecking the result\n\nNOTE-TWO\n\nFound it.";
+    handlers.emitCliAssistantDelta({ text: withGap, delta: "\n\nFound it." });
+    handlers.recordNativeReplyStreamed(
+      "found-1",
+      "cli:s:found-1",
+      withGap.length,
+      withGap.length - "Found it.".length,
+    );
+    handlers.resetLiveAssistantText(["found-1"]);
   } finally {
     off();
   }
@@ -326,4 +335,6 @@ it("resetLiveAssistantText emits empty replace projection after completed reply 
   expect(events[4]?.projection).toMatchObject({ text: "", replace: true });
   expect(events[5]?.data).toMatchObject({ text: "Checking\n\nChecking the result\n\nNOTE-TWO" });
   expect(events[5]?.projection).toMatchObject({ text: "NOTE-TWO", replace: false });
+  expect(events[6]?.projection).toMatchObject({ text: "NOTE-TWO\n\nFound it.", replace: false });
+  expect(events).toHaveLength(7);
 });

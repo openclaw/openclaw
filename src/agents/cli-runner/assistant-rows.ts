@@ -6,7 +6,8 @@ import { cliNativeReplyKey } from "./assistant-identity.js";
 
 function includeStreamedNarration(
   replies: CliNativeReply[],
-  terminal: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
+  terminal: Pick<CliNativeReply, "text"> &
+    Partial<Pick<CliNativeReply, "cliSessionId" | "externalId">>,
   delivery: string,
   observations: CliPreToolText[],
   flushed: readonly CliNativeReply[] = [],
@@ -14,7 +15,13 @@ function includeStreamedNarration(
   if (!terminal.text || delivery === terminal.text) {
     return replies;
   }
-  const terminalKey = cliNativeReplyKey(terminal);
+  const terminalKey =
+    terminal.cliSessionId && terminal.externalId
+      ? cliNativeReplyKey({
+          cliSessionId: terminal.cliSessionId,
+          externalId: terminal.externalId,
+        })
+      : undefined;
   const late = [...flushed, ...replies].filter(
     (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
   );
@@ -191,6 +198,7 @@ export function resolveCliAssistantRows(params: {
     }
   }
   const anyNative = replies.length || (!output.yielded && params.flushedReplies?.size);
+  const recoveryTerminal = terminal ?? (persistedText ? { text: persistedText } : undefined);
   return {
     text: params.sourceReplyWasDelivered
       ? ""
@@ -200,15 +208,19 @@ export function resolveCliAssistantRows(params: {
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     nativeReplies:
-      terminal &&
+      recoveryTerminal &&
       params.deliveryText &&
       output.preToolText?.length &&
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
-        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText, [
-            ...(params.flushedReplies?.values() ?? []),
-          ])
+        ? includeStreamedNarration(
+            replies,
+            recoveryTerminal,
+            params.deliveryText,
+            output.preToolText,
+            [...(params.flushedReplies?.values() ?? [])],
+          )
         : replies,
   };
 }

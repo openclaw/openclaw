@@ -136,6 +136,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       pendingMessageSeparator = false;
       sawToolUseSinceText = false;
+      const start = assistantText.length;
       appendAssistantText(text);
       const nativeIdentity = nativeReplies.flushCommentary(assistantText.length);
       if (nativeIdentity && text) {
@@ -143,6 +144,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           nativeIdentity.externalId,
           nativeIdentity.cliSessionId,
           assistantText.length,
+          start,
         );
       }
     } else {
@@ -625,17 +627,18 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
     if (trackMissingText && nativeSource && currentClaudeMessageText) {
       const previousEnd = coveredThrough;
+      let start = currentMessageStart;
       if (nativeSource === currentClaudeMessageText) {
         coveredThrough = assistantText.length;
       } else {
-        const start = Math.max(currentMessageStart, coveredThrough);
+        start = Math.max(currentMessageStart, coveredThrough);
         if (assistantText.startsWith(nativeSource, start)) {
           coveredThrough = start + nativeSource.length;
         }
       }
       // The native row can arrive before its stop reason, including before a tool call.
       if (nativeId && sessionId && coveredThrough > previousEnd) {
-        params.onNativeReplyStreamed?.(nativeId, sessionId, coveredThrough);
+        params.onNativeReplyStreamed?.(nativeId, sessionId, coveredThrough, start);
       }
     }
 

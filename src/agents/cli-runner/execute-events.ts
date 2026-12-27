@@ -564,12 +564,21 @@ export function createCliEventHandlers(params: {
       (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
     return { hidden, sourceText: hidden ? "" : (stripped ?? value) };
   };
+  const nativeReplyStarts = new Map<string, number>();
   const rebaseNativeReplies = (shift: number) => {
-    assistantSource.nativeReplies = new Map(
-      [...(assistantSource.nativeReplies ?? [])]
-        .filter(([, r]) => r.end > shift)
-        .map(([id, r]) => [id, { ...r, end: r.end - shift }]),
-    );
+    const nextReplies = new Map<string, { key: string; end: number }>();
+    for (const [id, r] of assistantSource.nativeReplies ?? []) {
+      if (r.end > shift) {
+        nextReplies.set(id, { ...r, end: r.end - shift });
+        const start = nativeReplyStarts.get(id);
+        if (start !== undefined) {
+          nativeReplyStarts.set(id, Math.max(0, start - shift));
+        }
+      } else {
+        nativeReplyStarts.delete(id);
+      }
+    }
+    assistantSource.nativeReplies = nextReplies;
   };
   const emitCliAssistantDelta = (
     { text: rawText, delta, replace }: CliStreamingDelta,
@@ -714,13 +723,43 @@ export function createCliEventHandlers(params: {
     emitLiveEvents,
     assistantSource,
     getLiveTextOffset: () => liveTextOffset,
+    recordNativeReplyStreamed: (externalId: string, key: string, end: number, start?: number) => {
+      if (
+        emitLiveEvents &&
+        !params.toolTracking.shouldSuppressAssistantOutput() &&
+        end > liveTextOffset
+      ) {
+        (assistantSource.nativeReplies ??= new Map()).set(externalId, {
+          key,
+          end: end - liveTextOffset,
+        });
+        const relStart = Math.max(0, (start ?? 0) - liveTextOffset);
+        const existingStart = nativeReplyStarts.get(externalId);
+        nativeReplyStarts.set(
+          externalId,
+          existingStart === undefined ? relStart : Math.min(existingStart, relStart),
+        );
+      }
+    },
+    deleteNativeReplyStreamed: (externalId: string) => {
+      assistantSource.nativeReplies?.delete(externalId);
+      nativeReplyStarts.delete(externalId);
+    },
     resetLiveAssistantText: (settledExternalIds: readonly string[]) => {
       let shift = 0;
       for (const externalId of settledExternalIds) {
         const entry = assistantSource.nativeReplies?.get(externalId);
-        if (entry && entry.end > shift) {
-          shift = entry.end;
+        if (!entry || entry.end <= shift) {
+          continue;
         }
+        const start = nativeReplyStarts.get(externalId) ?? 0;
+        if (
+          start > shift &&
+          /\S/.test(lastRawText.slice(liveTextOffset + shift, liveTextOffset + start))
+        ) {
+          break;
+        }
+        shift = entry.end;
       }
       if (shift === 0) {
         return;

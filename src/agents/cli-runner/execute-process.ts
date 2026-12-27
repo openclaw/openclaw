@@ -307,21 +307,16 @@ export async function executeCliProcess(params: {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
-        onNativeReplyStreamed: (externalId, cliSessionId, end) => {
-          const offset = params.events.getLiveTextOffset();
-          if (
-            params.events.emitLiveEvents &&
-            !params.toolTracking.shouldSuppressAssistantOutput() &&
-            end > offset
-          ) {
-            (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
-              key: cliNativeReplyKey({ cliSessionId, externalId }),
-              end: end - offset,
-            });
-          }
+        onNativeReplyStreamed: (externalId, cliSessionId, end, start) => {
+          params.events.recordNativeReplyStreamed(
+            externalId,
+            cliNativeReplyKey({ cliSessionId, externalId }),
+            end,
+            start,
+          );
         },
         onNativeReplyRejected: (externalId) => {
-          params.events.assistantSource.nativeReplies?.delete(externalId);
+          params.events.deleteNativeReplyStreamed(externalId);
           params.options?.onNativeReplyRejected?.(externalId);
         },
         onNativeReplyPhase: params.options?.onNativeReplyPhase,

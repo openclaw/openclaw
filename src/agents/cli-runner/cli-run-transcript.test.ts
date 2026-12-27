@@ -791,6 +791,7 @@ const steerFlushFixture = async (name: string, cliSessionId: string) => {
     collector.callbacks.onNativeReply({
       externalId,
       text,
+      sourceText: text,
       timestamp,
       cliSessionId,
       ...(phase ? { phase } : {}),
@@ -798,10 +799,12 @@ const steerFlushFixture = async (name: string, cliSessionId: string) => {
   const resolveRows = (
     output: Parameters<typeof resolveCliAssistantRows>[0]["output"],
     finalMessageText?: string,
+    deliveryText?: string,
   ) =>
     resolveCliAssistantRows({
       output,
       finalMessageText,
+      deliveryText,
       cliSessionId,
       nativeReplies: collector.replies.values(),
       flushedReplies: collector.flushed,
@@ -812,19 +815,20 @@ const steerFlushFixture = async (name: string, cliSessionId: string) => {
 
 it("flushes pre-steer native replies before steered user input and does not duplicate on turn end or stop", async () => {
   const sessionId = "claude-native-steer";
+  const first = "Checking the first item";
   const { target, runParams, persist, collector, addReply, resolveRows } = await steerFlushFixture(
     "steer-flush",
     sessionId,
   );
-  addReply("note-1", "Checking the first item", 1_000, "commentary");
+  addReply("note-1", first, 1_000, "commentary");
   expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual(["note-1"]);
   expect(collector.flushed.has("note-1")).toBe(true);
   const firstPreSteer = (await transcriptMessages(target))[0];
-  const preSteerBlock =
+  const block =
     isRecord(firstPreSteer) && Array.isArray(firstPreSteer.content)
       ? firstPreSteer.content[0]
       : undefined;
-  expect(isRecord(preSteerBlock) ? preSteerBlock.textSignature : undefined).toBe(
+  expect(isRecord(block) ? block.textSignature : undefined).toBe(
     JSON.stringify({
       v: 1,
       id: `cli-assistant:${runParams.runId}:interim:${sessionId}:note-1`,
@@ -834,68 +838,74 @@ it("flushes pre-steer native replies before steered user input and does not dupl
   await appendTranscriptMessage(target, {
     message: { role: "user", content: "Steer follow-up", timestamp: 2_000 },
   });
-  const noNewReply = resolveRows(
-    { text: "Checking the first item", resumeCheckpointId: "note-1" },
-    "Checking the first item",
-  );
+  const noNewReply = resolveRows({ text: first, resumeCheckpointId: "note-1" }, first);
   expect(noNewReply).toMatchObject({ text: "", nativeReplies: [] });
-  const distinctFinal = resolveRows({ text: "Done.", resumeCheckpointId: "note-1" }, "Done.");
-  expect(distinctFinal).toMatchObject({ text: "Done.", nativeReplies: [] });
+  const distinctFinal = resolveRows(
+    {
+      text: "Done.",
+      resumeCheckpointId: "note-1",
+      preToolText: [
+        { text: first, sourceText: first, offset: 0, line: 1, timestamp: 1_000 },
+        {
+          text: "Reading the file.",
+          sourceText: "Reading the file.",
+          offset: first.length + 2,
+          line: 2,
+          timestamp: 2_100,
+        },
+      ],
+    },
+    "Done.",
+    `${first}\n\nReading the file.\n\nDone.`,
+  );
+  expect(distinctFinal).toMatchObject({
+    text: "Done.",
+    nativeReplies: [{ text: "Reading the file." }],
+  });
   expect(distinctFinal.nativeIdentity).toBeUndefined();
   await persist(noNewReply);
   expect(resolveRows({ text: "Yielded summary", yielded: true }).text).toBe("Yielded summary");
   addReply("note-overlap", "done", 2_500);
-  for (const [text, resumeCheckpointId, coveredNativeReplies, expected] of [
+  const overlapCases: [string, string, [string, string][], string][] = [
     [
-      "Checking the first item done",
+      `${first} done`,
       "note-overlap",
       [
-        ["note-1", "Checking the first item"],
+        ["note-1", first],
         ["note-overlap", " done"],
       ],
       "done",
     ],
     [
-      "Checking the first item\n\n    const x = 1;",
+      `${first}\n\n    const x = 1;`,
       "note-overlap",
       [
-        ["note-1", "Checking the first item"],
+        ["note-1", first],
         ["note-overlap", "    const x = 1;"],
       ],
       "    const x = 1;",
     ],
-    ["Checking the first item", "thinking-tail", [["note-1", "Checking the first item"]], ""],
-  ] as const) {
+    [first, "thinking-tail", [["note-1", first]], ""],
+  ];
+  for (const [text, resumeCheckpointId, coveredNativeReplies, expected] of overlapCases) {
     if (resumeCheckpointId === "thinking-tail") {
       collector.callbacks.onNativeReplyRejected("note-overlap");
     }
-    expect(
-      resolveRows(
-        {
-          text,
-          resumeCheckpointId,
-          coveredNativeReplies: coveredNativeReplies.map(([id, s]) => [id, s]),
-        },
-        text,
-      ),
-    ).toMatchObject({
+    expect(resolveRows({ text, resumeCheckpointId, coveredNativeReplies }, text)).toMatchObject({
       text: expected,
       nativeReplies: [],
     });
   }
   await persist(
     resolveRows({
-      text: "Checking the first item",
+      text: first,
       resumeCheckpointId: "note-1",
       terminalInterruption: { reason: "aborted" },
     }),
   );
   addReply("note-2", "All finished", 3_000);
   await persist(
-    resolveRows(
-      { text: "Checking the first item\n\nAll finished", resumeCheckpointId: "note-2" },
-      "All finished",
-    ),
+    resolveRows({ text: `${first}\n\nAll finished`, resumeCheckpointId: "note-2" }, "All finished"),
   );
   expect(
     (await transcriptMessages(target)).map((m) =>
@@ -908,7 +918,7 @@ it("flushes pre-steer native replies before steered user input and does not dupl
         : null,
     ),
   ).toEqual([
-    { role: "assistant", text: "Checking the first item" },
+    { role: "assistant", text: first },
     { role: "user", text: "Steer follow-up" },
     { role: "assistant", text: "All finished" },
   ]);

@@ -438,35 +438,18 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   expectTexts(next, "latest ask", "A B Final");
 });
 
-it("deduplicates a persisted pre-steer commentary segment that sits above a steered user message", () => {
+it("deduplicates a persisted pre-steer commentary segment above a steered user message", () => {
   const state = idle({
-    chatRunId: "run-tg-1",
+    chatRunId: "r1",
     chatStreamSegments: [
-      streamSegment("Checking the first item", 2, {
-        itemId: "commentary-run-tg-1-1",
-        runId: "run-tg-1",
-      }),
-      streamSegment("Checking the third item", 5, {
-        itemId: "commentary-run-tg-1-2",
-        runId: "run-tg-1",
-      }),
+      streamSegment("Note 1", 2, { itemId: "c1", runId: "r1" }),
+      streamSegment("Note 3", 5, { itemId: "c2", runId: "r1" }),
     ],
   });
   const messages = [
-    user("start from telegram", 1),
-    {
-      ...assistant("Checking the first item", 2),
-      runId: "run-tg-1",
-      openclawStreamFallback: { itemId: "commentary-run-tg-1-1" },
-    },
-    user("steered message", 3),
+    user("start", 1),
+    { ...assistant("Note 1", 2), runId: "r1", openclawStreamFallback: { itemId: "c1" } },
+    user("steer", 3),
   ];
-  const next = materialize(messages, state);
-  expectTexts(
-    next,
-    "start from telegram",
-    "Checking the first item",
-    "steered message",
-    "Checking the third item",
-  );
+  expectTexts(materialize(messages, state), "start", "Note 1", "steer", "Note 3");
 });

@@ -167,7 +167,12 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   turnTaint?: { observed: boolean };
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
-  onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
+  onNativeReplyStreamed?: (
+    externalId: string,
+    cliSessionId: string,
+    end: number,
+    start?: number,
+  ) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;
