@@ -35,6 +35,7 @@ type GuestGatewayOptions = {
   maxInvitedAccess?: "read" | "suggest" | "send";
   carolRole?: "invited" | "creator" | "administrator";
   fallbackModelId?: string;
+  imageInput?: true;
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
@@ -125,6 +126,11 @@ async function startInvitedGuestGateway(
     await listenProvider(provider),
     "committed-mention",
   );
+  if (options.imageInput) {
+    for (const entry of model.config.models) {
+      entry.input = ["text", "image"];
+    }
+  }
   const fallback = options.fallbackModelId
     ? buildMockOpenAiResponsesProvider(model.config.baseUrl, options.fallbackModelId)
     : undefined;
