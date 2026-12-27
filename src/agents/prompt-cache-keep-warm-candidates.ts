@@ -227,7 +227,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
 export function clearPromptCacheKeepWarmState(): void {
   promptCacheKeepWarmState.candidates.clear();
   promptCacheKeepWarmState.held.clear();
-  promptCacheKeepWarmState.earlyNotes.clear();
   promptCacheKeepWarmState.notedSkips.clear();
 }
 

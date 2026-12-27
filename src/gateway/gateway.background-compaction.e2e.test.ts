@@ -877,11 +877,11 @@ const lastHeld = (lookups: MockInstance<typeof promptCacheKeepWarmState.held.get
   return idle!;
 };
 
-it.each([false, true])(
-  "saves notes again when the ready summary no longer matches the history (restarted: %s)",
-  async (restarted) => {
+it.each(["is stale", "is stale after a restart", "is turned off"])(
+  "saves notes again when the ready summary %s",
+  async (state) => {
     await start("memory");
-    const key = `agent:main:notes-again-${restarted}`;
+    const key = `agent:main:notes-again-${state.replaceAll(" ", "-")}`;
     const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
     summaries = "write";
     await fill(key, ABOVE_EARLY_MARK);
@@ -889,7 +889,17 @@ it.each([false, true])(
     await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
     await sleep(2_000);
     await settled();
-    if (restarted) {
+    if (state === "is turned off") {
+      const cfg = getRuntimeConfig();
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        agents: {
+          ...cfg.agents,
+          defaults: { ...cfg.agents?.defaults, promptCacheKeepWarm: false },
+        },
+      });
+      await runPromptCacheKeepWarm(new AbortController().signal);
+    } else if (state === "is stale after a restart") {
       await chat.restart();
       const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
       await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({

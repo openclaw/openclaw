@@ -92,6 +92,16 @@ export function restoreHeldIdleSummary(params: {
   const { key, target, entry, row } = params;
   const current = held.get(key, target);
   const stored = entry?.idleSummary;
+  const compactionCount = entry?.compactionCount ?? 0;
+  if (
+    !current &&
+    target &&
+    isStoredIdleSummary(stored) &&
+    entry?.memoryFlush?.kind === "succeeded" &&
+    entry.memoryFlush.compactionCount === compactionCount
+  ) {
+    promptCacheKeepWarmState.earlyNotes.set(key, compactionCount);
+  }
   // Settings that turn idle summaries off retire a held or stored one even when no request
   // boundary runs; a summary mid-append settles through its own recovery.
   if (isIdleSummaryDisabled(params.config) && !current?.pendingAppend) {
@@ -115,13 +125,6 @@ export function restoreHeldIdleSummary(params: {
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);
-  }
-  const compactionCount = entry?.compactionCount ?? 0;
-  if (
-    entry?.memoryFlush?.kind === "succeeded" &&
-    entry.memoryFlush.compactionCount === compactionCount
-  ) {
-    promptCacheKeepWarmState.earlyNotes.set(key, compactionCount);
   }
   return held.get(key, target);
 }
