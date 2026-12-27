@@ -144,6 +144,55 @@ it("does not republish the page when an iconless tile joins the rendered invento
   }
 });
 
+it("shows the installed icon placeholder before visibility and falls back only on a miss", async () => {
+  const Observer = globalThis.IntersectionObserver;
+  const showTiles: Array<() => void> = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class extends Observer {
+      override observe(target: Element) {
+        if (target.hasAttribute("data-plugin-icon-id")) {
+          showTiles.push(() => super.observe(target));
+        } else {
+          super.observe(target);
+        }
+      }
+    },
+  );
+  stubUrls();
+  const fetchMock = vi.fn(async (url: string) =>
+    url.endsWith("/missing") ? new Response(null, { status: 404 }) : iconResponse(),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const inventory = createResult([
+    createPlugin({ id: "artwork", hasIcon: true }),
+    createPlugin({ id: "missing", hasIcon: true }),
+    createPlugin({ id: "iconless", hasIcon: false }),
+  ]);
+  const { gateway } = iconGateway();
+  const { page } = await mountIcons(gateway, inventory);
+  const tile = (id: string) => page.querySelector(`[data-plugin-icon-id="${id}"]`);
+
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(tile("artwork")?.classList.contains("skeleton")).toBe(true);
+  expect(tile("missing")?.classList.contains("skeleton")).toBe(true);
+  expect(tile("iconless")?.classList.contains("plugins-tile--fallback")).toBe(true);
+
+  for (const show of showTiles) {
+    show();
+  }
+  await waitForSolid(() => {
+    expect(tile("missing")?.classList.contains("plugins-tile--fallback")).toBe(true);
+    expect(tile("artwork")?.querySelector("img")?.getAttribute("src")).toBe("blob:icon");
+  });
+  tile("artwork")?.querySelector("img")?.dispatchEvent(new Event("load"));
+  await waitForSolid(() => expect(tile("artwork")?.classList.contains("skeleton")).toBe(false));
+  expect(fetchMock.mock.calls.map(([url]) => url).toSorted()).toEqual([
+    "/__openclaw__/plugin-icon/artwork",
+    "/__openclaw__/plugin-icon/missing",
+  ]);
+});
+
 it("loads artwork when a retained tile changes identity without a page refresh", async () => {
   let nextUrl = 0;
   const { revoke } = stubUrls(() => `blob:icon-${++nextUrl}`);
