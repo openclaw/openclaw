@@ -5103,11 +5103,19 @@ class ChatController internal constructor(
                     if (transcript == history.sessionId && run.owner == currentChatComposerRoutingOwner() &&
                       run.runId in active && !hasTerminalRunTelemetry(run.runId)
                     ) {
-                      cliStreams.putIfAbsent(run, stream)
+                      val current = cliStreams[run] ?: streamingAssistantState.value?.takeIf { it.owner == run }
+                      val text = current?.text.orEmpty().replaceFirst(cliReplyDirective, "")
+                      cliStreams[run] =
+                        stream.copy(
+                          text = text.removePrefix(stream.sealedPrefix),
+                          notes = stream.notes + current?.notes.orEmpty(),
+                          sealedPrefix = current?.sealedPrefix?.takeIf { it.startsWith(stream.sealedPrefix) } ?: stream.sealedPrefix,
+                        )
                     }
                   }
                   interruptedStreams = emptyMap()
-                  publishStream(streamingAssistantState.value)
+                  val foreground = streamingAssistantState.value
+                  publishStream(cliStreams[foreground?.owner] ?: foreground)
                 }
 
                 fun hasActiveNotes(id: String) = id in history.sessionInfo?.activeRunIds.orEmpty() && cliStreams[liveRunOwner(id)]?.notes?.isNotEmpty() == true
@@ -7893,7 +7901,7 @@ class ChatController internal constructor(
         phase = "commentary",
       )
     val offset = prefix.length + live.text.takeWhile { it.isWhitespace() }.length
-    val afterId = withStreamingNotes(_messages.value, streamingAssistantState.value?.visibleNotes.orEmpty()).lastOrNull()?.id
+    val afterId = withStreamingNotes(_messages.value, streamingAssistantState.value?.visibleNotes.orEmpty()).lastOrNull { row -> row.content.any { it.toolActivity == null } }?.id
     val notes = live.notes + (toolCallId to StreamingNote(afterId, note, toolCallId, nextNoteOrder++, offset, live.readerKey))
     val sealed = live.copy(text = "", notes = notes, sealedPrefix = prefix + live.text)
     cliStreams[checkNotNull(owner)] = sealed
@@ -10249,6 +10257,7 @@ private fun adoptCanonicalChatMessage(
       )
   return incoming.copy(
     id = previous.id,
+    narrationAfterId = previous.narrationAfterId,
     content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
     privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
   )
@@ -10284,7 +10293,7 @@ internal fun withStreamingNotes(
   notes: List<ChatController.StreamingNote>,
   includePending: Boolean = true,
 ): List<ChatMessage> {
-  if (notes.isEmpty()) return messages
+  if (notes.isEmpty() && messages.none { it.narrationAfterId != null }) return messages
   val ordered = notes.distinctBy { it.message.id }.sortedBy { it.order }
   val pending = ordered.toMutableList()
   val result = messages.toMutableList()
@@ -10336,22 +10345,21 @@ internal fun withStreamingNotes(
     }
     for ((index, match) in indices.zip(available)) {
       pending.remove(match)
-      result[index] = messages[index].copy(id = match.message.id)
+      result[index] = messages[index].copy(id = match.message.id, narrationAfterId = match.afterId)
     }
   }
   if (!includePending) return result
-  val previous = mutableMapOf<String?, String>()
-  for (segment in ordered) {
-    val (afterId, note) = segment
-    val predecessor = previous.put(afterId, note.id) ?: afterId
-    val anchor = result.indexOfLast { it.id == predecessor }
-    if (segment !in pending) {
-      val saved = result.indexOfFirst { it.id == note.id }
-      if (anchor >= 0 && saved > anchor + 1 && result.subList(anchor + 1, saved).any { it.role == "user" }) {
-        result.add(anchor + 1, result.removeAt(saved))
-      }
-      continue
-    }
+  // Keep saved tools at their transcript position. Only narration follows the live reader.
+  for (row in result.filter { it.narrationAfterId != null }) {
+    val anchor = result.indexOfLast { it.id == row.narrationAfterId }
+    val saved = result.indexOfFirst { it.id == row.id }
+    if (anchor < 0 || saved <= anchor + 1 || result.subList(anchor + 1, saved).none { it.role == "user" }) continue
+    val (text, rest) = row.content.partition { it.type == "text" && it.toolActivity == null }
+    if (rest.isEmpty()) result.removeAt(saved) else result[saved] = row.copy(id = "tools:${row.id}", content = rest, narrationAfterId = null)
+    result.add(anchor + 1, row.copy(content = text))
+  }
+  for ((afterId, note) in pending) {
+    val anchor = result.indexOfLast { it.id == afterId }
     val index = if (anchor >= 0) anchor + 1 else result.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
     result.add(index, note)
   }

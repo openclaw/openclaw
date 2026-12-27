@@ -196,7 +196,7 @@ class ChatControllerStreamReplayTest {
           )
         }
 
-        fun visible(): List<String> {
+        fun visible(includeTools: Boolean = false): List<String> {
           val live = controller.streamingAssistant.value
           return prepareChatHistory(withStreamingNotes(controller.messages.value, live?.visibleNotes.orEmpty()), owner.sessionKey, owner.sessionKey)
             .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, live?.text)
@@ -204,9 +204,27 @@ class ChatControllerStreamReplayTest {
             .asReversed()
             .mapNotNull {
               when (it) {
-                is ChatTimelineItem.Message -> it.message.content.firstNotNullOfOrNull { block -> block.text }
-                is ChatTimelineItem.StreamingAssistant -> it.text
-                else -> null
+                is ChatTimelineItem.Message -> {
+                  it.message.content.firstNotNullOfOrNull { block -> block.text }
+                }
+
+                is ChatTimelineItem.StreamingAssistant -> {
+                  it.text
+                }
+
+                is ChatTimelineItem.ToolActivity -> {
+                  if (includeTools) {
+                    it.tools
+                      .first()
+                      .activity.toolCallId
+                  } else {
+                    null
+                  }
+                }
+
+                else -> {
+                  null
+                }
               }
             }
         }
@@ -270,18 +288,33 @@ class ChatControllerStreamReplayTest {
         fun reconnect(
           id: String,
           text: String,
+          early: String? = null,
         ) {
           controller.onDisconnected("link lost")
-          gateway.respondWith(
-            "chat.history",
+          val gate = CompletableDeferred<Unit>()
+          gateway.respond("chat.history") {
+            gate.await()
             """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"$id","text":${JsonPrimitive(text)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
               {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
               {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
-            ]}""",
-          )
+            ]}"""
+          }
           controller.onGatewayConnected()
           runCurrent()
+          if (early != null) assistant(early)
+          gate.complete(Unit)
+          runCurrent()
         }
+        reconnect("followup", "Other run.", "$full\n\nUpdated.")
+        assertEquals(
+          noteId,
+          controller.streamingAssistant.value!!
+            .visibleNotes
+            .single()
+            .message.id,
+        )
+        reconnect("first", full, "$full\n\nUpdated.")
+        assertEquals(listOf("first", full, "followup", "Updated."), visible())
         reconnect("followup", "Other run.")
         assertEquals(listOf("first", full, "followup", "Other run."), visible())
         assistant("$full\n\nHalfway.")
@@ -297,6 +330,7 @@ class ChatControllerStreamReplayTest {
         )
         refresh(full, "$full\n\nHalfway.", source = null)
         assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+        assertEquals(listOf("first", full, "followup", "edit-1", "Halfway."), visible(includeTools = true))
         refresh(preview, "\n\nHalfway.")
         assertEquals(
           noteId,
@@ -344,6 +378,34 @@ class ChatControllerStreamReplayTest {
             .first { it.role == "assistant" }
             .id,
         )
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun completionKeepsEarlierTextAboveTheFollowupAndEditBelowIt() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+        controller.handleGatewayEvent("agent", """{"runId":"a","stream":"assistant","data":{"itemId":"cli-assistant:a","text":"Starting."}}""")
+        tool("a", "one")
+        assertTrue(send("b"))
+        text("b")
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"b","text":"Original output"},"messages":[
+          {"role":"user","content":"a","idempotencyKey":"a:user"},
+          {"role":"user","content":"b","idempotencyKey":"b:user"},
+          {"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}
+        ]}""",
+        )
+        terminal("a", "lifecycle-end")
+        runCurrent()
+        assertTrue(controller.refreshingReplies.value.isEmpty())
+        val live = checkNotNull(controller.streamingAssistant.value)
+        assertEquals("Original output", live.text)
+        val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
+        assertEquals(listOf("a", "Starting.", "b", "one"), rows.map { it.content.first().let { part -> part.text ?: part.toolActivity?.toolCallId } })
       }
     }
 
