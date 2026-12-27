@@ -16,11 +16,18 @@ vi.mock("./docker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker.js")>()),
   ...docker,
 }));
-vi.mock("./registry.js", () => ({
+vi.mock("./registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./registry.js")>()),
+  readRegistry: async () => ({ entries: [] }),
   readRegisteredSandboxRuntimeIds: async () => [],
   updateRegistry: vi.fn(),
   readBrowserRegistry: async () => ({ entries: [] }),
   updateBrowserRegistry: vi.fn(),
+}));
+vi.mock("./container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./container-engine.js")>()),
+  execContainer: (await import("./container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
 }));
 vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],

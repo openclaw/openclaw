@@ -1,16 +1,21 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
@@ -20,6 +25,58 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
   "syncWorkspaceSkills",
 );
+
+export async function prepareManagedSandboxWorkspaceDirectory(params: {
+  rootDir: string;
+  workspaceDir: string;
+  assertCurrent?: () => void;
+  guard?: WorkspaceStateGuard;
+  create?: boolean;
+  shared?: { config?: OpenClawConfig; agentWorkspaceDir: string };
+}): Promise<void> {
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    params.guard?.assertHost?.();
+  };
+  assertCurrent();
+  const existing = await fs.lstat(params.workspaceDir).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  });
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
+    throw new Error(
+      `Managed sandbox workspace ${params.workspaceDir} must be a real directory. Fix the path or choose another sandbox workspace root.`,
+    );
+  }
+  if (params.shared) {
+    const { config, agentWorkspaceDir } = params.shared;
+    const leaf = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
+    const agentWorkspaces = config
+      ? listAgentIds(config).map((agentId) => resolveAgentWorkspaceDir(config, agentId))
+      : [];
+    if (
+      [agentWorkspaceDir, ...agentWorkspaces].some((workspace) =>
+        isPathInside(leaf, resolveSandboxHostPathViaExistingAncestor(workspace)),
+      )
+    ) {
+      throw new Error(
+        `Managed shared workspace ${params.workspaceDir} overlaps an agent workspace. Choose another sandbox workspace root.`,
+      );
+    }
+  }
+  if (!existing && params.create !== false) {
+    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
+    assertCurrent();
+    const root = await openFsSafeRoot(params.rootDir, {
+      mutationSymlinks: "reject",
+      assertBeforeMutation: assertCurrent,
+    });
+    await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
+  }
+  assertCurrent();
+}
 
 export async function ensureSandboxWorkspaceLayout(
   params: {
@@ -46,17 +103,25 @@ export async function ensureSandboxWorkspaceLayout(
   const { rawSessionKey, runtime, localWorkspace } = selected;
   const assertCurrent = localWorkspace?.assertCurrent ?? params.assertCurrent;
   const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
-  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } =
-    resolveSandboxWorkspaceLayoutPaths({
-      cfg,
-      rawSessionKey,
-      agentId: runtime.agentId,
-      isolationSubject:
-        localWorkspace && runtime.isolationSubject?.kind !== "session"
-          ? { kind: "session", sessionKey: rawSessionKey }
-          : runtime.isolationSubject,
-      workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
-    });
+  const {
+    agentWorkspaceDir,
+    workspaceRoot,
+    sandboxWorkspaceDir,
+    scopeKey,
+    skillsWorkspaceRoot,
+    materializedSkillsRoot,
+    skillsWorkspaceDir,
+    workspaceDir,
+  } = resolveSandboxWorkspaceLayoutPaths({
+    cfg,
+    rawSessionKey,
+    agentId: runtime.agentId,
+    isolationSubject:
+      localWorkspace && runtime.isolationSubject?.kind !== "session"
+        ? { kind: "session", sessionKey: rawSessionKey }
+        : runtime.isolationSubject,
+    workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
+  });
 
   assertCurrent?.();
   if (lifetime) {
@@ -68,6 +133,13 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
+    await prepareManagedSandboxWorkspaceDirectory({
+      rootDir: workspaceRoot,
+      workspaceDir: sandboxWorkspaceDir,
+      assertCurrent,
+      guard,
+      ...(scopeKey === "shared" ? { shared: { config: params.config, agentWorkspaceDir } } : {}),
+    });
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,
@@ -76,6 +148,12 @@ export async function ensureSandboxWorkspaceLayout(
       guard,
     );
   } else {
+    await prepareManagedSandboxWorkspaceDirectory({
+      rootDir: skillsWorkspaceRoot,
+      workspaceDir: materializedSkillsRoot,
+      assertCurrent,
+      guard,
+    });
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);
   }
   assertCurrent?.();

@@ -19,6 +19,43 @@ Set `agents.defaults.sandbox.workspaceAccess`:
 When a role requires the sandbox, `rw` becomes `ro` and a warning is logged, so guests never
 change the shared workspace.
 
+With `scope: "shared"` and `workspaceAccess: "none"` or `"ro"`, the workspace lives in
+`shared-a4d26868` under `sandbox.workspaceRoot`. Private agent and session workspaces have
+their own directories alongside it.
+
+### Recover a previous shared workspace
+
+If shared chats previously used the sandbox root itself, they open `shared-a4d26868` after
+the upgrade. OpenClaw creates the directory if needed. Any files already there remain visible.
+The old files stay on the computer running OpenClaw. To restore them, copy the shared files
+you need into `shared-a4d26868`. Leave the `workspace-*` directories in place.
+They hold private workspaces. Update scripts that use the old path. Older chat links may
+stop working. With `workspaceAccess: "none"`, open restored files from **Files**. With `ro`,
+**Files** continues to show the agent workspace.
+
+The Gateway checks the configured Docker and Podman engines and the engines recorded for
+existing sandboxes. It waits for active work in previous shared sandboxes, then stops those
+sandboxes. This includes shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
+files stay in place. The next shared chat uses a new sandbox. The stopped containers remain available
+through their original engine until ordinary sandbox pruning removes them. Save any files
+you need from their writable layers before pruning. If they already qualify, save them before
+upgrading.
+
+If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
+wait for recovery. An administrator can open **Files** to see the runtime name and recovery
+instructions. If you switch engines, retire any unregistered shared sandboxes on the old
+engine first. Stop the Gateway before restoring old containers or changing the selected
+engine connection. Use separate, nonoverlapping directories for managed sandboxes and agent
+workspaces. Files inside an agent workspace are visible to sandboxes with `ro` or `rw` access
+to that workspace, including any sandbox directories you put there. A generated workspace
+directory must be a real directory.
+
+An existing Crabbox lease can also require recovery. If you previously shared an agent
+workspace read-write, open that workspace once to confirm it. Otherwise, save any remote
+work and use the named sandbox recreation command. SSH and OpenShell remote workspaces can
+still contain files uploaded before the upgrade. Remove those copies on the remote host if
+needed.
+
 <Warning>
 With SSH and OpenShell, `workspaceAccess` alone does not make files read-only for shell commands. That depends on the remote host or the OpenShell policy.
 </Warning>

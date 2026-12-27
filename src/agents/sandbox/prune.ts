@@ -6,13 +6,14 @@ import { defaultRuntime } from "../../runtime.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
-import { resolveSandboxConfigForAgent } from "./config.js";
+import { configuredSandboxContainerEngines, resolveSandboxConfigForAgent } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
 import {
   maybeRunSandboxRegistryHousekeeping,
+  prepareSandboxWorkspaceAdmission,
   startSandboxRegistryHousekeeping,
   withSandboxRuntimePrune,
   type SandboxPruneCursor,
@@ -298,6 +299,16 @@ export async function runSandboxPrune(
     owner.assertCurrent();
   };
   assertCurrent();
+  if (
+    !(await prepareSandboxWorkspaceAdmission(
+      configuredSandboxContainerEngines(getRuntimeConfig()),
+      assertCurrent,
+      undefined,
+      true,
+    ))
+  ) {
+    return;
+  }
   await pruneSandboxes(cursor, undefined, assertCurrent, assertCurrent, {
     stateOwnerPath: owner.stateOwnerPath,
     prepareHost: owner.prepareCurrent,

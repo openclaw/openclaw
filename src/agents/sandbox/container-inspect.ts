@@ -180,11 +180,18 @@ export async function containerState(
   ) {
     throw new Error("Container inspect did not return runtime state.");
   }
-  const configHash = isRecord(data.Labels) ? data.Labels["openclaw.configHash"] : null;
+  const labels = isRecord(data.Labels) ? data.Labels : {};
+  const configHash = labels["openclaw.configHash"];
+  const sessionKey = labels["openclaw.sessionKey"];
   return {
     exists: true as const,
     running: data.State.Running,
-    ...(options.includePaused ? { paused: data.State.Paused } : {}),
+    ...(options.includePaused
+      ? {
+          paused: data.State.Paused,
+          sessionKey: typeof sessionKey === "string" ? sessionKey : undefined,
+        }
+      : {}),
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,

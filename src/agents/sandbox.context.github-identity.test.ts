@@ -33,9 +33,17 @@ vi.mock("./sandbox/docker-backend.js", () => ({
   dockerSandboxBackendManager: {},
   podmanSandboxBackendManager: {},
 }));
-vi.mock("./sandbox/registry.js", () => ({
+vi.mock("./sandbox/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sandbox/registry.js")>()),
+  readRegistry: async () => ({ entries: [] }),
+  readBrowserRegistry: async () => ({ entries: [] }),
   readRegisteredSandboxRuntimeIds: async () => [],
   updateRegistry: vi.fn(),
+}));
+vi.mock("./sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sandbox/container-engine.js")>()),
+  execContainer: (await import("./sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
 }));
 vi.mock("../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],

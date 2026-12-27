@@ -37,12 +37,13 @@ import {
 import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
-import { resolveSandboxConfigForAgent } from "./config.js";
+import { configuredSandboxContainerEngines, resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
+import { prepareSandboxWorkspaceAdmission } from "./registry-lifecycle.js";
 import {
   resolveSandboxRuntimeStatus,
   resolveSandboxRuntimeStatusAsync,
@@ -95,6 +96,16 @@ async function prepareSandboxWorkspaceSelection(
   persistentExecution = false,
 ) {
   const { rawSessionKey, runtime } = resolved;
+  const signal =
+    params.abortSignal && operatorAuthority?.signal
+      ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
+      : (params.abortSignal ?? operatorAuthority?.signal);
+  params.assertCurrent?.();
+  await prepareSandboxWorkspaceAdmission(
+    configuredSandboxContainerEngines(params.config, resolved.cfg.backend),
+    params.assertCurrent ?? (() => {}),
+    signal,
+  );
   params.assertCurrent?.();
   const localWorkspace = params.config
     ? await (
@@ -105,10 +116,7 @@ async function prepareSandboxWorkspaceSelection(
         sessionKey: rawSessionKey,
         workspaceDir: params.workspaceDir,
         sandbox: resolved.cfg,
-        signal:
-          params.abortSignal && operatorAuthority?.signal
-            ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
-            : (params.abortSignal ?? operatorAuthority?.signal),
+        signal,
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
         assertHost: () => {

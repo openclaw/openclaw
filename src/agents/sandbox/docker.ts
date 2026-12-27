@@ -133,12 +133,22 @@ export async function ensureSandboxContainer<T>(
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
   const engine = params.engine;
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
+  const slug = slugifySessionKey(params.scopeKey);
   const prefix =
     engine.id === "podman"
       ? resolvePodmanSandboxContainerPrefix(params.cfg.docker.containerPrefix)
       : params.cfg.docker.containerPrefix;
-  const containerName = buildSandboxContainerName(prefix, slug);
+  let containerName = buildSandboxContainerName(prefix, slug);
+  if (params.cfg.scope === "shared" && params.scopeKey !== "shared") {
+    const previousName = buildSandboxContainerName(prefix, "shared");
+    const previous = await readRegistryEntry(previousName);
+    if (
+      previous?.sessionKey === params.scopeKey &&
+      (previous.backendId ?? "docker") === engine.id
+    ) {
+      containerName = previousName;
+    }
+  }
 
   return await withSandboxContainerLifecycle(
     containerName,
@@ -238,6 +248,7 @@ async function ensureSandboxContainerLifecycle<T>(
   });
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
+    scopeKey: params.scopeKey,
     docker: params.cfg.docker,
     dockerEnvPolicyEpoch: resolveDockerEnvPolicyEpoch(params.cfg.docker.env),
     workspaceAccess: params.cfg.workspaceAccess,

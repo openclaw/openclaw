@@ -140,7 +140,8 @@ describe("sandboxListCommand", () => {
 });
 
 describe("sandboxRecreateCommand", () => {
-  const missingScope = "Choose the sandbox scope: --all, --session <key>, or --agent <id>";
+  const missingScope =
+    "Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>";
   const scopes = [
     { browser: false, command: "sandbox list" },
     { browser: true, command: "sandbox list --browser" },
@@ -150,7 +151,7 @@ describe("sandboxRecreateCommand", () => {
     [{ browser: true }, missingScope, "sandbox list --browser to inspect active runtimes first."],
     [
       { all: true, session: "test" },
-      "Choose only one sandbox scope: --all, --session, or --agent.",
+      "Choose only one sandbox scope: --all, --runtime, --session, or --agent.",
       undefined,
     ],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
@@ -176,6 +177,17 @@ describe("sandboxRecreateCommand", () => {
     expectOutput("log", `${removed.length} removed, 0 failed`);
     expect(clackConfirm).toHaveBeenCalledOnce();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
+  });
+
+  it("removes one named runtime when several use the shared scope", async () => {
+    const containers = ["previous-shared", "current-shared"].map((containerName) =>
+      createContainer({ containerName, sessionKey: "shared" }),
+    );
+    mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
+      containers.filter(matches),
+    );
+    await recreate({ runtime: "previous-shared", force: true });
+    expect(mocks.removeSandboxContainer.mock.calls).toEqual([["previous-shared"]]);
   });
 
   it("should cancel on clack cancel symbol", async () => {

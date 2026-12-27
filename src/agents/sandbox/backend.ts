@@ -209,6 +209,10 @@ export async function createSandboxBackend(
     preparedParams = { ...preparedParams, assertRuntimeCurrent };
   }
   const reserveRuntimeId = resolveSandboxBackendRegistration(params.cfg.backend)?.reserveRuntimeId;
+  const sharedAgentWorkspace =
+    params.scopeKey === "shared" && params.cfg.workspaceAccess === "rw"
+      ? "shared-agent-workspace-v1"
+      : undefined;
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.factory");
   const toEntry = (backend: SandboxBackendHandle): SandboxRegistryEntry => ({
     containerName: backend.runtimeId,
@@ -245,6 +249,7 @@ export async function createSandboxBackend(
         lastUsedAtMs: Date.now(),
         image: params.cfg.docker.image,
         workspaceDir: params.workspaceDir,
+        ...(sharedAgentWorkspace ? { configHash: sharedAgentWorkspace } : {}),
       },
       { ...guard, beforeLegacyApply: assertRuntimeCurrent },
     );
@@ -257,6 +262,15 @@ export async function createSandboxBackend(
           assertSandboxRegistryEntryCurrent(reservation);
         };
         try {
+          if (
+            params.scopeKey === "shared" &&
+            reservation.workspaceDir !== params.workspaceDir &&
+            (!sharedAgentWorkspace || reservation.configHash !== sharedAgentWorkspace)
+          ) {
+            throw new Error(
+              `Shared sandbox ${reservation.containerName} uses its previous workspace. Open its original agent workspace if it was shared read-write, or save any remote work, stop the Gateway, and run openclaw sandbox recreate --runtime ${reservation.containerName} before retrying.`,
+            );
+          }
           const backend = await factory({
             ...preparedParams,
             workspaceDir: reservation.workspaceDir ?? params.workspaceDir,

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
 import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
@@ -38,6 +39,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
+      vi.spyOn(engine, "execContainer").mockImplementation(execEmptySandboxContainerInventory);
       const cfg: OpenClawConfig = {
         ...rolePolicyConfig(),
         agents: {
@@ -215,13 +217,14 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           sandboxConfig.docker = { workdir: "/task/work" };
           using commands = vi
             .spyOn(engine, "execContainer")
+            .mockClear()
             .mockRejectedValue(new Error("No runtime"));
           using _ = vi.spyOn(sourceNamespace, "resolveDockerSourceNamespace");
           const mounts: Array<{ Type: string; Source: string; Destination: string; RW: boolean }> =
             [];
           const alias = "/task/work/guest.txt";
           await error("get", { path: alias });
-          expect(commands).not.toHaveBeenCalled();
+          expect(commands.mock.calls.map(([, args]) => args)).toEqual([]);
           await mockStoppedWorkspaceContainer(layout.workspaceDir, "/task/work", mounts);
           const relative = await ok("get", { path: "guest.txt" });
           expect((await ok("get", { path: alias })).file).toMatchObject({

@@ -1,0 +1,313 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { beforeEach, expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
+import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
+import { execContainer } from "./container-engine.js";
+import { ensureSandboxWorkspaceForSession } from "./context.js";
+import * as prune from "./prune.js";
+import {
+  prepareSandboxRegistryClose,
+  prepareSandboxWorkspaceAdmission,
+} from "./registry-lifecycle.js";
+import { readRegistryEntry, updateBrowserRegistry, updateRegistry } from "./registry.js";
+import { useSandboxRegistryState } from "./registry.test-support.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+
+vi.mock("./container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./container-engine.js")>()),
+  execContainer: vi.fn(),
+}));
+// mock-isolation: Keep skill library bootstrap and its filesystem workers outside runtime retirement.
+vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
+  syncWorkspaceSkills: async () => [],
+}));
+// mock-isolation: Keep remote node registry state and host probing outside runtime retirement.
+vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: () => undefined }));
+// mock-isolation: Workspace preparation does not need host approval storage.
+vi.mock("../exec-defaults.js", () => ({
+  resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
+}));
+
+const state = useSandboxRegistryState("sandbox-shared-retirement-");
+const id = "a".repeat(64);
+const name = "old-shared";
+const target = { key: "docker:original", globalArgs: ["--host", "unix:///tmp/shared-test.sock"] };
+let config: OpenClawConfig;
+let root: string;
+let workspaceDir: string;
+let running: boolean;
+let paused: boolean;
+let autoRemove: boolean;
+let restart: string;
+let listed: boolean;
+let hash: string;
+
+const result = (stdout = "") => ({ stdout, stderr: "", code: 0 });
+const legacy = () => ({
+  containerName: name,
+  backendId: "docker",
+  backendTarget: target,
+  sessionKey: "shared",
+  workspaceDir: root,
+  image: "image",
+  configHash: "legacy-config",
+  createdAtMs: 1,
+  lastUsedAtMs: 1,
+});
+const prepare = (sessionKey = "agent:main:private") =>
+  ensureSandboxWorkspaceForSession({ config, sessionKey, workspaceDir });
+
+beforeEach(async () => {
+  root = path.join(state.root, "sandboxes");
+  workspaceDir = path.join(state.root, "agent");
+  await fs.mkdir(root);
+  await fs.mkdir(workspaceDir);
+  vi.stubEnv("DOCKER_HOST", target.globalArgs[1]);
+  vi.stubEnv("DOCKER_CONTEXT", "");
+  config = {
+    agents: {
+      defaults: {
+        skipBootstrap: true,
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          scope: "session",
+          workspaceAccess: "none",
+          workspaceRoot: root,
+        },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  running = true;
+  paused = false;
+  autoRemove = false;
+  restart = "always";
+  listed = true;
+  hash = "legacy-config";
+  vi.mocked(execContainer)
+    .mockReset()
+    .mockImplementation(async (engine, args, options) => {
+      options?.assertCurrent?.();
+      if (args[0] === "info") {
+        return result("original");
+      }
+      if (args[0] === "ps") {
+        if (args.includes("label=openclaw.sessionKey=shared")) {
+          expect(args).toContain("label=openclaw.sandbox=1");
+          return result(listed ? `${id}\t${name}\t${hash}\n` : "");
+        }
+        return result();
+      }
+      if (args[0] === "inspect") {
+        if (!listed) {
+          return { stdout: "", stderr: `No such container: ${args.at(-1)}`, code: 1 };
+        }
+        expect(args.at(-1)).toBe(id);
+        if (args[2]?.includes("RestartPolicy")) {
+          return result(
+            JSON.stringify({
+              Name: `/${name}`,
+              AutoRemove: autoRemove,
+              RestartPolicy: { Name: restart },
+            }),
+          );
+        }
+        const State = { Running: running, Paused: paused, Pid: running ? 42 : 0 };
+        return result(
+          JSON.stringify(
+            args[2] === "{{json .State}}"
+              ? State
+              : {
+                  Id: id,
+                  State,
+                  Labels: { "openclaw.sessionKey": "shared", "openclaw.configHash": hash },
+                  Mounts: [{ Type: "bind", Source: root, Destination: "/workspace", RW: true }],
+                },
+          ),
+        );
+      }
+      expect(engine.globalArgs).toEqual(target.globalArgs);
+      if (args[0] === "update") {
+        expect(args).toEqual(["update", "--restart=no", id]);
+        restart = "no";
+      } else if (args[0] === "unpause") {
+        expect(args).toEqual(["unpause", id]);
+        paused = false;
+      } else if (args[0] === "stop") {
+        expect(args).toEqual(["stop", "--time", "10", id]);
+        running = false;
+      } else {
+        throw new Error(`Unexpected engine operation ${args.join(" ")}`);
+      }
+      return result();
+    });
+});
+
+it("stops an owned previous shared runtime before preparing private work, and reuses that fact", async () => {
+  await updateRegistry(legacy());
+  await fs.writeFile(path.join(root, "shared-old.txt"), "old shared file");
+  paused = true;
+  const first = await prepare();
+  expect(first?.workspaceDir).toMatch(/workspace-[a-f0-9]{32}$/u);
+  expect({ running, paused, restart }).toEqual({ running: false, paused: false, restart: "no" });
+  expect(await readRegistryEntry(name)).toMatchObject(legacy());
+  expect(await fs.readFile(path.join(root, "shared-old.txt"), "utf8")).toBe("old shared file");
+  vi.mocked(execContainer).mockClear();
+  config.agents!.defaults!.sandbox!.scope = "shared";
+  const shared = await prepare("agent:main:shared");
+  expect(shared?.workspaceDir).toBe(path.join(root, "shared-a4d26868"));
+  await expect(fs.stat(path.join(shared!.workspaceDir, "shared-old.txt"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await prepare("agent:main:another");
+  expect(vi.mocked(execContainer).mock.calls.map(([, args]) => args)).toEqual([]);
+});
+
+it("keeps Gateway retirement running when the first waiting request is canceled", async () => {
+  await updateRegistry(legacy());
+  vi.spyOn(prune, "runSandboxPrune").mockResolvedValue(undefined);
+  const inventory = createEnteredGate();
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "ps") {
+      await inventory.hold();
+    }
+    return original(engine, args, options);
+  });
+  const gateway = prepareSandboxRegistryClose();
+  const request = new AbortController();
+  const first = prepareSandboxWorkspaceAdmission(
+    ["docker"],
+    () => request.signal.throwIfAborted(),
+    request.signal,
+  );
+  try {
+    await inventory.waitForEntry(first, "the first request did not start inventory");
+    const second = prepareSandboxWorkspaceAdmission(["docker"], () => {});
+    request.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    inventory.release();
+    await expect(second).resolves.toBe(true);
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.map(([, args]) => args[0])
+        .filter((op) => op === "ps"),
+    ).toHaveLength(1);
+    expect(running).toBe(false);
+  } finally {
+    inventory.release();
+    await gateway.drain();
+  }
+});
+
+it("admits work when a previous Podman target has only private runtimes", async () => {
+  listed = false;
+  const previous = { key: "socket:previous", globalArgs: ["--url", "unix:///tmp/previous.sock"] };
+  await updateRegistry({
+    ...legacy(),
+    backendId: "podman",
+    backendTarget: previous,
+    sessionKey: "agent:main:previous",
+  });
+  await expect(prepare()).resolves.toBeDefined();
+  expect(
+    vi
+      .mocked(execContainer)
+      .mock.calls.some(
+        ([engine, args]) =>
+          engine.id === "podman" &&
+          engine.globalArgs?.[1] === previous.globalArgs[1] &&
+          args[0] === "ps",
+      ),
+  ).toBe(true);
+});
+
+it.each([false, true])(
+  "checks a previous Podman target without changing its runtime (running=%s)",
+  async (isRunning) => {
+    const previous = { key: "socket:previous", globalArgs: ["--url", "unix:///tmp/previous.sock"] };
+    await updateRegistry({ ...legacy(), backendId: "podman", backendTarget: previous });
+    running = isRunning;
+    restart = "no";
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "docker" && args[0] === "ps") {
+        return result();
+      }
+      return original(engine, args, options);
+    });
+    if (isRunning) {
+      await expect(prepare()).rejects.toThrow(/active Podman connection changed/u);
+    } else {
+      await expect(prepare()).resolves.toBeDefined();
+    }
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.filter(([, args]) => ["update", "unpause", "stop"].includes(args[0] ?? "")),
+    ).toHaveLength(0);
+  },
+);
+
+it("admits work after engine cleanup removes current shared containers and browsers", async () => {
+  listed = false;
+  const current = {
+    ...legacy(),
+    backendTarget: undefined,
+    configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`,
+  };
+  await updateRegistry(current);
+  await updateBrowserRegistry({ ...current, containerName: "shared-browser", cdpPort: 0 });
+  await expect(prepare()).resolves.toBeDefined();
+});
+
+it("keeps current shared runtimes running", async () => {
+  hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
+  await updateRegistry({ ...legacy(), configHash: hash });
+  await expect(prepare()).resolves.toBeDefined();
+  expect(running).toBe(true);
+});
+
+it.each(["unregistered", "different configuration", "automatic removal"] as const)(
+  "keeps workspace admission closed for a previous shared runtime with %s",
+  async (problem) => {
+    if (problem !== "unregistered") {
+      await updateRegistry(legacy());
+    }
+    if (problem === "different configuration") {
+      hash = "other-owner";
+    }
+    autoRemove = problem === "automatic removal";
+    await expect(prepare()).rejects.toThrow(/old-shared/u);
+    expect(running).toBe(true);
+    expect(await fs.readdir(root)).toEqual([]);
+    listed = false;
+    const repaired = await prepare();
+    expect(repaired?.workspaceDir).toMatch(/workspace-[a-f0-9]{32}$/u);
+  },
+);
+
+it.each(["session", "shared"] as const)(
+  "refuses a generated %s workspace symlink after retiring the old runtime",
+  async (scope) => {
+    await updateRegistry(legacy());
+    const outside = path.join(state.root, "outside");
+    await fs.mkdir(outside);
+    config.agents!.defaults!.sandbox!.scope = scope;
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: { scope, workspaceRoot: root, workspaceAccess: "none" },
+      rawSessionKey: "agent:main:private",
+      agentId: "main",
+      workspaceDir,
+    });
+    await fs.symlink(outside, layout.sandboxWorkspaceDir, "dir");
+    await expect(prepare()).rejects.toThrow(/must be a real directory/u);
+    expect(running).toBe(false);
+    expect(await fs.readdir(outside)).toEqual([]);
+  },
+);

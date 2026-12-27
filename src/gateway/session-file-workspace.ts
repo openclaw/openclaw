@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import {
+  configuredSandboxContainerEngines,
+  resolveSandboxConfigForAgent,
+} from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
@@ -7,10 +10,13 @@ import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js"
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayClient } from "./server-methods/types.js";
 import {
   SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
   sessionMutationForbiddenError,
 } from "./session-mutation-authorization-error.js";
+import { isGatewayAdmin } from "./session-sharing-policy.js";
 import {
   isUnscopedSessionHostWorkspace,
   resolveSessionWorkspaceRoots,
@@ -172,6 +178,45 @@ export async function prepareSessionFileWorkspace(
     ...roots,
     sandboxWorkspace,
     historical,
+    prepareFiles: localSandbox
+      ? async (assertCurrent: () => void, client?: GatewayClient | null) => {
+          const administrative = isGatewayAdmin(client ?? null);
+          try {
+            const { prepareSandboxWorkspaceAdmission } =
+              await import("../agents/sandbox/registry-lifecycle.js");
+            await prepareSandboxWorkspaceAdmission(
+              configuredSandboxContainerEngines(cfg, selected.sandbox.backend),
+              assertCurrent,
+            );
+            if (sandbox && layout && sandbox.cfg.workspaceAccess !== "rw") {
+              const { prepareManagedSandboxWorkspaceDirectory } =
+                await import("../agents/sandbox/workspace-layout.js");
+              await prepareManagedSandboxWorkspaceDirectory({
+                rootDir: layout.workspaceRoot,
+                workspaceDir: layout.sandboxWorkspaceDir,
+                create: layout.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none",
+                assertCurrent,
+                guard: { assertHost: assertCurrent, beforeLegacyApply: assertCurrent },
+                ...(layout.scopeKey === "shared"
+                  ? { shared: { config: cfg, agentWorkspaceDir: layout.agentWorkspaceDir } }
+                  : {}),
+              });
+            }
+            return;
+          } catch (error) {
+            if (error instanceof SessionMutationAuthorizationChangedError) {
+              throw error;
+            }
+            assertCurrent();
+            if (administrative) {
+              throw error;
+            }
+          }
+          throw new Error(
+            "This sandbox workspace needs attention. Ask a Gateway administrator to open Files for recovery details.",
+          );
+        }
+      : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(
       { cfg, agentId, sessionKey, entry: selectedEntry },
       { root: roots.root, sandboxed: selected.runtime.sandboxed },
