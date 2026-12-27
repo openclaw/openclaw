@@ -657,13 +657,18 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func `switching chats does not wait for a slow opening page`() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func `another chat attaches while an opening page is slow`(inSideChat: Bool) async throws {
+        let previous = "agent:reviewer:previous"
         let slow = "agent:reviewer:slow"
         let next = "agent:reviewer:next"
         let observed = Mutex<Set<String>>([])
         let (admission, admit) = AsyncStream.makeStream(of: Void.self)
-        try await self.withSessionTransport(beforeReply: { request in
+        let gateway = GatewayNodeSession()
+        let shared = IOSChatMessageSubscriptions()
+        let main = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let other = inSideChat ? IOSGatewayChatTransport(gateway: gateway, subscriptions: shared) : main
+        try await self.withSessionTransport(gateway: gateway, beforeReply: { request in
             guard let key = request.params["key"]?.value as? String else { return }
             if request.params["initialHistory"] != nil { for await _ in admission {} }
             switch request.method {
@@ -671,22 +676,33 @@ struct IOSGatewayChatTransportTests {
             case "sessions.messages.unsubscribe": observed.withLock { _ = $0.remove(key) }
             default: break
             }
-        }, { transport, recorder in
-            let opening = Task { try await transport.subscribeWithOpeningPage(sessionKey: slow) }
+        }, { _, recorder in
+            try await main.setActiveSessionKey(previous)
+            let opening = Task { try await main.subscribeWithOpeningPage(sessionKey: slow) }
             while await !recorder.all().contains(where: { $0.params["initialHistory"] != nil }) {
                 await Task.yield()
             }
-            try await transport.setActiveSessionKey(next)
-            await #expect(throws: CancellationError.self) { _ = try await opening.value }
-            #expect(observed.withLock { $0 } == [next])
-            #expect(await !recorder.all().contains { $0.method == "sessions.messages.unsubscribe" })
+            try await other.setActiveSessionKey(next)
+            #expect(observed.withLock { $0 } == (inSideChat ? [previous, next] : [next]))
+            #expect(await !recorder.all().contains {
+                $0.method == "sessions.messages.unsubscribe" && $0.params["key"]?.value as? String == slow
+            })
+            if !inSideChat {
+                await #expect(throws: CancellationError.self) { _ = try await opening.value }
+            }
 
             admit.finish()
-            while await !recorder.all().contains(where: { $0.method == "sessions.messages.unsubscribe" }) {
-                await Task.yield()
+            if inSideChat {
+                _ = try await opening.value
+            } else {
+                while await !recorder.all().contains(where: {
+                    $0.method == "sessions.messages.unsubscribe" && $0.params["key"]?.value as? String == slow
+                }) {
+                    await Task.yield()
+                }
             }
-            try await transport.setActiveSessionKey(next)
-            #expect(observed.withLock { $0 } == [next])
+            try await other.setActiveSessionKey(next)
+            #expect(observed.withLock { $0 } == (inSideChat ? [slow, next] : [next]))
         })
     }
 
