@@ -28,7 +28,6 @@ export function normalizeProviderConfigForConfigDefaults(params: {
   if (!normalized) {
     return params.providerConfig;
   }
-  // Bundled normalizers map rows in order, including ID aliases and duplicates.
   for (const [index, model] of (normalized.models ?? []).entries()) {
     const prior = limits[index];
     if (!prior || model === params.providerConfig.models[index]) {
