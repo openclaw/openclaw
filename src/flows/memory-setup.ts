@@ -46,16 +46,17 @@ export async function runMemorySetupFlow(
     const [
       { loadManifestContractSnapshot, listAvailableManifestContractValues },
       { resolveConfiguredGenericEmbeddingProviderId },
-      { resolveMemorySearchProviderId },
+      { resolveConfiguredMemorySearchProvider, resolveMemorySearchProviderId },
     ] = await Promise.all([
       import("../plugins/manifest-contract-eligibility.js"),
       import("../plugins/embedding-provider-config.js"),
       import("../agents/memory-search.js"),
     ]);
+    const configuredProvider = resolveConfiguredMemorySearchProvider(config);
     previousProvider =
-      config.memory?.search?.provider === undefined && usesImplicitMemoryEmbeddings(config)
+      configuredProvider === undefined && usesImplicitMemoryEmbeddings(config)
         ? "openai"
-        : resolveMemorySearchProviderId(config.memory?.search?.provider);
+        : resolveMemorySearchProviderId(configuredProvider);
     const ids = new Set<string>(["openai-compatible"]);
     if (config.plugins?.enabled !== false) {
       const snapshot = loadManifestContractSnapshot({ config });

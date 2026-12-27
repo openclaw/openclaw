@@ -46,7 +46,16 @@ function hasEmbeddingIndex(file: string): boolean {
   }
 }
 
+function usesSqliteAgentStore(config: unknown): boolean {
+  const database = asNullableRecord(asNullableRecord(config)?.database);
+  const engine = asNullableRecord(asNullableRecord(database?.families)?.agent)?.engine;
+  return (engine ?? database?.engine ?? "sqlite") === "sqlite";
+}
+
 export function hasEarlierMemoryEmbeddingIndex(config: unknown, env: NodeJS.ProcessEnv): boolean {
+  if (!usesSqliteAgentStore(config)) {
+    return true;
+  }
   try {
     return listAgentDatabasePaths(config, env).some((file) => {
       try {

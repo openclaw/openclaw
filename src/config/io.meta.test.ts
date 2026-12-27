@@ -124,6 +124,20 @@ describe("config write metadata stamping", () => {
     },
   );
 
+  it.each([
+    { database: { engine: "postgres" as const } },
+    { database: { families: { agent: { engine: "postgres" as const } } } },
+  ])("treats an unstamped config whose agent store is not SQLite as earlier (%j)", (config) => {
+    const env = { OPENCLAW_STATE_DIR: path.join(os.tmpdir(), "openclaw-memory-marker-none") };
+    expect(usesImplicitMemoryEmbeddings(config, env)).toBe(true);
+    for (const previous of [config, null]) {
+      expect(
+        stampConfigWriteMetadata(config, undefined, previous, env).meta?.migrations
+          ?.explicitMemoryProvider,
+      ).toBeUndefined();
+    }
+  });
+
   it("keeps an unversioned existing config unstamped until a primary is configured", () => {
     const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };
     const first = stampConfigWriteMetadata(unrelated, undefined, {});

@@ -112,7 +112,8 @@ describe("memory search config", () => {
 
   it.each([
     ["openai", true],
-    ["auto", undefined],
+    ["auto", true],
+    ["none", undefined],
   ] as const)("marks provider %s as chosen: %s", (provider, expected) => {
     const cfg = asConfig({ memory: { search: { provider } } });
     expect(resolveMemorySearchConfig(cfg, "main")?.providerChosen).toBe(expected);
