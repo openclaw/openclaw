@@ -260,9 +260,9 @@ export async function runEmbeddedAttemptPromptPhase(
       projectMemoryBudget: prepared.systemPrompt.projectMemoryBudget,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
-      applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
+      applyPromptBuildToolsAllow: (toolsAllow) => {
         // Hook authority follows reachable capabilities, not just provider-visible controls.
-        return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
+        return promptToolPolicy.apply(toolsAllow).callableToolNames;
       },
       prepareSystemPrompt: async (currentSystemPrompt) => {
         const refresh = await prepared.systemPrompt.prepareToolPrompt?.(

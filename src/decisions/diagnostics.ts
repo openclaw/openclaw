@@ -20,9 +20,7 @@ export function decisionDebugEnabled(): boolean {
 
 /** Consumer observations describe policy changes, not provider success or task completion. */
 export function logDecisionToolPrefilter(params: {
-  effect: "proposed" | "retained" | "skipped" | "unavailable" | "applied" | "restored";
-  modelFacingToolsBefore?: number;
-  modelFacingToolsAfter?: number;
+  effect: "text-only" | "retained" | "skipped" | "unavailable";
 }) {
   if (decisionDebugEnabled()) {
     log.debug("Decision tool prefilter observed", params);

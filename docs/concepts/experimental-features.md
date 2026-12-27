@@ -193,10 +193,10 @@ still reach the model provider as part of the prompt.
 
 ## Decision assistance
 
-This opt-in enables experimental conversational tool filtering in the built-in
+This opt-in enables advisory tool predictions in the built-in
 OpenClaw runtime. Before an eligible user turn, the configured Decision provider
-judges whether the request needs tools. A conversational result can omit optional
-tools for that turn. Other harnesses keep their normal tools and perform no
+judges whether the request needs tools. A text-only prediction does not change
+which tools the agent can call. Other harnesses keep their normal tools and perform no
 automatic prefilter inference. The switch does not select a provider, provision
 credentials, download models, or enable unrelated consumer modes.
 
@@ -304,7 +304,7 @@ latency improvement.
 The current internal budget is 500 ms, not a configuration option. One existing
 Decision batch asks two independent Boolean questions: whether the latest request
 has an unresolved contextual reference, and whether fulfilling it requires tools
-in the next response. Both probabilities must be below 0.35 to omit optional tools. The context question
+in the next response. Both probabilities must be below 0.35 for a text-only prediction. The context question
 checks for a referent needed to fulfill the current request, not merely for
 additional background. A conversational acknowledgment of completed work that
 requests nothing further does not itself require a missing referent.
@@ -314,7 +314,7 @@ of yes, not degrees of tool use or separate confidence values.
 The structured state names the latest request, chronological recent exchanges,
 and facts about omitted older conversation and raw tool payloads. Each question
 references those fields explicitly. Earlier mentions of tools do not by themselves
-request new actions, and omitted older history alone does not veto filtering.
+request new actions, and omitted older history alone does not veto prediction.
 This follows [TypeSafe atomic Noul guidance](https://docs.typesafe.ai/primitives/noul)
 while using the provider-neutral Decision contract; it makes no provider-specific
 requests or calibrated-correctness guarantees. There is
@@ -327,23 +327,17 @@ provider transport, authentication, and rate-limit failures retain their shared
 health handling; in-flight work still owns its concurrency slot until it settles.
 Cancellation, closed authority, and contract errors
 remain errors rather than starting fallback work. Cold model loading may exceed
-the budget. Classifier estimates are not guarantees that every action request
-will retain its optional tools.
+the budget. Predictions are advisory.
 
-Filtering skips raw checks, continuations, internal events, queued steering,
+Prediction skips raw checks, continuations, internal events, queued steering,
 orphan repair, pending tool work, hook-set `toolsAllow` restrictions, and
 authority-dependent prompt-build hooks that require finalized tools. Ordinary
 prompt-build hooks run normally and their resolved fields can inform the Decision
 evaluation without changing the public hook contract. It no longer rejects a
-turn merely because prior assistant or tool messages exist. Complete contextual
-approvals remain action requests, while a conversational acknowledgment can omit
-optional tools on later turns. It uses the existing host tool policy, preserves
-already-required tools without granting denied tools, and keeps submitted schemas,
-discovery, and callability aligned.
-Each subsequent turn starts from its own normal tool baseline. Opt-out or a changed
-Decision model does not withdraw a restriction from an already-dispatched
-evaluation. Those settings apply to the next evaluation; live permissions still
-govern the current turn. No historical transcript is rewritten and no native
+turn merely because prior assistant or tool messages exist. A prediction cannot
+approve an action, grant a denied tool, or hide an allowed tool.
+Explicit hook restrictions and live permissions still govern each turn.
+No historical transcript is rewritten and no native
 thread is recreated.
 
 With DEBUG logging enabled for the embedded runner, a safe record at the first

@@ -97,10 +97,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   runAbortSignal?: AbortSignal;
   projectMemoryBudget?: ProjectMemoryBudget;
   hasBaselineTools: () => boolean;
-  applyPromptBuildToolsAllow: (
-    toolsAllow: string[] | undefined,
-    pruneForDecision?: boolean,
-  ) => string[];
+  applyPromptBuildToolsAllow: (toolsAllow: string[] | undefined) => string[];
   prepareSystemPrompt?: (currentSystemPrompt: string) => Promise<string>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 }) {
@@ -203,10 +200,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     effectiveToolsAllow !== undefined ||
     hasPendingActionInstructions ||
     !input.hasBaselineTools();
-  let decisionPrefilter: DecisionPrefilterResult = {
-    shouldPruneTools: false,
-    status: "skipped",
-  };
+  let decisionPrefilter: DecisionPrefilterResult = "skipped";
   if (!skipDecisionPrefilter && assertHostActive && activeAbortSignal) {
     decisionPrefilter = await evaluateAttemptDecisionToolPrefilter({
       config: readConfig(),
@@ -229,11 +223,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   }
   activeAbortSignal?.throwIfAborted();
   assertHostActive?.();
-  logDecisionToolPrefilter({ effect: decisionPrefilter.status });
-  const callableToolNames = input.applyPromptBuildToolsAllow(
-    effectiveToolsAllow,
-    decisionPrefilter.shouldPruneTools,
-  );
+  logDecisionToolPrefilter({ effect: decisionPrefilter });
+  const callableToolNames = input.applyPromptBuildToolsAllow(effectiveToolsAllow);
   // Regenerate owned capability guidance before composing hook additions, without
   // rerunning hooks or altering already-recorded conversation messages.
   if (input.prepareSystemPrompt) {

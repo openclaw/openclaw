@@ -153,8 +153,7 @@ async function fixture(
       runtimeModel: testModel.id,
       systemPromptText: "System",
       hasBaselineTools: policy.hasBaselineTools,
-      applyPromptBuildToolsAllow: (allow, pruneForDecision) =>
-        policy.apply(allow, pruneForDecision).callableToolNames,
+      applyPromptBuildToolsAllow: (allow) => policy.apply(allow).callableToolNames,
       setActiveSessionSystemPrompt: () => {},
     });
   const submit = async (
@@ -185,7 +184,7 @@ async function fixture(
 
 describe("prompt assembly with registered Decision runtime", () => {
   it.each([false, true])(
-    "evaluates tools after an empty host surface (client-only=%s)",
+    "keeps allowed tools after a text-only prediction (client-only=%s)",
     async (clientOnly) => {
       const names = [clientOnly ? "client_lookup" : "inspect_file"];
       const { call, ...f } = await fixture(config(), "structured", "main", null, {
@@ -193,18 +192,26 @@ describe("prompt assembly with registered Decision runtime", () => {
         forceToolNames: clientOnly ? undefined : [],
         clientOnly,
       });
-      if (!clientOnly) {
-        await f.assemble();
-        expect(f.policy.current.callableToolNames).toEqual([]);
-      }
+      await f.assemble();
+      expect(f.policy.current.callableToolNames).toEqual(names);
       expect(f.session.getActiveToolNames()).toEqual(names);
       expect(f.policy.current.effectiveTools).toEqual(clientOnly ? [] : f.tools);
       call.mockResolvedValue(result(0.9));
       await f.assemble();
-      expect(call).toHaveBeenCalledTimes(clientOnly ? 1 : 2);
+      expect(call).toHaveBeenCalledTimes(2);
       expect(f.session.getActiveToolNames()).toEqual(names);
     },
   );
+
+  it("honors an explicit empty hook allowlist instead of predicting", async () => {
+    const { runner } = createHookRunnerWithRegistry([
+      { hookName: "before_prompt_build", handler: () => ({ toolsAllow: [] }) },
+    ]);
+    const f = await fixture(config(), "structured", "main", runner, { forceToolNames: [] });
+    await f.assemble();
+    expect(f.call).not.toHaveBeenCalled();
+    expect(f.policy.current.callableToolNames).toEqual([]);
+  });
 
   it("retains tools when the harness does not support turn-scoped restrictions", async () => {
     const { call, ...f } = await fixture();
@@ -216,7 +223,7 @@ describe("prompt assembly with registered Decision runtime", () => {
       "decision_evaluate",
     ]);
   });
-  it.each(modes)("keeps the admitted Decision result for final %s dispatch", async (mode) => {
+  it.each(modes)("keeps allowed tools for final %s dispatch", async (mode) => {
     for (const change of ["opt-out", "model-change"] as const) {
       const cfg = config();
       setRuntimeConfigSnapshot(cfg);
@@ -225,7 +232,7 @@ describe("prompt assembly with registered Decision runtime", () => {
       const offered = toolDefinitions(f.session.agent.state.tools);
       const assembly = await f.assemble();
       expect(f.session.getActiveToolNames()).toEqual(offeredToolNames);
-      expect(f.policy.current.callableToolNames).toEqual(["message"]);
+      expect(f.policy.current.callableToolNames).toContain("inspect_file");
       const entered = createDeferredCore();
       const barrier = createDeferredCore();
       const captured = captureRequests();
@@ -245,7 +252,7 @@ describe("prompt assembly with registered Decision runtime", () => {
       expect(captured).toEqual([offered]);
       expect(f.policy.current.callableToolNames).not.toContain("denied");
       if (f.catalogRef) {
-        expect(f.catalogRef.current?.entries).toEqual([]);
+        expect(f.catalogRef.current?.entries.map((entry) => entry.name)).toContain("inspect_file");
       }
     }
   });
@@ -273,7 +280,7 @@ describe("prompt assembly with registered Decision runtime", () => {
     release.resolve();
     if (change === "opt-out") {
       await pending;
-      expect(f.policy.current.tools.map((tool) => tool.name)).toEqual(["message"]);
+      expect(f.policy.current.tools).toHaveLength(3);
       // The admitted evaluation survives, but a later turn must not invoke it.
       await f.assemble({ config: config(false) });
       expect(call).toHaveBeenCalledTimes(1);
@@ -338,12 +345,12 @@ describe("prompt assembly with registered Decision runtime", () => {
     await f.session.prompt(prompt);
     await f.assemble({ prompt: "Thanks." });
     expect(f.call).toHaveBeenCalledOnce();
-    expect((await exec().execute("chat", {})).details).toMatchObject({ gated: true });
+    expect(f.policy.current.callableToolNames).toContain("exec");
     await f.session.prompt("Thanks.");
     expect(captures.at(-1)).toEqual(captures[0]);
   });
 
-  it.each(modes)("submits second-turn restriction and restoration in %s", async (mode) => {
+  it.each(modes)("preserves allowed tools across predictions in %s", async (mode) => {
     const hookFields = {
       prependContext: "  Operating guidance  ",
       appendSystemContext: "Guide suffix\n",
@@ -371,7 +378,7 @@ describe("prompt assembly with registered Decision runtime", () => {
       ],
     });
     expect(captures[1]).toEqual(captures[0]);
-    expect(f.policy.current.callableToolNames).toEqual(["message"]);
+    expect(f.policy.current.callableToolNames).toContain("inspect_file");
     call.mockResolvedValue(result(0.9));
     await submit("Read package.json now.");
     expect(captures[2]).toEqual(captures[0]);
