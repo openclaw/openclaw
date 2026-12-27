@@ -180,6 +180,14 @@ describe("OpenClaw ID v2 claw origin", () => {
       },
     ],
     [
+      "the route has a newer revision",
+      { delivery: publishing({ ...head(4), route: { ...head(4).route, revision: 2 } }) },
+    ],
+    [
+      "the pending route is for another binding",
+      { delivery: publishing({ ...head(5), route: head(5, "next").route }) },
+    ],
+    [
       "the pending publication is for another binding",
       {
         delivery: publishing({ ...head(5, "next"), route: head(4).route }),

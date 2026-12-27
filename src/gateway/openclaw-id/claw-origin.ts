@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust } from "./client-trust.js";
 
@@ -31,7 +30,9 @@ function servesAcceptedAddress(trust: ClientTrust): boolean {
     (!next ||
       (next.checkpoint.bindingDigest === bindingDigest &&
         next.serverKey === accepted.serverKey &&
-        isDeepStrictEqual(next.route, accepted.route))),
+        next.route.bindingDigest === bindingDigest &&
+        next.route.revision === accepted.route.revision &&
+        next.route.routeDigest === accepted.route.routeDigest)),
   );
 }
 
