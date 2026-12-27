@@ -147,7 +147,12 @@ export function cloneChatAttachmentsForIndependentOwner(
   return attachments.map((attachment) => {
     const { id: _id, previewUrl: _previewUrl, ...metadata } = attachment;
     const dataUrl = getChatAttachmentDataUrl(attachment);
-    return { ...metadata, id: generateAttachmentId(), ...(dataUrl ? { dataUrl } : {}) };
+    const id = generateAttachmentId();
+    const imageSize = payloads.get(attachment.id)?.imageSize;
+    if (imageSize) {
+      payloads.set(id, { imageSize });
+    }
+    return { ...metadata, id, ...(dataUrl ? { dataUrl } : {}) };
   });
 }
 

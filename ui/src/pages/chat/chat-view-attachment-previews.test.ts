@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
+  cloneChatAttachmentsForIndependentOwner,
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
@@ -87,8 +88,8 @@ it.each(["pasted", "restored"])("sends the decoded size of a %s image", async (o
     registerChatAttachmentPayload({ attachment: metadata, dataUrl, file: new File([], "") });
   const attachment = origin === "pasted" ? register() : { ...metadata, dataUrl };
   onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
-  const sentImage = () =>
-    buildLocalUserMessage({ text: "", attachments: [attachment], createdAt: 1 })?.content[0];
+  const sentImage = (attachments = [attachment]) =>
+    buildLocalUserMessage({ text: "", attachments, createdAt: 1 })?.content[0];
   const container = renderChatView({ attachments: [attachment] });
   const image = await waitForSolid(() =>
     requireElement(container, ".chat-attachment-thumb img", "attachment image"),
@@ -97,6 +98,9 @@ it.each(["pasted", "restored"])("sends the decoded size of a %s image", async (o
   expect(sentImage()).not.toHaveProperty("width");
   image.dispatchEvent(new Event("load"));
   expect(sentImage()).toMatchObject({ type: "image", width: 720, height: 1280 });
+  const copies = cloneChatAttachmentsForIndependentOwner([attachment]);
+  onTestFinished(() => releaseChatAttachmentPayloads(copies));
+  expect(sentImage(copies)).toMatchObject({ type: "image", width: 720, height: 1280 });
   register();
   expect(sentImage()).not.toHaveProperty("width");
 });
