@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
@@ -27,6 +26,9 @@ import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
+import { currentPluginActionHistory } from "./plugin-action-history.js";
+
+export { pluginActionSendRecorded, runPluginActionHistoryScope } from "./plugin-action-history.js";
 
 export type ConfirmedVisibleMessageParams = {
   config: OpenClawConfig;
@@ -55,29 +57,13 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
-const pluginActionScope = new AsyncLocalStorage<{
-  producer?: OutboundSessionContext;
-  recorded: boolean;
-}>();
-
-export function runPluginActionHistoryScope<T>(
-  producer: OutboundSessionContext | undefined,
-  run: () => Promise<T>,
-): Promise<T> {
-  return pluginActionScope.run({ producer, recorded: false }, run);
-}
-
-export function pluginActionSendRecorded(): boolean {
-  return pluginActionScope.getStore()?.recorded === true;
-}
-
 export async function commitConfirmedVisibleMessage(
   params: ConfirmedVisibleMessageParams,
 ): Promise<BackgroundPayloadsCommit> {
   if (params.stateDir !== undefined && resolveStateDir(process.env) !== params.stateDir) {
     return skipped("state root changed after the delivery began");
   }
-  const scope = pluginActionScope.getStore();
+  const scope = currentPluginActionHistory();
   const producer = scope?.producer ?? params.producer;
   const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
@@ -130,6 +116,7 @@ export async function commitConfirmedVisibleMessage(
       accountId: params.accountId,
       route,
       sourceSessionKey: producerKey,
+      policySessionKey: producer?.policyKey ? toStoreKey(producer.policyKey) : undefined,
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
   }

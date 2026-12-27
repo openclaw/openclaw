@@ -496,6 +496,7 @@ export async function executeMessageSend(
       accountId,
       route: outboundRoute,
       sourceSessionKey: input.sourceReplySessionKey,
+      policySessionKey: input.sessionKey,
     });
   };
   throwIfAborted(abortSignal);
