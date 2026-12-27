@@ -419,7 +419,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       ? installedEndpoint
       : undefined;
   const savedForTarget =
-    plannedUrl && config?.gateway?.kind !== "openclaw-id" && config?.gateway?.host
+    plannedUrl && config?.gateway && config.gateway.kind !== "openclaw-id"
       ? dialedGatewayUrl(config.gateway)?.origin === plannedUrl.origin
         ? config.gateway
         : undefined

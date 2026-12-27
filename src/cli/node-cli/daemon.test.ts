@@ -646,6 +646,19 @@ describe("runNodeDaemonInstall", () => {
     ]);
   });
 
+  it("keeps an older loopback pairing without a saved host on plaintext", async () => {
+    mocks.loadNodeHostConfig.mockResolvedValue({ gateway: { port: 18789 } });
+    await runNodeDaemonInstall({ force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "18789",
+      "--no-tls",
+    ]);
+  });
+
   it("keeps the private plaintext opt-in when a flagless service is reinstalled", async () => {
     vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", undefined);
     mocks.loadNodeHostConfig.mockResolvedValue({
