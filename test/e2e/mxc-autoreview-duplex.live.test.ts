@@ -171,7 +171,9 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       fileURLToPath(new URL("../../dist/extensions/mxc", import.meta.url)),
     );
     const loaded = loadPluginManifest(plugin);
-    if (!loaded.ok) throw new Error(loaded.error);
+    if (!loaded.ok) {
+      throw new Error(loaded.error);
+    }
     expect(loaded.manifest.id).toBe("mxc");
     expect(loaded.manifest.configContracts?.dangerousFlags).toEqual([
       { path: "network", equals: "default" },
