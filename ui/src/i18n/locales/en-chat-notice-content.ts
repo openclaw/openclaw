@@ -65,6 +65,7 @@ const catalog = {
         "The selected model didn’t work. OpenClaw switched back to the previous model.",
       accessChanged:
         "This model doesn’t support the previous access level. OpenClaw switched to {level}.",
+      recoveredOutput: "Command output recovered after restart",
       recentLabel: "Only recent messages were available",
       recent: "Your full history is saved. Older messages weren’t included in this reply.",
       busy: "Some connected tools are busy. Try your request again in a moment.",
