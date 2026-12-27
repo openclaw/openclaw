@@ -300,6 +300,7 @@ async function shellScanner(resources: DisposableStack) {
     const argumentsAt = new Set<number>();
     for (const words of argv ? [argv] : commandsIn(text)) {
       let restricted = pathOnly;
+      let commandBuiltin = false;
       let wrapper = true;
       let duration = false;
       let wrapperOption: RegExp | undefined;
@@ -312,6 +313,14 @@ async function shellScanner(resources: DisposableStack) {
           if (operand) {
             operand = false;
             continue;
+          }
+          if (
+            commandBuiltin &&
+            value.startsWith("-") &&
+            value !== "--" &&
+            (restricted || !/^-p+$/u.test(value))
+          ) {
+            break;
           }
           if (/^(?:-|\w+=)/u.test(value)) {
             operand = wrapperOption?.test(value) ?? false;
@@ -326,7 +335,8 @@ async function shellScanner(resources: DisposableStack) {
             break;
           }
           const executable = value.slice(value.lastIndexOf("/") + 1);
-          restricted &&= executable === "command";
+          commandBuiltin = executable === "command";
+          restricted &&= commandBuiltin;
           if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
             wrapperOption = commandOptions.get(executable);
             continue;
