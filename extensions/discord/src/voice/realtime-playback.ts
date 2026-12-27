@@ -17,7 +17,6 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   DISCORD_CONTINUOUS_CLOCK_BYTES,
   DISCORD_CONTINUOUS_ACTIVE,
-  DISCORD_CONTINUOUS_PENDING_REPLY,
   DISCORD_CONTINUOUS_SOURCE_BYTES,
   DISCORD_CONTINUOUS_EXACT_SPEECH,
   restoreDiscordAudioError,
@@ -25,7 +24,6 @@ import {
 } from "./audio-worker-protocol.js";
 import { DiscordRealtimeOutput } from "./realtime-output.js";
 import type { DiscordRealtimePlayer } from "./realtime-player.js";
-import type { DiscordRealtimeRecordingInput } from "./realtime-recording.js";
 import type { VoiceSessionEntry } from "./session.js";
 
 const logger = createSubsystemLogger("discord/voice");
@@ -43,7 +41,6 @@ type RealtimeExactSpeechState =
   | {
       status: "active";
       message: string;
-      recordingInput?: DiscordRealtimeRecordingInput;
       output?: DiscordRealtimeOutput;
       direct?: { clock: BigInt64Array; epoch: bigint };
     };
@@ -74,10 +71,7 @@ export class DiscordRealtimePlayback<TState> {
   private generatingOutput: DiscordRealtimeOutput | undefined;
   private responseAudio: "accepting" | "discarding" | "completed" = "completed";
   private readonly unregisterPlayerLane: () => void;
-  private queuedExactSpeechMessages: {
-    text: string;
-    recordingInput?: DiscordRealtimeRecordingInput;
-  }[] = [];
+  private queuedExactSpeechMessages: string[] = [];
   private speechSuccessor: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech"> | undefined;
   private retainedSpeechClosed = false;
   private exactSpeechState: RealtimeExactSpeechState = { status: "idle" };
@@ -97,7 +91,6 @@ export class DiscordRealtimePlayback<TState> {
       harness: RealtimeVoiceSessionHarness<TState>;
       markProviderGenerationObserved: () => void;
       onAudibleOutput?: () => void;
-      recordingInput?: () => DiscordRealtimeRecordingInput | undefined;
       onTerminalError: (error: Error) => void;
       providerId: () => string | undefined;
       realtimeConfig: () => DiscordRealtimeVoiceConfig;
@@ -202,12 +195,8 @@ export class DiscordRealtimePlayback<TState> {
     this.speechSuccessor = target;
     const pending = this.queuedExactSpeechMessages;
     this.queuedExactSpeechMessages = [];
-    for (const { text, recordingInput } of pending) {
-      if (recordingInput) {
-        target.deliverRetainedSpeech(text, recordingInput);
-      } else {
-        target.deliverRetainedSpeech(text);
-      }
+    for (const text of pending) {
+      target.deliverRetainedSpeech(text);
     }
   }
 
@@ -397,41 +386,25 @@ export class DiscordRealtimePlayback<TState> {
     this.completeExactSpeechResponse();
   }
 
-  enqueueExactSpeechMessage(text: string, recordingInput?: DiscordRealtimeRecordingInput): void {
-    if (this.params.stopped() || !this.retainExactSpeechMessage(text, recordingInput)) {
+  enqueueExactSpeechMessage(text: string): void {
+    if (this.params.stopped() || !this.retainExactSpeechMessage(text)) {
       return;
     }
     this.drainQueuedExactSpeechMessages();
   }
 
-  activeRecordingInput(): DiscordRealtimeRecordingInput | undefined {
-    return this.exactSpeechState.status === "active"
-      ? this.exactSpeechState.recordingInput
-      : undefined;
-  }
-
-  takeQueuedDirectAudio(): boolean {
-    return (
-      this.directOutput !== undefined &&
-      Atomics.exchange(this.directOutput.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 0n) !== 0n
-    );
-  }
-
-  deliverRetainedSpeech(text: string, recordingInput?: DiscordRealtimeRecordingInput): void {
+  deliverRetainedSpeech(text: string): void {
     if (this.retainedSpeechClosed) {
       return;
     }
     if (this.speechSuccessor) {
-      this.speechSuccessor.deliverRetainedSpeech(text, recordingInput);
-    } else if (this.retainExactSpeechMessage(text, recordingInput)) {
+      this.speechSuccessor.deliverRetainedSpeech(text);
+    } else if (this.retainExactSpeechMessage(text)) {
       this.drainQueuedExactSpeechMessages();
     }
   }
 
-  private retainExactSpeechMessage(
-    text: string,
-    recordingInput?: DiscordRealtimeRecordingInput,
-  ): boolean {
+  private retainExactSpeechMessage(text: string): boolean {
     if (!text.trim()) {
       return false;
     }
@@ -454,17 +427,14 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    this.queuedExactSpeechMessages.push({
-      text,
-      recordingInput: recordingInput ?? this.params.recordingInput?.(),
-    });
+    this.queuedExactSpeechMessages.push(text);
     return true;
   }
 
   retainedExactSpeechTexts(): string[] {
     return [
       ...(this.exactSpeechState.status === "active" ? [this.exactSpeechState.message] : []),
-      ...this.queuedExactSpeechMessages.map((speech) => speech.text),
+      ...this.queuedExactSpeechMessages,
     ];
   }
 
@@ -483,7 +453,7 @@ export class DiscordRealtimePlayback<TState> {
     if (!next) {
       return;
     }
-    this.sendExactSpeechMessage(next.text, next.recordingInput);
+    this.sendExactSpeechMessage(next);
   }
 
   sendWakeNameAck(result: RealtimeVoiceActivationNameTranscriptResult): void {
@@ -574,10 +544,7 @@ export class DiscordRealtimePlayback<TState> {
       Atomics.exchange(speech.direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, 0n) ===
         -speech.direct.epoch;
     if (preserveUnplayed && !directStarted && !speech.output?.hasStarted()) {
-      this.queuedExactSpeechMessages.unshift({
-        text: speech.message,
-        recordingInput: speech.recordingInput,
-      });
+      this.queuedExactSpeechMessages.unshift(speech.message);
     }
   }
 
@@ -656,17 +623,14 @@ export class DiscordRealtimePlayback<TState> {
     return output;
   }
 
-  private sendExactSpeechMessage(
-    text: string,
-    recordingInput?: DiscordRealtimeRecordingInput,
-  ): void {
+  private sendExactSpeechMessage(text: string): void {
     if (this.params.stopped() || !text.trim()) {
       return;
     }
     const direct = this.directOutput
       ? { clock: this.directOutput.clock, epoch: ++this.nextExactSpeechEpoch }
       : undefined;
-    this.exactSpeechState = { status: "active", message: text, direct, recordingInput };
+    this.exactSpeechState = { status: "active", message: text, direct };
     if (direct) {
       Atomics.store(direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, direct.epoch);
     }

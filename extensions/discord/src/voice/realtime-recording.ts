@@ -17,8 +17,7 @@ export class DiscordRealtimeRecordingInput {
   hasAudio = false;
   eligible = true;
   captureEligible = true;
-  participantWrite?: Promise<ParticipantWrite>;
-  batchWrite?: "superseded" | "failed";
+  participantWrite?: Promise<void>;
   unavailable: boolean;
   private readonly completion = createDeferred<void>();
   private readonly sealed = { audio: false, batch: false };
@@ -51,11 +50,6 @@ export class DiscordRealtimeRecordingInput {
     void result
       .then(
         (outcome) => {
-          if (outcome.status === "transcribed" || outcome.status === "empty") {
-            this.batchWrite = "superseded";
-          } else if (outcome.status === "excluded" && outcome.batchFailed) {
-            this.batchWrite = "failed";
-          }
           if (outcome.status === "unavailable") {
             this.unavailable = true;
           } else {
@@ -99,8 +93,6 @@ export class DiscordRealtimeRecordingInput {
   }
 }
 
-type ParticipantWrite = "saved" | "failed" | "discarded" | "superseded";
-
 export class DiscordRealtimeRecording {
   private readonly inputs = new Map<DiscordRealtimeRecordingInput, number>();
   private nextInput = 0;
@@ -119,7 +111,7 @@ export class DiscordRealtimeRecording {
     bytes: number;
     startedAt?: number;
     throughInput: number;
-    stored: ReturnType<typeof createDeferred<ParticipantWrite>>;
+    stored: ReturnType<typeof createDeferred<void>>;
   }> = [];
 
   constructor(
@@ -137,7 +129,7 @@ export class DiscordRealtimeRecording {
     let observed = false;
     const changed = () => {
       if (input.hasAudio && (!input.eligible || !input.capture?.isCurrent())) {
-        this.close(input.batchWrite ?? "discarded");
+        this.close();
         return;
       }
       if (input.hasAudio && !observed) {
@@ -184,7 +176,7 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.bytes += bytes;
-    const stored = createDeferred<ParticipantWrite>();
+    const stored = createDeferred<void>();
     for (const input of candidates) {
       input.participantWrite = stored.promise;
     }
@@ -213,7 +205,7 @@ export class DiscordRealtimeRecording {
     return this.finishCompletion.promise;
   }
 
-  close(reason: Exclude<ParticipantWrite, "saved"> = "discarded"): void {
+  close(): void {
     this.stopped = true;
     for (const input of this.inputs.keys()) {
       input.onChange = undefined;
@@ -221,7 +213,7 @@ export class DiscordRealtimeRecording {
     this.inputs.clear();
     this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
     for (const final of this.finals) {
-      final.stored.resolve(reason);
+      final.stored.resolve();
     }
     this.finals = [];
     if (!this.publishing) {
@@ -249,13 +241,12 @@ export class DiscordRealtimeRecording {
         const final = this.finals.shift()!;
         try {
           await publishRecordingUtterance(capture, this.params.entry, speaker, final);
-          final.stored.resolve("saved");
         } catch {
-          final.stored.resolve("failed");
           this.params.warn(
             "discord voice: realtime recording publication failed; check transcript storage.",
           );
         } finally {
+          final.stored.resolve();
           this.bytes -= final.bytes;
         }
       }

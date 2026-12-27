@@ -78,22 +78,12 @@ export async function processDiscordVoiceSegment(
   }
   const cfg = params.cfg;
   const agentId = entry.route.agentId;
-  const media = getDiscordRuntime().mediaUnderstanding;
-  let result: Awaited<ReturnType<typeof media.transcribeAudioFile>>;
-  try {
-    result = await media.transcribeAudioFile({
-      filePath: wavPath,
-      cfg,
-      agentDir: resolveAgentDir(cfg, agentId),
-      mime: "audio/wav",
-    });
-  } catch (error) {
-    if (!recording?.capture.isCurrent()) {
-      throw error;
-    }
-    logger.warn(`discord voice: batch transcription failed: ${formatErrorMessage(error)}`);
-    return { status: "excluded", batchFailed: true };
-  }
+  const result = await getDiscordRuntime().mediaUnderstanding.transcribeAudioFile({
+    filePath: wavPath,
+    cfg,
+    agentDir: resolveAgentDir(cfg, agentId),
+    mime: "audio/wav",
+  });
   const transcript = normalizeOptionalString(result.text);
   const processing = result.decision?.attachmentProcessing?.[0];
   if (
@@ -116,17 +106,12 @@ export async function processDiscordVoiceSegment(
     return { status: "empty", conversationAuthorized };
   }
   if (recording?.capture.isCurrent()) {
-    try {
-      await publishRecordingUtterance(
-        recording.capture,
-        entry,
-        { id: userId, label: speakerLabel },
-        { text: transcript, startedAt: recording.startedAt },
-      );
-    } catch (error) {
-      logger.warn(`discord voice: participant append failed: ${formatErrorMessage(error)}`);
-      return { status: "excluded", batchFailed: true };
-    }
+    await publishRecordingUtterance(
+      recording.capture,
+      entry,
+      { id: userId, label: speakerLabel },
+      { text: transcript, startedAt: recording.startedAt },
+    );
   }
   return { status: "transcribed", text: transcript, conversationAuthorized };
 }

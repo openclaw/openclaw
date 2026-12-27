@@ -7,7 +7,6 @@ import {
 import {
   DISCORD_AUDIO_CLOCK_BYTES,
   DISCORD_CONTINUOUS_ACTIVE,
-  DISCORD_CONTINUOUS_PENDING_REPLY,
   DISCORD_CONTINUOUS_SOURCE_BYTES,
   DISCORD_CONTINUOUS_EXACT_SPEECH,
   serializeDiscordAudioError,
@@ -123,7 +122,6 @@ export class DiscordContinuousOutput {
           }
           Atomics.store(this.params.clock, DISCORD_CONTINUOUS_ACTIVE, BigInt(this.outputs.size));
           if (this.outputs.size === 0) {
-            // Playback can finish before the provider emits the transcript final.
             Atomics.store(this.params.clock, DISCORD_CONTINUOUS_SOURCE_BYTES, 0n);
             this.params.post({ type: "continuous-idle", id: this.params.id, speechEpoch });
           }
@@ -133,9 +131,6 @@ export class DiscordContinuousOutput {
       this.outputs.add(output);
       this.generating = output;
       Atomics.store(this.params.clock, DISCORD_CONTINUOUS_ACTIVE, BigInt(this.outputs.size));
-    }
-    if (audible) {
-      Atomics.store(this.params.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 1n);
     }
     Atomics.add(this.params.clock, DISCORD_CONTINUOUS_SOURCE_BYTES, BigInt(audio.length));
     this.generating.append(audio, audible);

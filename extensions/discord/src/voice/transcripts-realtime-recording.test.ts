@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { CommandInteraction } from "../internal/discord.js";
@@ -485,6 +486,7 @@ defineDiscordVoiceTests((harness) => {
       try {
         await f.audio(OWNER, 1);
         const source = begin.mock.contexts[0]!;
+        assert(source instanceof DiscordRealtimeSpeakerSession);
         lastRealtimeBridgeParams().onEvent?.({
           direction: "server",
           type: "response.created",
@@ -521,6 +523,7 @@ defineDiscordVoiceTests((harness) => {
           })
           .close();
         const target = begin.mock.contexts.at(-1)!;
+        assert(target instanceof DiscordRealtimeSpeakerSession);
         expect(target).not.toBe(source);
         const replacement = vi.fn();
         if (replace) {
@@ -760,6 +763,7 @@ defineDiscordVoiceTests((harness) => {
       lastRealtimeBridgeParams().onTranscript?.("assistant", "Old answer.", true);
       await startTranscripts(f.manager, replacement, "notes-2");
       const speaker = beginTurn.mock.contexts[0]!;
+      assert(speaker instanceof DiscordRealtimeSpeakerSession);
       expect(speaker.releaseReasonBefore(Date.now() + 120_000)).toBeDefined();
     } finally {
       beginTurn.mockRestore();
@@ -771,7 +775,7 @@ defineDiscordVoiceTests((harness) => {
     expect(replacement).not.toHaveBeenCalled();
   });
 
-  it("does not hold leave for an answer waiting on an unresolved batch", async () => {
+  it("saves the accepted answer on leave without waiting for the unresolved batch", async () => {
     const f = await fixture("bidi");
     const batch = createDeferred<void>();
     transcribeAudioFileMock.mockImplementationOnce(async () => {
@@ -787,11 +791,12 @@ defineDiscordVoiceTests((harness) => {
       await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
       lastRealtimeBridgeParams().onTranscript?.("assistant", "Answer.", true);
       await f.manager.leave({ guildId: "g1" });
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Answer."]);
     } finally {
       batch.resolve();
       await f.entry.processingQueue;
     }
-    expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Answer.", "Question?"]);
   });
 
   it.each([
@@ -933,9 +938,9 @@ defineDiscordVoiceTests((harness) => {
         );
         if (mode === "coalesced fragments") {
           expect(agentCommandMock).toHaveBeenCalledOnce();
-          expect(agentCommandMock.mock.calls[0]![0].message).toMatch(
-            /first part[\s\S]*later question/,
-          );
+          expect(agentCommandMock.mock.calls[0]![0]).toMatchObject({
+            message: expect.stringMatching(/first part[\s\S]*later question/),
+          });
         }
         provider.onTranscript?.("assistant", "Answer.", true);
         if (mode === "missing final") {
@@ -959,7 +964,7 @@ defineDiscordVoiceTests((harness) => {
   );
 
   it.each(["event", "audio", "worker", "delayed-worker"])(
-    "does not hold the first answer behind a new question (%s)",
+    "orders the answer using only confirmed response boundaries (%s)",
     async (kind) => {
       const { once } = await import("node:events");
       let output:
@@ -1053,9 +1058,26 @@ defineDiscordVoiceTests((harness) => {
           lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
         }
 
-        await vi.waitFor(() =>
-          expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Previous answer."),
-        );
+        if (kind === "worker") {
+          // Worker admission alone cannot identify the response that produced the audio.
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+          expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-1-96000"]);
+          batch.resolve();
+          await f.entry.processingQueue;
+          await vi.waitFor(() =>
+            expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
+              "audio-1-96000",
+              "Next question?",
+              "Previous answer.",
+            ]),
+          );
+        } else {
+          await vi.waitFor(() =>
+            expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Previous answer."),
+          );
+        }
       } finally {
         batch.resolve();
         await f.entry.processingQueue;
@@ -1094,15 +1116,18 @@ defineDiscordVoiceTests((harness) => {
       stored.resolve();
       await leave;
       expect(finished).toHaveBeenCalledOnce();
+      expect(
+        f.sink.mock.calls.map(([u]) => u.text).filter((text) => text.endsWith("answer.")),
+      ).toEqual(["First answer.", "Ready answer.", "Second answer."]);
     } finally {
       stored.resolve();
       batch.resolve();
       await f.entry.processingQueue;
       await leave;
     }
-    expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("First answer.");
-    expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Ready answer.");
-    expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Second answer.");
+    expect(
+      f.sink.mock.calls.map(([u]) => u.text).filter((text) => text.endsWith("answer.")),
+    ).toEqual(["First answer.", "Ready answer.", "Second answer."]);
   });
 
   it.each(["resolve", "reject", "synchronous"] as const)(
@@ -1502,4 +1527,122 @@ defineDiscordVoiceTests((harness) => {
       expect(f.sink).toHaveBeenCalledOnce();
     },
   );
+
+  it.each(["batch-disabled question", "no question", "provider closed"] as const)(
+    "saves an accepted answer when a later input is unresolved (%s)",
+    async (mode) => {
+      const f = await fixture("bidi");
+      const batch = createDeferred<void>();
+      if (mode === "batch-disabled question") {
+        transcribeAudioFileMock.mockResolvedValue(unavailable);
+      }
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 1);
+      const provider = lastRealtimeBridgeParams();
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return unavailable;
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      try {
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        if (mode === "batch-disabled question") {
+          provider.onTranscript?.("user", "Question?", true);
+        }
+        provider.onTranscript?.("assistant", "Late answer.", true);
+        if (mode === "provider closed") {
+          provider.onClose?.("error");
+        }
+        await f.manager.leave({ guildId: "g1" });
+        expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Late answer.");
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+    },
+  );
+
+  it.each(["earlier final missing", "audio tail after final"] as const)(
+    "keeps a later answer behind its own unresolved question (%s)",
+    async (mode) => {
+      const { once } = await import("node:events");
+      let output:
+        | import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceAudioOutputPort
+        | undefined;
+      harness.createRealtimeVoiceBridgeSessionMock.mockImplementation(() => {
+        const session = harness.createRealtimeSessionMock("continuous");
+        Object.assign(session, {
+          setAudioOutputPort: (port: NonNullable<typeof output>) => {
+            output = port;
+          },
+        });
+        return session;
+      });
+      const f = await fixture("bidi");
+      const batch = createDeferred<void>();
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 1);
+      const provider = lastRealtimeBridgeParams();
+      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+      if (mode === "audio tail after final") {
+        f.entry.audio.send({ type: "output-hold", hold: true });
+        provider.onTranscript?.("assistant", "First answer.", true);
+        const port = output!.port;
+        const admitted = once(port, "message");
+        port.postMessage({ type: "audio", audio: Buffer.alloc(9600, 32) });
+        await admitted;
+        await f.audio(OWNER, 2);
+      }
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Last question?" };
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      try {
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 3));
+        await receiving;
+        await vi.waitFor(() =>
+          expect(transcribeAudioFileMock).toHaveBeenCalledTimes(
+            mode === "audio tail after final" ? 3 : 2,
+          ),
+        );
+        provider.onTranscript?.("assistant", "Last answer.", true);
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        expect(texts()).not.toContain("Last answer.");
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      await vi.waitFor(() => expect(texts().slice(-2)).toEqual(["Last question?", "Last answer."]));
+    },
+  );
+
+  it("never records an answer from a connection whose input spans two recordings", async () => {
+    const f = await fixture("bidi");
+    await startTranscripts(f.manager, f.sink);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+    const stream = f.streams.get(OWNER)!;
+    stream.write(Buffer.alloc(96_000, 1));
+    await vi.waitFor(() => expect(realtimeSessionMock.sendAudio).toHaveBeenCalled());
+    const provider = lastRealtimeBridgeParams();
+    const replacement = vi.fn();
+    await startTranscripts(f.manager, replacement, "notes-2");
+    stream.end(Buffer.alloc(96_000, 2));
+    await receiving;
+    await f.entry.processingQueue;
+    provider.onTranscript?.("assistant", "Unknown origin.", true);
+    await f.manager.leave({ guildId: "g1" });
+    for (const sink of [f.sink, replacement]) {
+      expect(sink.mock.calls.map(([u]) => u.text)).not.toContain("Unknown origin.");
+    }
+  });
 });

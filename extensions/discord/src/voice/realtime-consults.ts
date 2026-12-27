@@ -25,7 +25,6 @@ import {
 import type { DiscordVoiceIngressContext } from "./ingress.js";
 import { formatVoiceIngressPrompt } from "./prompt.js";
 import type { DiscordRealtimePlaybackPort } from "./realtime-playback.js";
-import type { DiscordRealtimeRecordingInput } from "./realtime-recording.js";
 import type { DiscordRealtimeSpeakerContext, DiscordRealtimeTurns } from "./realtime-turns.js";
 import { isDiscordRealtimeSpeakerContext } from "./realtime-turns.js";
 import type { VoiceRealtimeAgentTurnParams, VoiceSessionEntry } from "./session.js";
@@ -53,7 +52,6 @@ type AgentProxyProviderDelivery = ReturnType<typeof createDeferred<void>> & {
 
 export type AgentProxyConsultState = {
   speaker: DiscordRealtimeSpeakerContext;
-  recordingInput?: DiscordRealtimeRecordingInput;
   providerEpoch: number;
   delivery:
     | "provider-pending"
@@ -69,10 +67,6 @@ export type AgentProxyConsultState = {
 type AgentProxyConsultHandle = RealtimeVoiceForcedConsultHandle<AgentProxyConsultState>;
 
 export class DiscordRealtimeConsults {
-  private readonly talkbackInputs = new WeakMap<
-    DiscordRealtimeSpeakerContext,
-    DiscordRealtimeRecordingInput
-  >();
   private talkback: RealtimeVoiceAgentTalkbackQueue;
   private detachedProviderEpoch: number | undefined;
   private readonly providerDeliveries = new Map<
@@ -285,7 +279,6 @@ export class DiscordRealtimeConsults {
     acceptedText: string,
     forcedSpeakerContext: DiscordRealtimeSpeakerContext | undefined,
     providerEpoch: number,
-    recordingInput?: DiscordRealtimeRecordingInput,
   ): Promise<void> {
     const usesRealtimeAgentHandoff = this.params.usesRealtimeAgentHandoff();
     const usesFallbackTalkback = this.params.isAgentProxy() && !usesRealtimeAgentHandoff;
@@ -294,7 +287,7 @@ export class DiscordRealtimeConsults {
       : undefined;
     const pendingForcedConsult =
       this.params.isAgentProxy() && usesRealtimeAgentHandoff
-        ? this.prepareForcedAgentProxyConsult(acceptedText, forcedSpeakerContext, recordingInput)
+        ? this.prepareForcedAgentProxyConsult(acceptedText, forcedSpeakerContext)
         : undefined;
     let control: Awaited<ReturnType<typeof maybeControlDiscordVoiceAgentRun>> | undefined;
     try {
@@ -343,16 +336,11 @@ export class DiscordRealtimeConsults {
       }
       return;
     }
-    if (recordingInput && fallbackSpeakerContext) {
-      this.talkbackInputs.set(fallbackSpeakerContext, recordingInput);
-    }
     this.talkback.enqueue(acceptedText, fallbackSpeakerContext);
   }
 
   private createTalkbackQueue(): RealtimeVoiceAgentTalkbackQueue {
     const providerEpoch = this.params.providerEpoch();
-    // The talkback queue serializes consult and delivery, including error fallback.
-    let activeInput: DiscordRealtimeRecordingInput | undefined;
     return createRealtimeVoiceAgentTalkbackQueue({
       debounceMs: this.params.debounceMs() ?? DISCORD_REALTIME_TALKBACK_DEBOUNCE_MS,
       isStopped: () => this.params.stopped() || providerEpoch !== this.params.providerEpoch(),
@@ -362,7 +350,6 @@ export class DiscordRealtimeConsults {
       fallbackText: DISCORD_REALTIME_FALLBACK_TEXT,
       consult: async ({ question, responseStyle, metadata }) => {
         const context = isDiscordRealtimeSpeakerContext(metadata) ? metadata : undefined;
-        activeInput = context && this.talkbackInputs.get(context);
         return {
           text: await this.runAgentTurn({
             context,
@@ -375,10 +362,7 @@ export class DiscordRealtimeConsults {
           }),
         };
       },
-      deliver: (text) => {
-        this.params.playback.enqueueExactSpeechMessage(text, activeInput);
-        activeInput = undefined;
-      },
+      deliver: (text) => this.params.playback.enqueueExactSpeechMessage(text),
     });
   }
 
@@ -427,7 +411,6 @@ export class DiscordRealtimeConsults {
   private prepareForcedAgentProxyConsult(
     transcript: string,
     speakerContext?: DiscordRealtimeSpeakerContext,
-    recordingInput?: DiscordRealtimeRecordingInput,
   ): AgentProxyConsultHandle | undefined {
     if (this.params.consultPolicy() !== "always" && this.params.wakeNamePolicy() === "never") {
       return undefined;
@@ -459,7 +442,6 @@ export class DiscordRealtimeConsults {
     return this.params.harness.forcedConsults.prepare(question, {
       context: {
         speaker: context,
-        recordingInput,
         providerEpoch: this.params.providerEpoch(),
         delivery: "provider",
       },
@@ -498,7 +480,7 @@ export class DiscordRealtimeConsults {
     const text = "text" in result ? result.text : DISCORD_REALTIME_FALLBACK_TEXT;
     if (text.trim() && state.delivery === "forced-pending") {
       state.delivery = "playback";
-      this.params.playback.enqueueExactSpeechMessage(text, state.recordingInput);
+      this.params.playback.enqueueExactSpeechMessage(text);
     }
   }
 
@@ -648,7 +630,6 @@ export class DiscordRealtimeConsults {
     if (!("status" in result)) {
       this.params.playback.deliverRetainedSpeech(
         "text" in result ? result.text : DISCORD_REALTIME_FALLBACK_TEXT,
-        state.recordingInput,
       );
     }
   }
