@@ -1786,6 +1786,18 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Hi.",
     },
     {
+      name: "a short answer after a token that followed a tool start",
+      events: [chunk("Checking."), toolStart, chunk("NO_REPLY", "a"), chunk("No", "b")],
+      text: "No",
+      visible: "No",
+    },
+    {
+      name: "a token split into chunks after a tool start",
+      events: [chunk("Checking."), toolStart, chunk("NO_", "a"), chunk("REPLY", "a")],
+      text: "NO_REPLY",
+      visible: "Checking.",
+    },
+    {
       name: "a token followed by another tool",
       events: [chunk("Visible."), toolStart, chunk("NO_REPLY"), tool],
       text: "Visible.",
@@ -1864,6 +1876,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       name: "a silent wake-up after a task update",
       agent: "antigravity",
       events: [chunk("Started."), usage, taskDone, chunk("\n\nNO_REPLY"), usage],
+      text: "Started.",
+      visible: "Started.",
+    },
+    {
+      name: "a silent wake-up after a background tool that started before the answer",
+      agent: "antigravity",
+      events: [toolStart, chunk("Started."), usage, toolDone, chunk("\n\nNO_REPLY"), usage],
       text: "Started.",
       visible: "Started.",
     },
