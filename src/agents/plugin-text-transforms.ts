@@ -50,6 +50,8 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
 }
 
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
+  const initial =
+    typeof from === "string" ? undefined : replacementOffsets(text.slice(0, length), from);
   let cursor = 0;
   let retained = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -62,6 +64,23 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
       break;
     }
     retained += start - cursor;
+    const standalone = initial?.next();
+    if (standalone) {
+      if (standalone.done) {
+        return retained;
+      }
+      const prefixSpans = standalone.value;
+      if (
+        !spans.every((span, i) => {
+          const prefix = prefixSpans[i];
+          return span
+            ? prefix?.[0] === span[0] && prefix[1] === Math.min(span[1], length)
+            : !prefix;
+        })
+      ) {
+        return retained;
+      }
+    }
     cursor = end;
     let offset = 0;
     const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
@@ -119,20 +138,20 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
 export function applyPluginTextReplacements(
   text: string,
   replacements?: PluginTextReplacement[],
-  dataRanges?: (RuntimeContextDataRange & { retainPrefix?: true })[],
+  dataRanges?: RuntimeContextDataRange[],
+  queuedPrefix?: { length: number },
 ): string {
   if (!replacements || replacements.length === 0 || !text) {
     return text;
   }
   let next = text;
   for (const { from, to } of replacements) {
+    if (queuedPrefix?.length) {
+      queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
+    }
     if (!dataRanges?.length || to.includes("$")) {
-      const prefix = dataRanges?.[0]?.retainPrefix ? dataRanges[0] : undefined;
-      const retained = prefix ? rewrittenPrefixLength(next, prefix.end, from, to) : 0;
       const rewritten = next.replace(from, to);
-      if (prefix && retained) {
-        prefix.end = retained;
-      } else if (dataRanges?.length && (prefix || rewritten !== next)) {
+      if (dataRanges?.length && rewritten !== next) {
         dataRanges.length = 0;
       }
       next = rewritten;
@@ -152,8 +171,6 @@ export function applyPluginTextReplacements(
           } else if (start < range.end) {
             if (start >= range.start && end <= range.end && range.end + delta > range.start) {
               range.end += delta;
-            } else if (range.retainPrefix && start > range.start) {
-              range.end = start;
             } else {
               dataRanges.splice(i, 1);
             }
@@ -217,10 +234,10 @@ function transformAssistantEventText(
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
     const length = getAssistantEventTimes(next)?.firstTextLength;
-    const prefix = length ? [{ start: 0, end: length, retainPrefix: true as const }] : undefined;
-    next.delta = applyPluginTextReplacements(next.delta, replacements, prefix);
+    const prefix = length ? { length } : undefined;
+    next.delta = applyPluginTextReplacements(next.delta, replacements, undefined, prefix);
     if (prefix) {
-      updateAssistantTextPrefix(next, prefix[0]?.end ?? 0);
+      updateAssistantTextPrefix(next, prefix.length);
     }
   }
   if (next.type === "text_end" && typeof next.content === "string") {

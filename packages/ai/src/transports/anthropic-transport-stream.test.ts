@@ -977,9 +977,11 @@ describe("anthropic transport stream", () => {
     events: () => Record<string, unknown>[];
     content?: unknown[];
     textEvents?: string[];
+    buffered: boolean[];
   }>([
     {
       name: "preserves signed bytes and replaces only completed seed signatures",
+      buffered: [true, true, true],
       events: () => [
         startMessage("msg_1", 6),
         thinkingStart(0, `keep${String.fromCharCode(0xd83d)}signed`, "sig_1"),
@@ -1001,6 +1003,7 @@ describe("anthropic transport stream", () => {
     },
     {
       name: "commits only stopped signatures across interleaved thinking blocks",
+      buffered: [true, true],
       events: () => [
         startMessage("msg_1", 6),
         thinkingStart(0, "first", ""),
@@ -1014,11 +1017,31 @@ describe("anthropic transport stream", () => {
         expect.objectContaining(thinking("second", "complete-second")),
       ],
     },
-  ])("$name", async ({ events, content, textEvents: expectedText }) => {
+    {
+      name: "keeps live text and thinking deltas distinct from seeded content",
+      buffered: [false, false],
+      events: () => [
+        startMessage("msg_live", 6),
+        thinkingStart(0, "", ""),
+        anthropicContentBlockDelta(0, { type: "thinking_delta", thinking: "plan" }),
+        signatureDelta(0, "signed"),
+        blockStop(0),
+        anthropicContentBlockStart(1, text("")),
+        textDelta(1, "answer"),
+        blockStop(1),
+        endMessage("end_turn", 6, 2),
+      ],
+      content: [thinking("plan", "signed"), text("answer")],
+    },
+  ])("$name", async ({ events, content, textEvents: expectedText, buffered }) => {
     guardedFetchMock.mockResolvedValueOnce(createSseResponse(events()));
     const stream = await startTransportStream();
     const textEvents: string[] = [];
+    const outputBuffering: boolean[] = [];
     for await (const event of stream) {
+      if (event.type === "text_delta" || event.type === "thinking_delta") {
+        outputBuffering.push(event.buffered === true);
+      }
       if (event.type === "text_delta") {
         textEvents.push(event.delta);
       } else if (event.type === "text_end") {
@@ -1026,6 +1049,7 @@ describe("anthropic transport stream", () => {
       }
     }
     const result = await stream.result();
+    expect(outputBuffering).toEqual(buffered);
     if (content) {
       expect(result.content).toEqual(content);
     }

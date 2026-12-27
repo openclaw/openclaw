@@ -473,6 +473,26 @@ describe("model diagnostic lifecycle", () => {
     { buffered: false, transform: "none", expected: "firstlast" },
     {
       buffered: false,
+      transform: "lookahead needs later text",
+      rewrite: { from: /^first(?=last)/, to: "$$" },
+      expected: "$last",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "plain replacement needs later text",
+      rewrite: { from: /^first(?=last)/, to: "changed" },
+      expected: "changedlast",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "lookahead satisfied by first fragment",
+      rewrite: { from: /^fir(?=st)/, to: "$$" },
+      expected: "$stlast",
+    },
+    {
+      buffered: false,
       transform: "replace",
       rewrite: { from: "first", to: "changed" },
       expected: "changedlast",

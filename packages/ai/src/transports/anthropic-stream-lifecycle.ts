@@ -312,7 +312,13 @@ export async function runAnthropicStreamLifecycle(params: {
         const emitContentStart = (kind: "thinking" | "text", contentIndex: number, delta = "") => {
           eventSink.push({ type: `${kind}_start`, contentIndex, partial: output });
           if (delta.length > 0) {
-            eventSink.push({ type: `${kind}_delta`, contentIndex, delta, partial: output });
+            eventSink.push({
+              type: `${kind}_delta`,
+              contentIndex,
+              delta,
+              buffered: true,
+              partial: output,
+            });
           }
         };
         const appendContentDelta = (
