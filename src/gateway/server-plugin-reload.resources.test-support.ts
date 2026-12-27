@@ -524,9 +524,13 @@ export function registerPluginRetainedWorkReloadTests(
       vi.useRealTimers();
     }
   });
-  it.each([true, false])(
-    "drains a settled automatic retry only when the busy plugin hands over turns: %s",
-    async (turnHandover) => {
+  it.each([
+    { work: "turn", turnHandover: true, drains: true },
+    { work: "turn", turnHandover: false, drains: false },
+    { work: "call", turnHandover: true, drains: false },
+  ])(
+    "settled automatic retry with a held $work and turnHandover=$turnHandover drains: $drains",
+    async ({ work, turnHandover, drains }) => {
       const fixture = await createRecoveryFixture({
         automatic: true,
         handOverTurns: true,
@@ -534,15 +538,17 @@ export function registerPluginRetainedWorkReloadTests(
         abortOnCandidateStart: false,
       });
       const instance = fixture.instance();
-      const release = instance.retainWork();
+      const call = createDeferredCore();
+      const release = work === "turn" ? instance.retainWork() : call.resolve;
+      const activeCall = work === "call" ? instance.run(() => call.promise) : undefined;
       const observation = observeRetainedWork(instance);
       const operation = observeSettlement(
         fixture.reload(undefined, ["first"], ["plugins.entries.first"]),
       );
       try {
         await Promise.race([observation.entered, operation.result]);
-        expect(instance.replacementPending).toBe(turnHandover);
-        if (!turnHandover) {
+        expect(instance.replacementPending).toBe(drains);
+        if (!drains) {
           expect(await operation.result).toMatchObject({
             details: { committed: false },
             cause: { message: expect.stringContaining("waiting for retained work") },
@@ -554,6 +560,7 @@ export function registerPluginRetainedWorkReloadTests(
         expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
       } finally {
         release();
+        await activeCall;
         await operation.result;
         observation.restore();
       }

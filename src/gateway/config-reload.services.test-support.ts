@@ -522,7 +522,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
       );
 
       it("keeps a queued installed update after a later explicit wait is cancelled", async () => {
-        const test = await createDrainBudgetHarness("hybrid");
+        const test = await createDrainBudgetHarness("hybrid", true);
         const { harness } = test;
         try {
           await expect(
@@ -536,9 +536,14 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             }),
           ).rejects.toMatchObject({ retryAfterDrain: false });
           const attempts = harness.onHotReload.mock.calls.length;
-          test.releaseTurn();
           await flushReload(harness.reloader, 1_000);
           expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).rejects.toMatchObject({
+            retryAfterDrain: true,
+          });
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 2);
           expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toBeUndefined();
           await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
             status: "applied",

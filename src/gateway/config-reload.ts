@@ -225,9 +225,9 @@ export function startGatewayConfigReloader(
     pluginDrainSettled = false;
     deferredPluginApplication = undefined;
   };
-  const retryAfterPluginDrain = () => {
+  const retryDeferredPlugins = (drainSettled: boolean) => {
     pluginDrainRetry = undefined;
-    pluginDrainSettled = true;
+    pluginDrainSettled = drainSettled;
     deferredPluginApplication = undefined;
     acceptedSourceSnapshot = undefined;
     schedule();
@@ -913,7 +913,7 @@ export function startGatewayConfigReloader(
           candidate: attemptedCandidate,
           retry: pluginDrainRetry,
           signal: lifecycle.signal,
-          onIdle: retryAfterPluginDrain,
+          onIdle: () => retryDeferredPlugins(true),
           log: opts.log,
         });
       }
@@ -1131,13 +1131,13 @@ export function startGatewayConfigReloader(
             candidate,
             retry: pluginDrainRetry,
             signal: lifecycle.signal,
-            onIdle: retryAfterPluginDrain,
+            onIdle: () => retryDeferredPlugins(true),
             log: opts.log,
           });
         } else {
           settleCandidateApplications(candidate, "failed");
           if (earlierPending && !committed && !pluginDrainRetry && !reloadOff) {
-            retryAfterPluginDrain();
+            retryDeferredPlugins(false);
           }
         }
         if (error instanceof PluginRuntimeApplicationError) {
