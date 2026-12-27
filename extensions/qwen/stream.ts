@@ -604,6 +604,9 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               }
               delete payload.reasoningEffort;
               delete payload.reasoning;
+              if (retainedClear) {
+                retainedClear(Object.getOwnPropertyDescriptor(payload, "reasoning_effort"));
+              }
             }
             return value;
           },

@@ -143,7 +143,7 @@ function wrapMiMoStream({
       clearsEffort,
       prepareCopiedClear,
       configuredThinking,
-      keepsThinking,
+      matchingThinking,
       configuredSwitch,
       acceptsEdit,
       applySwitch,
@@ -175,7 +175,7 @@ function wrapMiMoStream({
       context,
       options,
       (payload) => {
-        if (!keepsThinking(payload, options)) {
+        if (matchingThinking(payload, options) === undefined) {
           payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
         normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
@@ -193,7 +193,11 @@ function wrapMiMoStream({
         }
       },
       (payload, restore) => {
-        const retained = prepareCopiedClear(payload, options);
+        // A replacement already received the selected mode. Reapplying it
+        // would run a switch setter twice. In-place edits still need repair.
+        if (prepareCopiedClear(payload, options)) {
+          return;
+        }
         if (
           !enabled ||
           (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
@@ -201,11 +205,6 @@ function wrapMiMoStream({
           restore();
         } else if (configuredSwitch) {
           applySwitch(payload, true);
-        }
-        // Restoring the switch can invoke a hook setter on the actual copy.
-        // Keep the validated clear independent of that write.
-        if (retained && payload.reasoning_effort !== null) {
-          payload.reasoning_effort = null;
         }
       },
       { preserveCopiedClear: true },

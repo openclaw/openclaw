@@ -23,11 +23,16 @@ export function wrapProviderPayloadHook(
 
 export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverrides");
 
+export type CopiedClear = {
+  prepare?: () => void;
+  finish: (validated: PropertyDescriptor | undefined) => void;
+};
+
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
   [copiedPayloadOverrides]?: {
     enabled: boolean;
     thinking?: WeakMap<object, object>;
-    copies: WeakMap<object, { prepare?: () => void }>;
+    copies: WeakMap<object, CopiedClear>;
   };
 };
 
@@ -60,29 +65,30 @@ export function prepareCopiedClear(
     // the clear here, before the provider decides whether to omit it.
     payload.reasoning_effort = null;
   }
-  return true;
+  return clear.finish;
 }
 
 // Providers re-check the same configured object after an in-place callback.
 // Only clones issued by this request inherit that identity during validation.
-export function keepsConfiguredThinking(
+export function matchingConfiguredThinking(
   payload: Record<string, unknown>,
   configured: unknown,
   options: Parameters<StreamFn>[2],
-): boolean {
+): unknown {
   if (configured === undefined) {
-    return false;
+    return undefined;
   }
+  // The property's getter can be stateful. Consumers must inspect the same
+  // value that matched the configuration, including a request-local edit.
   const thinking = payload.thinking;
   if (thinking === configured) {
-    return true;
+    return thinking;
   }
   const patchOptions: PatchOptions | undefined = options;
   const local = asOptionalObjectRecord(thinking);
-  return (
-    local !== undefined &&
-    patchOptions?.[copiedPayloadOverrides]?.thinking?.get(local) === configured
-  );
+  return local && patchOptions?.[copiedPayloadOverrides]?.thinking?.get(local) === configured
+    ? local
+    : undefined;
 }
 
 // Response options can travel with detached edits. The provider decides
@@ -95,11 +101,11 @@ export function reasoningResponseOptions(source: Record<string, unknown> | undef
   return options;
 }
 
-// Custom serializers need the original instance. Avoid calling a lazy
-// serializer before transport encoding. Non-callable data is ordinary JSON.
-export function hasPayloadSerializer(value: object) {
+// Data methods own the encoded body. A getter can still return ordinary
+// JSON data, so inspect the descriptor without invoking it before encoding.
+export function payloadSerializer(value: object): PropertyDescriptor | undefined {
   if (!("toJSON" in value)) {
-    return false;
+    return undefined;
   }
   const seen = new Set<object>();
   for (
@@ -108,21 +114,20 @@ export function hasPayloadSerializer(value: object) {
     current = Reflect.getPrototypeOf(current)
   ) {
     seen.add(current);
-    const descriptor = Object.getOwnPropertyDescriptor(current, "toJSON");
-    if (descriptor) {
-      return descriptor.get !== undefined || typeof descriptor.value === "function";
+    const field = Object.getOwnPropertyDescriptor(current, "toJSON");
+    if (field) {
+      return field.get || typeof field.value === "function" ? field : undefined;
     }
   }
-  return true;
+  return undefined;
 }
 
-// A switch setter may change other fields or share storage with effort.
-// Isolate only the scalar. Keep all other reads, writes and JSON enumeration
-// on the hook's instance, including accessors that use private fields.
+// A switch setter may share storage with effort. Stage only that scalar.
+// All other properties stay on the instance so private fields keep working.
 export function copyWithClearedEffort(
   target: Record<string, unknown>,
-  phase: "request" | "validation",
-): Record<string, unknown> {
+  serializer?: PropertyDescriptor,
+) {
   const effort = "reasoning_effort";
   const scalar: Record<string, unknown> = Object.create(null, {
     [effort]: {
@@ -135,8 +140,7 @@ export function copyWithClearedEffort(
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
   // A switch may install a getter that throws before assignment. Commit
   // the data field first and verify locked setters that ignore a clear.
-  function commitEffort(): boolean {
-    const field = Object.getOwnPropertyDescriptor(scalar, effort);
+  function commit(field: PropertyDescriptor | undefined): boolean {
     if (!field) {
       return !Object.hasOwn(target, effort) || Reflect.deleteProperty(target, effort);
     }
@@ -146,25 +150,41 @@ export function copyWithClearedEffort(
       (Reflect.set(target, effort, field.value) && target[effort] === field.value)
     );
   }
-  return new Proxy(scalar, {
+  let validated: PropertyDescriptor | undefined;
+  let settled = true;
+  let restored = false;
+  function finish(providerField: PropertyDescriptor | undefined) {
+    // Transport filters can copy enumerable fields before JSON encoding.
+    // Ordinary getters must already see the final effort on their receiver.
+    validated = providerField;
+    // A provider may delete effort before the clear is restored. Match the
+    // key order of that delete and re-insert on an in-place request.
+    restored = !providerField;
+    settled = commit(Object.getOwnPropertyDescriptor(scalar, effort));
+  }
+  const payload = new Proxy(scalar, {
     get(_object, key, receiver) {
-      // A lazy serializer can snapshot fields as soon as it is read.
-      if (
-        key === "toJSON" &&
-        phase === "request" &&
-        hasPayloadSerializer(target) &&
-        !commitEffort()
-      ) {
+      if (key !== "toJSON") {
+        return Reflect.get(owner(key), key);
+      }
+      // An existing lazy serializer may snapshot the validated request.
+      // If it returns data, restore the clear before JSON reads any fields.
+      // A serializer installed by a switch sees the final decision throughout.
+      const original = serializer?.get && payloadSerializer(target)?.get === serializer.get;
+      const applied = original ? commit(validated) : settled;
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== "function") {
+        if (original) {
+          settled = commit(Object.getOwnPropertyDescriptor(scalar, effort));
+        }
+        return value;
+      }
+      if (!applied) {
         throw new TypeError(
           "The custom serializer cannot apply reasoning_effort. Return a plain object from the payload hook.",
         );
       }
-      const value: unknown = Reflect.get(owner(key), key);
-      if (key !== "toJSON" || typeof value !== "function") {
-        return value;
-      }
-      // Only the proxy needs the original instance for private fields. A
-      // transport can copy this method onto a new payload after dropping tools.
+      // A transport can copy this method after filtering unsupported tools.
       return function (this: unknown, ...args: unknown[]): unknown {
         return Reflect.apply(value, this === receiver ? target : this, args);
       };
@@ -173,15 +193,6 @@ export function copyWithClearedEffort(
       return Reflect.set(owner(key), key, value);
     },
     deleteProperty(_object, key) {
-      // A switch setter may install a serializer that reads the real receiver.
-      // Forward final omissions to it. A validation pass can still be undone.
-      if (
-        key === effort &&
-        phase === "request" &&
-        Reflect.getOwnPropertyDescriptor(target, key)?.configurable
-      ) {
-        return Reflect.deleteProperty(target, key) && Reflect.deleteProperty(scalar, key);
-      }
       return Reflect.deleteProperty(owner(key), key);
     },
     has(_object, key) {
@@ -194,20 +205,19 @@ export function copyWithClearedEffort(
       return descriptor && { ...descriptor, configurable: true };
     },
     ownKeys() {
-      // Preserve the original position of the scalar for prompt caches.
       const keys = Reflect.ownKeys(target);
-      if (!Object.hasOwn(scalar, effort)) {
-        return keys.filter((key) => key !== effort);
+      const present = Object.hasOwn(scalar, effort);
+      if (present && !restored && keys.includes(effort)) {
+        return keys;
       }
-      if (!keys.includes(effort)) {
-        keys.push(effort);
-      }
-      return keys;
+      const others = keys.filter((key) => key !== effort);
+      return present ? [...others, effort] : others;
     },
     getPrototypeOf() {
       return Reflect.getPrototypeOf(target);
     },
   });
+  return { payload, finish };
 }
 
 export function streamWithPayloadPatch(
@@ -235,17 +245,17 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            if (edited && prepareCopiedClear(replacement, patchOptions)) {
-              const patched = copyWithClearedEffort(replacement, "validation");
-              patchPayload(patched);
-              // A reconciler validates the clear and can restore the provider
-              // patch. Without one, the provider's deletion is already final.
-              if (!reconcileEdit && !Object.hasOwn(patched, "reasoning_effort")) {
-                delete replacement.reasoning_effort;
-              } else {
+            const finish = edited && prepareCopiedClear(replacement, patchOptions);
+            if (finish) {
+              patchPayload(replacement);
+              const validated = Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
+              // Without a reconciler the provider's omission is final. A
+              // reconciler can still select a different format for an edit.
+              if (reconcileEdit || validated) {
                 replacement.reasoning_effort = null;
                 reconcileEdit?.(replacement, () => patchPayload(replacement));
               }
+              finish(validated);
             } else {
               patchPayload(replacement);
             }

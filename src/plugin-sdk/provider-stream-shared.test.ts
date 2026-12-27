@@ -64,11 +64,11 @@ it("recognizes the configured thinking object but not an equal replacement", () 
   const plan = resolveOpenAICompatibleEffortTiers({}, "off", ["high"], "off", {
     extra_body: { thinking },
   });
-  expect(plan.keepsThinking({ thinking }, undefined)).toBe(true);
-  expect(plan.keepsThinking({ thinking: { ...thinking } }, undefined)).toBe(false);
-  expect(plan.keepsThinking({}, undefined)).toBe(false);
+  expect(plan.matchingThinking({ thinking }, undefined)).toBe(thinking);
+  expect(plan.matchingThinking({ thinking: { ...thinking } }, undefined)).toBeUndefined();
+  expect(plan.matchingThinking({}, undefined)).toBeUndefined();
   const unconfigured = resolveOpenAICompatibleEffortTiers({}, "off", ["high"]);
-  expect(unconfigured.keepsThinking({}, undefined)).toBe(false);
+  expect(unconfigured.matchingThinking({}, undefined)).toBeUndefined();
 });
 
 it("intersects declared aliases with every subset of account efforts", () => {
@@ -76,7 +76,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     acceptsEdit: expect.any(Function),
     clearsEffort: expect.any(Function),
     prepareCopiedClear: expect.any(Function),
-    keepsThinking: expect.any(Function),
+    matchingThinking: expect.any(Function),
     switchDisabled: expect.any(Function),
     applySwitch: expect.any(Function),
   };

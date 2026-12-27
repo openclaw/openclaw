@@ -151,7 +151,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       clearsEffort,
       prepareCopiedClear,
       configuredThinking,
-      keepsThinking,
+      matchingThinking,
       configuredSwitch,
       acceptsEdit,
       applySwitch,
@@ -190,7 +190,8 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       context,
       options,
       (payload) => {
-        const keepThinking = keepsThinking(payload, options);
+        const thinking = matchingThinking(payload, options);
+        const keepThinking = thinking !== undefined;
         const applied = override && payload.reasoning_effort === override ? override : undefined;
         if (turnOff) {
           // An off alias can reach the encoder as an enabled request. Keep
@@ -222,8 +223,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         if (reasoningEffort) {
           // Dropping an unsupported scalar must not add an enabled effort
           // alongside the operator's explicit disabled switch.
-          const keepDisabled =
-            keepThinking && isRecord(payload.thinking) && payload.thinking.type === "disabled";
+          const keepDisabled = isRecord(thinking) && thinking.type === "disabled";
           const selected =
             applied ?? (keepDisabled || configuredSwitch === false ? undefined : effort);
           if (selected) {
@@ -239,7 +239,17 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
               delete payload.thinking;
             }
           } else {
-            delete payload.reasoning_effort;
+            // A configured thinking object alone keeps an admitted clear in
+            // place. Only explicit off switches and missing tiers remove the
+            // scalar before reconciliation, which changes its wire order.
+            if (
+              omitEffort ||
+              disabled ||
+              configuredSwitch === false ||
+              !prepareCopiedClear(payload, options)
+            ) {
+              delete payload.reasoning_effort;
+            }
             // A proxy that forbids scalar effort may read only its own switch.
             // Match it to the configured value even after a payload replacement.
             const enabled = configuredSwitch ?? !keepDisabled;
@@ -257,9 +267,10 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
       },
       (payload, restore) => {
-        const retained = prepareCopiedClear(payload, options);
-        if (retained && omitEffort) {
-          delete payload.reasoning_effort;
+        if (prepareCopiedClear(payload, options)) {
+          if (omitEffort) {
+            delete payload.reasoning_effort;
+          }
           return;
         }
         const scalar = payload.reasoning_effort;
@@ -294,9 +305,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           ) {
             payload.reasoning_effort = scalar;
           }
-        } else if (configuredSwitch && !retained) {
-          // A draft already applied this switch. A second write on the
-          // returned copy can let a setter replace the validated clear.
+        } else if (configuredSwitch) {
           applySwitch(payload, true);
         }
       },

@@ -3,7 +3,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copiedPayloadOverrides,
   copyWithClearedEffort,
-  hasPayloadSerializer,
+  type CopiedClear,
+  payloadSerializer,
   reasoningResponseOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -95,7 +96,7 @@ function completeCopiedValue(saved: unknown, value: unknown): boolean {
     }
     if (
       seen.has(copy) ||
-      hasPayloadSerializer(copy) ||
+      payloadSerializer(copy) ||
       (original &&
         (Array.isArray(original) !== Array.isArray(copy) || !retainsConfiguredKeys(original, copy)))
     ) {
@@ -237,7 +238,7 @@ function createCopiedClearPolicy(
     object,
     { body: Record<string, unknown>; template: typeof template }
   >();
-  const copies = new WeakMap<object, { prepare?: () => void }>();
+  const copies = new WeakMap<object, CopiedClear>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const state = { copies, thinking, enabled: false };
   return {
@@ -282,19 +283,22 @@ function createCopiedClearPolicy(
           }
           // The configured key order also applies to utility completions.
           // Only a provider that validates copied clears can override it.
+          const serializer = state.enabled ? payloadSerializer(replacement) : undefined;
           const scalar =
             state.enabled &&
-            !hasPayloadSerializer(replacement) &&
+            (!serializer || serializer.get) &&
             Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
           const retained = original && scalar && retainedClear(replacement, scalar);
           // A switch setter can replace even a writable data property.
           // Isolate the clear before applying any configured or provider switch.
-          const copy = retained ? copyWithClearedEffort(replacement, "request") : replacement;
+          const clear = retained ? copyWithClearedEffort(replacement, serializer) : undefined;
+          const copy = clear?.payload ?? replacement;
           if (local) {
             controls.set(copy, local);
           }
-          if (retained) {
+          if (clear && original) {
             copies.set(copy, {
+              finish: clear.finish,
               prepare: captureCopiedEdits(original, copy, body, template, thinking),
             });
           } else {

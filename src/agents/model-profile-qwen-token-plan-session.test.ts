@@ -629,6 +629,115 @@ it("validates edits to a shared thinking object like edits to a deep copy", asyn
   expect(configured.thinking.type).toBe("enabled");
 });
 
+it.each([
+  ["zai", "glm-5.2", "high", false],
+  ["zai", "glm-5.2", "high", true],
+  ["xiaomi", "mimo-v2.5", "off", true],
+] as const)(
+  "applies a copied %s switch once on %s %s (clear %s)",
+  async (providerId, id, level, clear) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+    });
+    const body = {
+      ...(providerId === "zai" ? { thinking: { type: "disabled" } } : {}),
+      ...(clear ? { reasoning_effort: null } : {}),
+    };
+    const stream = configuredTransport(model, level, { extra_body: body });
+    let state: unknown;
+    let reads = 0;
+    let writes = 0;
+    const sent = await captureCompletion(model, level).send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        set thinking(value: unknown) {
+          writes++;
+          assert(writes === 1, "duplicate write");
+          state = value;
+        },
+        get thinking() {
+          reads++;
+          assert(reads <= 2, "repeated thinking validation");
+          return state;
+        },
+      };
+    });
+    expect(writes).toBe(1);
+    expect(reads).toBe(providerId === "zai" ? 2 : 1);
+    expect(sent).toMatchObject({ thinking: { type: "disabled" } });
+    if (clear) {
+      expect(sent).toHaveProperty("reasoning_effort", null);
+    } else {
+      expect(sent).not.toHaveProperty("reasoning_effort");
+    }
+  },
+);
+
+it.each([false, true])(
+  "settles effort before derived fields with supportsTools %s",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      const copy: Record<string, unknown> = {
+        ...input,
+        set thinking(value: unknown) {
+          Object.assign(this, { mode: value, reasoning_effort: "max" });
+        },
+        get temperature() {
+          return copy.reasoning_effort === null ? 0.3 : 0.9;
+        },
+      };
+      return copy;
+    });
+    expect(sent).toMatchObject({
+      mode: { type: "enabled" },
+      reasoning_effort: null,
+      temperature: 0.3,
+    });
+  },
+);
+
+it.each(["inherited", "own", "snapshot"])(
+  "resolves the %s serializer getter only at encoding",
+  async (style) => {
+    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+    let reads = 0;
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      const copy = { ...input };
+      const owner = style === "inherited" ? {} : copy;
+      if (owner !== copy) {
+        Object.setPrototypeOf(copy, owner);
+      }
+      Object.defineProperty(owner, "toJSON", {
+        get() {
+          reads++;
+          const fields = { ...copy };
+          return style === "snapshot" ? () => fields : undefined;
+        },
+      });
+      return copy;
+    });
+    expect(reads).toBe(1);
+    expect(sent).toMatchObject({
+      thinking: { type: "enabled" },
+      reasoning_effort: style === "snapshot" ? "high" : null,
+    });
+  },
+);
+
 it.each(["method", "accessor", "lazy"])(
   "uses the validated instance for a custom %s serializer",
   async (style) => {
