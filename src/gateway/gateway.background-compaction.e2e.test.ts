@@ -977,34 +977,51 @@ it.each(["is stale", "is stale after a restart"])(
   180_000,
 );
 
-it.each([false, true])(
-  "saves the notes that failed beside an idle summary before it applies it (restarted: %s)",
-  async (restarted) => {
-    contextWindow = 400_000;
-    await start("memory");
-    const key = `agent:main:idle-notes-failed-${restarted}`;
-    summaries = "write";
-    notes = "fail";
-    await fill(key, 250_000);
-    const { idle } = await runIdleSummary(key);
-    await idle;
-    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-    await waitForSessionMaintenance(key);
-    await send(key, "Asked with the summary ready", 345_000);
-    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 2 }));
-    await waitForSessionMaintenance(key);
-    if (restarted) {
-      await chat.restart();
-      promptCacheKeepWarmState.held.clear();
-    }
-    notes = "write";
-    requests.length = 0;
-    await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["notes", "answer"]);
-    expect(compactions(key)).toBe(1);
-  },
-  180_000,
-);
+it("saves the notes that failed beside an idle summary before it applies it", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:idle-notes-failed";
+  summaries = "write";
+  notes = "fail";
+  await fill(key, 250_000);
+  const { idle } = await runIdleSummary(key);
+  await idle;
+  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForSessionMaintenance(key);
+  await send(key, "Asked with the summary ready", 345_000);
+  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 2 }));
+  await waitForSessionMaintenance(key);
+  notes = "write";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["notes", "answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("saves notes that a restart stopped beside an idle summary before it replaces the history", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:idle-notes-stopped";
+  summaries = "write";
+  notes = "hold";
+  await fill(key, 250_000);
+  const { idle } = await runIdleSummary(key);
+  await idle;
+  await until(() => expect(held).toHaveLength(1));
+  expect(stored(key)?.idleSummary).toBeUndefined();
+  notes = "write";
+  await chat.restart();
+  promptCacheKeepWarmState.held.clear();
+  requests.length = 0;
+  await send(key, "Asked after the restart", 330_000);
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  expect(requests).toEqual(["answer", "summary", "notes"]);
+  await send(key, "Asked with the summary ready", 345_000);
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
 
 it("saves notes again when an early summary replaces an idle one", async () => {
   contextWindow = 400_000;

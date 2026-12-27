@@ -90,7 +90,11 @@ import {
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  restoreHeldIdleSummary,
+  settleIdleSummaryNotes,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
@@ -1018,7 +1022,7 @@ async function scheduleIdleMemoryFlush(
   cfg: OpenClawConfig,
   candidate: Candidate,
   entry: SessionEntry,
-  idle: PromptCacheIdleCompaction,
+  target: SessionTranscriptTargetBinding,
   turn: {
     model: { provider: string; model: string; authProfileId?: string };
     requester: SessionForkRequester;
@@ -1071,8 +1075,9 @@ async function scheduleIdleMemoryFlush(
     compactionPending: true,
   });
   if (request) {
-    idle.notesDue = true;
     runOutsideAsyncWorkScope(() => scheduleSessionMaintenance(request));
+  } else {
+    await settleIdleSummaryNotes(candidateKey(agentId, sessionKey), target);
   }
 }
 
@@ -1360,22 +1365,17 @@ async function processCandidate(
       source,
       route: model,
       ...summary,
+      notesDue: true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
         storePath: current.storePath,
       },
     };
-    const hold = async () => {
-      preparation.hold(idle);
-      if (state.held.get(key, target) === idle) {
-        await persistIdleSummary(idle);
-      }
-    };
     if (current === candidate) {
-      await hold();
-      if (summarize) {
-        await scheduleIdleMemoryFlush(cfg, candidate, entry, idle, {
+      preparation.hold(idle);
+      if (summarize && state.held.get(key, target) === idle) {
+        await scheduleIdleMemoryFlush(cfg, candidate, entry, target, {
           model,
           requester,
           personalProfile,
@@ -1400,10 +1400,7 @@ async function processCandidate(
           Boolean(writing?.summary.early),
         )
       ) {
-        if (writing?.summary.early) {
-          idle.notesDue = true;
-        }
-        await hold();
+        preparation.hold(idle);
       }
     }
   }
