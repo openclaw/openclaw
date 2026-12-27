@@ -626,18 +626,22 @@ it("explains why a saved profile can still win after a provider SecretRef is sav
   expect(reply).not.toMatch(/paste-api-key|synthetic-original|SAVED_KEY|fireworks:existing/u);
 });
 
-it("checks the existing Fireworks profile before suggesting key entry", () => {
-  const provider = "fireworks";
-  const config = applyAuthProfileConfig(
-    {},
-    { profileId: "fireworks:manual", provider, mode: "api_key" },
-  );
-  const reply = guidance(provider, config);
-  expect(reply).toContain("models auth list --provider fireworks --agent AGENT_ID --json");
-  expect(reply).toContain("Add account");
-  expect(reply).toContain("Replace");
-  expect(reply).not.toMatch(/paste-api-key|fireworks:manual|select Connect/u);
-});
+it.each(["profile", "order"])(
+  "does not infer the Models button from a Fireworks %s in shared config",
+  (source) => {
+    const provider = "fireworks";
+    const profileId = "fireworks:manual";
+    const config =
+      source === "profile"
+        ? applyAuthProfileConfig({}, { profileId, provider, mode: "api_key" })
+        : { auth: { order: { [provider]: [profileId] } } };
+    const reply = guidance(provider, config);
+    expect(reply).toContain("models auth list --provider fireworks --agent AGENT_ID --json");
+    expect(reply).toContain("choose Connect if shown, or Add account");
+    expect(reply).toContain("For one saved key, choose Replace");
+    expect(reply).not.toMatch(/paste-api-key|fireworks:manual|in the catalog/u);
+  },
+);
 
 it.each(["byteplus", "volcengine"])(
   "keeps a shared %s login separate from endpoint credentials",

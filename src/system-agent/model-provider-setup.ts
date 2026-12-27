@@ -20,6 +20,7 @@ import {
   formatProviderLoginControlUiHandoff,
   isInstallableProviderLoginChoice,
   PROVIDER_LOGIN_CONTROLS,
+  PROVIDER_ROW_LOGIN_CONTROLS,
   type ProviderChannelLoginChoice,
   resolveProviderChannelLoginChoice,
   usesProviderSetupWizard,
@@ -27,7 +28,6 @@ import {
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { formatHumanList } from "../shared/human-list.js";
 
-const ADD_ACCOUNT = "Select Add account on the provider row to see sign-in options.";
 const KEY_PRECEDENCE =
   "A saved profile or environment key can take precedence over a new SecretRef. To rotate a key, update the credential in use.";
 const REPLACE_KEY =
@@ -90,9 +90,9 @@ function setupAlias(
     : "ambiguous";
 }
 
-function signInSteps(choices: ProviderChannelLoginChoice[], connected = false): string {
+function signInSteps(choices: ProviderChannelLoginChoice[], useRow = false): string {
   const [only] = choices;
-  if (!connected && only && choices.length === 1) {
+  if (!useRow && only && choices.length === 1) {
     return formatProviderLoginControlUiHandoff(only);
   }
   const labels = (methods: ProviderChannelLoginChoice[]) =>
@@ -104,7 +104,7 @@ function signInSteps(choices: ProviderChannelLoginChoice[], connected = false): 
     steps.push(`Open Settings → Models → Find local models and choose ${labels(wizard)}.`);
   }
   if (connect.length) {
-    steps.push(connected ? ADD_ACCOUNT : PROVIDER_LOGIN_CONTROLS);
+    steps.push(useRow ? PROVIDER_ROW_LOGIN_CONTROLS : PROVIDER_LOGIN_CONTROLS);
     steps.push(`Choose ${labels(connect)}.`);
   }
   return steps.join(" ");
@@ -215,7 +215,7 @@ function providerSteps(input: string): string {
       (account && account.mode !== "api_key" && !token)
     ) {
       const scope = shared ? "Gateway config sets this credential for all agents. " : "";
-      return `${scope}${inspect} ${ADD_ACCOUNT} ${REPLACE_KEY}`;
+      return `${scope}${inspect} ${PROVIDER_ROW_LOGIN_CONTROLS} ${REPLACE_KEY}`;
     }
     if (token) {
       return `${inspect} For a new sign-in, the wizard can create a separate profile. ${signInSteps([token])}`;

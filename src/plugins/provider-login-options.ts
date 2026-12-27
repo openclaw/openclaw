@@ -249,8 +249,9 @@ export function usesProviderSetupWizard(choice: ProviderChannelLoginChoice): boo
   return Boolean(choice.appGuidedDiscovery || choice.appSetupWizardOnly);
 }
 
-export const PROVIDER_LOGIN_CONTROLS =
-  "Open Settings → Models and select Connect on the provider’s card in the catalog. On an existing provider row, select Add account.";
+export const PROVIDER_ROW_LOGIN_CONTROLS =
+  "On the provider row, choose Connect if shown, or Add account for another sign-in.";
+export const PROVIDER_LOGIN_CONTROLS = `Open Settings → Models and select Connect on the provider’s card in the catalog. ${PROVIDER_ROW_LOGIN_CONTROLS}`;
 
 export function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
   if (usesProviderSetupWizard(choice)) {
