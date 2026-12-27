@@ -186,32 +186,23 @@ export async function loadSessionEntryForAdmission(
                 retainSessionEntryReadFacts(options, request, initial, before);
               }
               const entry = initial.entries.find((row) => row.sessionKey === sessionKey)?.entry;
-              const nativeIncarnation = nativeOwner.incarnation;
               const createClaim = (
                 borrowed: OpenClawAgentDatabaseExecution,
                 admittedEntry: SessionAdmissionEntryIdentity | undefined,
               ): ActorSessionAdmissionClaim => {
-                let currentGeneration = borrowed.captureGenerationClaim();
-                const generation = {
-                  identity: currentGeneration.identity,
-                  get incarnation() {
-                    return currentGeneration.incarnation;
-                  },
-                  assertCurrent() {
-                    // Retain the logical borrower and physical file, including its birthtime.
-                    borrowed.assertCurrent();
-                    try {
-                      currentGeneration.assertCurrent();
-                    } catch (error) {
-                      // Another operation may have recovered an idle worker. Never reopen here.
-                      const successor = borrowed.capturePreparedGenerationClaim();
-                      if (!successor || successor.identity !== generation.identity) {
-                        throw error;
-                      }
-                      successor.assertCurrent();
-                      currentGeneration = successor;
+                let generation = borrowed.captureGenerationClaim();
+                const assertGenerationCurrent = () => {
+                  try {
+                    generation.assertCurrent();
+                  } catch (error) {
+                    // An idle worker can retire between reads. Follow only a prepared
+                    // successor on this borrower and file, never reopen during validation.
+                    const next = borrowed.capturePreparedGenerationClaim();
+                    if (!next || next.identity !== generation.identity) {
+                      throw error;
                     }
-                  },
+                    generation = next;
+                  }
                 };
                 const identity = borrowed.fileIdentity;
                 if (!identity) {
@@ -240,13 +231,11 @@ export async function loadSessionEntryForAdmission(
                     target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
                   },
                   async acquireSessionActor(lifetime) {
-                    borrowed.assertCurrent();
-                    generation.assertCurrent();
+                    assertGenerationCurrent();
                     lifetime.assertCurrent();
                     const { captureDurableSessionActor } =
                       await import("./session-actor-durable.js");
-                    borrowed.assertCurrent();
-                    generation.assertCurrent();
+                    assertGenerationCurrent();
                     lifetime.assertCurrent();
                     return captureDurableSessionActor({
                       database: { ...options, path: borrowed.path },
@@ -257,21 +246,21 @@ export async function loadSessionEntryForAdmission(
                   reader: admitted
                     ? createAdmittedSessionEntryCohortReader({
                         execution: borrowed,
-                        generation,
+                        assertCurrent: assertGenerationCurrent,
                         database: { ...target.database, env },
                         sessionKey,
                         logicalAgentId: target.logicalAgentId,
                         storePaths: [storePath, target.sourcePath],
                         expected: {
-                          incarnation: nativeIncarnation,
+                          incarnation: generation.incarnation,
                           sessions: [{ sessionKey, ...admitted }],
                         },
                       })
                     : undefined,
-                  assertCurrent: () => generation.assertCurrent(),
+                  assertCurrent: assertGenerationCurrent,
                   isCurrent() {
                     try {
-                      generation.assertCurrent();
+                      assertGenerationCurrent();
                       return true;
                     } catch {
                       return false;
@@ -279,7 +268,7 @@ export async function loadSessionEntryForAdmission(
                   },
                   release: () => borrowed.release(),
                   async afterTransition({ previous, current }, assertOwnerCurrent) {
-                    generation.assertCurrent();
+                    assertGenerationCurrent();
                     assertOwnerCurrent();
                     if (
                       previous?.sessionId !== admitted?.sessionId ||
@@ -296,7 +285,7 @@ export async function loadSessionEntryForAdmission(
                       { expectedIdentity, requestedPath: storePath },
                     );
                     try {
-                      generation.assertCurrent();
+                      assertGenerationCurrent();
                       assertOwnerCurrent();
                       return createClaim(successor, {
                         sessionId: current.sessionId,

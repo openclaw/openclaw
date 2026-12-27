@@ -68,7 +68,7 @@ export async function readAdmittedSessionEntry(
 /** Admission already owns this execution; the reader neither opens nor promotes storage. */
 export function createAdmittedSessionEntryCohortReader(params: {
   execution: OpenClawAgentDatabaseExecution;
-  generation: AgentDatabaseGenerationClaim;
+  assertCurrent: () => void;
   database: PreparedSessionEntryWorkerRead["database"];
   sessionKey: string;
   logicalAgentId: string;
@@ -80,9 +80,13 @@ export function createAdmittedSessionEntryCohortReader(params: {
     env: Object.freeze({ ...params.database.env }),
   });
   const expected = structuredClone(params.expected);
-  const assertOwnerCurrent = () => {
-    params.execution.assertCurrent();
-    params.generation.assertCurrent();
+  const captureReadGeneration = () => {
+    params.assertCurrent();
+    const generation = params.execution.capturePreparedGenerationClaim();
+    if (!generation) {
+      throw new SessionEntryChangedDuringReadError();
+    }
+    return generation;
   };
   return {
     database,
@@ -91,20 +95,10 @@ export function createAdmittedSessionEntryCohortReader(params: {
     storePaths: Object.freeze([
       ...new Set([...params.storePaths, database.path].map((p) => path.resolve(p))),
     ]),
-    assertCurrent: assertOwnerCurrent,
+    assertCurrent: params.assertCurrent,
     async readEntry(assertCallerCurrent, projection) {
-      assertOwnerCurrent();
+      const generation = captureReadGeneration();
       assertCallerCurrent();
-      const generation = params.execution.capturePreparedGenerationClaim();
-      if (!generation) {
-        throw new SessionEntryChangedDuringReadError();
-      }
-      const assertCurrent = () => {
-        // Recovery between reads must not accept a read across a native retirement.
-        generation.assertCurrent();
-        assertOwnerCurrent();
-        assertCallerCurrent();
-      };
       const request = {
         sessionKeys: [params.sessionKey],
         snapshotFields: projection === "list" ? [] : projection === "full" ? undefined : projection,
@@ -116,7 +110,9 @@ export function createAdmittedSessionEntryCohortReader(params: {
           targetDiscoveryLane,
         ),
       );
-      assertCurrent();
+      // A replacement can serve the next read, never validate this result.
+      generation.assertCurrent();
+      assertCallerCurrent();
       const entry = read.entries.find((row) => row.sessionKey === params.sessionKey)?.entry;
       const admitted = expected.sessions.find(
         (session) => session.sessionKey === params.sessionKey,
@@ -125,7 +121,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
         !entry ||
         !admitted ||
         !read.source ||
-        read.source.databaseIdentity !== params.generation.identity ||
+        read.source.databaseIdentity !== generation.identity ||
         entry.sessionId !== admitted.sessionId ||
         entry.lifecycleRevision !== admitted.lifecycleRevision
       ) {
@@ -134,7 +130,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
       return { entry, source: read.source };
     },
     async withRead(request, assertCallerCurrent, consume) {
-      assertOwnerCurrent();
+      params.assertCurrent();
       assertCallerCurrent();
       const captured = structuredClone({
         ...request,
@@ -144,14 +140,20 @@ export function createAdmittedSessionEntryCohortReader(params: {
           agentId: params.logicalAgentId,
         },
       });
-      let assertNativeCurrent: (() => void) | undefined;
-      const assertCurrent = () => {
-        if (!assertNativeCurrent) {
+      let active:
+        | { generation: AgentDatabaseGenerationClaim; assertUnchanged: () => void }
+        | undefined;
+      const currentRead = () => {
+        if (!active) {
           throw new Error("Session cohort consumption has ended");
         }
-        assertNativeCurrent();
-        assertOwnerCurrent();
+        return active;
+      };
+      const assertCurrent = () => {
+        const read = currentRead();
+        read.generation.assertCurrent();
         assertCallerCurrent();
+        read.assertUnchanged();
       };
       const source = createSessionWorkerExecutionSource(
         assertCurrent,
@@ -161,7 +163,11 @@ export function createAdmittedSessionEntryCohortReader(params: {
         source,
         async (worker) => {
           const before = readSqliteDatabaseWriteTokenForPath(database.path);
-          const cached = readRetainedSessionEntryFacts(database, captured, params.generation);
+          const cached = readRetainedSessionEntryFacts(
+            database,
+            captured,
+            currentRead().generation,
+          );
           const read =
             cached ?? (await worker.execute({ type: "session.entry.read", input: captured }));
           assertCurrent();
@@ -181,23 +187,19 @@ export function createAdmittedSessionEntryCohortReader(params: {
             runOpenClawAgentWriteAdmissions(
               [database],
               async () => {
-                assertOwnerCurrent();
-                const generation = params.execution.capturePreparedGenerationClaim();
-                if (!generation) {
-                  throw new SessionEntryChangedDuringReadError();
-                }
-                // Capture after FIFO wait, then pin this generation through read and consume.
+                // Pin after the FIFO wait. Cached facts, worker reads and the consumer
+                // must all use that one generation, even if another reader recovers.
+                const generation = captureReadGeneration();
                 captured.expected.incarnation = generation.incarnation;
-                const assertUnchanged = captureSessionEntryNativeMutationWitness([database]);
-                assertNativeCurrent = () => {
-                  generation.assertCurrent();
-                  assertUnchanged();
+                active = {
+                  generation,
+                  assertUnchanged: captureSessionEntryNativeMutationWitness([database]),
                 };
                 try {
                   assertCurrent();
                   return await run();
                 } finally {
-                  assertNativeCurrent = undefined;
+                  active = undefined;
                 }
               },
               signal,
