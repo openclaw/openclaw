@@ -989,12 +989,11 @@ describe("runCopilotAttempt", () => {
     await attempt;
 
     const context = { accountId: "account-a", runId: "run-1", sessionId: "session-1" };
-    expectHook(beforeCompaction, { messageCount: 0, sessionFile: "session.json" }, context);
+    expectHook(beforeCompaction, { sessionFile: "session.json" }, context);
     expectHook(
       afterCompaction,
       {
         compactedCount: 4,
-        messageCount: 0,
         sessionFile: "session.json",
       },
       context,

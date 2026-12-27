@@ -1,5 +1,7 @@
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import {
+  isSessionTranscriptProjectionUnavailableError,
+  recoverSessionTranscriptProjection,
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
@@ -48,11 +50,25 @@ function createAgentHookHistorySource(
         await restoreSessionColdTranscript(scope, () => signal?.throwIfAborted());
       }
       await waitForSessionTranscriptProjection(scope, signal);
-      const page = await readSessionTranscriptBoundedMessageTailPageAsync(
-        scope,
-        { maxBytes, maxMessages, offset: before },
-        signal,
-      );
+      const read = () =>
+        readSessionTranscriptBoundedMessageTailPageAsync(
+          scope,
+          { maxBytes, maxMessages, offset: before },
+          signal,
+        );
+      const page = await read().catch(async (error: unknown) => {
+        if (
+          !isSessionTranscriptProjectionUnavailableError(error) ||
+          error.reason !== "rebuilding" ||
+          error.sessionId !== scope.sessionId
+        ) {
+          throw error;
+        }
+        await recoverSessionTranscriptProjection(scope, signal ?? new AbortController().signal, () =>
+          signal?.throwIfAborted(),
+        );
+        return await read();
+      });
       const contiguous = page.events.slice(
         page.events.length - Math.min(page.events.length, page.newestContiguousEventCount),
       );
