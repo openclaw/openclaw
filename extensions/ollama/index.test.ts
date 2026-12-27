@@ -406,7 +406,7 @@ describe("ollama plugin", () => {
       models: ["embedding-model"],
       capabilities: ["embedding"],
       error:
-        "No Ollama chat models are available at http://ollama-host:11434.\nPull a chat model first, then re-run setup.",
+        "No usable Ollama chat models are available at http://ollama-host:11434.\nPull a chat model with at least 4000 tokens of context, then re-run setup.",
     },
     {
       name: "refuses to pull an unavailable local model during destructive-reset preflight",

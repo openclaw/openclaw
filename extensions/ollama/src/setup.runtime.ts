@@ -3,6 +3,7 @@ import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plu
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
+import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -392,6 +393,27 @@ function requireOllamaChatModel(model: OllamaTagModel): void {
   }
 }
 
+function isUsableOllamaFallback(
+  cfg: OpenClawConfig,
+  baseUrl: string,
+  model: OllamaModelWithContext,
+): boolean {
+  if (isOllamaNonChatModel(model)) {
+    return false;
+  }
+  const configured = applyOllamaProviderConfig(
+    cfg,
+    baseUrl,
+    [model.name],
+    new Map([[model.name, model]]),
+  ).models?.providers?.ollama?.models[0];
+  return (
+    typeof configured?.contextWindow === "number" &&
+    Math.min(configured.contextWindow, configured.contextTokens ?? configured.contextWindow) >=
+      CONTEXT_WINDOW_HARD_MIN_TOKENS
+  );
+}
+
 export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
 ): Promise<boolean> {
@@ -464,9 +486,15 @@ export async function validateOllamaNonInteractive(
       name: availableName,
       capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
     });
-  } else if (models.every(isOllamaNonChatModel)) {
+  } else {
+    for (const model of models) {
+      const [inspected] = await enrichOllamaModelsWithContext(baseUrl, [model]);
+      if (inspected && isUsableOllamaFallback(ctx.config, baseUrl, inspected)) {
+        return true;
+      }
+    }
     throw new Error(
-      `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
+      `No usable Ollama chat models are available at ${baseUrl}.\nPull a chat model with at least ${CONTEXT_WINDOW_HARD_MIN_TOKENS} tokens of context, then re-run setup.`,
     );
   }
   return true;
@@ -580,7 +608,14 @@ export async function configureOllamaNonInteractive(params: {
     let fallbackModelId: string | undefined;
     for (const name of allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
-      if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
+      if (
+        availableName &&
+        isUsableOllamaFallback(
+          params.nextConfig,
+          baseUrl,
+          await inspectAvailableModel(availableName),
+        )
+      ) {
         fallbackModelId = availableName;
         break;
       }
@@ -588,8 +623,8 @@ export async function configureOllamaNonInteractive(params: {
     if (!fallbackModelId) {
       throw new Error(
         [
-          `No Ollama chat models are available at ${baseUrl}.`,
-          "Pull a chat model first, then re-run setup.",
+          `No usable Ollama chat models are available at ${baseUrl}.`,
+          `Pull a chat model with at least ${CONTEXT_WINDOW_HARD_MIN_TOKENS} tokens of context, then re-run setup.`,
         ].join("\n"),
       );
     }
