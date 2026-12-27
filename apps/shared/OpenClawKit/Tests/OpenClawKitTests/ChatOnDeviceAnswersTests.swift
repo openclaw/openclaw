@@ -544,12 +544,30 @@ struct ChatOnDeviceAnswersTests {
         #expect(chat.model.canAnswerOnDevice(question))
     }
 
-    @Test func `forgetting a Gateway erases its local answers`() async throws {
-        let chat = try await Chat(ScriptedOnDeviceModel([.say("Yes")]))
+    @Test(arguments: [false, true])
+    func `forgetting a Gateway erases its local answers from storage and from the open app`(
+        whileAnswering: Bool) async throws
+    {
+        let gate = OutboxTestGate()
+        let chat = try await Chat(ScriptedOnDeviceModel([.say("Yes")], [.say("Also"), .wait(gate)]))
         let question = try await chat.queue("Is it local?")
         chat.model.answerOnDevice(question)
         try await chat.settled()
+        #expect(chat.shown == ["Is it local?", "Yes"])
+        if whileAnswering {
+            try await chat.model.answerOnDevice(chat.queue("And this?"))
+            await gate.waitUntilStarted()
+        }
+
         try chat.databases.removeGatewayData(gatewayID: "gw-test")
+        chat.answers.forget(gatewayID: "gw-test")
+        await gate.release()
+        try await chat.settled()
+        // Paired again, the same chat opens without a restart.
+        chat.answers.load(sessionKey: "agent:main:main", store: chat.databases.store(gatewayID: "gw-test"))
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(!chat.answers.hasTurns)
         let count = try await chat.databases.stateQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM on_device_turns")
         }

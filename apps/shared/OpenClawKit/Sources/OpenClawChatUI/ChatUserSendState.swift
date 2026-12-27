@@ -76,18 +76,17 @@ struct ChatUserSendPresentation {
     {
         guard viewModel.outboxStatesByMessageID.count > 1 else { return [] }
         var continuations: Set<ChatAssistantListCell.ID> = []
-        var previous: (id: ChatAssistantListCell.ID, offersAnswer: Bool)?
+        var previous: ChatAssistantListCell.ID?
         for cell in cells {
             guard case let .row(.message(message))? = cell.part,
                   viewModel.outboxState(for: message.id) != nil,
-                  let send = Self(message: message, viewModel: viewModel), send.phase == .queued
+                  Self(message: message, viewModel: viewModel)?.phase == .queued
             else {
                 previous = nil
                 continue
             }
-            let offersAnswer = send.answerOnDevice != nil
-            if let previous, offersAnswer || !previous.offersAnswer { continuations.insert(previous.id) }
-            previous = send.onDeviceNote == nil ? (cell.id, offersAnswer) : nil
+            if let previous { continuations.insert(previous) }
+            previous = cell.id
         }
         return continuations
     }
@@ -100,16 +99,19 @@ struct ChatUserSendPresentation {
 /// Only actionable delivery states need a line below the bubble.
 struct ChatUserMessageStatus: View {
     let send: ChatUserSendPresentation
+    /// The next message carries the "Queued" label for this one too.
+    private let queueContinues: Bool
 
     static var queuedLabel: Text {
         Text("Queued")
     }
 
     init?(send: ChatUserSendPresentation?, queueContinues: Bool = false) {
-        if queueContinues, send?.phase == .queued { return nil }
         guard let send, send.phase != .sending, send.phase != .uploading, send.phase != .answeringOnDevice
         else { return nil }
+        if queueContinues, send.phase == .queued, send.answerOnDevice == nil, send.onDeviceNote == nil { return nil }
         self.send = send
+        self.queueContinues = queueContinues
     }
 
     var body: some View {
@@ -118,16 +120,20 @@ struct ChatUserMessageStatus: View {
             EmptyView()
         case .queued:
             HStack(spacing: 0) {
-                Self.queuedLabel
-                    .foregroundStyle(.secondary)
+                if !self.queueContinues {
+                    Self.queuedLabel
+                        .foregroundStyle(.secondary)
+                    if self.send.onDeviceNote != nil || self.send.answerOnDevice != nil {
+                        Text(verbatim: " · ")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
                 if let note = self.send.onDeviceNote {
-                    Text(verbatim: " · " + note)
+                    Text(verbatim: note)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("chat-on-device-note")
                 } else if let answer = self.send.answerOnDevice {
-                    Text(verbatim: " · ")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
                     ChatOnDeviceLineButton(title: answer.title, action: answer.start)
                         .accessibilityIdentifier("chat-answer-on-device")
                 }

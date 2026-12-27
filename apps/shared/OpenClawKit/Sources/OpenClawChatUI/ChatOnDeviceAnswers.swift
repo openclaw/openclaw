@@ -126,6 +126,15 @@ public final class OpenClawOnDeviceAnswers {
         }
     }
 
+    /// The saved answers are already gone; a chat left on screen must not keep a copy.
+    public func forget(gatewayID: String) {
+        if self.answering?.gatewayID == gatewayID { self.stop() }
+        self.loadGeneration += 1
+        if self.loadedChat?.gatewayID == gatewayID { self.loadedChat = nil }
+        self.turns.removeAll { $0.gatewayID == gatewayID }
+        self.viewModel?.markTimelineChanged()
+    }
+
     // MARK: - Answering
 
     func answer(

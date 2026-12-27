@@ -199,6 +199,39 @@ struct ChatSessionRoutingRestoreTests {
     }
 
     @Test(arguments: [false, true])
+    @MainActor func `forgetting a Gateway clears its local answers from the open app`(
+        interrupted: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        let model = fixture.model
+        _ = try await fixture.seed("before-forget")
+        let databases = try #require(await model.prepareClientDatabases())
+        let answers = model.chatPresentation.onDeviceAnswers
+        let turn = OpenClawOnDeviceTurn(
+            gatewayID: fixture.gatewayID,
+            id: "local",
+            sessionKey: "agent:main:main",
+            agentID: "main",
+            question: "Is it local?",
+            replyToID: nil,
+            answer: "Yes",
+            askedAt: 1,
+            afterMessageID: "m0",
+            readWholeChat: true)
+        answers.restore(.init(gatewayID: fixture.gatewayID, sessionKey: turn.sessionKey, turns: [turn]))
+        #expect(answers.hasTurns)
+        if interrupted {
+            try databases.stageGatewayRemoval(gatewayID: fixture.gatewayID)
+            model.setScenePhase(.active)
+        } else {
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: fixture.gatewayID))
+            try #require(model.commitChatOfflineDataRemoval(gatewayID: fixture.gatewayID))
+        }
+        #expect(!answers.hasTurns)
+    }
+
+    @Test(arguments: [false, true])
     @MainActor func `retiring storage invalidates pending snapshot`(cancelRemoval: Bool) async throws {
         let fixture = try RoutingRestoreFixture()
         defer { fixture.close() }

@@ -1294,7 +1294,7 @@ final class NodeAppModel {
         defer { self.activeChatOfflineRemovals.withLock { _ = $0.remove(gatewayKey) } }
         do {
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID, replacingPairing: replacingPairing) {
-                self.watchReplyCoordinator?.retire(gatewayStableID: $0)
+                self.chatClientStateErased(gatewayID: $0)
             }
             self.quarantinedChatOfflineGatewayIDs.remove(gatewayKey)
             self.chatTranscriptCachesByGatewayID.removeValue(forKey: gatewayKey)
@@ -1316,6 +1316,11 @@ final class NodeAppModel {
         }
     }
 
+    private func chatClientStateErased(gatewayID: String) {
+        self.watchReplyCoordinator?.retire(gatewayStableID: gatewayID)
+        self.chatPresentation.onDeviceAnswers.forget(gatewayID: gatewayID)
+    }
+
     private func resolvePendingChatOfflineRemovals(
         _ clientDatabases: OpenClawClientDatabases, registeredGatewayIDs: [String])
     {
@@ -1323,7 +1328,7 @@ final class NodeAppModel {
             registeredGatewayIDs: registeredGatewayIDs,
             excludingActiveGatewayIDs: self.activeChatOfflineRemovals.withLock { $0.map(\.rawValue) })
         {
-            self.watchReplyCoordinator?.retire(gatewayStableID: $0)
+            self.chatClientStateErased(gatewayID: $0)
         }
         let recoveredGatewayIDs = self.quarantinedChatOfflineGatewayIDs.filter {
             !clientDatabases.hasPendingGatewayRemoval(gatewayID: $0.rawValue)

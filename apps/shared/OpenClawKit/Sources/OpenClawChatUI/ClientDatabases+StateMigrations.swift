@@ -258,12 +258,6 @@ extension OpenClawClientDatabases {
                 PRIMARY KEY(gateway_id, id)
             ) STRICT;
             CREATE INDEX on_device_turns_chat ON on_device_turns(gateway_id, session_key, asked_at);
-            CREATE TRIGGER on_device_turns_forget
-            AFTER UPDATE OF cleanup_phase ON forgotten_gateways
-            WHEN NEW.cleanup_phase = 2 AND NEW.gateway_id IS NOT NULL
-            BEGIN
-                DELETE FROM on_device_turns WHERE gateway_id = NEW.gateway_id;
-            END;
             """)
         }
     }

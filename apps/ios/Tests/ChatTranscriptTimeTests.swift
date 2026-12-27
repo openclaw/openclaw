@@ -36,4 +36,11 @@ struct ChatTranscriptTimeTests {
             }
         }
     }
+
+    @Test func `a run of queued messages shares one label but keeps each offer to answer`() {
+        var send = ChatUserSendPresentation(phase: .queued)
+        #expect(ChatUserMessageStatus(send: send, queueContinues: true) == nil)
+        send.answerOnDevice = ("Answer on this iPhone", {})
+        #expect(ChatUserMessageStatus(send: send, queueContinues: true) != nil)
+    }
 }
