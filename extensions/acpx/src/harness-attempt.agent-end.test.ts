@@ -3701,18 +3701,22 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
-  it.each(["Request", "Req", "Request contains"])(
-    "releases an answer that diverges from the repeated detail after %s",
-    async (prefix) => {
-      const { result, onPartialReply } = await streamNotice([
-        invalid.replace(/Request contains an invalid argument\.$/, prefix),
-        " All checks passed.",
-      ]);
-      expect(result.terminal.kind).toBe("ok");
-      expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["All checks passed."]);
-      expect(onPartialReply).toHaveBeenCalledWith({ text: " All checks passed." });
-    },
-  );
+  it.each([
+    "Request",
+    "Req",
+    "Request contains",
+    "Example:",
+    "Example: RES",
+    "Example: RESOURCE_EXHAUSTED (co",
+  ])("releases an answer that diverges from the repeated detail after %s", async (prefix) => {
+    const { result, onPartialReply } = await streamNotice([
+      invalid.replace(/Request contains an invalid argument\.$/, prefix),
+      " All checks passed.",
+    ]);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["All checks passed."]);
+    expect(onPartialReply).toHaveBeenCalledWith({ text: " All checks passed." });
+  });
 
   it("keeps quoted quota text out of the wrapped HTTP 400 classification", async () => {
     const { result } = await streamNotice(
@@ -3825,6 +3829,20 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(onPartialReply).not.toHaveBeenCalled();
     },
   );
+
+  it("validates a quoted code across multiple usage updates", async () => {
+    const { result, onPartialReply } = await streamNotice([
+      invalid.replace(/Request contains an invalid argument\.$/, "Example:"),
+      " RES",
+      "OURCE_EXHAUSTED (co",
+      "de 429): quota",
+    ]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "INVALID_ARGUMENT", status: 400 },
+    });
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
 
   it("holds a quoted diagnostic across a usage update after the colon", async () => {
     const { result, onPartialReply } = await streamNotice([
@@ -3968,13 +3986,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
-  it.each(["<foo", "<antml:other"])(
+  it.each(["<foo", "<antml:other", "<fin", "<antml:thou"])(
     "preserves a usage boundary after literal %s",
     async (literal) => {
       startUnavailableTurn();
       const { result, onPartialReply } = await streamNotice([literal, "Done."]);
       expect(result.assistantTexts).toEqual([literal + "\n\nDone."]);
-      expect(onPartialReply).toHaveBeenCalledWith({ text: literal });
+      expect(onPartialReply).toHaveBeenLastCalledWith({ text: literal + "\n\nDone." });
     },
   );
 
@@ -3988,6 +4006,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     const { result, onPartialReply } = await streamNotice([status, "Done."], undefined, "tool");
     expect(result.assistantTexts).toEqual(["Done."]);
     expect(onPartialReply).toHaveBeenCalledWith({ text: status });
+  });
+
+  it("restores each tentative usage break when a tag becomes literal", async () => {
+    startUnavailableTurn();
+    const { result } = await streamNotice(["<fi", "n", "Done."]);
+    expect(result.assistantTexts).toEqual(["<fi\n\nn\n\nDone."]);
   });
 
   function startUnavailableTurn(read = false, detail = "Busy.", split = false) {

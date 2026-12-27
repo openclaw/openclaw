@@ -190,6 +190,13 @@ const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the 
 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
 
+function mayBecomeQuotedCode(text: string) {
+  const suffix = text.trimStart().replace(/^[A-Z][A-Z_]*/u, "");
+  return (
+    " (code ".startsWith(suffix) || /^ \(code (?:\d{0,2}|\d{3}(?:\)(?::(?: .*)?)?)?)$/u.test(suffix)
+  );
+}
+
 function parseAgyBackendError(body: string) {
   const transport = AGY_TRANSPORT_ERROR.exec(body);
   if (transport) {
@@ -209,7 +216,11 @@ function parseAgyBackendError(body: string) {
     const code = repeated ? repeated[2] : delimiter[1];
     const outer = repeated?.[1] ?? diagnostic.slice(0, delimiter.index);
     const detail = repeated?.[4] ?? diagnostic.slice(delimiter.index + delimiter[0].length);
-    const partialQuote = /:(?: [A-Z][A-Z_]*(?: \([^)]*\)?)?)?$/.test(detail);
+    const colon = detail.lastIndexOf(":");
+    const partialQuote =
+      colon >= 0 &&
+      !/\(code \d{3}\):$/u.test(detail) &&
+      mayBecomeQuotedCode(detail.slice(colon + 1));
     return {
       code,
       status: Number(status),
@@ -217,6 +228,7 @@ function parseAgyBackendError(body: string) {
       complete:
         outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
       openWord: !partialQuote && !outer.startsWith(detail),
+      quotedCode: partialQuote && !outer.startsWith(detail),
       remaining:
         detail && outer.startsWith(detail) ? outer.slice(detail.length).trimStart() : undefined,
     };
@@ -671,6 +683,24 @@ export async function runAcpHarnessAttempt(params: {
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
+  const pendingBreaks: number[] = [];
+  const resolvePendingBreaks = (final: boolean) => {
+    const boundary = pendingBreaks[0];
+    if (boundary === undefined) {
+      return;
+    }
+    const start = segmentText.lastIndexOf("<", boundary - 1);
+    const tag =
+      start >= 0 ? /^<\s*\/?\s*([a-z:]+)\s*\/?>/iu.exec(segmentText.slice(start))?.[1] : undefined;
+    if (tag && SILENT_ENVELOPE_TAGS.includes(tag.toLowerCase())) {
+      pendingBreaks.length = 0;
+    } else if (final || !segmentMayBeSilent) {
+      for (const index of pendingBreaks.toReversed()) {
+        segmentText = segmentText.slice(0, index) + PART_SEPARATOR + segmentText.slice(index);
+      }
+      pendingBreaks.length = 0;
+    }
+  };
   let sawSilentSegment = false;
   let fallbackBoundary: "usage" | "message" | undefined;
   let toolBoundaryPending = false;
@@ -695,6 +725,7 @@ export async function runAcpHarnessAttempt(params: {
     match: RegExpExecArray;
     messageId?: string;
     openWord?: boolean;
+    quotedCode?: string;
     remaining?: string;
   } | null = null;
   const continuesDiagnostic = () => {
@@ -723,6 +754,8 @@ export async function runAcpHarnessAttempt(params: {
       (direct && segmentText.trim()) ||
       (heldNotice.remaining !== undefined &&
         !heldNotice.remaining.startsWith(segmentText.trim())) ||
+      (heldNotice.quotedCode !== undefined &&
+        !mayBecomeQuotedCode(heldNotice.quotedCode + segmentText)) ||
       (heldNotice.openWord && !continuesDiagnostic())
     ) {
       return direct;
@@ -766,6 +799,7 @@ export async function runAcpHarnessAttempt(params: {
       prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
         "silent");
   const finishSegment = () => {
+    resolvePendingBreaks(true);
     if (
       isSilentSegment() ||
       (hasPendingFailure() &&
@@ -792,6 +826,9 @@ export async function runAcpHarnessAttempt(params: {
               messageId: segmentMessageId ?? heldNotice?.messageId,
               openWord: backend?.openWord,
               remaining: backend?.remaining,
+              quotedCode: backend?.quotedCode
+                ? terminalNotice[0].slice(terminalNotice[0].lastIndexOf(":") + 1)
+                : undefined,
             }
           : null;
     }
@@ -2010,12 +2047,14 @@ export async function runAcpHarnessAttempt(params: {
               if (changedId || fallbackBoundary === "message") {
                 finishSegment();
                 heldNotice = null;
-              } else if (
-                fallbackBoundary === "usage" &&
-                (!continuesDiagnostic() || /[.!?]\s*$/u.test(segmentText)) &&
-                !(hasPendingFailure() && segmentMayBeSilent && !isSilentSegment())
-              ) {
-                finishSegment();
+              } else if (fallbackBoundary === "usage") {
+                if (hasPendingFailure() && segmentMayBeSilent && !isSilentSegment()) {
+                  if (segmentText.lastIndexOf("<") > segmentText.lastIndexOf(">")) {
+                    pendingBreaks.push(segmentText.length);
+                  }
+                } else if (!continuesDiagnostic() || /[.!?]\s*$/u.test(segmentText)) {
+                  finishSegment();
+                }
               }
             }
             if (toolBoundaryPending) {
@@ -2038,6 +2077,7 @@ export async function runAcpHarnessAttempt(params: {
               segmentMayBeSilent =
                 mayBecomeAcpSilentText(segmentText) ||
                 (hasPendingFailure() && mayBecomeTaggedSilence(segmentText));
+              resolvePendingBreaks(false);
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
