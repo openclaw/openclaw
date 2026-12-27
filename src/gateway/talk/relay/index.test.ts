@@ -1818,6 +1818,24 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
+    it("points to the chat when the closing answer cannot be spoken", async () => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      fixture.reply("Checking");
+      await fixture.finalAnswer();
+      fixture.sendUserMessage.mockImplementationOnce(() => {
+        throw new Error("socket rejected secret-frame");
+      });
+      await fixture.finishSpeaking();
+      expect(fixture.eventsOf("error")).toEqual([
+        expect.objectContaining({
+          message: "A reply could not be spoken. Check the chat or ask again.",
+        }),
+      ]);
+      expect(JSON.stringify(fixture.eventsOf("error"))).not.toContain("secret-frame");
+      expect(fixture.bridge.close).not.toHaveBeenCalled();
+    });
+
     it.each([
       { start: "forced", cancel: "user", interrupted: false },
       { start: "native", cancel: "user", interrupted: false },

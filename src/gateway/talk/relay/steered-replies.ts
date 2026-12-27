@@ -4,8 +4,8 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
-  REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT,
   REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
+  REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT,
 } from "../../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
@@ -76,12 +76,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
     registration.speakSteeredResult = (text, progress, sentReply) =>
       session.outputOwnership.speak(
-        () => {
-          speakConsultReply(session, text, undefined, progress);
-          if (progress) {
-            registration.onSteeredLineSent?.();
-          }
-        },
+        () => speakConsultReply(session, text, undefined, progress),
         () =>
           !signal.aborted &&
           session.toolResultEpoch === epoch &&
@@ -108,7 +103,6 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     followUps.clear();
   };
-  registration.onSteeredLineSent = () => settleFollowUps(buildAlreadyDeliveredToolResult());
   const deliver = (text: string, sentReply = false) => {
     if (text.trim()) {
       void submitRelayResult(
@@ -144,7 +138,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
     } else if (failed) {
-      settleFollowUps({ result: REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT }, true);
+      settleFollowUps({ result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT }, true);
     } else {
       settleFollowUps(buildAlreadyDeliveredToolResult());
     }

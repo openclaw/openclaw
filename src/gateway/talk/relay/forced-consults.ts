@@ -392,17 +392,11 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const text = readSpeakableRealtimeVoiceToolResult(params.result, {
     maxChars: Number.MAX_SAFE_INTEGER,
   });
-  const lineSent = () => session.activeAgentToolCalls.get(callId)?.onSteeredLineSent?.();
   const speakReply = (reply: string) =>
     speakForcedConsult(
       session,
       forcedConsult,
-      () => {
-        speakConsultReply(session, reply, FORCED_CONSULT_RESULT_MAX_CHARS, !final);
-        if (!final) {
-          lineSent();
-        }
-      },
+      () => speakConsultReply(session, reply, FORCED_CONSULT_RESULT_MAX_CHARS, !final),
       !final && asOptionalRecord(params.result)?.sentReply !== true,
     );
   const providerOptions = suppressedToolResultOptions(session);
@@ -433,9 +427,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       }
     }
     return completeAfterToolResultSubmissions(session, submissions, () => {
-      if (text && submissions.length > 0) {
-        lineSent();
-      }
       broadcastToolResultToOwner(session, {
         callId,
         turnId,

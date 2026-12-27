@@ -593,16 +593,17 @@ it.each([
   },
 );
 
-it.each(["spoken", "refused", "failed"] as const)(
-  "settles a steered follow-up only once the running task's answer reaches the voice (%s)",
+it.each(["spoken", "refused", "failed", "failed after an update"] as const)(
+  "settles a steered follow-up with the outcome of the running task (%s)",
   async (mode) => {
+    const failed = mode === "failed" || mode === "failed after an update";
     await prepare({});
     const started = createDeferredCore<string>();
     const finish = createDeferredCore();
     runCliAgent.mockImplementation(async (params) => {
       started.resolve(params.runId);
       await finish.promise;
-      if (mode === "failed") {
+      if (failed) {
         throw new Error("storage check crashed");
       }
       return answer("Storage check done.", "claude-cli");
@@ -699,23 +700,24 @@ it.each(["spoken", "refused", "failed"] as const)(
             kind: "preamble",
             phase: "end",
             itemId: "answer",
-            progressText: "The guest network is Blue Pelican.",
+            progressText:
+              mode === "spoken" ? "The guest network is Blue Pelican." : "Checking the disks.",
           },
         });
-        await vi.waitFor(() => expect(sent()).toHaveLength(mode === "spoken" ? 2 : 1));
+        await vi.waitFor(() =>
+          expect(sent().filter(({ callId }) => callId === "storage")).toHaveLength(1),
+        );
       }
       const wifi = () => sent().filter(({ callId }) => callId === "wifi");
-      expect(wifi()).toEqual(
-        mode === "spoken" ? [{ callId: "wifi", text: "already_delivered", continues: false }] : [],
-      );
+      expect(wifi()).toEqual([]);
       finish.resolve();
       await vi.waitFor(() => expect(wifi()).toHaveLength(1));
       expect(wifi()[0]?.text).toBe(
-        mode === "failed"
-          ? "OpenClaw stopped without an answer. Details are in the chat."
+        failed
+          ? "OpenClaw stopped before finishing. Details are in the chat."
           : "already_delivered",
       );
-      if (mode === "failed") {
+      if (failed) {
         const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
         expect(wifiCall?.[2]?.suppressResponse).not.toBe(true);
       }

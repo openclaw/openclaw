@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import {
@@ -65,6 +64,7 @@ import {
 import { enqueueRelayVoiceTranscript } from "./voice.js";
 
 const RELAY_OUTPUT_AUDIO_FRAME_BYTES = 960;
+const SPEECH_FAILED_TEXT = "A reply could not be spoken. Check the chat or ask again.";
 const PROVIDER_CANCELLED_CONSULT_PROMPT = [
   "The earlier OpenClaw request was interrupted before it reported back, so its outcome is unknown; some steps may already have happened.",
   "Do not say it finished or that nothing happened. Check what was done before running it again.",
@@ -166,12 +166,14 @@ export function createTalkRealtimeRelaySession(
       return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
     },
     () => bridgeRef.current?.bridge.isConnected() === true,
-    (error, progress) =>
-      progress
-        ? params.context.logGateway.warn(
-            `realtime relay progress update was not spoken; the closing answer still carries it: ${formatErrorMessage(error)}`,
-          )
-        : bridgeRequest.onError?.(toStringifiedError(error)),
+    (error, progress) => {
+      params.context.logGateway.warn(
+        `realtime relay ${progress ? "progress update was not spoken; the closing answer still carries it" : "reply was not spoken"}: ${formatErrorMessage(error)}`,
+      );
+      if (!progress && getActiveRelay()) {
+        emitError(realtimeRelayIssue(SPEECH_FAILED_TEXT, "stream"));
+      }
+    },
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
