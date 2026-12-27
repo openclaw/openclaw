@@ -64,6 +64,9 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
       break;
     }
     retained += start - cursor;
+    if (end >= length && to.startsWith("$&")) {
+      return retained + length - start;
+    }
     const standalone = initial?.next();
     if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
       return retained;

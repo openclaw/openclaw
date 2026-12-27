@@ -473,6 +473,25 @@ describe("model diagnostic lifecycle", () => {
     { buffered: false, transform: "none", expected: "firstlast" },
     {
       buffered: false,
+      transform: "retains literal match across fragments",
+      rewrite: { from: "firstlast", to: "$&!" },
+      expected: "firstlast!",
+    },
+    {
+      buffered: false,
+      transform: "retains regex match across fragments",
+      rewrite: { from: /^firstlast/, to: "$&!" },
+      expected: "firstlast!",
+    },
+    {
+      buffered: false,
+      transform: "replaces entire literal across fragments",
+      rewrite: { from: "firstlast", to: "changed" },
+      expected: "changed",
+      bound: 60,
+    },
+    {
+      buffered: false,
       transform: "unused later capture",
       rewrite: { from: /^(first)(last)?/, to: "$1" },
       expected: "first",
