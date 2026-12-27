@@ -1,3 +1,4 @@
+import { recordAssistantEventSnapshot } from "@openclaw/llm-core/event-stream";
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
@@ -73,6 +74,7 @@ export function createResponsesOutputTracker(
   let providerToolObserved = false;
   let visibleTextEmitted = false;
   let observedOutput = false;
+  let snapshotAt: number | undefined;
   let terminalAllowsRetry = false;
   const identity = (item: ResponsesOutputIdentityItem): string | undefined => {
     if ((item.type === "reasoning" || item.type === "message") && item.id) {
@@ -128,9 +130,10 @@ export function createResponsesOutputTracker(
     observeSnapshot() {
       if (!observedOutput) {
         observedOutput = true;
+        snapshotAt = Date.now();
         appendAssistantMessageDiagnostic(message, {
           type: "provider_response_buffered",
-          timestamp: Date.now(),
+          timestamp: snapshotAt,
           details: { outputObserved: true },
         });
       }
@@ -147,7 +150,11 @@ export function createResponsesOutputTracker(
             (event.type === "thinking_end" && event.content.trim().length > 0) ||
             (event.type === "toolcall_delta" && event.delta.length > 0) ||
             event.type === "toolcall_end";
-          sink.push(detachPartialSnapshot(event));
+          const outgoing = detachPartialSnapshot(event);
+          if (snapshotAt !== undefined) {
+            recordAssistantEventSnapshot(outgoing, snapshotAt);
+          }
+          sink.push(outgoing);
         },
       };
     },

@@ -316,6 +316,9 @@ function observeModelResponse(
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
+    if (timing?.snapshotAt !== undefined) {
+      state.bufferedResponse ??= { observedAtMs: timing.snapshotAt, outputObserved: true };
+    }
   }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
     state.lastProviderActivityAtMs = now;

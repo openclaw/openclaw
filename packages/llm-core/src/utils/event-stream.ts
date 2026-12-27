@@ -27,11 +27,16 @@ export function readAssistantThinkingAppend(
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 const assistantEventTimes = new WeakMap<
   object,
-  { first: number; last: number; firstTextLength?: number }
+  { first: number; last: number; firstTextLength?: number; snapshotAt?: number }
 >();
 
 export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
+}
+
+export function recordAssistantEventSnapshot(event: object, snapshotAt: number): void {
+  const now = Date.now();
+  assistantEventTimes.set(event, { first: now, last: now, snapshotAt });
 }
 
 export function updateAssistantTextPrefix(event: Record<string, unknown>, length: number) {
@@ -41,7 +46,11 @@ export function updateAssistantTextPrefix(event: Record<string, unknown>, length
   }
   if (length === 0) {
     event.buffered = true;
-    assistantEventTimes.set(event, { first: times.last, last: times.last });
+    assistantEventTimes.set(event, {
+      first: times.last,
+      last: times.last,
+      snapshotAt: times.snapshotAt,
+    });
   } else {
     assistantEventTimes.set(event, { ...times, firstTextLength: length });
   }
@@ -58,7 +67,10 @@ export function copyAssistantEventTimes(
   }
   const times = assistantEventTimes.get(source);
   if (times) {
-    assistantEventTimes.set(target, buffered ? { first: times.last, last: times.last } : times);
+    assistantEventTimes.set(
+      target,
+      buffered ? { first: times.last, last: times.last, snapshotAt: times.snapshotAt } : times,
+    );
   }
 }
 
@@ -216,6 +228,7 @@ export class AssistantMessageEventStream
             first: start.first,
             last: end.last,
             firstTextLength: start.firstTextLength ?? first.delta.length,
+            snapshotAt: start.snapshotAt ?? end.snapshotAt,
           });
         }
         this.queue[this.queue.length - 1] = combined;

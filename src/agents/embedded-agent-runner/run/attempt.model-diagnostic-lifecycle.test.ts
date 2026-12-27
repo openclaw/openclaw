@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../../packages/ai/src/transports/model-request-body.js";
+import { processResponsesStream } from "../../../../packages/ai/src/transports/openai-responses-stream-internal.js";
 import { collect as collectStream } from "../../../../test/helpers/async-iterable.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
@@ -953,6 +954,65 @@ describe("model diagnostic lifecycle", () => {
       } finally {
         unsubscribe();
       }
+    },
+  );
+
+  it.each(["reasoning_text", "output_text"] as const)(
+    "retains an earlier Responses snapshot when the reader stops at a %s delta",
+    async (kind) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const model = responsesModel();
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(model, { messages: [] });
+        const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+        async function* wire() {
+          yield {
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { type: "message", id: "answer", content: [] },
+          };
+          if (kind === "reasoning_text") {
+            yield {
+              type: "response.output_item.added",
+              output_index: 1,
+              item: { type: "reasoning", id: "plan", summary: [] },
+            };
+          }
+          now += 30;
+          yield {
+            type: "response.content_part.done",
+            output_index: 0,
+            part: { type: "output_text", text: "First." },
+          };
+          now += 30;
+          if (kind === "reasoning_text") {
+            yield { type: "response.reasoning_text.delta", output_index: 1, delta: "live" };
+          } else {
+            yield { type: "response.output_text.delta", output_index: 0, delta: "live" };
+            now += 20;
+            yield { type: "response.output_text.delta", output_index: 0, delta: " suffix" };
+          }
+          yield {
+            type: "response.completed",
+            response: { id: "resp", status: "completed", output: [] },
+          };
+        }
+        await processResponsesStream(wire(), message, source, model);
+        source.end(message);
+        let seen = "";
+        for await (const event of stream) {
+          if (event.type === "thinking_delta" || event.type === "text_delta") {
+            seen = event.delta;
+            break;
+          }
+        }
+        expect(seen).toBe(kind === "output_text" ? "live suffix" : "live");
+      });
+      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
     },
   );
 
