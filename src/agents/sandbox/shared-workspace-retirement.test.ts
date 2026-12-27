@@ -176,9 +176,9 @@ it("keeps an implicit shared container user from changing and admits operator re
   using owner = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
     const stats = await stat(...args);
     if (args[0] === root && stats) {
-      const id = stats[field];
-      if (typeof id === "number") {
-        Reflect.set(stats, field, id + 1);
+      const ownerId = stats[field];
+      if (typeof ownerId === "number") {
+        Reflect.set(stats, field, ownerId + 1);
       }
     }
     return stats;
