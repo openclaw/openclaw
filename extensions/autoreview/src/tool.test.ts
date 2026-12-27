@@ -475,8 +475,9 @@ function windowsExchange(
   const replies: string[] = [];
   const selected = vi.fn();
   sandbox.runInstalledSkillExchange = async (options, action) => {
-    if (options.verify?.expectedStdout !== receipt)
+    if (options.verify?.expectedStdout !== receipt) {
       throw new Error("Installed skill verification failed.");
+    }
     selected(options);
     return await action({
       exited: new AbortController().signal,
@@ -640,7 +641,8 @@ it("returns the Windows timeout while command cleanup is still pending", async (
     entered.resolve(signal);
     await release.promise;
     left.resolve();
-    throw signal.reason;
+    signal.throwIfAborted();
+    throw new Error("Cleanup finished before the fixture deadline.");
   };
   let forced = false;
   const rescue = setTimeout(() => {

@@ -222,12 +222,15 @@ it("runs a command for one installation when another selected installation has c
 it("offers duplex only to an admitted executing tool on a supporting backend with a selected attestation", () => {
   const { sandbox, snapshot } = sandboxFixture();
   const authority = createTestOperatorAuthority({ profileId: "caller", scopes: [] });
-  const get = (admitted: boolean, executing: boolean) =>
+  const get = (admitted: boolean, executing: boolean, version2 = true) =>
     preparePluginToolExecutionCapabilities({
       sandbox,
       skillsSnapshot: snapshot,
       authority: admitted ? authority : undefined,
-    })(() => {}, undefined, executing).sandbox?.runInstalledSkillExchange;
+    })(() => {}, undefined, {
+      contextVersion: version2 ? 2 : undefined,
+      workspaceAccess: executing ? "execute" : true,
+    }).sandbox?.runInstalledSkillExchange;
   sandbox.backend!.capabilities = { installedSkillExchange: true };
   expect(get(true, true)).toBeUndefined();
   const skill = snapshot.resolvedSkills![0]!;
@@ -241,6 +244,7 @@ it("offers duplex only to an admitted executing tool on a supporting backend wit
   ];
   expect(get(false, true)).toBeUndefined();
   expect(get(true, false)).toBeUndefined();
+  expect(get(true, true, false)).toBeUndefined();
   expect(get(true, true)).toBeTypeOf("function");
   sandbox.backend!.capabilities = {};
   expect(get(true, true)).toBeUndefined();

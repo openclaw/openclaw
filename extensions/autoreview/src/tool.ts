@@ -102,7 +102,9 @@ function matchesStreamStatus(
       : incorrect
         ? "incorrect"
         : "scoped-clean";
-  if (value.status !== verdict || code !== Number(hasFindings || incorrect)) return false;
+  if (value.status !== verdict || code !== Number(hasFindings || incorrect)) {
+    return false;
+  }
   const models = value.effective_models;
   return model === undefined
     ? models === undefined || (Array.isArray(models) && models.length === 0)
@@ -112,7 +114,9 @@ function matchesStreamStatus(
 }
 
 async function reviewerDiagnostic(stderr: string) {
-  if (!stderr) return "";
+  if (!stderr) {
+    return "";
+  }
   const { redactSensitiveText } = await import("openclaw/plugin-sdk/logging-core");
   return redactSensitiveText(stderr, { mode: "tools" }).trim().slice(-4096);
 }
@@ -151,8 +155,9 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
       terminal = raw;
       return undefined;
     }
-    if (Buffer.byteLength(raw) > 4_000_000)
+    if (Buffer.byteLength(raw) > 4_000_000) {
       throw new Error("Auto Review request exceeds its byte limit.");
+    }
     return raw;
   };
   return {
@@ -163,8 +168,9 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
       await exchange.writeFrame(response);
     },
     async finish() {
-      if (terminal === undefined && !eof && (await read()) !== undefined)
+      if (terminal === undefined && !eof && (await read()) !== undefined) {
         throw new Error("Auto Review emitted an unexpected extra request.");
+      }
       const completed = await exchange.finish();
       return {
         code: completed.code,
@@ -682,19 +688,19 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   undefined,
                   4_000_000,
                 );
-            const read = await reading.catch((error: unknown) => {
+            const response = await reading.catch((error: unknown) => {
               if (!activeSignal.aborted && isAbort(error, helperSettled.signal)) {
                 return undefined;
               }
               throw error;
             });
-            if (!read) {
+            if (!response) {
               return undefined;
             }
-            if (read.code !== 0) {
-              throw new Error(read.stderr || "Auto Review request read failed.");
+            if (response.code !== 0) {
+              throw new Error(response.stderr || "Auto Review request read failed.");
             }
-            return read.stdout;
+            return response.stdout;
           };
           try {
             context.assertInvocationCurrent();

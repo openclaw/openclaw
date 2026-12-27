@@ -97,8 +97,8 @@ function fixture(source: string, authority = new AbortController(), probe = sour
     authority.signal,
     owner,
   );
-  const run: typeof exchange = (options, action) =>
-    withPluginExecCall(owner, authority.signal, () => exchange(options, action));
+  const run: typeof exchange = (command, action) =>
+    withPluginExecCall(owner, authority.signal, () => exchange(command, action));
   return { run, exchange, owner, selected, attest, buildExecSpec, finalizeExec };
 }
 
@@ -135,8 +135,8 @@ it("retains command directories when the supervisor cannot confirm process-tree 
   const waiting = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const authority = new AbortController();
-  const spy = vi.spyOn(supervisor, "acquireScopeCleanup").mockImplementation((key, options) => {
-    const settle = acquire(key, options);
+  const spy = vi.spyOn(supervisor, "acquireScopeCleanup").mockImplementation((key, policy) => {
+    const settle = acquire(key, policy);
     return async () => {
       await settle();
       waiting.resolve();

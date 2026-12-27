@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
@@ -66,17 +66,19 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
 
     let phase: "allowed" | "denied" | "revoked" | "interrupted" = "allowed";
     let abortOnRequest: (() => void) | undefined;
-    let wireFailure: unknown;
+    let wireFailure: Error | undefined;
     let calls = 0;
     let delivered = 0;
-    const server = createServer(async (req, res) => {
+    async function serveReview(req: IncomingMessage, res: ServerResponse) {
       try {
         expect(req.method).toBe("POST");
         const chunks: Buffer[] = [];
         let bytes = 0;
         for await (const chunk of req) {
           bytes += chunk.length;
-          if (bytes > 4_000_000) throw new Error("Oversize reviewer request");
+          if (bytes > 4_000_000) {
+            throw new Error("Oversize reviewer request");
+          }
           chunks.push(Buffer.from(chunk));
         }
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
@@ -135,10 +137,14 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
         }
         delivered++;
       } catch (error) {
-        wireFailure = error;
+        wireFailure =
+          error instanceof Error ? error : new Error("Reviewer fixture failed", { cause: error });
         res.writeHead(400);
         res.end("Reviewer fixture rejected this request.");
       }
+    }
+    const server = createServer((req, res) => {
+      void serveReview(req, res);
     });
     const origin = await listenLoopback(server);
     resources.defer(() => closeHttpServer(server));
@@ -185,7 +191,9 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       skillsSnapshot: snapshot,
     });
     expect(sandbox?.attestedSkills?.map((skill) => skill.name)).toContain("autoreview");
-    if (!sandbox?.backend) throw new Error("Expected the live MXC sandbox");
+    if (!sandbox?.backend) {
+      throw new Error("Expected the live MXC sandbox");
+    }
     resources.defer(() => sandbox[Symbol.dispose]?.());
     const selected = resolveSandboxSkillRuntimeInputs({
       sandbox,
@@ -263,8 +271,9 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       const authority = new AbortController();
       const before = calls;
       const tool = await resolve(caller, authority);
-      if (!tool)
+      if (!tool) {
         throw new Error("The registered Auto Review tool was unavailable in the MXC sandbox.");
+      }
       abortOnRequest =
         phase === "revoked"
           ? () => authority.abort(new Error("Model authority revoked"))
@@ -298,7 +307,9 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
             : /aborted|revoked|interrupted|cancelled/i,
         );
       }
-      if (wireFailure) throw wireFailure;
+      if (wireFailure) {
+        throw wireFailure;
+      }
       expect(calls - before).toBe(phase === "denied" ? 0 : 1);
       expect(delivered).toBe(1);
       expect(await fs.readFile(source, "utf8")).toBe(base);
@@ -312,7 +323,9 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     expect(helpers.filter((args) => args?.join(" ") === "guest stream-v1")).toHaveLength(4);
     expect(helpers.filter((args) => args?.join(" ") === "guest verify-stream-v1")).toHaveLength(4);
     for (const value of specs.mock.results) {
-      if (value.type !== "return") continue;
+      if (value.type !== "return") {
+        continue;
+      }
       const token = (await value.value).finalizeToken as {
         payloadDir: string;
         sandboxTempDir: string;

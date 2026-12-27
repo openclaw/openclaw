@@ -74,7 +74,7 @@ export function bindInstalledSkillExchange(
       lifetime.signal,
       ...(options.signal ? [options.signal] : []),
     ]);
-    const untilClosed = <T>(operation: Promise<T> | (() => Promise<T>)) =>
+    const untilClosed = <Value>(operation: Promise<Value> | (() => Promise<Value>)) =>
       racePromiseWithAbortSignal(operation, signal, (aborted) => aborted.reason);
     const assertCurrent = () => {
       signal.throwIfAborted();
@@ -95,7 +95,7 @@ export function bindInstalledSkillExchange(
     const finishScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "required-all" });
     const frames = new SkillFrameReader(maxReadBytes);
     const exited = new AbortController();
-    let run: ManagedRun | undefined;
+    let child: ManagedRun | undefined;
     let finished = false;
     let code: number | null = null;
     let timedOut = false;
@@ -147,7 +147,7 @@ export function bindInstalledSkillExchange(
       const stderr: Buffer[] = [];
       let stderrBytes = 0;
       let verifiedBytes = 0;
-      run = await supervisor.spawn({
+      child = await supervisor.spawn({
         mode: "child",
         scopeKey,
         argv: spec.argv,
@@ -162,8 +162,9 @@ export function bindInstalledSkillExchange(
         onStdoutRaw(chunk) {
           try {
             if (expected) {
-              if (!expected.subarray(verifiedBytes, verifiedBytes + chunk.length).equals(chunk))
+              if (!expected.subarray(verifiedBytes, verifiedBytes + chunk.length).equals(chunk)) {
                 throw verificationFailed();
+              }
               verifiedBytes += chunk.length;
             } else {
               frames.push(chunk);
@@ -185,11 +186,11 @@ export function bindInstalledSkillExchange(
         abort();
       }
       assertCurrent();
-      const stdin = run.stdin;
+      const stdin = child.stdin;
       if (!stdin) {
         throw new Error("Installed skill has no writable input pipe.");
       }
-      const ending = run
+      const ending = child
         .wait()
         .then((result) => {
           code = result.exitCode;
@@ -198,8 +199,9 @@ export function bindInstalledSkillExchange(
           if (result.reason !== "exit" || code === null) {
             throw new Error("Installed skill exited without a normal process result.");
           }
-          if (expected && (code !== 0 || verifiedBytes !== expected.length))
+          if (expected && (code !== 0 || verifiedBytes !== expected.length)) {
             throw verificationFailed();
+          }
           return { code, stderr: Buffer.concat(stderr).toString("utf8") };
         })
         .finally(() => exited.abort());
@@ -218,7 +220,9 @@ export function bindInstalledSkillExchange(
           exited: exited.signal,
           async readFrame() {
             assertOpen();
-            if (reading) throw new Error("An installed skill frame read is already pending.");
+            if (reading) {
+              throw new Error("An installed skill frame read is already pending.");
+            }
             reading = true;
             try {
               const frame = await frames.read();
@@ -243,8 +247,11 @@ export function bindInstalledSkillExchange(
               await untilClosed(
                 new Promise<void>((resolve, reject) => {
                   stdin.write(frame + "\n", (error) => {
-                    if (error) reject(error);
-                    else resolve();
+                    if (error) {
+                      reject(error);
+                    } else {
+                      resolve();
+                    }
                   });
                 }),
               );
@@ -262,12 +269,12 @@ export function bindInstalledSkillExchange(
             if (!exited.signal.aborted) {
               stdin.end();
             }
-            const result = await untilClosed(ending);
+            const completed = await untilClosed(ending);
             frames.assertDrained();
             await settle(true);
             assertCurrent();
             finished = true;
-            return result;
+            return completed;
           },
         }),
       );
@@ -279,7 +286,7 @@ export function bindInstalledSkillExchange(
     } finally {
       signal.removeEventListener("abort", abort);
       if (!finished) {
-        run?.cancel("manual-cancel");
+        child?.cancel("manual-cancel");
       }
       const closed = new Error("Installed skill exchange closed.");
       frames.fail(closed);

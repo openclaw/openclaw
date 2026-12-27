@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
+import type { PluginToolRegistration } from "../plugins/registry-types.js";
 import { createPluginRequesterModels } from "../plugins/requester-models.js";
 import type { OpenClawPluginToolContext } from "../plugins/tool-types.js";
 import { runOutsideCommandProcessScope } from "../process/exec-spawn.js";
@@ -40,7 +41,7 @@ export function preparePluginToolExecutionCapabilities(params: {
 }): (
   assertInvocationCurrent: () => void,
   signal?: AbortSignal,
-  executingWorkspaceTool?: boolean,
+  entry?: Pick<PluginToolRegistration, "contextVersion" | "workspaceAccess">,
 ) => PluginToolExecutionCapabilities {
   const sandbox = params.sandbox;
   const backend = sandbox?.backend;
@@ -363,7 +364,7 @@ export function preparePluginToolExecutionCapabilities(params: {
         }
       : {}),
   });
-  return (assertInvocationCurrent, pluginSignal, executingWorkspaceTool = false) => {
+  return (assertInvocationCurrent, pluginSignal, entry) => {
     const checks = new Set<SandboxInstalledSkillAttestation["assertCommand"]>();
     let roots = installedSkillRoots;
     if (installationChecks.size) {
@@ -379,6 +380,12 @@ export function preparePluginToolExecutionCapabilities(params: {
       }
       Object.freeze(roots);
     }
-    return bind(assertInvocationCurrent, pluginSignal, roots, checks, executingWorkspaceTool);
+    return bind(
+      assertInvocationCurrent,
+      pluginSignal,
+      roots,
+      checks,
+      entry?.contextVersion === 2 && entry.workspaceAccess === "execute",
+    );
   };
 }

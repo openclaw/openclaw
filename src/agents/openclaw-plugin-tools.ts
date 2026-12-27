@@ -524,11 +524,7 @@ function preparePluginTools(params: PluginToolOptions) {
   const resolution: Parameters<typeof resolvePluginTools>[0] = {
     ...pluginToolInputs,
     bindExecutionCapabilities(assertCurrent, signal, entry) {
-      const capabilities = bindExecutionCapabilities(
-        assertCurrent,
-        signal,
-        entry.workspaceAccess === "execute",
-      );
+      const capabilities = bindExecutionCapabilities(assertCurrent, signal, entry);
       const { pluginExecutionAuthority: authority, resolveSessionExec: resolve } =
         params.options ?? {};
       if (authority && resolve && !sandbox?.enabled && entry.workspaceAccess === "execute") {
