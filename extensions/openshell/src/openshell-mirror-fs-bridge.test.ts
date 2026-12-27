@@ -362,3 +362,16 @@ it("filters host-only mirror entries from admitted directory listings", async ()
     }),
   ).resolves.toEqual([{ name: "hooks", isDirectory: true, isFile: false }]);
 });
+
+it("omits owned recovery stages and host-only entries from admitted listings", async () => {
+  await seedLocal("recovery/.openclaw-mirror-owner/.git", "");
+  await seedLocal("recovery/saved.txt", "host-preimage");
+  await seedLocal("real.txt", "ok");
+  await fs.symlink("real.txt", local("link.txt"));
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([{ name: "real.txt", isDirectory: false, isFile: true }]);
+});

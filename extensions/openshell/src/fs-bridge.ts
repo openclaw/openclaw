@@ -18,7 +18,7 @@ import {
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
-import { createMirrorDirectoryEntryMatcher } from "./mirror.js";
+import { listMirrorAdmittedDirectory } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
   resolveOpenShellWorkspaceRoot,
@@ -321,26 +321,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       ? path.posix.relative(currentRoot.remote, target.containerPath)
       : "";
     const rootDirectory = relativeDir === "" || relativeDir === ".";
-    const isExcludedEntry = await createMirrorDirectoryEntryMatcher({
+    return await listMirrorAdmittedDirectory({
       hostRoot: target.mountHostRoot,
       relativeDir: rootDirectory ? "" : relativeDir,
       rootDirectory,
+      directoryPath: target.hostPath,
     });
-    const root = await fsRoot(target.mountHostRoot);
-    const entries: Array<{ name: string; isDirectory: boolean; isFile: boolean }> = [];
-    for await (const { name, isDirectory } of root.entries(
-      relativeToRoot(target, target.hostPath),
-      {
-        order: "sorted",
-      },
-    )) {
-      if (await isExcludedEntry(name)) {
-        continue;
-      }
-      const stats = await fsPromises.lstat(path.join(target.hostPath, name));
-      entries.push({ name, isDirectory, isFile: stats.isFile() });
-    }
-    return entries;
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

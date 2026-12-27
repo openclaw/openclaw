@@ -516,6 +516,18 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "preserves the missing policy path for a trailing-slash remote source",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const missingPath = `${path.join(fixture.workspaceDir, "reports", "missing")}/`;
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: missingPath }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports", "missing")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "preserves policy paths for missing remote copy ancestors",
     async () => {
       const fixture = await createFixture();
