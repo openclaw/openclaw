@@ -1203,7 +1203,7 @@ it.each([false, true])(
   },
 );
 
-it("anchors the first scroll up at the oldest displayed row after a partial refill", async () => {
+it("anchors the first scroll up at the oldest displayed row after a refill", async () => {
   const row = (seq: number) =>
     message("assistant", `row ${seq}`, {
       id: `row-${seq}`,
@@ -1242,7 +1242,7 @@ it("anchors the first scroll up at the oldest displayed row after a partial refi
     }
     if (params.cursor === "older:tail") {
       return {
-        messages: rows(93, 96).concat(late, rows(97, 128)),
+        messages: [late, ...rows(85, 128)],
         hasMore: true,
         olderCursor: "older:gap",
         nextOffset: 117,
@@ -1252,7 +1252,7 @@ it("anchors the first scroll up at the oldest displayed row after a partial refi
     }
     if (params.cursor === "older:anchor") {
       return {
-        messages: rows(81, 84),
+        messages: [...rows(81, 84), late],
         hasMore: true,
         olderCursor: "older:more",
         nextOffset: 129,
@@ -1287,11 +1287,9 @@ it("anchors the first scroll up at the oldest displayed row after a partial refi
     needsBoundary: true,
     totalMessages: 209,
   });
-  expect(state.chatMessages.map(idOf)).toEqual([
-    ...Array.from({ length: 12 }, (_, index) => `row-${85 + index}`),
-    "late-import",
-    ...Array.from({ length: 112 }, (_, index) => `row-${97 + index}`),
-  ]);
+  expect(state.chatMessages.map(idOf)).toEqual(
+    Array.from({ length: 124 }, (_, index) => `row-${85 + index}`),
+  );
 
   await pane.loadOlderMessages();
 
@@ -1305,9 +1303,8 @@ it("anchors the first scroll up at the oldest displayed row after a partial refi
   expect(request.mock.calls.some(([, params]) => params?.cursor === "older:gap")).toBe(false);
   expect(state.chatMessages.map(idOf)).toEqual([
     ...Array.from({ length: 4 }, (_, index) => `row-${81 + index}`),
-    ...Array.from({ length: 12 }, (_, index) => `row-${85 + index}`),
     "late-import",
-    ...Array.from({ length: 112 }, (_, index) => `row-${97 + index}`),
+    ...Array.from({ length: 124 }, (_, index) => `row-${85 + index}`),
   ]);
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
