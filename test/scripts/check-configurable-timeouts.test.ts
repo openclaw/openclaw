@@ -28,6 +28,30 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "http-rearm",
+      "import http from 'node:http';const req=http.request(url);req.setTimeout(0,()=>req.destroy());req.setTimeout(5000);",
+      true,
+    ],
+    [
+      "ts",
+      "server-rearm",
+      'import http from "node:http";const srv=http.createServer();srv.setTimeout(0,socket=>socket.destroy());srv.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "optional-logger",
+      'import net from \'node:net\';const s=net.connect(443);if(debug)s.on("timeout",log);s.on("timeout",()=>s.destroy());s.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "separate-removal",
+      'import net from \'node:net\';const s=net.connect(443);s.on("timeout",()=>s.destroy());s.off("timeout",log);s.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
       "separate-arms",
       'import net from "node:net";const socket=net.connect(443); const stop=()=>socket.destroy(); if (observeOnly) socket.setTimeout(5000,logIdle);else socket.setTimeout(configured,stop);',
       false,

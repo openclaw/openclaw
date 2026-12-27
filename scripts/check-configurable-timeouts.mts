@@ -1282,43 +1282,50 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (!receiver) {
       return false;
     }
-    const server = /^https?\.createServer$/u.test(timerMember(receiver.expression) ?? "");
-    const registrations = listeners.get(receiver) ?? [];
-    const callbacks: ts.Expression[] = [];
-    if (node.arguments[1]) {
-      callbacks.push(node.arguments[1]);
-    }
+    const api = timerMember(receiver.expression) ?? "";
+    const server = /^https?\.createServer$/u.test(api);
+    const stream = /^(?:net|tls|http2)\./u.test(api);
+    const callbacks = new Map<ts.Node, ts.Expression>();
     const block = blockOf(node);
     let uncertain = false;
-    for (const registration of registrations) {
-      if (registration === node) {
-        continue;
-      }
+    for (const registration of listeners.get(receiver) ?? []) {
       const callback = registration.arguments[1];
       const method = registration.expression;
+      if (!ts.isPropertyAccessExpression(method)) {
+        continue;
+      }
+      const key =
+        callback && ts.isIdentifier(callback)
+          ? (checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve() ?? callback)
+          : callback;
+      const direct =
+        registration === node ||
+        (registration.parent.parent === block && ts.isExpressionStatement(registration.parent));
+      const duration = registration.arguments[0];
       const removal =
-        ts.isPropertyAccessExpression(method) &&
-        (/^(?:off|removeListener|removeAllListeners)$/u.test(method.name.text) ||
-          (method.name.text === "setTimeout" &&
-            registration.arguments[0]?.kind === ts.SyntaxKind.NumericLiteral &&
-            registration.arguments[0].getText(source) === "0"));
-      if (
-        removal ||
-        registration.parent.parent !== block ||
-        !ts.isExpressionStatement(registration.parent)
-      ) {
+        /^(?:off|removeListener|removeAllListeners)$/u.test(method.name.text) ||
+        (stream &&
+          method.name.text === "setTimeout" &&
+          duration &&
+          ts.isNumericLiteral(duration) &&
+          Number(duration.text) === 0);
+      if (!direct) {
         uncertain = true;
-      } else if (callback) {
-        callbacks.push(callback);
+      }
+      if (removal) {
+        if (key) {
+          callbacks.delete(key);
+        } else {
+          callbacks.clear();
+        }
+      } else if (direct && key && callback) {
+        callbacks.set(key, callback);
       }
     }
-    if (uncertain) {
-      callbacks.length = node.arguments[1] ? 1 : 0;
-    }
-    if (!callbacks.length) {
+    if (!callbacks.size) {
       return server && !uncertain;
     }
-    return callbacks.some((callback) => {
+    return [...callbacks.values()].some((callback) => {
       if (ts.isIdentifier(callback) && isPromiseSettlement(callback)) {
         return true;
       }
