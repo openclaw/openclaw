@@ -80,7 +80,7 @@ function withPagingHistory<T>(
   );
 }
 
-function native(uuid: string, content = uuid, timestamp = 0, role = "assistant") {
+function native(uuid: string, content: unknown = uuid, timestamp = 0, role = "assistant") {
   return JSON.stringify({
     type: role,
     uuid,
@@ -394,6 +394,166 @@ it("builds the CLI history index once per change to its own transcript, even for
       expect(builds).toHaveBeenCalledTimes(3);
       expect(await readIds(1)).toEqual(["steer"]);
       expect(builds).toHaveBeenCalledTimes(3);
+    });
+  });
+});
+
+it("reads only the new part of Claude's file when it grows, and all of it when it is rewritten", async () => {
+  await withPagingHistory("cli-growth", async (fixture) => {
+    const { scope, readers, filePath } = fixture;
+    const turns = (name: string, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        native(
+          `${name}-${index}`,
+          `${name}-${index} `.padEnd(160 * 1024, "x"),
+          index + 1,
+          index % 2 ? "assistant" : "user",
+        ),
+      )
+        .join("\n")
+        .concat("\n");
+    const appendLocal = async (eventId: string, timestamp: number, role = "assistant") => {
+      const saved = await appendTranscriptMessage(scope, {
+        eventId,
+        message: { role, content: eventId, timestamp },
+      });
+      await waitForSessionTranscriptProjection(scope);
+      return expectDefined(saved.anchor, "saved message");
+    };
+    const shared = native("shared", "local-first", 1000);
+    await fs.writeFile(filePath, `${shared}\n${turns("old", 40)}`);
+    await appendLocal("local-first", 1000);
+    const params = historyParams(fixture, fixture.homeDir);
+    using imports = vi.spyOn(CliSessionHistoryIndex.prototype, "appendImported");
+    type Cli = NonNullable<Awaited<ReturnType<typeof prepareCliSessionHistoryReader>>>;
+    const readTail = async (cli: Cli) => {
+      const page = await cli.readers.readRecentSessionMessagesWithStatsAsync(scope, {
+        maxMessages: 3,
+      });
+      return { ids: page.messages.map(readChatHistoryMessageId), total: page.totalMessages };
+    };
+    const read = async (source: CliHistoryReaders = readers) => {
+      imports.mockClear();
+      const shown = await withCliReader(params, source, readTail);
+      return { ...shown, imported: imports.mock.calls.length };
+    };
+    await fixture.owner.run(fixture.target.database, async () => {
+      const readWhileClaudeWrites = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+      readWhileClaudeWrites.mockImplementationOnce(async (...args) => {
+        await fs.appendFile(filePath, `${native("new-answer", undefined, 1001)}\n`);
+        return readers.readSessionMessagesPageWithStatsAsync(...args);
+      });
+      expect(
+        await read({ ...readers, readSessionMessagesPageWithStatsAsync: readWhileClaudeWrites }),
+      ).toEqual({
+        ids: ["old-38", "old-39", "local-first"],
+        total: 41,
+        imported: 41,
+      });
+
+      await appendLocal("local-second", 1002);
+      const grown = await read();
+      expect(grown).toMatchObject({
+        ids: ["local-first", "new-answer", "local-second"],
+        total: 43,
+      });
+      expect(grown.imported).toBeLessThan(15);
+
+      await appendLocal("local-third", 1003);
+      const localOnly = await read();
+      expect(localOnly).toMatchObject({
+        ids: ["new-answer", "local-second", "local-third"],
+        total: 44,
+      });
+      expect(localOnly.imported).toBeLessThan(15);
+
+      const steer = await appendLocal("steer", 1004, "user");
+      expect(await read()).toMatchObject({ total: 45 });
+      await confirmPersistedSteerTargetRunId(
+        { ...steer, logicalTurnId: "steer", role: "user" },
+        "active-run",
+        {
+          importedFrom: "claude-cli",
+          cliSessionId: fixture.nativeId,
+          externalId: "accepted-input",
+        },
+      );
+      await fs.appendFile(filePath, `${native("accepted-input", undefined, 1004, "user")}\n`);
+      const steered = await read();
+      expect(steered).toMatchObject({ ids: ["local-second", "local-third", "steer"], total: 45 });
+      expect(steered.imported).toBeLessThan(15);
+
+      await withCliReader(params, readers, async (earlier) => {
+        await fs.appendFile(filePath, `${native("later-answer", undefined, 1005)}\n`);
+        expect(await read()).toMatchObject({
+          ids: ["local-third", "steer", "later-answer"],
+          total: 46,
+        });
+        expect(await readTail(earlier)).toEqual({
+          ids: ["local-second", "local-third", "steer"],
+          total: 45,
+        });
+      });
+
+      await fs.appendFile(filePath, `${native("slow-open", undefined, 1006)}\n`);
+      let newerOpen: ReturnType<typeof read> | undefined;
+      const readWhileNewerOpens = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+      readWhileNewerOpens.mockImplementationOnce(async (...args) => {
+        await fs.appendFile(filePath, `${native("newer-open", undefined, 1007)}\n`);
+        newerOpen = read();
+        const withoutClaude = { ...params, ignoreCliSessionImports: true };
+        expect(await prepareCliSessionHistoryReader(withoutClaude, readers)).toBeUndefined();
+        return readers.readSessionMessagesPageWithStatsAsync(...args);
+      });
+      expect(
+        await read({ ...readers, readSessionMessagesPageWithStatsAsync: readWhileNewerOpens }),
+      ).toMatchObject({ ids: ["steer", "later-answer", "slow-open"] });
+      const newer = await expectDefined(newerOpen, "overlapping open");
+      expect(newer).toMatchObject({ ids: ["later-answer", "slow-open", "newer-open"] });
+      expect(newer.imported).toBeLessThan(15);
+      expect(await read()).toMatchObject({
+        ids: ["later-answer", "slow-open", "newer-open"],
+        imported: 0,
+      });
+
+      await fs.writeFile(filePath, turns("rewritten", 50));
+      expect(await read()).toEqual({
+        ids: ["local-second", "local-third", "steer"],
+        total: 54,
+        imported: 50,
+      });
+
+      await fs.writeFile(filePath, turns("shorter", 10));
+      expect(await read()).toEqual({
+        ids: ["local-second", "local-third", "steer"],
+        total: 14,
+        imported: 10,
+      });
+
+      await fs.writeFile(filePath, turns("crlf", 40).replaceAll("\n", "\r\n"));
+      expect(await read()).toMatchObject({ total: 44, imported: 40 });
+      await fs.appendFile(filePath, `${native("crlf-answer", undefined, 1006)}\r\n`);
+      expect(await read()).toMatchObject({ total: 45, imported: 41 });
+
+      const call = [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }];
+      const result = [{ type: "tool_result", tool_use_id: "tool-1", content: "done" }];
+      const resultRow = native("tool-result", result, 1008, "user");
+      const importedResult = () =>
+        imports.mock.calls
+          .map(([message]) => (message as { content?: unknown }).content)
+          .flatMap((content) => (Array.isArray(content) ? content : []))
+          .find((block) => block.tool_use_id === "tool-1");
+      const beforeCall = turns("tools", 36);
+      await fs.writeFile(
+        filePath,
+        `${beforeCall}${native("tool-call", call, 1007)}\n${resultRow}\n`,
+      );
+      await read();
+      expect(importedResult()).toMatchObject({ name: "Bash" });
+      const longer = native("longer", "longer ".padEnd(1024, "x"), 1009);
+      await fs.writeFile(filePath, `${beforeCall}${resultRow}\n${longer}\n`);
+      expect((await read()).imported).toBeLessThan(15);
+      expect(importedResult()).toEqual({ ...result[0], is_error: false });
     });
   });
 });

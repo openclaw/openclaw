@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import type { Worker } from "node:worker_threads";
+import { MessageChannel, type Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
@@ -16,6 +16,7 @@ import * as processRole from "../../infra/database-engine/admission-scope.js";
 import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { runInHostedWorkerEndpoint } from "../../infra/shared-worker-host-endpoint.js";
 import * as sqliteWorkerStore from "../../infra/sqlite-worker-store.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -688,6 +689,35 @@ it.each(["cache pressure", "a sibling error"])(
     });
   },
 );
+
+it("keeps an idle database open until every hosted worker that read it has stopped", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database } = await searchFixture(state, "shared", "match", "Shared needle");
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    const worker = () => {
+      const { port1, port2 } = new MessageChannel();
+      port2.close();
+      const endpoint = { port: port1, workerData: undefined, ready: true, fail: () => {} };
+      return <T>(run: () => T) => runInHostedWorkerEndpoint(endpoint, run);
+    };
+    const [first, second] = [worker(), worker()];
+    const read = () =>
+      withHistoryDatabase(database, "read", () => {
+        const opened = retainCachedOpenClawAgentDatabaseReadOnly(database);
+        if (!opened.found) {
+          throw new Error("Expected a readable transcript database");
+        }
+        opened.claim.release();
+        return opened.database;
+      });
+    const { value } = await first(read);
+    await second(read);
+    second(closeIdleHistoryDatabaseScopes);
+    expect(value.db.isOpen).toBe(true);
+    first(closeIdleHistoryDatabaseScopes);
+    expect(value.db.isOpen).toBe(false);
+  });
+});
 
 it.for([false, true])(
   "keeps both cold operations in cache custody (delayed read: %s)",

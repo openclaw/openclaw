@@ -1,3 +1,7 @@
+import {
+  currentHostedWorkerEndpoint,
+  type HostedWorkerEndpoint,
+} from "../../infra/shared-worker-host-endpoint.js";
 import { exchangeSqliteDatabaseAdmission } from "../../infra/sqlite-database-admission-context.js";
 import {
   currentSqliteOperationTiming,
@@ -29,6 +33,7 @@ type HistoryScope = {
   database: SessionTranscriptHistoryWorkerInput["database"];
   scope: OpenClawAgentDatabaseReadOnlyScope;
   activeTasks: number;
+  users: Set<HostedWorkerEndpoint | undefined>;
 };
 const historyDatabaseScopes = new Map<string, HistoryScope>();
 
@@ -66,11 +71,17 @@ export async function withHistoryDatabase<T>(
       await import("../../state/openclaw-agent-db-readonly-scope.js");
     retained = historyDatabaseScopes.get(key);
     if (!retained) {
-      retained = { database, scope: new OpenClawAgentDatabaseReadOnlyScope(), activeTasks: 0 };
+      retained = {
+        database,
+        scope: new OpenClawAgentDatabaseReadOnlyScope(),
+        activeTasks: 0,
+        users: new Set(),
+      };
       historyDatabaseScopes.set(key, retained);
     }
   }
   const { scope } = retained;
+  retained.users.add(currentHostedWorkerEndpoint());
   try {
     let value: T;
     retained.activeTasks++;
@@ -137,8 +148,12 @@ export async function withHistoryDatabase<T>(
 }
 
 export function closeIdleHistoryDatabaseScopes(): void {
+  const stopping = currentHostedWorkerEndpoint();
   for (const [identity, retained] of historyDatabaseScopes) {
-    closeIdleHistoryScope(identity, retained);
+    retained.users.delete(stopping);
+    if (retained.users.size === 0) {
+      closeIdleHistoryScope(identity, retained);
+    }
   }
 }
 
