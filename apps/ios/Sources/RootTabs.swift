@@ -252,6 +252,8 @@ struct RootTabs: View {
             let leadingStrip = isDrawerLayout ? RootSideRail.leadingStripInset(
                 edge: self.verticalToolbarEdge,
                 safeAreaLeading: proxy.safeAreaInsets.leading) : 0
+            let chatTrailingInset = isDrawerLayout && self.selectedSidebarDestination == .chat
+                ? proxy.safeAreaInsets.trailing : 0
             let sidebarWidth = Self.sidebarWidth(
                 containerWidth: proxy.size.width - leadingStrip,
                 isDrawerLayout: isDrawerLayout,
@@ -280,11 +282,9 @@ struct RootTabs: View {
                         reduceMotion: self.reduceMotion,
                         onOpen: { self.yieldSidebar(to: artifactLayout) },
                         onClose: self.restoreSidebar))
-                    .padding(
-                        .trailing,
-                        isDrawerLayout && self.selectedSidebarDestination == .chat
-                            ? -proxy.safeAreaInsets.trailing : 0)
+                    .padding(.trailing, -chatTrailingInset)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
+                    .environment(\.openClawChatDrawerTrailingInset, isDrawerLayout ? chatTrailingInset : nil)
                     .modifier(RootSidebarObscuredEnvironment(
                         presentation: self.sidebarPresentation,
                         isDrawerLayout: isDrawerLayout,
