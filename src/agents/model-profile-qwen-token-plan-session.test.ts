@@ -133,7 +133,8 @@ function captureCompletion(
     const response = await runWithAiTransportHost(host, () =>
       stream(model, context, { apiKey: "fixture", reasoning, onPayload }),
     );
-    expect((await response.result()).stopReason).toBe("stop");
+    const result = await response.result();
+    expect(result.stopReason, result.errorMessage).toBe("stop");
     expect(requests).toHaveLength(1);
     const request = requests.shift();
     assert(request);
@@ -685,6 +686,86 @@ it("handles ordinary JSON with a non-callable toJSON key as data", async () => {
     return { ...input, toJSON: null };
   });
   expect(sent).toMatchObject({ toJSON: null, reasoning_effort: null });
+});
+
+it("keeps a copied clear with inherited non-callable toJSON data", async () => {
+  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+  const sent = await send((input) => {
+    assert(input && typeof input === "object");
+    return Object.assign(Object.create({ toJSON: null }), input);
+  });
+  expect(sent).toHaveProperty("reasoning_effort", null);
+  expect(sent).not.toHaveProperty("toJSON");
+});
+
+it.each(["chat_template_kwargs", "thinking", "reasoning"])(
+  "assigns configured %s before reading a replacement accessor",
+  async (key) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+    });
+    const extra_body = { reasoning_effort: null, [key]: { type: "enabled", note: "configured" } };
+    const stream = configuredTransport(model, "high", { extra_body });
+    const { send } = captureCompletion(model, "high");
+    let assigned: unknown;
+    const sent = await send(stream, async (input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        get [key]() {
+          assert(assigned !== undefined, "getter ran before assignment");
+          return assigned;
+        },
+        set [key](value: unknown) {
+          assigned = value;
+        },
+      };
+    });
+    expect(assigned).toBeDefined();
+    expect(sent).toMatchObject({ reasoning_effort: null, thinking: { type: "enabled" } });
+    if (key === "chat_template_kwargs") {
+      expect(sent).toHaveProperty("chat_template_kwargs.note", "configured");
+    }
+  },
+);
+
+it("serializes fields updated, added or removed by a copied switch setter", async () => {
+  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+  let effort: unknown = null;
+  let thinking: unknown;
+  const sent = await send((input) => {
+    assert(input && typeof input === "object");
+    return {
+      ...input,
+      temperature: 0.2,
+      discard: true,
+      get reasoning_effort() {
+        return effort;
+      },
+      set reasoning_effort(value: unknown) {
+        effort = value;
+      },
+      get thinking() {
+        return thinking;
+      },
+      set thinking(value: unknown) {
+        thinking = value;
+        Object.assign(this, { temperature: 0.7, seed: 42 });
+        Reflect.deleteProperty(this, "discard");
+      },
+    };
+  });
+  expect(sent).toMatchObject({
+    reasoning_effort: null,
+    thinking: { type: "enabled" },
+    temperature: 0.7,
+    seed: 42,
+  });
+  expect(sent).not.toHaveProperty("discard");
 });
 
 it("leaves unrelated getters unread until a copied request is serialized", async () => {
@@ -1495,12 +1576,13 @@ it.each([
         assert(input && typeof input === "object");
         return deep ? Promise.resolve(structuredClone(input)) : { ...input };
       });
-      expect(sent).toMatchObject(clearEffort);
       expect(sent).toHaveProperty("thinking", { type });
       expect(sent).toHaveProperty("messages.1.tool_calls.0.id", "call_1");
       if (level === "off") {
+        expect(sent).not.toHaveProperty("reasoning_effort");
         expect(sent).not.toHaveProperty("messages.1.reasoning_content");
       } else {
+        expect(sent).toMatchObject(clearEffort);
         expect(sent).toHaveProperty("messages.1.reasoning_content", "call reasoning");
       }
     }
@@ -1573,12 +1655,14 @@ it.each(["extra_body", "extraBody"])(
           assert(source && typeof source === "object");
           return copy ? structuredClone(source) : { ...source };
         });
-        expect(sent).toMatchObject({ ...clearEffort, ...disabledSwitch });
+        expect(sent).toMatchObject(disabledSwitch);
+        expect(sent).not.toHaveProperty("reasoning_effort");
         expect(sent).not.toHaveProperty("reasoning");
       }
       assert(original && typeof original === "object");
       const validated = { ...original };
       Reflect.deleteProperty(validated, "reasoning");
+      Reflect.deleteProperty(validated, "reasoning_effort");
       await checkCopiedClear(stream, validated);
       expect(await send(stream)).toEqual(original);
     }
@@ -2229,7 +2313,12 @@ it.each([
     }
     if (expected.reasoning_effort === null) {
       let copy = payload;
-      if (("chat_template_kwargs" in body && body.chat_template_kwargs) || templateParams) {
+      if (providerId === "deepseek" && reasoning === "off") {
+        assert(payload && typeof payload === "object");
+        const disabled = { ...payload };
+        Reflect.deleteProperty(disabled, "reasoning_effort");
+        copy = disabled;
+      } else if (("chat_template_kwargs" in body && body.chat_template_kwargs) || templateParams) {
         copy = qwenTemplateCopy(payload, reasoning !== "off" && compat !== clearTemplateEffort);
       } else if (providerId === "qwen" && "enable_thinking" in body) {
         assert(payload && typeof payload === "object");

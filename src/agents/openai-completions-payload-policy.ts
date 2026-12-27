@@ -65,15 +65,25 @@ function retainsConfiguredKeys(configured: object, copy: Record<string, unknown>
   return Object.keys(configured).every((key) => Object.hasOwn(copy, key));
 }
 
-// A custom serializer must see provider edits on the original instance.
-// A detached descriptor copy lacks private fields. Leave an inherited or
-// lazy serializer alone without invoking it before transport encoding.
+// Custom serializers need the original instance. Avoid calling a lazy
+// serializer before transport encoding. Non-callable data is ordinary JSON.
 function hasPayloadSerializer(value: object) {
   if (!("toJSON" in value)) {
     return false;
   }
-  const own = Object.getOwnPropertyDescriptor(value, "toJSON");
-  return !own || own.get !== undefined || typeof own.value === "function";
+  const seen = new Set<object>();
+  for (
+    let current: object | null = value;
+    current && !seen.has(current);
+    current = Reflect.getPrototypeOf(current)
+  ) {
+    seen.add(current);
+    const descriptor = Object.getOwnPropertyDescriptor(current, "toJSON");
+    if (descriptor) {
+      return descriptor.get !== undefined || typeof descriptor.value === "function";
+    }
+  }
+  return true;
 }
 
 function captureCopiedEdits(
@@ -85,10 +95,13 @@ function captureCopiedEdits(
 ) {
   const configured = asOptionalRecord(body.chat_template_kwargs) ?? template;
   const configuredReasoning = asOptionalRecord(body.reasoning);
-  // Unconfigured fields belong to the hook. Even reading one can run a getter.
-  const input = configured && asOptionalRecord(merged.chat_template_kwargs);
-  const returnedThinking = thinking && asOptionalRecord(merged.thinking);
-  const returnedReasoning = configuredReasoning && asOptionalRecord(merged.reasoning);
+  // A replacement getter may require the configured assignment first.
+  // Only own data fields can carry detached edits across that assignment.
+  const data = (key: string) =>
+    asOptionalRecord(Object.getOwnPropertyDescriptor(merged, key)?.value);
+  const input = configured && data("chat_template_kwargs");
+  const returnedThinking = thinking && data("thinking");
+  const returnedReasoning = configuredReasoning && data("reasoning");
 
   // Capture the returned fields before reapplying extra_body. Prepare their
   // detached edits once, before a provider validates the merged request.

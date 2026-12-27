@@ -94,88 +94,54 @@ export function reasoningResponseOptions(source: Record<string, unknown> | undef
   return options;
 }
 
-// Keep the scalar in its original key position for prompt caches. Copy
-// descriptors so a provider patch does not read unrelated lazy hook fields.
+// A switch setter may change other fields or share storage with effort.
+// Isolate only the scalar. Keep all other reads, writes and JSON enumeration
+// on the hook's instance, including accessors that use private fields.
 export function copyWithClearedEffort(target: Record<string, unknown>): Record<string, unknown> {
-  const descriptors = Object.getOwnPropertyDescriptors(target);
-  // A scalar getter can share storage with the switch. Snapshot only the
-  // scalar and keep other accessors on the instance that owns their fields.
-  descriptors.reasoning_effort = {
-    value: null,
-    writable: true,
-    configurable: true,
-    enumerable: descriptors.reasoning_effort?.enumerable,
-  };
-  function bindAccessor(descriptor: PropertyDescriptor) {
-    if (descriptor.get) {
-      descriptor.get = descriptor.get.bind(target);
-    }
-    if (descriptor.set) {
-      descriptor.set = descriptor.set.bind(target);
-    }
-  }
-  for (const descriptor of Object.values(descriptors)) {
-    bindAccessor(descriptor);
-  }
-
-  // A class switch may live on a parent. Bind inherited accessors on a
-  // prototype layer so they neither become own fields nor enter the JSON.
-  const prototype: object | null = Object.getPrototypeOf(target);
-  if (!prototype || prototype === Object.prototype) {
-    return Object.create(prototype, descriptors);
-  }
-  const bound: object = Object.create(prototype);
-  const visited = new Set<object>();
-  const seen = new Set<PropertyKey>();
-  let current: object | null = prototype;
-  while (current && current !== Object.prototype && !visited.has(current)) {
-    visited.add(current);
-    for (const key of Reflect.ownKeys(current)) {
-      if (seen.has(key)) {
-        continue;
+  const effort = "reasoning_effort";
+  const scalar: Record<string, unknown> = Object.create(null, {
+    [effort]: {
+      value: null,
+      writable: true,
+      configurable: true,
+      enumerable: Object.getOwnPropertyDescriptor(target, effort)?.enumerable,
+    },
+  });
+  const owner = (key: PropertyKey) => (key === effort ? scalar : target);
+  return new Proxy(scalar, {
+    get(_object, key) {
+      return Reflect.get(owner(key), key);
+    },
+    set(_object, key, value: unknown) {
+      return Reflect.set(owner(key), key, value);
+    },
+    deleteProperty(_object, key) {
+      return Reflect.deleteProperty(owner(key), key);
+    },
+    has(_object, key) {
+      return Reflect.has(owner(key), key);
+    },
+    getOwnPropertyDescriptor(_object, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(owner(key), key);
+      // The proxy owns only the scalar. It cannot expose a non-configurable
+      // property that belongs to the underlying request as one of its own.
+      return descriptor && { ...descriptor, configurable: true };
+    },
+    ownKeys() {
+      // Preserve the original position of the scalar for prompt caches.
+      const keys = Reflect.ownKeys(target);
+      if (!Object.hasOwn(scalar, effort)) {
+        return keys.filter((key) => key !== effort);
       }
-      seen.add(key);
-      const descriptor = Object.getOwnPropertyDescriptor(current, key);
-      if (descriptor?.get || descriptor?.set) {
-        bindAccessor(descriptor);
-        Object.defineProperty(bound, key, descriptor);
+      if (!keys.includes(effort)) {
+        keys.push(effort);
       }
-    }
-    current = Object.getPrototypeOf(current);
-  }
-  return Object.create(bound, descriptors);
-}
-
-function patchCopiedPayload(
-  target: Record<string, unknown>,
-  patchPayload: (payload: Record<string, unknown>) => void,
-) {
-  // The provider can write or remove a generated tier. Isolate that field
-  // alone, keeping each switch getter and setter on its original receiver.
-  let effort: unknown = null;
-  patchPayload(
-    new Proxy(target, {
-      get(object, key) {
-        return key === "reasoning_effort" ? effort : Reflect.get(object, key);
-      },
-      set(object, key, value: unknown) {
-        if (key !== "reasoning_effort") {
-          return Reflect.set(object, key, value);
-        }
-        effort = value;
-        return true;
-      },
-      deleteProperty(object, key) {
-        if (key !== "reasoning_effort") {
-          return Reflect.deleteProperty(object, key);
-        }
-        effort = undefined;
-        return true;
-      },
-    }),
-  );
-  // A switch setter may have written directly to the original instance.
-  target.reasoning_effort = null;
+      return keys;
+    },
+    getPrototypeOf() {
+      return Reflect.getPrototypeOf(target);
+    },
+  });
 }
 
 export function streamWithPayloadPatch(
@@ -204,8 +170,16 @@ export function streamWithPayloadPatch(
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
             if (edited && prepareCopiedClear(replacement, patchOptions)) {
-              patchCopiedPayload(replacement, patchPayload);
-              reconcileEdit?.(replacement, () => patchPayload(replacement));
+              const patched = copyWithClearedEffort(replacement);
+              patchPayload(patched);
+              // A reconciler validates the clear and can restore the provider
+              // patch. Without one, the provider's deletion is already final.
+              if (!reconcileEdit && !Object.hasOwn(patched, "reasoning_effort")) {
+                delete replacement.reasoning_effort;
+              } else {
+                replacement.reasoning_effort = null;
+                reconcileEdit?.(replacement, () => patchPayload(replacement));
+              }
             } else {
               patchPayload(replacement);
             }
