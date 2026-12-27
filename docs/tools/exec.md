@@ -308,7 +308,7 @@ Agents need permission first: set `allowMachines` to machine names, or `["*"]` f
 
 Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. In the Control UI, admins can [add an SSH machine to a request](/nodes/node-exec#ssh-machines) with `/devices`. SSH runs foreground commands only, without `env` overrides or `pty`.
 
-`full` mode runs SSH commands without a prompt. In `ask` and `auto`, a person must approve each one, even if allowlisted. `deny` and `allowlist` block them.
+By default, `full` mode runs SSH commands without a prompt. In `ask` and `auto`, a person must approve each one, even if allowlisted. `deny` and `allowlist` block them. Gateway approval settings can change this; see [SSH approval](/nodes/node-exec#command-approval-on-ssh-machines).
 
 If a command times out, check the remote machine before retrying. The command may still be running.
 

@@ -411,15 +411,30 @@ it("resolves SSH through the node catalog, scopes it to the agent and asks befor
 
 it.each([
   { access: "unset", tools: undefined, host: "node" as const, node: undefined },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "ssh:cedar",
+  },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "cedar",
+  },
   { access: "unset", tools: undefined, host: undefined, node: "ssh:cedar" },
   { access: "unset", tools: undefined, host: undefined, node: "cedar" },
   { access: "empty", tools: { exec: { allowMachines: [] } }, host: undefined, node: "cedar" },
 ])(
-  "tells an agent with $access SSH access which setting to change for node=$node",
-  async ({ tools, host, node }) => {
+  "tells an agent with $access SSH access which setting to change for node=$node bound=$boundNode",
+  async ({ tools, host, node, boundNode }) => {
     const paired = { nodeId: "paired", connected: true, commands: ["system.which"] };
     const cedar = { nodeId: "ssh:cedar", displayName: "cedar", commands: ["system.run"] };
     const tool = createExecTool({
+      node: boundNode,
       config: {
         gateway: {
           nodes: { ssh: { cedar: { host: "private.example", user: "operator", port: 22 } } },

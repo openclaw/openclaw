@@ -846,7 +846,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           sandbox ? containerWorkdir : run.session.cwd,
           !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
-        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
+        const hasSavedSshMachines =
+          !defaults?.participationRoot &&
+          Object.keys(defaults?.config?.gateway?.nodes?.ssh ?? {}).length > 0;
+        if (host === "gateway" && hasSavedSshMachines) {
           toolResult.details.host = host;
           const output = toolResult.content[0];
           if (output?.type === "text") {

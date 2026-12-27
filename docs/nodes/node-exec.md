@@ -61,7 +61,7 @@ It does not copy your workspace or keep a shell open between calls.
 1. On the computer running OpenClaw, make sure its service account can sign in with an SSH key without a password prompt. Use a real host name or IP address. OpenClaw uses an isolated SSH configuration, so aliases from your personal SSH config do not apply.
 2. Verify the host key with the person who manages the machine. Add the verified key to the service account's `known_hosts`. If a key changes, verify the replacement before updating that file.
 3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `gateway.nodes.ssh`.
-4. Give agents access. Saving a machine does not let any agent use it. Open **Settings → Agents**, choose an agent, then open **Tools → SSH machines**, or [set the config](#allow-agents-to-use-ssh-machines). Until you do, **Devices** shows **No agent can use it yet**.
+4. Give agents access. An agent can use the machine only if its [`allowMachines` setting](#allow-agents-to-use-ssh-machines) names it or allows all machines. If **Devices** shows **No agent can use it yet**, open **Settings → Agents**, choose an agent, then open **Tools → SSH machines**.
 5. Open **Systems → Command center** to see the machine alongside paired devices. SSH connects on demand. It does not report live measurements or host a full OpenClaw worker.
 
 In the Control UI, admins can type `/devices` in a new or existing chat and choose a saved SSH machine.

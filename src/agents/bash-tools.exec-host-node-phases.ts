@@ -153,14 +153,14 @@ export async function resolveNodeExecutionTarget(
     try {
       resolvedBoundNodeId = resolveNodeIdFromList(nodes, params.boundNode);
     } catch (err) {
-      throw params.missingSshAccess
-        ? new Error(
-            withSshAccess(
-              `bound node not found: ${params.boundNode} (${formatErrorMessage(err)}).`,
-            ),
-            { cause: err },
-          )
-        : err;
+      if (!params.missingSshAccess) {
+        throw err;
+      }
+    }
+    if (!resolvedBoundNodeId) {
+      throw new Error(
+        withSshAccess("The default node set for exec is not available to this agent."),
+      );
     }
   }
   let resolvedRequestedNodeId: string | undefined;
