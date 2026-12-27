@@ -68,6 +68,7 @@ export type GuardedFetchOptions = {
         flowId?: string;
         meta?: Record<string, unknown>;
         sensitiveRequestHeaderNames?: readonly string[];
+        sensitiveValues?: readonly string[];
       };
   maxRedirects?: number;
   allowCrossOriginUnsafeRedirectReplay?: boolean;
@@ -636,6 +637,7 @@ async function fetchWithSsrFGuardInternal(
         requestBody: captureBody,
         transport: "http" as const,
         flowId: params.capture === false ? undefined : params.capture?.flowId,
+        sensitiveValues: params.capture === false ? undefined : params.capture?.sensitiveValues,
         meta: {
           captureOrigin: "guarded-fetch",
           ...(params.auditContext ? { auditContext: params.auditContext } : {}),

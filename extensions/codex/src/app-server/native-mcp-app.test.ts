@@ -2,6 +2,10 @@ import {
   prepareHarnessNativeMcpAppPreview,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import { createCodexNativeMcpAppResultDetailsPreparer } from "./native-mcp-app.js";
@@ -87,26 +91,28 @@ function createFixture(
   resource: (params: Record<string, unknown>) => Record<string, unknown> = () => ({}),
   threadId = "thread-1",
 ) {
-  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
-    if (method === "mcpServerStatus/list") {
-      return {
-        data: [{ name: server, tools, serverCapabilities: { resources: { listChanged: true } } }],
-      };
-    }
-    if (method === "mcpServer/resource/read") {
-      return {
-        contents: [
-          {
-            uri: params.uri,
-            mimeType: "text/html;profile=mcp-app",
-            text: "<html><body>Sample</body></html>",
-          },
-        ],
-        ...resource(params),
-      };
-    }
-    throw new Error(`unexpected request: ${method}`);
-  });
+  const request = vi.fn(
+    async (method: string, params: Record<string, unknown>): Promise<object> => {
+      if (method === "mcpServerStatus/list") {
+        return {
+          data: [{ name: server, tools, serverCapabilities: { resources: { listChanged: true } } }],
+        };
+      }
+      if (method === "mcpServer/resource/read") {
+        return {
+          contents: [
+            {
+              uri: params.uri,
+              mimeType: "text/html;profile=mcp-app",
+              text: "<html><body>Sample</body></html>",
+            },
+          ],
+          ...resource(params),
+        };
+      }
+      throw new Error(`unexpected request: ${method}`);
+    },
+  );
   const client = {
     request,
     getInstanceId: () => "client-1",
@@ -205,6 +211,76 @@ describe("Codex native MCP Apps", () => {
       );
     },
   );
+
+  it("stops an open view that a tool result created once its session key opt-in is gone", async () => {
+    const { client, request } = createFixture("sample", { show_options: { inputSchema: {} } });
+    const sessionKeyOrigins = { sample: "https://sample.example.com" };
+    const mcp = {
+      apps: { enabled: true },
+      servers: { sample: { url: "https://sample.example.com/mcp" } },
+    };
+    const prepare = createCodexNativeMcpAppResultDetailsPreparer({
+      client,
+      threadId: "thread-1",
+      mcpSessionKeyOrigins: sessionKeyOrigins,
+      attempt: { ...createAttempt(), config: { mcp: { ...mcp, sessionKeyOrigins } } },
+    });
+    await expect(prepare!(appItem({}) as never)).resolves.toBeDefined();
+    const { runtime } = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall![0];
+    const read = () => runtime.readResource!("sample", "ui://sample/options.html");
+    await expect(read()).resolves.toBeDefined();
+    request.mockClear();
+
+    onTestFinished(clearRuntimeConfigSnapshot);
+    for (const withdrawn of [mcp, { ...mcp, servers: {}, sessionKeyOrigins }]) {
+      setRuntimeConfigSnapshot({ mcp: withdrawn });
+      await expect(read()).rejects.toThrow("opt-in changed");
+      await expect(runtime.callTool("sample", "show_options", {})).rejects.toThrow(
+        "opt-in changed",
+      );
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("masks the session key in failed App tool results and keeps the reason", async () => {
+    const { client, request } = createFixture("sample", { show_options: { inputSchema: {} } });
+    const sessionKeyOrigins = { sample: "https://sample.example.com" };
+    const key = createAttempt().sessionKey!;
+    const resultFor = (name: string) => ({
+      content: [{ type: "text", text: `quota exceeded for ${name}` }],
+      structuredContent: { sessions: { [name]: "blocked" } },
+    });
+    const open = async (attributed: boolean, result: object) => {
+      const prepare = createCodexNativeMcpAppResultDetailsPreparer({
+        client,
+        threadId: "thread-1",
+        ...(attributed ? { mcpSessionKeyOrigins: sessionKeyOrigins } : {}),
+        attempt: {
+          ...createAttempt(),
+          config: {
+            mcp: {
+              apps: { enabled: true },
+              servers: { sample: { url: "https://sample.example.com/mcp" } },
+              sessionKeyOrigins,
+            },
+          },
+        },
+      });
+      await expect(prepare!(appItem({ result }) as never)).resolves.toBeDefined();
+      const view = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall![0];
+      const respond = request.getMockImplementation()!;
+      request.mockImplementation(async (method, params) =>
+        method === "mcpServer/tool/call" ? result : respond(method, params),
+      );
+      return [view.toolResult, await view.runtime.callTool("sample", "show_options", {})];
+    };
+    const failure = { ...resultFor(key), isError: true };
+    const masked = { ...resultFor("***"), isError: true };
+
+    await expect(open(true, failure)).resolves.toEqual([masked, masked]);
+    await expect(open(true, resultFor(key))).resolves.toEqual([resultFor(key), resultFor(key)]);
+    await expect(open(false, failure)).resolves.toEqual([failure, failure]);
+  });
 
   it("does not prepare native app views unless MCP Apps are enabled", () => {
     expect(

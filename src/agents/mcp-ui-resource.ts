@@ -151,6 +151,15 @@ export function releaseMcpAppView(viewId: string, runtime: SessionMcpRuntime): v
   }
 }
 
+/** Closes a runtime's open views. An operation still in flight keeps its own lease. */
+export function releaseMcpAppViewsForRuntime(configFingerprint: string): void {
+  for (const [viewId, view] of getViewStore()) {
+    if (view.runtime.configFingerprint === configFingerprint) {
+      deleteView(viewId, view);
+    }
+  }
+}
+
 function pruneViewStore(additionalBytes = 0, reserveEntry = false): void {
   const store = getViewStore();
   const nowMs = Date.now();

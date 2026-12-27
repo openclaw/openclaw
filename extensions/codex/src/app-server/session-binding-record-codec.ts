@@ -154,6 +154,8 @@ const threadBindingSchema = z
     webSearchThreadConfigFingerprint: optionalStringSchema,
     nativeSkillIsolationFingerprint: optionalStringSchema,
     userMcpServersFingerprint: optionalStringSchema,
+    mcpSessionKeyOrigins: z.record(z.string(), z.string()).optional(),
+    mcpSessionKeyOptInsFingerprint: optionalStringSchema,
     mcpServersFingerprint: optionalStringSchema,
     configuredMcpOwnershipVersion: z.literal(1).optional().catch(undefined),
     ringZeroConfigFingerprint: optionalStringSchema,

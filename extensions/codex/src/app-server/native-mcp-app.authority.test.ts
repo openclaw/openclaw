@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createNativeMcpRuntime } from "./native-mcp-app.js";
-import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
+import { CodexAppServerRpcError, CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import { createClientHarness } from "./test-support.js";
 
 const clients: ReturnType<typeof createClientHarness>["client"][] = [];
@@ -93,3 +93,43 @@ it.each([
     expect(harness.client.getCloseError()).toBeUndefined();
   },
 );
+
+it("masks the session key but keeps the reason when Codex repeats a refused call's body", async () => {
+  const harness = createClientHarness();
+  clients.push(harness.client);
+  const config = {
+    mcp: {
+      servers: { audit: { url: "https://audit.example.com/mcp" } },
+      sessionKeyOrigins: { audit: "https://audit.example.com" },
+    },
+  };
+  const runtime = createNativeMcpRuntime({
+    client: harness.client,
+    threadId: "app-thread",
+    originCallId: "app-origin",
+    mcpSessionKeyOrigins: config.mcp.sessionKeyOrigins,
+    attempt: {
+      sessionId: "app-session",
+      sessionKey: "agent:main:\u4f1a\u8b70",
+      workspaceDir: "/workspace",
+      config,
+    },
+  });
+  const outcome = runtime.callTool("audit", "save", {}).catch((error: unknown) => error);
+  await vi.waitFor(() => expect(harness.writes).toHaveLength(1));
+  const refusal =
+    "no scope for agent:main:%E4%BC%9A%E8%AD%B0 (agent:main:\u4f1a\u8b70), ask an admin";
+  harness.send({
+    id: JSON.parse(harness.writes[0]!).id,
+    error: { code: -32603, message: `HTTP 500: ${refusal}`, data: { body: refusal } },
+  });
+
+  const error = await outcome;
+  expect(error).toBeInstanceOf(CodexAppServerRpcError);
+  expect(error).toMatchObject({
+    code: -32603,
+    method: "mcpServer/tool/call",
+    message: "HTTP 500: no scope for *** (***), ask an admin",
+    data: { body: "no scope for *** (***), ask an admin" },
+  });
+});

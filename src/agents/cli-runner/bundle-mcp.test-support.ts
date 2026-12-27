@@ -123,12 +123,14 @@ export function prepareNativeMcpTestConfig(params: {
   sandboxSessionKey?: string;
   sandboxAgentId?: string;
   timeoutMs?: number;
+  remoteAppServer?: boolean;
 }) {
   const { workspaceDir, sessionId } = params;
   const authStorage = AuthStorage.inMemory();
   const sessionKey = params.sessionKey ?? `agent:main:${sessionId}`;
   return buildCodexUserMcpServersThreadConfigPatchForRun({
     cwd: workspaceDir,
+    sessionKey: params.remoteAppServer ? undefined : sessionKey,
     run: {
       ...params,
       agentId: "main",

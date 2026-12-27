@@ -298,8 +298,12 @@ function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   };
 }
 
-export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
-  const values = new Set<string>();
+export function createMcpHttpErrorRedactor(
+  url: URL,
+  headers?: HeadersInit,
+  sensitiveValues?: readonly string[],
+) {
+  const values = new Set<string>(sensitiveValues);
   for (const part of [url.href, url.pathname, ...url.pathname.split("/")]) {
     if (isSecretValueRegisteredForRedaction(part)) {
       values.add(part);
@@ -352,7 +356,10 @@ export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
 }
 
 abstract class OpenClawMcpHttpTransport implements Transport {
-  constructor(private readonly redactErrorMessage: (message: string) => string) {}
+  constructor(
+    private readonly redactErrorMessage: (message: string) => string,
+    private readonly redactResult: <T>(result: T) => T = (result) => result,
+  ) {}
 
   onclose?: () => void;
   onerror?: (error: Error) => void;
@@ -366,6 +373,24 @@ abstract class OpenClawMcpHttpTransport implements Transport {
     }
     this.closeEmitted = true;
     this.onclose?.();
+  }
+
+  protected redactError<T extends Error>(error: T): T {
+    const message = this.redactErrorMessage(error.message);
+    if (message !== error.message) {
+      const stack = this.redactErrorMessage(String(error.stack));
+      error.message = message;
+      error.stack = stack;
+    }
+    if (error instanceof SdkHttpError) {
+      for (const field of ["text", "statusText"] as const) {
+        const value = error.data[field];
+        if (typeof value === "string") {
+          error.data[field] = this.redactErrorMessage(value);
+        }
+      }
+    }
+    return error;
   }
 
   protected emitError(error: Error): void {
@@ -386,12 +411,14 @@ abstract class OpenClawMcpHttpTransport implements Transport {
               ...message,
               error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
             }
-          : message,
+          : "result" in message
+            ? { ...message, result: this.redactResult(message.result) }
+            : message,
       );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    this.transport.onerror = (error) => this.onTransportError(error);
+    this.transport.onerror = (error) => this.onTransportError(this.redactError(error));
     await this.transport.start();
   }
 
@@ -421,8 +448,9 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     options?: SSEClientTransportOptions,
     redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
     private readonly startInOwnerContext = false,
+    redactResult?: <T>(result: T) => T,
   ) {
-    super(redactErrorMessage);
+    super(redactErrorMessage, redactResult);
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
     const eventSourceInit = options?.eventSourceInit;
@@ -472,8 +500,10 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     if (endpoint === this.announcedEndpoint || this.sessionReplacedError) {
       return;
     }
-    this.sessionReplacedError = new McpSseSessionExpiredError(
-      `MCP SSE server reconnected onto a replacement session endpoint: ${endpoint}`,
+    this.sessionReplacedError = this.redactError(
+      new McpSseSessionExpiredError(
+        `MCP SSE server reconnected onto a replacement session endpoint: ${endpoint}`,
+      ),
     );
     materializeErrorStack(this.sessionReplacedError);
     this.emitError(this.sessionReplacedError);
@@ -519,8 +549,9 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     options: StreamableHTTPClientTransportOptions = {},
     private readonly modernClientCapabilities?: ClientCapabilities,
     redactErrorMessage = createMcpHttpErrorRedactor(url, options.requestInit?.headers).redact,
+    redactResult?: <T>(result: T) => T,
   ) {
-    super(redactErrorMessage);
+    super(redactErrorMessage, redactResult);
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
     this.requestInit = options.requestInit;

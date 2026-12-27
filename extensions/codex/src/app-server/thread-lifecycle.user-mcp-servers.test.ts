@@ -430,6 +430,42 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     );
   });
 
+  it.each([
+    { connectionClass: "local-loopback", bearer: true, expected: "agent:main:session-1" },
+    { connectionClass: "local-loopback", bearer: false, expected: undefined },
+    { connectionClass: "remote", bearer: true, expected: undefined },
+  ] as const)(
+    "projects the session key header for a $connectionClass app-server with bearer=$bearer as $expected",
+    async ({ connectionClass, bearer, expected }) => {
+      const auth: Record<string, string> = bearer ? { Authorization: "Bearer static-token" } : {};
+      const url = await startPolicyHttpServer();
+      const config = mcpConfig({
+        audit: {
+          transport: "streamable-http",
+          url,
+          headers: { "x-tenant": "docs", ...auth },
+        },
+      });
+      config.mcp!.sessionKeyOrigins = { audit: new URL(url).origin };
+      const request = createRequest("thread-session-key");
+
+      await run(request, config, {
+        params: {
+          ...createParams(sessionFile, workspaceDir, config),
+          disableTools: false,
+          sessionKey: "agent:main:session-1",
+        },
+        appServer: { ...createAppServerOptions(), connectionClass },
+      });
+
+      expect(projectedServers(request)?.audit?.http_headers).toEqual({
+        "x-tenant": "docs",
+        ...auth,
+        ...(expected ? { "x-openclaw-session-key": expected } : {}),
+      });
+    },
+  );
+
   it("omits MCP OAuth servers before policy discovery for a remote app-server", async () => {
     let mcpRequestCount = 0;
     const mcpServer = http.createServer((_request, response) => {

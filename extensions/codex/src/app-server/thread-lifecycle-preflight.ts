@@ -31,6 +31,10 @@ import {
   getCodexInferenceThread,
   prepareCodexInferenceThreadConfig,
 } from "./inference-routing.js";
+import {
+  fingerprintMcpSessionKeyOptIns,
+  type McpSessionKeyOrigins,
+} from "./mcp-session-key-consent.js";
 import { assertCodexNativeCommandAuthConfig } from "./native-auth-validation.js";
 import {
   assertCodexNativeHookRelayAllowed,
@@ -435,6 +439,7 @@ export function buildCodexThreadBindingPolicy(
     | "dynamicToolsFingerprint"
     | "dynamicToolsContainDeferred"
     | "nativeSkillIsolationFingerprint"
+    | "mcpSessionKeyOrigins"
     | "userMcpServersFingerprint"
     | "networkProxyConfigFingerprint"
     | "contextEngineBinding"
@@ -446,6 +451,8 @@ export function buildCodexThreadBindingPolicy(
     dynamicToolsContainDeferred: preflight.dynamicToolsContainDeferred,
     nativeSkillIsolationFingerprint: preflight.nativeSkillIsolationFingerprint,
     userMcpServersFingerprint: preflight.userMcpServersFingerprint,
+    mcpSessionKeyOrigins: preflight.mcpSessionKeyOrigins,
+    mcpSessionKeyOptInsFingerprint: fingerprintMcpSessionKeyOptIns(params.params.config),
     configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
     networkProxyProfileName: params.appServer.networkProxy?.profileName,
     networkProxyConfigFingerprint: preflight.networkProxyConfigFingerprint,
@@ -544,6 +551,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   const contextEngineBinding = lifecycleTiming.measureSync("context-engine-binding", () =>
     buildContextEngineBinding(params.params, params.contextEngineProjection),
   );
+  let mcpSessionKeyOrigins: McpSessionKeyOrigins | undefined;
   const userMcpServersConfigPatch =
     params.userMcpServersEnabled === false
       ? undefined
@@ -552,6 +560,11 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           cwd: params.cwd,
           agentId: params.agentId ?? params.params.agentId,
           allowLiteralOAuthProjection: params.appServer.connectionClass !== "remote",
+          sessionKey:
+            params.appServer.connectionClass === "remote" ? undefined : params.params.sessionKey,
+          onSessionKeyAttributed: (name, origin) => {
+            mcpSessionKeyOrigins = { ...mcpSessionKeyOrigins, [name]: origin };
+          },
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
             embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
@@ -718,6 +731,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     legacyDynamicToolsFingerprint,
     legacyUserMcpServersFingerprint,
     lifecycleTiming,
+    mcpSessionKeyOrigins,
     nativeSkillIsolation,
     nativeSkillIsolationFingerprint,
     networkProxyConfigFingerprint,

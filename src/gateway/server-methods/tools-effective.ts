@@ -144,13 +144,17 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
 function resolveCachedSessionMcpConfigSummary(params: {
   context: TrustedToolsEffectiveContext;
   workspaceDir: string;
+  sessionKey?: string;
   toolDenylist: string[];
 }): SessionMcpConfigSummary {
+  const hasOptIn = Object.keys(params.context.cfg.mcp?.sessionKeyOrigins ?? {}).length > 0;
+  const sessionKey = hasOptIn ? params.sessionKey : undefined;
   const key = JSON.stringify({
     v: 1,
     config: params.context.runtimeConfigCacheKey,
     pluginRegistry: params.context.pluginRegistryVersion,
     workspaceDir: params.workspaceDir,
+    sessionKey,
     toolOverrides: params.context.toolOverrides,
     toolDenylist: params.toolDenylist,
   });
@@ -160,6 +164,7 @@ function resolveCachedSessionMcpConfigSummary(params: {
   }
   const summary = resolveSessionMcpConfigSummary({
     workspaceDir: params.workspaceDir,
+    sessionKey,
     cfg: params.context.cfg,
     ...(params.context.toolOverrides ? { toolOverrides: params.context.toolOverrides } : {}),
     toolDenylist: params.toolDenylist,
@@ -363,6 +368,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
   const mcpConfig = resolveCachedSessionMcpConfigSummary({
     context,
     workspaceDir: runtime?.workspaceDir ?? context.workspaceDir,
+    sessionKey: runtime?.sessionKey,
     toolDenylist: listsFixedToolSet(context.sessionKey)
       ? context.capabilityProfile.policy.sessionToolDenylist
       : context.capabilityProfile.policy.explicitToolDenylist,

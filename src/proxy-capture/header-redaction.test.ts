@@ -103,6 +103,18 @@ describe("redactedCaptureHeaders", () => {
     }
   });
 
+  it("redacts declared values when the request no longer carries their header", () => {
+    const value = "agent:main:\u4f1a\u8b70";
+    for (const headers of [undefined, { "x-trace": `session=${value}` }]) {
+      const { redactHeaderValues } = prepareCaptureRequestHeaders(headers, ["x-trace"], [value]);
+      for (const form of [value, encodeURIComponent(value), encodeURI(value)]) {
+        expect(redactCaptureText(`unknown session ${form}: retry`, redactHeaderValues)).toBe(
+          "unknown session ***: retry",
+        );
+      }
+    }
+  });
+
   it("masks mixed form and JSON spellings without rewriting unrelated escapes", () => {
     const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
     const ordinary = String.raw`keep %2d \u002e \/: `;

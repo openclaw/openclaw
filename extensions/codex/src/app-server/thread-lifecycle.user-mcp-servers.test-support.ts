@@ -33,8 +33,8 @@ export function setupUserMcpServerTestHooks(): void {
   });
 }
 
-export async function startPolicyHttpServer(): Promise<string> {
-  const port = await listenForNativeResponses(currentTest, (request, response) => {
+export async function startPolicyHttpServer(context = currentTest): Promise<string> {
+  const port = await listenForNativeResponses(context, (request, response) => {
     void (async () => {
       const body = await text(request);
       const message = (body ? JSON.parse(body) : {}) as {

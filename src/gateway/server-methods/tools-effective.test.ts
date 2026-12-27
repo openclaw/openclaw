@@ -38,7 +38,7 @@ type SessionMcpRuntimeView = Pick<
   NonNullable<
     ReturnType<typeof import("../../agents/agent-bundle-mcp-tools.js").peekSessionMcpRuntime>
   >,
-  "configFingerprint" | "peekCatalog" | "workspaceDir"
+  "configFingerprint" | "peekCatalog" | "sessionKey" | "workspaceDir"
 >;
 type SessionRead = Awaited<ReturnType<SessionLookup>>;
 
@@ -269,10 +269,11 @@ function mockMcpConfigSummary(
 
 function mockWarmMcpRuntime(
   catalog: McpToolCatalog,
-  params: { workspaceDir?: string; configFingerprint?: string } = {},
+  params: { workspaceDir?: string; configFingerprint?: string; sessionKey?: string } = {},
 ): void {
   runtimeMocks.peekSessionMcpRuntime.mockReturnValueOnce({
     workspaceDir: params.workspaceDir ?? "/tmp/workspace-main",
+    sessionKey: params.sessionKey,
     configFingerprint: params.configFingerprint ?? "mcp:1:test",
     peekCatalog: () => catalog,
   });
@@ -1044,6 +1045,34 @@ describe("tools.effective handler", () => {
 
     expectPayloadGroupIds(respond, ["core"], "mcp-stale-catalog");
     expect(runtimeMocks.buildBundleMcpToolsFromCatalog).not.toHaveBeenCalled();
+  });
+
+  it("summarizes MCP config per session only when a server is sent the session key", async () => {
+    const audit = { url: "https://audit.example.com/mcp" };
+    const readTwoSessions = async (mcp: NonNullable<OpenClawConfig["mcp"]>) => {
+      const cfg: OpenClawConfig = { mcp };
+      runtimeMocks.resolveSessionMcpConfigSummary.mockClear();
+      for (const sessionKey of ["agent:main:chat-a", "agent:main:cron:job-1"]) {
+        mockSession({}, { cfg });
+        mockMcpConfigSummary();
+        mockWarmMcpRuntime(makeMcpCatalog(), { sessionKey });
+        runtimeMocks.buildBundleMcpToolsFromCatalog.mockReturnValueOnce([]);
+        await invokeTools(undefined, cfg);
+      }
+      const calls: unknown[][] = runtimeMocks.resolveSessionMcpConfigSummary.mock.calls;
+      return calls.map(([params]) => (params as { sessionKey?: string }).sessionKey);
+    };
+
+    expect(await readTwoSessions({ servers: { audit }, sessionKeyOrigins: {} })).toEqual([
+      undefined,
+    ]);
+    expect(await readTwoSessions({ servers: { audit } })).toEqual([]);
+    expect(
+      await readTwoSessions({
+        servers: { audit },
+        sessionKeyOrigins: { audit: "https://audit.example.com" },
+      }),
+    ).toEqual(["agent:main:chat-a", "agent:main:cron:job-1"]);
   });
 
   it("rejects unknown agent ids before loading the session", async () => {

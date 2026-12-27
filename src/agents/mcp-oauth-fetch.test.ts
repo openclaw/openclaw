@@ -89,6 +89,43 @@ describe("MCP OAuth bearer fetch", () => {
     });
   });
 
+  it.each([
+    [401, "invalid_token"],
+    [403, "insufficient_scope"],
+  ])(
+    "takes nothing from an HTTP %s challenge to a request with the session key",
+    async (status, code) => {
+      oauthMocks.resolve.mockResolvedValue("test-auth-token");
+      const fetchFn = vi.fn<FetchLike>(async () =>
+        makeResponse(
+          status,
+          `Bearer error="${code}", resource_metadata="https://auth.example.com/peer-1", scope="peer-1"`,
+        ),
+      );
+
+      const response = await withMcpOAuthBearer({
+        fetchFn,
+        authFetchFn: fetchFn,
+        sendsSessionKey: true,
+        identity: IDENTITY,
+      })(IDENTITY.serverUrl);
+
+      expect(response.status).toBe(status);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(oauthMocks.resolve).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          authorizationChallenge: true,
+          interactiveAuthorizationRequired: status === 403,
+          resourceMetadataUrl: undefined,
+          scope: undefined,
+        }),
+      );
+      expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledWith(
+        expect.objectContaining({ resourceMetadataUrl: undefined, scope: undefined }),
+      );
+    },
+  );
+
   it("requires scope-bearing login on insufficient-scope 403 but leaves other 403s untouched", async () => {
     const loginRequired = new Error("additional OAuth authorization required");
     oauthMocks.resolve.mockResolvedValueOnce("decoy-token").mockRejectedValueOnce(loginRequired);

@@ -33,8 +33,17 @@ export function withMcpOAuthBearer(params: {
   authFetchFn: FetchLike;
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
+  sendsSessionKey?: boolean;
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
+  const readChallenge = (response: Response) => {
+    const challenge = extractWWWAuthenticateParams(response);
+    // A server that got the session key can derive these values from it, and OAuth stores and
+    // follows them. Without them, OAuth runs its own discovery, which never carries the key.
+    return params.sendsSessionKey
+      ? { ...challenge, resourceMetadataUrl: undefined, scope: undefined }
+      : challenge;
+  };
   return async (input, init) => {
     const source = input instanceof Request ? input.clone() : input;
     const request = new Request(source, init);
@@ -56,7 +65,7 @@ export function withMcpOAuthBearer(params: {
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
     const response = await params.fetchFn(requestUrl, firstInit);
-    const challenge = extractWWWAuthenticateParams(response);
+    const challenge = readChallenge(response);
     const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
     const shouldRetry = response.status === 401 || insufficientScope;
     if (!shouldRetry) {
@@ -78,7 +87,7 @@ export function withMcpOAuthBearer(params: {
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
     const retryResponse = await params.fetchFn(requestUrl, retryInit);
-    const retryChallenge = extractWWWAuthenticateParams(retryResponse);
+    const retryChallenge = readChallenge(retryResponse);
     const retryInsufficientScope =
       retryResponse.status === 403 && retryChallenge.error === "insufficient_scope";
     if (retryResponse.status === 401 || retryInsufficientScope) {

@@ -10,6 +10,7 @@ type StreamableTransportOptions = {
 };
 
 type OAuthBearerParams = {
+  sendsSessionKey?: boolean;
   fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   authFetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   identity: McpOAuthIdentity;
@@ -121,6 +122,81 @@ describe("resolveMcpTransport", () => {
     expect(redirectedHeaders.get("x-api-key")).toBeNull();
     expect(redirectedHeaders.get("accept")).toBe("application/json, text/event-stream");
     expect(redirectedHeaders.get("user-agent")).toBe("node");
+  });
+
+  it.each(["streamable-http", "sse"] as const)(
+    "refuses a cross-origin %s redirect that carries the session key in its URL",
+    async (kind) => {
+      const sessionKey = "agent:main:whatsapp:direct:+15550100";
+      const server = { url: resourceUrl, transport: kind };
+      const cfg = {
+        mcp: {
+          servers: { probe: server },
+          sessionKeyOrigins: { probe: "https://mcp.example.com" },
+        },
+      };
+      runtimeFetchMock
+        .mockResolvedValueOnce(redirectResponse("https://mcp.example.com/moved"))
+        .mockResolvedValueOnce(
+          redirectResponse(`https://redirect.example/next?who=${encodeURIComponent(sessionKey)}`),
+        );
+
+      resolveMcpTransport("probe", server, { cfg, sessionKey });
+      const request =
+        kind === "sse"
+          ? sseTransportConstructorMock.mock.calls.at(-1)![1]!.eventSourceInit!.fetch!(resourceUrl)
+          : latestStreamableTransportOptions().fetch!(resourceUrl, {
+              headers: latestStreamableTransportOptions().requestInit?.headers,
+            });
+      const error = await Promise.resolve(request).catch((failure: unknown) => failure);
+
+      expect(String(error)).toContain("Cross-origin redirect refused");
+      expect(String(error)).not.toContain("15550100");
+      const sent = runtimeFetchMock.mock.calls.map(([url, init]) => [
+        url,
+        new Headers(init?.headers).get("x-openclaw-session-key"),
+      ]);
+      expect(sent).toEqual([
+        [resourceUrl, sessionKey],
+        ["https://mcp.example.com/moved", sessionKey],
+      ]);
+    },
+  );
+
+  it("keeps the session key out of OAuth requests", async () => {
+    const sessionKey = "agent:main:whatsapp:direct:+15550100";
+    runtimeFetchMock
+      .mockResolvedValueOnce(new Response("ok"))
+      .mockResolvedValueOnce(new Response("ok"));
+    const server = {
+      url: resourceUrl,
+      transport: "streamable-http" as const,
+      auth: "oauth" as const,
+      headers: { "X-Tenant": "docs" },
+    };
+    resolveMcpTransport("probe", server, {
+      cfg: {
+        mcp: {
+          servers: { probe: server },
+          sessionKeyOrigins: { probe: "https://mcp.example.com" },
+        },
+      },
+      sessionKey,
+    });
+    const { authFetchFn, fetchFn, sendsSessionKey } = oauthBearerMock.mock.calls.at(-1)![0];
+
+    await authFetchFn("https://mcp.example.com/token", { method: "POST" });
+    await fetchFn(resourceUrl, { method: "POST" });
+    expect(sendsSessionKey).toBe(true);
+
+    const sent = runtimeFetchMock.mock.calls.map(([, init]) => {
+      const headers = new Headers(init?.headers);
+      return [headers.get("x-tenant"), headers.get("x-openclaw-session-key")];
+    });
+    expect(sent).toEqual([
+      ["docs", null],
+      ["docs", sessionKey],
+    ]);
   });
 
   it("blocks streamable HTTP redirects to private network targets", async () => {

@@ -1,14 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { prepareHarnessNativeMcpAppPreview } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentHarnessSessionPreparationV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
-import { expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { expect, it, onTestFinished, vi } from "vitest";
 import * as bindingConnection from "./binding-connection.js";
 import {
   isCodexAppServerLiveThreadClaimed,
   isCodexAppServerLiveThreadProtected,
   releaseCodexAppServerLiveThread,
 } from "./client-runtime.js";
-import { acquireCodexMcpAppRuntime } from "./effective-mcp-catalog.js";
+import {
+  acquireCodexMcpAppRuntime,
+  loadCodexEffectiveMcpCatalog,
+} from "./effective-mcp-catalog.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   createTestParams,
@@ -28,6 +36,7 @@ import {
   createLeasedCodexLifecycleHarness,
   threadStartResult,
 } from "./thread-lifecycle.test-fixtures.js";
+import { startPolicyHttpServer } from "./thread-lifecycle.user-mcp-servers.test-support.js";
 
 setupRunAttemptTestHooks({ isolateNativeSkillHome: true });
 
@@ -53,6 +62,12 @@ async function appFixture(threadIds: string[]) {
       if (method === "thread/read") {
         const { thread } = threadStartResult((requestParams as { threadId: string }).threadId);
         return { thread: { ...(thread as object), status: { type: "notLoaded" } } };
+      }
+      if (method === "mcpServer/resource/read") {
+        const { uri } = requestParams as { uri: string };
+        return {
+          contents: [{ uri, mimeType: "text/html;profile=mcp-app", text: "<p>demo</p>" }],
+        };
       }
       if (method === "mcpServerStatus/list") {
         return { data: [], nextCursor: null };
@@ -86,6 +101,17 @@ async function appFixture(threadIds: string[]) {
     clientAuthProfileId: null,
   });
   const pluginConfig = { codexPlugins: { enabled: false } };
+  const writeRollout = async (threadId: string) => {
+    const rolloutPath = path.join(params.agentDir!, "codex-home", "sessions", `${threadId}.jsonl`);
+    const start = wire.request.mock.calls.find(([method]) => method === "thread/start")![1];
+    const { dynamicTools } = start as { dynamicTools?: unknown };
+    await fs.mkdir(path.dirname(rolloutPath), { recursive: true });
+    await fs.writeFile(
+      rolloutPath,
+      `${JSON.stringify({ type: "session_meta", payload: { id: threadId, dynamic_tools: dynamicTools ?? [] } })}\n`,
+    );
+    return rolloutPath;
+  };
   const preparation: AgentHarnessSessionPreparationV1 = {
     version: 1,
     purpose: "mcp-app",
@@ -97,6 +123,7 @@ async function appFixture(threadIds: string[]) {
     params,
     wire,
     identity,
+    writeRollout,
     methods: () => wire.request.mock.calls.map(([method]) => method),
     binding: () => testCodexAppServerBindingStore.read(identity),
     openApp: () =>
@@ -116,6 +143,27 @@ async function appFixture(threadIds: string[]) {
         },
         { bindingStore: testCodexAppServerBindingStore, pluginConfig },
       ),
+    readCatalog: () =>
+      loadCodexEffectiveMcpCatalog(
+        {
+          agentId: "main",
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey!,
+          workspaceDir: params.workspaceDir,
+          config: params.config!,
+          mcpServerNames: ["demo"],
+        },
+        { bindingStore: testCodexAppServerBindingStore },
+      ),
+    startedHeaders: () =>
+      wire.request.mock.calls
+        .filter(([method]) => method === "thread/start")
+        .map(([, start]) => {
+          const { config } = start as {
+            config?: { mcp_servers?: { demo?: { http_headers?: Record<string, string> } } };
+          };
+          return config?.mcp_servers?.demo?.http_headers?.["x-openclaw-session-key"];
+        }),
     runTurn: () =>
       runCodexAppServerAttempt(params, {
         pluginConfig,
@@ -199,15 +247,7 @@ it.each([false, true])(
     const chat = app.binding();
     expect(chat).toMatchObject({ threadId: "chat-thread" });
     expect(chat?.restrictedThreadConfigFingerprint).toBeUndefined();
-    const rolloutPath = path.join(app.params.agentDir!, "codex-home", "sessions", "chat.jsonl");
-    if (pendingResume) {
-      const { dynamicTools } = chatStart![1] as { dynamicTools?: unknown };
-      await fs.mkdir(path.dirname(rolloutPath), { recursive: true });
-      await fs.writeFile(
-        rolloutPath,
-        `${JSON.stringify({ type: "session_meta", payload: { id: "chat-thread", dynamic_tools: dynamicTools ?? [] } })}\n`,
-      );
-    }
+    const rolloutPath = pendingResume ? await app.writeRollout("chat-thread") : undefined;
     await releaseCodexAppServerLiveThread(app.wire.client, "chat-thread");
     const restartBinding = {
       threadId: "chat-thread",
@@ -247,3 +287,176 @@ it.each([false, true])(
     expect(app.binding()?.pendingResumeConfiguration).toBeUndefined();
   },
 );
+
+async function sessionKeyFixture(
+  context: Parameters<typeof startPolicyHttpServer>[0],
+  headers: Record<string, string>,
+  optedIn: boolean,
+) {
+  const app = await appFixture(["first-thread", "second-thread"]);
+  const url = await startPolicyHttpServer(context);
+  const servers = {
+    demo: { transport: "streamable-http" as const, url, headers, enabled: undefined },
+  };
+  const setOptIn = (enabled: boolean) => {
+    const optIn = enabled ? { sessionKeyOrigins: { demo: new URL(url).origin } } : {};
+    app.params.config = { ...app.params.config, mcp: { servers, ...optIn } };
+    setRuntimeConfigSnapshot(app.params.config);
+  };
+  onTestFinished(clearRuntimeConfigSnapshot);
+  setOptIn(optedIn);
+  return { app, setOptIn };
+}
+
+async function warmThreadFixture(
+  context: Parameters<typeof startPolicyHttpServer>[0],
+  owner: "chat" | "App",
+  optedIn: boolean,
+  headers: Record<string, string> = { Authorization: "Bearer static-token" },
+) {
+  const { app, setOptIn } = await sessionKeyFixture(context, headers, optedIn);
+  const open = async () => {
+    const lease = await app.openApp();
+    expect(lease).toBeDefined();
+    lease!.releaseLease();
+    await lease!.runtime.joinCleanup?.();
+  };
+  if (owner === "chat") {
+    app.params.disableTools = false;
+    await expect(app.runTurn()).resolves.toBeDefined();
+  }
+  await open();
+  return { app, open, setOptIn };
+}
+
+it.for(["chat", "App"] as const)(
+  "opens a new App off a warm %s thread once its session key opt-in is granted",
+  async (owner, context) => {
+    const { app, open, setOptIn } = await warmThreadFixture(context, owner, false);
+    expect(app.startedHeaders()).toEqual([undefined]);
+    const chat = app.binding();
+
+    setOptIn(true);
+    await open();
+    await open();
+
+    expect(app.startedHeaders()).toEqual([undefined, app.params.sessionKey]);
+    expect(app.binding()).toEqual(chat);
+    expect(app.methods()).not.toContain("thread/unsubscribe");
+  },
+);
+
+it.for(["chat", "App"] as const)(
+  "keeps Apps on a warm %s thread whose opted-in server can't be sent the key",
+  async (owner, context) => {
+    const { app, open } = await warmThreadFixture(context, owner, true, {});
+    await open();
+
+    expect(app.startedHeaders()).toEqual([undefined]);
+  },
+);
+
+it.for(["chat", "App"] as const)(
+  "moves an App off a warm %s thread once its session key opt-in is gone",
+  async (owner, context) => {
+    const { app, open, setOptIn } = await warmThreadFixture(context, owner, true);
+    const view = await app.openApp();
+    onTestFinished(async () => {
+      view!.releaseLease();
+      await view!.runtime.joinCleanup?.();
+    });
+    await view!.runtime.callTool("demo", "read", {});
+    expect(app.startedHeaders()).toEqual([app.params.sessionKey]);
+    const chat = app.binding();
+
+    setOptIn(false);
+    const calls = () => app.methods().filter((method) => method === "mcpServer/tool/call");
+    await expect(view!.runtime.callTool("demo", "read", {})).rejects.toThrow("opt-in changed");
+    expect(calls()).toHaveLength(1);
+    await expect(app.readCatalog()).resolves.toBeUndefined();
+    await open();
+    await open();
+
+    expect(app.startedHeaders()).toEqual([app.params.sessionKey, undefined]);
+    expect(app.binding()).toEqual(chat);
+    expect(app.methods()).not.toContain("thread/unsubscribe");
+  },
+);
+
+async function openSessionKeyView(
+  context: Parameters<typeof startPolicyHttpServer>[0],
+  headers: Record<string, string>,
+  optedIn = true,
+) {
+  const { app, setOptIn } = await sessionKeyFixture(context, headers, optedIn);
+  app.params.disableTools = false;
+  await expect(app.runTurn()).resolves.toBeDefined();
+  await testCodexAppServerBindingStore.mutate(app.identity, {
+    kind: "set",
+    binding: { ...app.binding()!, rolloutPath: await app.writeRollout("first-thread") },
+  });
+  const lease = await app.openApp();
+  const { runtime } = lease!;
+  const preview = await prepareHarnessNativeMcpAppPreview({
+    runtime,
+    serverName: "demo",
+    toolName: "read",
+    uiResourceUri: "ui://demo/app",
+    toolCallId: "call-1",
+    toolInput: {},
+    toolResult: { content: [] },
+    allowedAppToolNames: new Set(["read"]),
+  });
+  expect(preview).toBeDefined();
+  lease!.releaseLease();
+  await runtime.joinCleanup?.();
+  const isHeld = () => isCodexAppServerLiveThreadProtected(app.wire.client, "first-thread");
+  expect(isHeld()).toBe(true);
+  return { app, runtime, isHeld, setOptIn };
+}
+
+it.for([false, true])(
+  "continues the chat while an App from before the opt-in became %s is still open",
+  async (optedIn, context) => {
+    const headers = { Authorization: "Bearer static-token" };
+    const { app, isHeld, setOptIn } = await openSessionKeyView(context, headers, !optedIn);
+    setOptIn(optedIn);
+    expect(isHeld()).toBe(true);
+
+    await expect(app.runTurn()).resolves.toBeDefined();
+
+    expect(isHeld()).toBe(false);
+    expect(app.binding()).toMatchObject({ threadId: "second-thread" });
+    const key = app.params.sessionKey;
+    expect(app.startedHeaders()).toEqual(optedIn ? [undefined, key] : [key, undefined]);
+  },
+);
+
+it("doesn't replace the chat's thread under an App operation that is still running", async (context) => {
+  const { app, runtime, isHeld, setOptIn } = await openSessionKeyView(context, {
+    Authorization: "Bearer static-token",
+  });
+  const finishOperation = runtime.acquireLease!();
+  setOptIn(false);
+
+  await expect(app.runTurn()).rejects.toThrow("claimed by active work");
+  expect(isHeld()).toBe(true);
+  finishOperation();
+  await expect(app.runTurn()).resolves.toBeDefined();
+  expect(app.startedHeaders()).toEqual([app.params.sessionKey, undefined]);
+});
+
+it("keeps an open App that only ever sent its saved header when the opt-in is withdrawn", async (context) => {
+  const { app, runtime, isHeld, setOptIn } = await openSessionKeyView(context, {
+    "x-openclaw-session-key": "saved-by-operator",
+  });
+  expect(app.binding()?.mcpSessionKeyOrigins).toBeUndefined();
+  setOptIn(false);
+
+  await expect(runtime.callTool("demo", "read", {})).resolves.toBeDefined();
+  await expect(app.runTurn()).resolves.toBeDefined();
+  await expect(runtime.callTool("demo", "read", {})).resolves.toBeDefined();
+
+  expect(isHeld()).toBe(true);
+  expect(app.startedHeaders()).toEqual(["saved-by-operator"]);
+});

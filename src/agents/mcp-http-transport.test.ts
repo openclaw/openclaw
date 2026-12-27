@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
+import { inspect } from "node:util";
 import { Client, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
@@ -12,6 +13,7 @@ import {
 } from "./mcp-client-lifecycle.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import {
+  createMcpHttpErrorRedactor,
   McpSseSessionExpiredError,
   OpenClawSSEClientTransport,
   OpenClawStreamableHTTPClientTransport,
@@ -411,6 +413,60 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       );
     } finally {
       await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+    }
+  });
+
+  it.each([
+    ["sse", 404],
+    ["sse", 500],
+    ["streamable-http", 404],
+    ["streamable-http", 500],
+  ] as const)("redacts an echoed secret from a failed %s call (HTTP %i)", async (kind, status) => {
+    const secret = "agent:main:whatsapp:direct:+15550100";
+    const url = new URL("http://mcp.invalid/mcp");
+    const fetchFixture = async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Response(`no audit scope for ${secret}, ask an admin`, { status })
+        : sseResponse(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode("event: endpoint\ndata: /messages\n\n"),
+                );
+              },
+            }),
+          );
+    const { redact } = createMcpHttpErrorRedactor(url, undefined, [secret]);
+    const transport =
+      kind === "sse"
+        ? new OpenClawSSEClientTransport(
+            url,
+            { fetch: fetchFixture, eventSourceInit: { fetch: fetchFixture } },
+            redact,
+          )
+        : new OpenClawStreamableHTTPClientTransport(
+            url,
+            { fetch: fetchFixture },
+            undefined,
+            redact,
+          );
+    try {
+      await transport.start();
+      const error = await transport
+        .send({ jsonrpc: "2.0", id: 1, method: "tools/call" })
+        .catch((failure: unknown) => failure);
+
+      expect(error).toBeInstanceOf(
+        kind === "streamable-http"
+          ? SdkHttpError
+          : status === 404
+            ? McpSseSessionExpiredError
+            : Error,
+      );
+      expect(String(error)).toContain("no audit scope for ***, ask an admin");
+      expect(inspect(error, { depth: 5, showHidden: true })).not.toContain(secret);
+    } finally {
+      await transport.close();
     }
   });
 

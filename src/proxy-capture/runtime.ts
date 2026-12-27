@@ -325,6 +325,7 @@ function prepareHttpCaptureHeaders(params: HttpCaptureParams | HttpCaptureErrorP
           (name): name is string => typeof name === "string",
         )
       : undefined,
+    params.sensitiveValues,
   );
 }
 

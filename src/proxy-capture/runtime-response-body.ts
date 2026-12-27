@@ -12,6 +12,7 @@ export type HttpCaptureParams = {
   transport?: "http" | "sse";
   flowId?: string;
   meta?: Record<string, unknown>;
+  sensitiveValues?: readonly string[];
 };
 
 export type HttpCaptureErrorParams = Omit<HttpCaptureParams, "response"> & { error: unknown };
