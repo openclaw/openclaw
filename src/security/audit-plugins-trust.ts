@@ -243,12 +243,23 @@ export async function collectPluginsTrustFindings(params: {
         idsByRoot.set(root, ids);
       }
     }
-    const pluginDirs = [
-      ...new Set(Array.from(roots, ([root, entry]) => idsByRoot.get(root) ?? [entry.id]).flat()),
-    ];
+    const toolCandidates = new Set<string>();
+    const installedPluginIds = new Set<string>();
+    for (const [root, entry] of roots) {
+      const runtimeIds = idsByRoot.get(root);
+      // A recorded root can outlive discovery. Keep it in inventory and static scans,
+      // but only infer a plugin from its directory name for legacy, unrecorded extensions.
+      if (!runtimeIds && entry.recorded) {
+        installedPluginIds.add(entry.id.toLowerCase());
+        continue;
+      }
+      for (const id of runtimeIds ?? [entry.id]) {
+        installedPluginIds.add(id.toLowerCase());
+        toolCandidates.add(id);
+      }
+    }
 
     if (allowConfigured) {
-      const installedPluginIds = new Set(pluginDirs.map((id) => id.toLowerCase()));
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
       );
@@ -323,7 +334,7 @@ export async function collectPluginsTrustFindings(params: {
 
     const enabledExtensionPluginIds = resolveEnabledExtensionPluginIds({
       cfg: params.cfg,
-      pluginDirs,
+      pluginDirs: [...toolCandidates],
       pluginIndex,
       indexedExtensions,
       normalizePluginId,

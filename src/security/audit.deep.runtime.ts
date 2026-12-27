@@ -155,7 +155,7 @@ function pluginRemovalAdvice(id: string, recorded: boolean, conflicts: Set<strin
     return "If untrusted, remove the plugin from your OpenClaw extensions state directory.";
   }
   if (conflicts.has(id)) {
-    return "Use `openclaw plugins list --verbose` to identify packages sharing this path. Resolve the conflicting install records before attempting removal.";
+    return "Use `openclaw plugins registry --json` to identify install records sharing this path. Resolve the conflicting install records before attempting removal.";
   }
   if (!/^[a-zA-Z0-9@_][a-zA-Z0-9@_./+-]*$/.test(id)) {
     return "Find the exact package ID with `openclaw plugins list --verbose`. Run `openclaw plugins uninstall --dry-run --` followed by the ID as one shell-quoted argument. Review the preview before removing it.";

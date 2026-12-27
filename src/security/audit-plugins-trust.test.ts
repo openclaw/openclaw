@@ -161,6 +161,7 @@ describe("security audit install metadata findings", () => {
             ? path.join(stateDir, "npm", "projects", "demo", "node_modules", "demo")
             : await makeTmpDir("external-source");
       await fs.mkdir(root, { recursive: true });
+      mockPackage.linkedRoot = await fs.realpath(root);
       await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
       await writePluginIndexInstallRecords(stateDir, {
         "some-plugin":
@@ -235,6 +236,7 @@ describe("security audit install metadata findings", () => {
   it("checks reachability through a legacy allowlist ID", async () => {
     const stateDir = await makeTmpDir("legacy-id");
     const root = await makeTmpDir("linked-demo");
+    mockPackage.linkedRoot = await fs.realpath(root);
     await writePluginIndexInstallRecords(stateDir, {
       "some-plugin": { source: "path", sourcePath: root },
     });
@@ -245,6 +247,25 @@ describe("security audit install metadata findings", () => {
     expect(
       requireInstallFinding(findings, "plugins.tools_reachable_permissive_policy").detail,
     ).toContain("Enabled extension plugins: some-plugin.");
+  });
+
+  it("counts and scans an undiscovered recorded root without reporting reachable tools", async () => {
+    const stateDir = await makeTmpDir("undiscovered");
+    const root = await makeTmpDir("invalid-link");
+    await fs.writeFile(path.join(root, "openclaw.plugin.json"), "{");
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "broken-link": { source: "path", sourcePath: root },
+    });
+    const trust = await runInstallMetadataAudit({}, stateDir);
+    expect(requireInstallFinding(trust, "plugins.extensions_no_allowlist").detail).toContain(
+      "Found 1 extension(s)",
+    );
+    expect(trust.map((item) => item.checkId)).not.toContain(
+      "plugins.tools_reachable_permissive_policy",
+    );
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain("broken-link");
   });
 
   it("withholds uninstall advice for a shadowed owner", async () => {
@@ -275,6 +296,7 @@ describe("security audit install metadata findings", () => {
     const scans = findings.filter((item) => item.checkId === "plugins.code_safety");
     expect(scans).toHaveLength(1);
     expect(scans[0]?.remediation).toContain("conflicting install records");
+    expect(scans[0]?.remediation).toContain("openclaw plugins registry --json");
     expect(scans[0]?.remediation).not.toContain("plugins uninstall");
   });
 
