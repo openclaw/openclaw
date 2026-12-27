@@ -137,6 +137,9 @@ export function createDiscordDraftPreviewController(params: {
     isEmptyLine: isEmptyDiscordProgressLine,
     shouldStartNow: shouldStartDiscordProgressDraftNow,
   });
+  const liveItemForwarder = createDiscordLiveItemEventForwarder(
+    progressDraft.pushItemEvent.bind(progressDraft),
+  );
 
   const freezeProgress = () => {
     progressDraft.markFinalReplyStarted();
@@ -188,11 +191,13 @@ export function createDiscordDraftPreviewController(params: {
     draftText = "";
     hasStreamedAssistantText = false;
     draftChunker?.reset();
+    liveItemForwarder.reset();
   };
 
   const beginNewProgressTurn = (options?: { force?: boolean }) => {
     const beganNewTurn = progressDraft.beginNewTurn(options);
     if (beganNewTurn) {
+      liveItemForwarder.reset();
       if (!draftStream && canStreamDraft) {
         draftStream = createDraftStream();
       }
@@ -380,7 +385,7 @@ export function createDiscordDraftPreviewController(params: {
     disableBlockStreamingForDraft: draftStream ? true : undefined,
     canStreamDraft,
     pushToolEvent: progressDraft.pushToolEvent,
-    pushItemEvent: progressDraft.pushItemEvent.bind(progressDraft),
+    pushItemEvent: liveItemForwarder.pushItemEvent,
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),
     pushPlanProgress: progressDraft.pushPlanProgress.bind(progressDraft),
     pushReasoningProgress: progressDraft.pushReasoningProgress.bind(progressDraft),
@@ -402,6 +407,7 @@ export function createDiscordDraftPreviewController(params: {
         return;
       }
       progressDraft.resetActivity({ suppressed: true });
+      liveItemForwarder.reset();
       hasStreamedAssistantText = true;
       if (discordStreamMode === "partial") {
         if (
@@ -454,6 +460,7 @@ export function createDiscordDraftPreviewController(params: {
       try {
         progressNarratorLifecycle?.stopTurn();
         progressDraft.cancel();
+        liveItemForwarder.reset();
         await lifecycle.cleanup({ failed });
         await draftStream?.cleanupPendingMessages();
       } catch (err) {
@@ -461,6 +468,173 @@ export function createDiscordDraftPreviewController(params: {
       }
     },
   };
+}
+
+type ProgressCompositor = ReturnType<typeof createChannelProgressDraftCompositor>;
+type BaseProgressItemEvent = Parameters<ProgressCompositor["pushItemEvent"]>[0];
+type DiscordProgressItemEvent = BaseProgressItemEvent & { replacesItemId?: string };
+
+function createDiscordLiveItemEventForwarder(
+  pushItem: (payload: BaseProgressItemEvent) => Promise<boolean>,
+) {
+  const slotByItemId = new Map<string, string>();
+  const slotOwnerBySlot = new Map<string, string>();
+  const replacedParentIds = new Set<string>();
+  const replacedItemChildren = new Map<string, Set<string>>();
+  const activeReplacementItems = new Map<string, BaseProgressItemEvent>();
+
+  const reset = () => {
+    slotByItemId.clear();
+    slotOwnerBySlot.clear();
+    replacedParentIds.clear();
+    replacedItemChildren.clear();
+    activeReplacementItems.clear();
+  };
+
+  const resolveItemId = (payload: BaseProgressItemEvent): string | undefined =>
+    payload.itemId?.trim() ||
+    (payload.toolCallId?.trim() ? `tool:${payload.toolCallId.trim()}` : undefined);
+
+  const resolveSlotId = (id: string): string => slotByItemId.get(id) ?? id;
+
+  const stripReplaces = (payload: DiscordProgressItemEvent): BaseProgressItemEvent => {
+    const { replacesItemId: _replacesItemId, ...rest } = payload;
+    return rest;
+  };
+
+  const resolveSoleActiveReplacementChild = (
+    parentId: string,
+  ): { id: string; payload: BaseProgressItemEvent } | undefined => {
+    const visited = new Set<string>([parentId]);
+    const leaves: Array<{ id: string; payload: BaseProgressItemEvent }> = [];
+    const visit = (currentId: string) => {
+      const children = replacedItemChildren.get(currentId);
+      if (!children || children.size === 0) {
+        return;
+      }
+      for (const childId of children) {
+        if (visited.has(childId)) {
+          continue;
+        }
+        visited.add(childId);
+        const nested = replacedItemChildren.get(childId);
+        if (nested && nested.size > 0) {
+          visit(childId);
+          continue;
+        }
+        const activePayload = activeReplacementItems.get(childId);
+        if (activePayload) {
+          leaves.push({ id: childId, payload: activePayload });
+        }
+      }
+    };
+    visit(parentId);
+    return leaves.length === 1 ? leaves[0] : undefined;
+  };
+
+  const pushItemEvent = async (payload: DiscordProgressItemEvent): Promise<boolean> => {
+    const sanitized = stripReplaces(payload);
+    if (payload.kind === "preamble") {
+      return await pushItem(sanitized);
+    }
+    const itemId = resolveItemId(payload);
+    const phase = payload.phase?.trim().toLowerCase();
+    const status = payload.status?.trim().toLowerCase();
+    const isTerminal =
+      phase === "end" ||
+      phase === "result" ||
+      status === "completed" ||
+      status === "failed" ||
+      status === "error" ||
+      status === "cancelled";
+
+    if (isTerminal) {
+      if (itemId) {
+        activeReplacementItems.delete(itemId);
+      }
+      if (itemId && replacedParentIds.has(itemId)) {
+        replacedItemChildren.delete(itemId);
+        if (
+          !payload.hideFromChannelProgress &&
+          !payload.suppressChannelProgress &&
+          (status === "failed" || status === "error")
+        ) {
+          return await pushItem({
+            ...sanitized,
+            itemId: `${resolveSlotId(itemId)}:parent`,
+          });
+        }
+        return false;
+      }
+      return await pushItem({
+        ...sanitized,
+        ...(itemId && slotByItemId.has(itemId) ? { itemId: resolveSlotId(itemId) } : {}),
+      });
+    }
+
+    if (phase === "update") {
+      if (itemId && replacedParentIds.has(itemId)) {
+        const target = resolveSoleActiveReplacementChild(itemId);
+        if (
+          target &&
+          payload.progressText?.trim() &&
+          !payload.hideFromChannelProgress &&
+          !payload.suppressChannelProgress
+        ) {
+          return await pushItem({
+            ...target.payload,
+            itemId: resolveSlotId(target.id),
+            phase: "update",
+            status: payload.status ?? "running",
+            progressText: payload.progressText,
+            meta: undefined,
+            summary: undefined,
+          });
+        }
+        return false;
+      }
+      if (itemId && activeReplacementItems.has(itemId)) {
+        activeReplacementItems.set(itemId, {
+          ...activeReplacementItems.get(itemId),
+          ...sanitized,
+        });
+      }
+      return await pushItem({
+        ...sanitized,
+        ...(itemId && slotByItemId.has(itemId) ? { itemId: resolveSlotId(itemId) } : {}),
+      });
+    }
+
+    const replacesItemId = payload.replacesItemId?.trim() || undefined;
+    if (
+      replacesItemId &&
+      itemId &&
+      replacesItemId !== itemId &&
+      !payload.hideFromChannelProgress &&
+      !payload.suppressChannelProgress
+    ) {
+      replacedParentIds.add(replacesItemId);
+      let children = replacedItemChildren.get(replacesItemId);
+      if (!children) {
+        children = new Set();
+        replacedItemChildren.set(replacesItemId, children);
+      }
+      children.add(itemId);
+      activeReplacementItems.set(itemId, sanitized);
+      const targetSlot = slotByItemId.get(replacesItemId) ?? replacesItemId;
+      const currentOwner = slotOwnerBySlot.get(targetSlot);
+      if (!currentOwner || currentOwner === replacesItemId) {
+        slotByItemId.set(itemId, targetSlot);
+        slotOwnerBySlot.set(targetSlot, itemId);
+      }
+    }
+    return await pushItem({
+      ...sanitized,
+      ...(itemId && slotByItemId.has(itemId) ? { itemId: resolveSlotId(itemId) } : {}),
+    });
+  };
+
+  return { pushItemEvent, reset };
 }
 
 function isEmptyDiscordProgressLine(line: string | ChannelProgressDraftLine | undefined): boolean {

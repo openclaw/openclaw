@@ -22,6 +22,7 @@ import type {
 } from "./embedded-agent-subscribe.handlers.types.js";
 import { type AssistantTextSource, extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
+import { isToolCallDispatcherName } from "./tool-display-call.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
@@ -120,16 +121,22 @@ export function emitTrackedItemEvent(
   ctx: ToolHandlerContext,
   itemData: AgentItemEventData,
   emitLiveUpdate = true,
+  replacesItemId?: string,
 ): void {
   if (itemData.phase === "start") {
     ctx.state.itemActiveIds.add(itemData.itemId);
     ctx.state.itemStartedCount += 1;
   }
+  const callbackData = replacesItemId ? { ...itemData, replacesItemId } : itemData;
   if (itemData.phase !== "update" || emitLiveUpdate) {
-    emitToolActivityEvent(ctx, { stream: "item", data: itemData });
-  } else {
-    emitAgentEventCallbackBestEffort(ctx, { stream: "item", data: itemData });
+    emitAgentActivityEvent({
+      runId: ctx.params.runId,
+      ...(ctx.params.sessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
+      stream: "item",
+      data: itemData,
+    });
   }
+  emitAgentEventCallbackBestEffort(ctx, { stream: "item", data: callbackData });
 }
 
 export function emitAgentEventCallbackBestEffort(
@@ -386,7 +393,6 @@ export function handleToolExecutionStart(
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);
-    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
     const hideFromChannelProgress =
@@ -402,10 +408,16 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
+    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId, {
+      activity: itemData,
+      hideWhileRunning: isToolCallDispatcherName(rawToolName) || isToolCallDispatcherName(toolName),
+    });
+    const replacesItemId =
+      ctx.state.toolActivityPresentation.resolveReplacedRunningItemId(toolCallId);
     if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
       emitPreToolCommentary(ctx);
     }
-    emitTrackedItemEvent(ctx, itemData);
+    emitTrackedItemEvent(ctx, itemData, true, replacesItemId);
     const createStartEvent = () => ({
       stream: "tool" as const,
       data: {

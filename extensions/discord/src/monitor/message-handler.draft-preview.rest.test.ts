@@ -508,4 +508,248 @@ describe("Discord draft preview REST lifecycle", () => {
     expect([...visible]).toEqual([]);
     expect(requests).toEqual(["POST", "DELETE", "DELETE", "DELETE"]);
   });
+
+  it("replaces a running dispatcher wrapper row in-place with its nested web_fetch progress", async () => {
+    const { controller, visible, requests } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer-fetch");
+    await advancePreview(controller);
+    expectCard(visible, ["Tool Call"]);
+
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "nested-fetch",
+        phase: "start",
+        args: { url: "https://example.com" },
+      }),
+      replacesItemId: "tool:outer-fetch",
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call"]);
+    expect(requests).not.toContain("DELETE");
+
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer-fetch",
+        phase: "update",
+      }),
+      meta: "raw wrapper update",
+      progressText: undefined,
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call", "raw wrapper update"]);
+
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer-fetch",
+        phase: "update",
+      }),
+      progressText: "Fetching page content...",
+      meta: undefined,
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch", "Fetching page content..."], ["Tool Call"]);
+
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "nested-fetch",
+        phase: "result",
+        status: "completed",
+        args: { url: "https://example.com" },
+      }),
+    );
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer-fetch",
+        phase: "result",
+        status: "completed",
+        hideFromChannelProgress: true,
+      }),
+    );
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call"]);
+    expect([...visible.values()][0]!.split("\n")).toHaveLength(1);
+    expect(requests).not.toContain("DELETE");
+  });
+
+  it("keeps concurrent identical dispatched calls on distinct rows with no mid-turn deletes", async () => {
+    const { controller, visible, requests } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer-search-1");
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_search",
+        toolCallId: "nested-search-1",
+        phase: "start",
+        args: { query: "openclaw progress" },
+      }),
+      replacesItemId: "tool:outer-search-1",
+    });
+    await pushTool(controller, "dispatch_action", "outer-search-2");
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_search",
+        toolCallId: "nested-search-2",
+        phase: "start",
+        args: { query: "openclaw progress" },
+      }),
+      replacesItemId: "tool:outer-search-2",
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Search"], ["Tool Call"]);
+    const lines = [...visible.values()][0]!.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(requests).not.toContain("DELETE");
+  });
+
+  it("assigns a second child of one parent its own row and suppresses ambiguous parent updates", async () => {
+    const { controller, visible } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer-batch");
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "nested-1",
+        phase: "start",
+        args: { url: "https://one.example" },
+      }),
+      replacesItemId: "tool:outer-batch",
+    });
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_search",
+        toolCallId: "nested-2",
+        phase: "start",
+        args: { query: "two" },
+      }),
+      replacesItemId: "tool:outer-batch",
+    });
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer-batch",
+        phase: "update",
+      }),
+      progressText: "Ambiguous wrapper progress",
+      meta: undefined,
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch", "Web Search"], ["Tool Call", "Ambiguous wrapper progress"]);
+    expect([...visible.values()][0]!.split("\n")).toHaveLength(2);
+  });
+
+  it("chains nested dispatchers onto the leaf row and routes outer updates without clobbering on hidden endings", async () => {
+    const { controller, visible, requests } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer");
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "mid",
+        phase: "start",
+      }),
+      replacesItemId: "tool:outer",
+    });
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "leaf",
+        phase: "start",
+        args: { url: "https://leaf.example" },
+      }),
+      replacesItemId: "tool:mid",
+    });
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer",
+        phase: "update",
+      }),
+      progressText: "Leaf progress...",
+      meta: undefined,
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch", "Leaf progress..."], ["Tool Call"]);
+
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "leaf",
+        phase: "result",
+        status: "completed",
+        args: { url: "https://leaf.example" },
+      }),
+    );
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "mid",
+        phase: "result",
+        status: "completed",
+        hideFromChannelProgress: true,
+      }),
+    );
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer",
+        phase: "result",
+        status: "completed",
+        hideFromChannelProgress: true,
+      }),
+    );
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call"]);
+    expect([...visible.values()][0]!.split("\n")).toHaveLength(1);
+    expect(requests).not.toContain("DELETE");
+  });
+
+  it("preserves the child row and surfaces a visible parent failure", async () => {
+    const { controller, visible } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer-fail");
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "child-fail",
+        phase: "start",
+        args: { url: "https://fail.example" },
+      }),
+      replacesItemId: "tool:outer-fail",
+    });
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer-fail",
+        phase: "result",
+        status: "failed",
+      }),
+    );
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch", "Tool Call"]);
+    expect([...visible.values()][0]!.split("\n")).toHaveLength(2);
+  });
+
+  it("clears replacement state at turn boundaries", async () => {
+    const { controller, visible } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer-turn");
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "child-turn",
+        phase: "start",
+        args: { url: "https://turn1.example" },
+      }),
+      replacesItemId: "tool:outer-turn",
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call"]);
+
+    controller.handleQueuedFollowupAdmitted();
+    await pushTool(controller, "dispatch_action", "outer-turn");
+    await advancePreview(controller);
+    const activeCard = [...visible.values()].at(-1) ?? "";
+    expect(activeCard).toContain("Tool Call");
+    expect(activeCard).not.toContain("Web Fetch");
+  });
 });
