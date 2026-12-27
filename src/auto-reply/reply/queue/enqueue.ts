@@ -10,7 +10,10 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
-import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
+import {
+  isWaitingForegroundDirectTurn,
+  type SessionControllerSourceInjection,
+} from "../../../sessions/session-controller.contracts.js";
 import {
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
@@ -445,12 +448,13 @@ export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
   }
   const waiting = queue.entries.filter(
     (item) =>
-      item.source &&
-      item.payload !== "unbound" &&
-      !item.claim &&
-      item.phase !== "consumed" &&
-      !item.retirementRequested &&
-      !isFollowupRunAborted(item.source),
+      isWaitingForegroundDirectTurn(item) ||
+      (item.source &&
+        item.payload !== "unbound" &&
+        !item.claim &&
+        item.phase !== "consumed" &&
+        !item.retirementRequested &&
+        !isFollowupRunAborted(item.source)),
   );
   if (input && run.goalContinuation && waiting.length) {
     displaceGoal(input, waiting);

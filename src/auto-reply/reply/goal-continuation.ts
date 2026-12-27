@@ -24,6 +24,7 @@ import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import {
   isStandaloneProgressCardRefresh,
+  isWaitingForegroundDirectTurn,
   type ReplyTakeover,
   type SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
@@ -250,6 +251,7 @@ export function hasQueuedGoalTurn(
     identities,
     agentId,
     (input) =>
+      isWaitingForegroundDirectTurn(input) ||
       commandInputs.has(input) ||
       (decision === "complete" && input.resolvingControl === "serialized"),
     collect,
@@ -554,6 +556,7 @@ async function continueGoal(
   const rememberQueue = (input: SessionControllerInput) => {
     if (
       input.progressCardRefresh ||
+      isWaitingForegroundDirectTurn(input) ||
       (!input.claim?.operation && !commandInputs.has(input) && input.taskTurnKind !== "direct")
     ) {
       (queuedInputs ??= []).push(input);

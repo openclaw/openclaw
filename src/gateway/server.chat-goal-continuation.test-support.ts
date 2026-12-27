@@ -43,6 +43,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
@@ -102,6 +103,53 @@ export function registerGoalAutomaticContinuationCases(
     );
     await queued.promise;
   };
+  it.each(["before selection", "after claim", "upkeep"] as const)(
+    "gives a waiting foreground request priority over automatic work (%s)",
+    async (when) => {
+      const failure = new Error("Direct request failed");
+      let direct: Promise<void> | undefined;
+      const queueDirect = () => {
+        direct = runInDetachedAsyncContext(() =>
+          withSessionTurn(
+            { ...scope(), projectSessionActive: when === "upkeep" ? false : undefined },
+            async (operation) => {
+              expect(operation).toBeDefined();
+              throw failure;
+            },
+          ),
+        );
+        void direct.catch(() => {});
+      };
+      const select = goalContinuation.enqueueTurnSuccessor;
+      using _ = vi
+        .spyOn(goalContinuation, "enqueueTurnSuccessor")
+        .mockImplementationOnce(async (params) => {
+          if (when === "before selection") {
+            queueDirect();
+          } else {
+            const prepare = turnPreparation.prepareReplyAgentTurn;
+            const spy = vi
+              .spyOn(turnPreparation, "prepareReplyAgentTurn")
+              .mockImplementationOnce(async (turn) => {
+                expect(turn.queued.goalContinuation).toBeDefined();
+                expect(turn.queued.controllerInput?.claim).toBeDefined();
+                queueDirect();
+                return prepare(turn);
+              });
+            onTestFinished(() => spy.mockRestore());
+          }
+          return select(params);
+        });
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionId }) => result(sessionId));
+      await start("Finish the checklist");
+      await expectDrained();
+      await expect(direct).rejects.toBe(failure);
+      expect(
+        runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn.inputProvenance?.sourceTool),
+      ).toEqual(when === "upkeep" ? ["session_goal_continue"] : []);
+      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(when === "upkeep" ? 1 : 0);
+    },
+  );
   it.each([
     "before",
     "after",
