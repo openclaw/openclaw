@@ -96,7 +96,7 @@ class ChatCodeBlockLayoutTest {
     val code = (0..260).joinToString("\n") { "line $it" }
     val fence = "```text\n$code\n```"
     val twoFences = "$fence\n\n$fence"
-    val text = "Live result.\n\n$twoFences"
+    val text = "  $twoFences"
 
     fun message(
       id: String,
@@ -120,7 +120,7 @@ class ChatCodeBlockLayoutTest {
       val stream =
         sealed.value?.let {
           ChatController.StreamingAssistant(identity, "", notes = mapOf("call" to ChatController.StreamingNote(null, it)))
-        } ?: if (live in rows) ChatController.StreamingAssistant(identity, text) else null
+        } ?: if (live in rows) ChatController.StreamingAssistant(identity, text, cli = run.value == "cli") else null
       val forRow = key(session.value) { rememberChatCodeReaderForRow(history.value, stream, owner, if (stream == null) 0 else 2, ChatMessage::content) }
       LazyColumn {
         rows.forEach { item ->
@@ -248,7 +248,7 @@ class ChatCodeBlockLayoutTest {
     }
     read(1, 420f)
     composeRule.runOnIdle {
-      val part = message("cli-note").copy(runId = "cli", phase = "commentary", entryId = null)
+      val part = message("cli-note", text.trim()).copy(runId = "cli", phase = "commentary", entryId = null)
       history.value += part
       sealed.value = part
       row.value = ChatTimelineItem.Message(part)
@@ -261,10 +261,15 @@ class ChatCodeBlockLayoutTest {
       val saved = note.copy(id = "saved", entryId = "entry")
       val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call", "edit", null, null, false))
       val tool = saved.copy(id = "tool", entryId = "tool", content = listOf(call))
-      history.value = withStreamingNotes(listOf(saved, tool), mapOf("call" to ChatController.StreamingNote(null, note)))
+      history.value = withStreamingNotes(listOf(saved, tool), mapOf("call" to ChatController.StreamingNote(null, note)), includePending = false)
       row.value = ChatTimelineItem.Message(history.value.first())
     }
     assertEquals("Saved history keeps the newer position in only the second fence", position, offsets())
+    composeRule.runOnIdle {
+      sealed.value = null
+      row.value = ChatTimelineItem.Message(withStreamingNotes(history.value, emptyMap()).first())
+    }
+    assertEquals("Run completion retains the saved fence position", position, offsets())
   }
 
   @Test

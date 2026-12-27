@@ -88,6 +88,8 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
+private val cliReplyDirective = Regex("""^\s*\[\[\s*reply_to(?:_current|\s*:[^\]\r\n]*)\s*]]\s*""", RegexOption.IGNORE_CASE)
+
 internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
@@ -5129,7 +5131,7 @@ class ChatController internal constructor(
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
                 val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
-                _messages.value = nextMessages
+                _messages.value = withStreamingNotes(nextMessages, streamingAssistantState.value?.notes.orEmpty(), includePending = false)
                 val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
                 val completionSettled =
                   markCompletedTranscript &&
@@ -7785,7 +7787,7 @@ class ChatController internal constructor(
           } ?: part
         }
       val prefix = if (saved.startsWith(local)) saved else local
-      val snapshot = saved + text
+      val snapshot = saved + if (cumulative) text.replaceFirst(cliReplyDirective, "") else text
       if (!replace && local.isNotEmpty() && local.startsWith(snapshot)) return
       streamingAssistantState.value =
         StreamingAssistant(
@@ -10183,6 +10185,7 @@ private fun preserveOptimisticAudioDuration(
 internal fun withStreamingNotes(
   messages: List<ChatMessage>,
   notes: Map<String, ChatController.StreamingNote>,
+  includePending: Boolean = true,
 ): List<ChatMessage> {
   if (notes.isEmpty()) return messages
   val pending = notes.toMutableMap()
@@ -10212,7 +10215,9 @@ internal fun withStreamingNotes(
       }
     }
   }
+  if (!includePending) return result
   for ((afterId, note) in pending.values.toList().asReversed()) {
+    if (messages.any { it.id == note.id }) continue
     val anchor = messages.indexOfLast { it.id == afterId }
     val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
     result.add(index, note)

@@ -483,7 +483,7 @@ internal fun rememberChatCodeReaderForRow(
     runs.values.removeAll(expired)
     if (live != null && identity != null) {
       live.runId = identity.runId
-      live.liveText = stream.text.trim()
+      live.liveText = if (stream.cli) stream.text.trim() else stream.text
       if (runs.values.lastOrNull() !== live) {
         runs.remove(live.key)
         runs[live.key] = live

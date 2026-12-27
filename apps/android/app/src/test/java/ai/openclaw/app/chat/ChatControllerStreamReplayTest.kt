@@ -187,7 +187,7 @@ class ChatControllerStreamReplayTest {
         ) {
           controller.handleGatewayEvent(
             "agent",
-            """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","replace":$replace,"text":${JsonPrimitive(text)}}}""",
+            """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","replace":$replace,"text":${JsonPrimitive("[[reply_to_current]] $text")}}}""",
           )
         }
 
@@ -207,13 +207,13 @@ class ChatControllerStreamReplayTest {
         }
 
         assertTrue(send("first"))
-        val full = "[[reply_to_current]] Starting." + "x".repeat(8970)
+        val full = "Starting." + "x".repeat(8991)
         assistant("Starting")
         tool("first", "edit-1", "input_delta")
         assistant(full)
         tool("first", "edit-1")
         assertTrue(send("followup"))
-        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, full.removePrefix("[[reply_to_current]]")))
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, " $full"))
         assistant("$full\n\nHalfway.")
         assertEquals(listOf("first", full, "followup", "Halfway."), visible())
 
@@ -222,10 +222,11 @@ class ChatControllerStreamReplayTest {
         fun refresh(
           saved: String,
           tail: String,
+          source: Int? = 1,
         ) {
           gateway.respondWith(
             "chat.history",
-            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":1,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":$source,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
               {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
               {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":${saved == preview}},"content":[
                 {"type":"text","text":${JsonPrimitive(saved)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
@@ -237,7 +238,20 @@ class ChatControllerStreamReplayTest {
           runCurrent()
         }
 
+        val noteId =
+          controller.streamingAssistant.value!!
+            .notes
+            .getValue("edit-1")
+            .message.id
+        refresh(full, "$full\n\nHalfway.", source = null)
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
         refresh(preview, "\n\nHalfway.")
+        assertEquals(
+          noteId,
+          controller.messages.value
+            .first { it.role == "assistant" }
+            .id,
+        )
         val expected = listOf("first", preview, "followup", "Halfway.")
         assertEquals(expected, visible())
         assistant("$full\n\nHalfway. More.")
@@ -250,6 +264,14 @@ class ChatControllerStreamReplayTest {
         assertEquals(expected + full, visible())
         refresh(full, "\n\nHalfway. Finishing.")
         assertEquals(listOf("first", full, "followup", "Halfway.", "Finishing."), visible())
+        terminal("first", "chat-final")
+        runCurrent()
+        assertEquals(
+          noteId,
+          controller.messages.value
+            .first { it.role == "assistant" }
+            .id,
+        )
       }
     }
 
@@ -270,7 +292,7 @@ class ChatControllerStreamReplayTest {
         runCurrent()
         controller.handleGatewayEvent(
           "agent",
-          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","text":"Starting.\n\nHalfway.\n\nFinishing."}}""",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","text":"[[reply_to_current]] Starting.\n\nHalfway.\n\nFinishing."}}""",
         )
         assertEquals(
           "Finishing.",
