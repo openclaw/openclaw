@@ -23,7 +23,8 @@ const ackReactionHandle = {
 };
 const resolveGroupActivationForMock = vi.fn();
 
-vi.mock("./audio-preflight.runtime.js", async () => ({
+vi.mock("./audio-preflight.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./audio-preflight.runtime.js")>()),
   groupAudio: (
     await import("openclaw/plugin-sdk/media-understanding-runtime")
   ).createChannelPreflightAudio({
@@ -227,7 +228,6 @@ describe("createWebOnMessageHandler audio preflight", () => {
         return transcript;
       });
       const handler = makeHandler({
-        channels: { whatsapp: { ackReaction: { enabled: true } } },
         messages: { groupChat: { mentionPatterns: ["openclaw"] } },
         tools: { media: { audio: { echoTranscript: true, echoFormat: "Heard {transcript}" } } },
       });
