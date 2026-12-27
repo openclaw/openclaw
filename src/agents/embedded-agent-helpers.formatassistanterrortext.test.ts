@@ -1023,6 +1023,44 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["Unknown", "Unsupported"])(
+    "does not carry an earlier %s parameter into a final outage",
+    (label) => {
+      const invalid = {
+        status: 422,
+        details: { message: label + ' parameter: mode. Invalid value: "ultra"' },
+      };
+      const outage = { status: 503 };
+      for (const [first, last, retry] of [
+        [invalid, outage, true],
+        [outage, { ...invalid, status: 503 }, false],
+      ] as const) {
+        const message = JSON.stringify({ attempts: [first, last] });
+        const signal = { status: 503, message };
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+      }
+    },
+  );
+
+  it("requires the selected error to reject the field outside a trace", () => {
+    const rejection = { message: 'Invalid value: "ultra"' };
+    const service = { param: "model", message: "upstream returned an empty response" };
+    for (const [details, retry] of [
+      [{ ...service, trace: rejection }, true],
+      [{ error: { ...service, trace: rejection } }, true],
+      [{ ...service, ...rejection }, false],
+      [{ param: "mode", error: { body: { detail: rejection.message } } }, false],
+    ] as const) {
+      const message = JSON.stringify({ attempts: [{ status: 503, details }] });
+      const signal = { status: 503, message };
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+    }
+  });
+
   it.each([400, 422, 503])("uses the final proxy attempt behind HTTP %i", (status) => {
     const errorType = "invalid_request_error";
     const invalid = {

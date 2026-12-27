@@ -138,7 +138,7 @@ function classifyFailoverClassificationFromMessage(
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (format === "require-specific" && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+  if (format === "oversized" && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
     return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
@@ -191,11 +191,11 @@ function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
   status: number | undefined,
-  requireSpecificFormat: boolean,
+  format: FormatEvidence,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
     if (
-      requireSpecificFormat &&
+      format &&
       classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code ?? detail) === "format"
     ) {
       return toReasonClassification("format");
@@ -205,7 +205,7 @@ function classifyFailoverDetailCandidates(
       provider,
       undefined,
       status,
-      requireSpecificFormat ? "require-specific" : undefined,
+      format,
     );
     if (classification) {
       return classification;
@@ -274,14 +274,12 @@ export function classifyFailoverSignalCore(
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const serverStatus =
     inferredStatus !== undefined && inferredStatus >= 500 && inferredStatus < 600;
-  const requireSpecificFormat =
-    (signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus)) ||
-    (rejectedInput === "request" && serverStatus);
-  const format = requireSpecificFormat
-    ? "require-specific"
-    : rejectedInput === "field" && serverStatus
-      ? "field"
-      : undefined;
+  const format =
+    signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus)
+      ? "oversized"
+      : serverStatus && (rejectedInput === "request" || rejectedInput === "field")
+        ? rejectedInput
+        : undefined;
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,
@@ -295,7 +293,7 @@ export function classifyFailoverSignalCore(
     signal.details,
     signal.provider,
     inferredStatus,
-    requireSpecificFormat,
+    format === "field" ? undefined : format,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,

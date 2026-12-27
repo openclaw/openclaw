@@ -105,7 +105,7 @@ export function stripRetryTiming(candidate: string): string {
 
 type ErrorDetailPurpose = "display" | "rejection";
 
-type RejectedAttempt = (diagnostic: ErrorPayload) => boolean;
+type RejectedAttempt = (diagnostic: ErrorPayload, namesField: boolean) => boolean;
 
 export function parseApiErrorInfo(
   raw?: string,
@@ -196,6 +196,13 @@ export function apiErrorInfo(
   // Some proxies put the diagnostic on the attempt itself. Check its
   // field and rejected input together, giving explicit details precedence.
   const diagnostic = selectedAttempt && selectedAttempt.details == null ? selectedAttempt : payload;
+  const nestedError = asOptionalRecord(diagnostic.error);
+  const rejectsField = (record: ErrorPayload) => {
+    const namesField = Boolean(
+      readStringField(record, "param") || readStringField(selectedAttempt, "param"),
+    );
+    return rejectedAttempt ? rejectedAttempt(record, namesField) : namesField;
+  };
   return {
     httpCode,
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
@@ -215,12 +222,7 @@ export function apiErrorInfo(
     // with the wrapper's headline when negotiating a retry.
     ...(purpose === "rejection" && {
       hasRejectionField:
-        Boolean(
-          readStringField(asOptionalRecord(diagnostic.error), "param") ||
-          readStringField(diagnostic, "param") ||
-          readStringField(selectedAttempt, "param"),
-        ) &&
-        (!selectedAttempt || !rejectedAttempt || rejectedAttempt(diagnostic)),
+        rejectsField(diagnostic) || (nestedError !== undefined && rejectsField(nestedError)),
     }),
     ...(param === undefined ? {} : { param }),
     message: nested

@@ -400,13 +400,13 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["upstream_error", "server_error"],
   ["overloaded_error", "overloaded"],
 ]);
-export type FormatEvidence = "require-specific" | "field" | undefined;
+export type FormatEvidence = "oversized" | "request" | "field" | undefined;
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
   format: FormatEvidence,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
-  if (format === "require-specific" && normalized === "invalid_request_error") {
+  if ((format === "oversized" || format === "request") && normalized === "invalid_request_error") {
     return null;
   }
   // A selected field rejection can omit its error type. Use it before the

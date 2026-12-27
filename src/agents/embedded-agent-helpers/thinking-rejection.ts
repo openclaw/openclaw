@@ -348,13 +348,19 @@ export function withoutRejectedInput(
   return text + cleanProse(raw.slice(offset), purpose);
 }
 
+const REJECTED_PARAMETER = /\b(?:unknown|unsupported) parameter\b/iu;
+
+// A rejection may sit under error.body.detail. Keep those diagnostic
+// paths, but do not let an unrelated trace confirm a field rejection.
+const REJECTION_DETAIL_KEYS = [...FAILOVER_DETAIL_KEYS, "received"];
+function rejectsField(diagnostic: Record<string, unknown>, namesField: boolean) {
+  const body = JSON.stringify(diagnostic, REJECTION_DETAIL_KEYS);
+  const cleaned = withoutRejectedInput(body);
+  return (namesField && cleaned !== body) || REJECTED_PARAMETER.test(cleaned);
+}
+
 function rejectedInputKind(raw: string, text: string) {
-  // The full envelope may have changed only because of a superseded attempt.
-  // A field on the last attempt counts only if that attempt rejected a value.
-  const selected = parseApiErrorInfo(raw, "rejection", (diagnostic) => {
-    const body = JSON.stringify(diagnostic);
-    return withoutRejectedInput(body) !== body;
-  });
+  const selected = parseApiErrorInfo(raw, "rejection", rejectsField);
   const selectedMessage = selected?.message && withoutRejectedInput(selected.message);
   // The final attempt can carry its HTTP status only in its diagnostic.
   const status =
@@ -362,7 +368,7 @@ function rejectedInputKind(raw: string, text: string) {
   // Detail and body can hold the only diagnostic. A status-only attempt
   // must not inherit a superseded field from the surrounding history.
   const message = selectedMessage ?? (status === undefined ? text : "");
-  if (selected?.hasRejectionField) {
+  if (selected?.hasRejectionField || (!selected && REJECTED_PARAMETER.test(message))) {
     return { kind: "field", status } as const;
   }
   const specific =
