@@ -154,11 +154,12 @@ class ChatControllerStreamReplayTest {
   @OptIn(ExperimentalCoroutinesApi::class)
   private suspend fun TestScope.withPendingRunReplay(
     provider: String? = null,
+    runtime: String? = null,
     block: suspend PendingRunReplay.() -> Unit,
   ) {
     val gateway = ScriptedGateway(json)
     val initial = historyResponse("session-concurrent", emptyList())
-    gateway.respondWith("chat.history", if (provider == null) initial else """{"sessionId":"session-concurrent","defaults":{"modelProvider":"$provider","model":"test"},"messages":[]}""")
+    gateway.respondWith("chat.history", if (provider == null) initial else """{"sessionId":"session-concurrent","defaults":{"modelProvider":"$provider","model":"test","agentRuntime":{"id":${JsonPrimitive(runtime)}}},"messages":[]}""")
     gateway.respondWith("chat.abort", "{}")
     gateway.respondChatSend("started")
     val controller = backgroundScope.createChatController(requestGateway = gateway::request)
@@ -184,7 +185,7 @@ class ChatControllerStreamReplayTest {
   @OptIn(ExperimentalCoroutinesApi::class)
   fun textBeforeAToolStaysAboveAMessageSentLater() =
     runTest {
-      withPendingRunReplay("claude-cli") {
+      withPendingRunReplay("anthropic", "claude-cli") {
         fun assistant(
           text: String,
           replace: Boolean = false,
@@ -217,6 +218,16 @@ class ChatControllerStreamReplayTest {
         controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, "Starting"))
         tool("first", "edit-1", "input_delta")
         assistant("[[tts:text]]Spoken only.[[/tts:text]]$full")
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"item","data":{"itemId":"edit-1","kind":"tool","title":"Edit","phase":"start","toolCallId":"edit-1"}}""",
+        )
+        assertEquals(listOf("first", "Starting"), visible())
+        assertTrue(
+          controller.streamingAssistant.value!!
+            .notes
+            .isEmpty(),
+        )
         controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 2, null, " $full"))
         tool("first", "edit-1")
         assertTrue(send("followup"))
@@ -336,8 +347,8 @@ class ChatControllerStreamReplayTest {
   @OptIn(ExperimentalCoroutinesApi::class)
   fun toolBoundariesAreSpecificToClaudeAndKeepTheirOrderUntilHistoryArrives() =
     runTest {
-      for (provider in listOf("gemini-cli", "claude-cli")) {
-        withPendingRunReplay(provider) {
+      for (provider in listOf("gemini-cli", "claude-cli", "anthropic")) {
+        withPendingRunReplay(provider, if (provider == "anthropic") "claude-cli" else null) {
           fun emit(
             id: String,
             text: String,
@@ -377,6 +388,18 @@ class ChatControllerStreamReplayTest {
           gateway.respond("chat.history") {
             gate.await()
             """{"sessionId":"session-concurrent","messages":[{"role":"assistant","runId":"b","content":[{"type":"text","text":"Other."},{"type":"toolCall","id":"two","name":"edit","arguments":{}}]}]}"""
+          }
+          if (provider == "anthropic") {
+            terminal("b", "lifecycle-end")
+            runCurrent()
+            assertEquals(
+              id,
+              controller.refreshingReplies.value
+                .single()
+                .notes
+                .single()
+                .message.id,
+            )
           }
           terminal("b", "chat-final")
           runCurrent()

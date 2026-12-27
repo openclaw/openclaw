@@ -7567,6 +7567,11 @@ class ChatController internal constructor(
             }
           if (!accepted) return
           if (isLocallyOwnedRun(lifecycleRunId)) {
+            val run = liveRunOwner(lifecycleRunId)
+            val notes = cliStreams[run]?.notes?.values
+            if (phase == "end" && run != null && !notes.isNullOrEmpty()) {
+              refreshCurrentHistoryBestEffort(finalReply = ReplyRefresh(run, localRunKey(lifecycleRunId), notes.toList()))
+            }
             clearPendingRun(lifecycleRunId)
           } else {
             publishRunPresentation()
@@ -7598,9 +7603,8 @@ class ChatController internal constructor(
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
           val existing = turnToolCallsById[owner to toolCallId]
-          if (activity.phase == "start" && existing?.awaitingStart != false) sealAssistantText(owner, toolCallId)
           turnToolCallsById[owner to toolCallId] =
-            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end", awaitingStart = false)
+            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", awaitingStart = true)).copy(activity = activity, isComplete = activity.phase == "end")
           publishPendingToolCalls()
         }
       }
@@ -7795,7 +7799,8 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
       val previous = cliStreams[owner] ?: streamingAssistantState.value?.takeIf { it.owner == owner }
-      val provider = (_selectedModelRef.value ?: _defaultModelRef.value)?.substringBefore('/')
+      val runtime = currentSelectedSession()?.agentRuntimeId ?: historyWindow?.history?.defaultRuntimeId
+      val provider = runtime ?: (_selectedModelRef.value ?: _defaultModelRef.value)?.substringBefore('/')
       val cli = previous?.cli == true || (cumulative && provider.equals("claude-cli", ignoreCase = true))
 
       val local = previous?.sealedPrefix.orEmpty()
@@ -8752,6 +8757,7 @@ class ChatController internal constructor(
           if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
         },
       inFlightRun = parseInFlightRun(root),
+      defaultRuntimeId = if (delta) previousHistory?.defaultRuntimeId else defaults?.get("agentRuntime").asObjectOrNull().nonBlankString("id"),
       defaultModelRef = if (delta) previousHistory?.defaultModelRef else providerQualifiedModelRef(defaults?.get("model").asStringOrNull(), defaults?.get("modelProvider").asStringOrNull()),
       deltaCursor = root.nonBlankString("deltaCursor"),
       olderCursor = if (delta) previousHistory?.olderCursor else root.nonBlankString("olderCursor"),
