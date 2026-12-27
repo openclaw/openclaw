@@ -132,8 +132,10 @@ it("keeps a still copy of the preview in place until the live chat reports its t
   const copy = [...document.body.children].find((element) =>
     element.textContent?.includes("Remembered transcript"),
   );
-  expect(copy).toBeInstanceOf(HTMLElement);
-  const held = copy as HTMLElement;
+  if (!(copy instanceof HTMLElement)) {
+    throw new Error("no still copy of the preview");
+  }
+  const held = copy;
   expect(held.getBoundingClientRect()).toMatchObject({
     left: 10,
     top: 20,
