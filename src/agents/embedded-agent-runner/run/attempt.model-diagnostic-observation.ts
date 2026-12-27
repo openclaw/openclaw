@@ -311,11 +311,14 @@ function observeModelResponse(
   const now = Date.now();
   const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
-  if (kind === "chunk" && !state.terminalEventEmitted) {
-    state.lastStreamActivityAtMs = timing?.last ?? now;
-  }
-  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
-    state.lastProviderActivityAtMs = now;
+  const failed = kind === "chunk" && isRecord(value) && value.type === "error";
+  if (!state.terminalEventEmitted && !failed) {
+    if (kind === "chunk") {
+      state.lastStreamActivityAtMs = timing?.last ?? now;
+    }
+    if (kind === "chunk" || state.terminalReason === undefined) {
+      state.lastProviderActivityAtMs = now;
+    }
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {

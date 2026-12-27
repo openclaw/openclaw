@@ -171,12 +171,13 @@ pass it to token requests and release resources when it aborts.
 Custom `StreamFn` factories may return a producer stream, or a read-only stream with an async iterator and `result()`,
 directly or through a Promise.
 
-Use `createAssistantMessageEventStream()` from `openclaw/plugin-sdk/llm` to record output arrival before consumer queueing.
-On `text_delta`, `thinking_delta` and `toolcall_delta`, set `buffered: true` when replaying held output or reconstructing a delta from a complete message, argument snapshot or final parser flush. Preserve this flag when wrapping events. Omit it for live fragments. Existing unmarked deltas are treated as live; custom iterators without producer timestamps use delivery time. If the first output is buffered, [request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing) reports only an upper bound.
+For external plugins, yield each live fragment as it arrives. OpenClaw uses delivery time when the iterator supplies no producer timestamp. A slow reader can increase that time. Forward the original event when possible so wrappers preserve any producer timestamp.
+
+On `text_delta`, `thinking_delta` and `toolcall_delta`, set `buffered: true` when replaying held output or reconstructing a delta from a complete message, argument snapshot or final parser flush. Preserve this flag when wrapping events. Omit it for live fragments. Unmarked deltas count as live. If the first output is buffered, [request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing) reports only an upper bound.
 
 Set `buffered: true` on `toolcall_start` if the opening event already contains populated tool arguments. Leave an empty start unmarked. This records an upper bound without executing the tool or changing when the adapter validates its arguments.
 
-If a wrapper copies an event, call `copyAssistantEventTimes(original, copy)` from `openclaw/plugin-sdk/provider-stream-shared` before yielding the copy. This keeps a slow reader from changing first-output and generation times.
+Bundled providers use `createAssistantMessageEventStream()` to timestamp events before queueing and `copyAssistantEventTimes(original, copy)` when a wrapper needs a copy. These are internal helpers, not typed imports for external plugins.
 
 | Registration flag                         | Set only when                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -186,7 +187,7 @@ If a wrapper copies an event, call `copyAssistantEventTimes(original, copy)` fro
 Google-family transports can use `buildGoogleSimpleThinking` and `buildGoogleGenerationConfig` from
 `openclaw/plugin-sdk/provider-transport-runtime`. Pass the caller's original `maxTokens` once, before serializing.
 
-Transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
+Bundled transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
 `openclaw/plugin-sdk/llm` once per tool call, and pass the accumulated length to it before `parseStreamingJson`. Keep
 emitting every raw delta and validate the complete arguments at the end.
 

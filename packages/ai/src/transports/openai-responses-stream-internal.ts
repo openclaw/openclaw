@@ -18,6 +18,7 @@ import {
   isAzureResponsesTextDeltaEvent,
   isResponsesTextContentPartType,
   resolveResponsesMessageSnapshotCollapse,
+  type ResponsesTextContentPartType,
 } from "../providers/openai-responses-stream-compat.js";
 import {
   createResponsesToolCallTracker,
@@ -67,8 +68,19 @@ import { iterateModelStream, transportAbortError } from "./transport-stream-shar
 
 export type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
 
+function isMessagePart(
+  part: unknown,
+): part is Record<string, unknown> & { type: ResponsesTextContentPartType | "refusal" } {
+  return (
+    isRecord(part) &&
+    (part.type === OPENAI_RESPONSES_OUTPUT_TEXT_CONTENT_PART_TYPE ||
+      part.type === AZURE_RESPONSES_TEXT_CONTENT_PART_TYPE ||
+      part.type === "refusal")
+  );
+}
+
 function hasSeededText(part: unknown): boolean {
-  if (!isRecord(part) || (part.type !== "refusal" && !isResponsesTextContentPartType(part.type))) {
+  if (!isMessagePart(part)) {
     return false;
   }
   const text = part.type === "refusal" ? part.refusal : part.text;
@@ -455,11 +467,7 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.content = slot.item.content || [];
-        if (
-          event.part.type === OPENAI_RESPONSES_OUTPUT_TEXT_CONTENT_PART_TYPE ||
-          event.part.type === AZURE_RESPONSES_TEXT_CONTENT_PART_TYPE ||
-          event.part.type === "refusal"
-        ) {
+        if (isMessagePart(event.part)) {
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {

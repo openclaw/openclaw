@@ -956,6 +956,34 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["error", "aborted"] as const)(
+    "counts a stalled read in request duration but not generation (%s)",
+    async (reason) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        now += 60;
+        source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
+        now += 30;
+        source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
+        now += 29_910;
+        const error = makeAssistantMessageFixture({ stopReason: reason });
+        source.push({ type: "error", reason, error });
+        source.end(error);
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({
+        type: "model.call.error",
+        durationMs: 30_000,
+        timeToFirstTokenMs: 60,
+        generationDurationMs: 30,
+      });
+    },
+  );
+
   it("bounds retry observations and retains them on failure without inventing output timing", async () => {
     const events = await collect(async () => {
       const stream = await wrap(async (model, _context, options) => {
