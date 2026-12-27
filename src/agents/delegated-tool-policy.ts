@@ -22,6 +22,7 @@ export type DelegatedToolPolicyContext = {
   readDelegationConfig?: () => OpenClawConfig;
   delegatedToolPolicyUnavailable?: boolean;
   inheritedToolPolicySource?: "sender";
+  readInheritedToolPolicyScope?: () => SessionEntry["inheritedToolPolicyScope"];
 };
 
 export type DelegatedToolDenyFloor = {

@@ -603,12 +603,13 @@ export async function startOrResumeThread(
       ) {
         assertReplacementAllowed("changing the dynamic tool catalog");
         preserveExistingBinding =
-          params.params.pluginHarnessToolPolicyScope !== "conversation" &&
-          params.nativeCodeModeEnabled !== false &&
-          shouldStartTransientNoToolThread({
-            previous: binding.dynamicToolsFingerprint,
-            nextHasDynamicTools: params.dynamicTools.length > 0,
-          });
+          params.params.trustedInternalHandoff?.kind === "subagent-completion" ||
+          (params.params.pluginHarnessToolPolicyScope !== "conversation" &&
+            params.nativeCodeModeEnabled !== false &&
+            shouldStartTransientNoToolThread({
+              previous: binding.dynamicToolsFingerprint,
+              nextHasDynamicTools: params.dynamicTools.length > 0,
+            }));
         if (preserveExistingBinding) {
           embeddedAgentLog.debug(
             "codex app-server dynamic tools unavailable for turn; starting transient thread",

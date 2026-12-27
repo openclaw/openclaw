@@ -66,6 +66,7 @@ type RequesterToolPolicyResolution = {
   inheritedToolPolicyForSpawn?: SandboxToolPolicy;
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
+  inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
 };
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
@@ -175,6 +176,7 @@ function resolveDelegatedPolicy(
       policyForSpawn?: SandboxToolPolicy;
       delegatedToolPolicy?: DelegatedToolPolicy;
       inheritedToolPolicySource?: "sender";
+      inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     } {
   const provenance = normalizeInputProvenance(params.inputProvenance);
   const hasExternalRequester =
@@ -289,6 +291,13 @@ function resolveDelegatedPolicy(
               }
             : {}),
           inheritedToolPolicySource: envelope.inheritedToolPolicySource,
+          inheritedToolPolicyScope: envelopes.every(
+            (entry) => entry?.inheritedToolPolicyScope === "conversation",
+          )
+            ? "conversation"
+            : envelopes.every((entry) => entry?.inheritedToolPolicyScope)
+              ? "restricted-conversation"
+              : undefined,
         }
       : { delegated: false };
   }
@@ -506,6 +515,16 @@ export function resolveRequesterToolPolicies(
         })
       : undefined;
   if (delegatedPolicy.delegated) {
+    const senderRestricted =
+      toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy);
+    const completionRoomPolicy =
+      delegatedPolicy.source === "completion-handoff" && delegatedPolicy.inheritedToolPolicyScope
+        ? resolveRequesterConversationToolPolicy({
+            ...params,
+            conversationScope:
+              params.conversationScope ?? readScheduledOwnerConversationScope(params),
+          })
+        : undefined;
     return {
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
@@ -519,10 +538,14 @@ export function resolveRequesterToolPolicies(
           : delegatedPolicy.policy,
       inheritedToolPolicyForSpawn: delegatedPolicy.policyForSpawn ?? delegatedPolicy.policy,
       delegatedToolPolicy: delegatedPolicy.delegatedToolPolicy,
-      inheritedToolPolicySource:
-        toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
-          ? "sender"
-          : delegatedPolicy.inheritedToolPolicySource,
+      inheritedToolPolicySource: senderRestricted
+        ? "sender"
+        : delegatedPolicy.inheritedToolPolicySource,
+      ...(!senderRestricted &&
+      delegatedPolicy.inheritedToolPolicyScope &&
+      !toolPolicyRestrictsTools(completionRoomPolicy)
+        ? { inheritedToolPolicyScope: delegatedPolicy.inheritedToolPolicyScope }
+        : {}),
     };
   }
   const inheritedEnvelope = resolvePersistedSubagentToolPolicyEnvelope(subagentSessionKey, {

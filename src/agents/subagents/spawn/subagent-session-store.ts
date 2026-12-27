@@ -40,6 +40,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
+  | "inheritedToolPolicyScope"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
@@ -181,6 +182,7 @@ const capabilityFields = [
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
+  "inheritedToolPolicyScope",
   "inheritedToolAllow",
   "inheritedToolDeny",
   "delegatedToolPolicy",

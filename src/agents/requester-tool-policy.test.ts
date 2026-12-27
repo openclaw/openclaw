@@ -8,13 +8,22 @@ import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
+import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
-import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
+
+const codex = await loadBundledPluginFacade<{
+  CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
+  CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
+}>({ pluginId: "codex", artifactBasename: "test-api.js" });
+const CODEX_NATIVE = [...codex.CODEX_NATIVE_TOOL_REQUIREMENTS];
+const ROLE_DENIES = [...GATEWAY_OWNER_ONLY_CORE_TOOLS, "session_project"];
 
 describe("resolveRequesterToolPolicies", () => {
   const requester = "agent:main:discord:direct:alice";
@@ -222,6 +231,193 @@ describe("resolveRequesterToolPolicies", () => {
       });
     },
   );
+
+  it.each([
+    {
+      name: "a helper started before the upgrade",
+      owner: false,
+      deny: ROLE_DENIES,
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "role limits from a chat turn",
+      owner: false,
+      marker: "conversation" as const,
+      deny: ROLE_DENIES,
+      scope: "conversation",
+      restricted: false,
+      savedNativeDenies: true,
+    },
+    {
+      name: "a captured coding-profile allowlist",
+      owner: true,
+      marker: "conversation" as const,
+      tools: { profile: "coding" as const },
+      allow: [...CODEX_NATIVE, "sessions_spawn"],
+      scope: "conversation",
+      restricted: false,
+    },
+    {
+      name: "a configured deny the chat still has",
+      owner: true,
+      marker: "restricted-conversation" as const,
+      tools: { deny: ["session_project"] },
+      deny: ["session_project"],
+      scope: "conversation",
+      restricted: true,
+    },
+    {
+      name: "role limits from a chat turn after the chat became restricted",
+      owner: false,
+      marker: "conversation" as const,
+      tools: { deny: ["session_project"] },
+      deny: ROLE_DENIES,
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "an ask_user deny after the chat moved to an allowlist",
+      owner: true,
+      marker: "restricted-conversation" as const,
+      tools: { allow: ["read", "sessions_spawn"] },
+      deny: ["ask_user"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "role limits from a restricted chat turn",
+      owner: false,
+      marker: "restricted-conversation" as const,
+      tools: { deny: ["session_project"] },
+      deny: ROLE_DENIES,
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "a saved allowlist from a restricted chat turn",
+      owner: true,
+      marker: "restricted-conversation" as const,
+      tools: { deny: ["session_project"] },
+      allow: ["read", "sessions_spawn"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "a configured deny the chat has since dropped",
+      owner: true,
+      marker: "restricted-conversation" as const,
+      deny: ["session_project"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "a web search deny the chat has since lifted",
+      owner: true,
+      marker: "conversation" as const,
+      deny: ["web_search"],
+      scope: "turn",
+      restricted: false,
+    },
+    {
+      name: "an ask_user deny the chat has since lifted",
+      owner: true,
+      marker: "conversation" as const,
+      deny: ["ask_user"],
+      scope: "turn",
+      restricted: false,
+    },
+    {
+      name: "role limits to a runtime without exact deny support",
+      owner: false,
+      marker: "conversation" as const,
+      deny: ROLE_DENIES,
+      safeDenies: undefined,
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "a chat-turn helper after the room added an exec deny",
+      owner: false,
+      marker: "conversation" as const,
+      parent: "agent:main:telegram:group:dev",
+      tools: { profile: "coding" as const },
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      allow: [...CODEX_NATIVE, "sessions_spawn"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
+      name: "an unmarked helper without limits after the room added an exec deny",
+      owner: false,
+      parent: "agent:main:telegram:group:dev",
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      savedToolsKept: true,
+      scope: "conversation",
+      restricted: false,
+    },
+    {
+      name: "a sender rule",
+      owner: false,
+      marker: "conversation" as const,
+      source: "sender" as const,
+      deny: ROLE_DENIES,
+      scope: "turn",
+      restricted: true,
+    },
+  ])("classifies a completion that returns $name", async (test) => {
+    const { owner, marker, source, tools, allow, deny = [], scope, restricted } = test;
+    const parent = ("parent" in test && test.parent) || "agent:main:main";
+    const channels = "channels" in test ? test.channels : undefined;
+    const child = "agent:main:subagent:helper-limits";
+    await writeChild(child, {
+      spawnedBy: parent,
+      ...(allow ? { inheritedToolAllow: allow } : {}),
+      ...(deny.length ? { inheritedToolDeny: deny } : {}),
+      inheritedToolPolicySource: source,
+      inheritedToolPolicyScope: marker,
+    });
+    const params = {
+      config: config({ tools, channels }),
+      agentId: "main",
+      sessionKey: parent,
+      preparedSessionEntry: null,
+      provider: "openai",
+      senderIsOwner: owner,
+      ...completionHandoffFacts(child, parent),
+    };
+    const completion = await withPreparedSessionCapabilityRead(() =>
+      resolvePluginHarnessToolPolicies(
+        params,
+        "safeDenies" in test ? test.safeDenies : codex.CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
+        CODEX_NATIVE,
+      ),
+    );
+    expect(completion.toolPolicyScope).toBe(scope);
+    expect(completion.toolPolicyRestricted).toBe(restricted);
+    if ("savedToolsKept" in test) {
+      const applied = [completion.groupPolicy, ...completion.runtimePolicies];
+      expect(isToolAllowedByPolicies("exec", applied)).toBe(true);
+    }
+    if ("savedNativeDenies" in test) {
+      expect(completion.safeDeniedToolNames).toEqual(
+        expect.arrayContaining(["computer", "plugins"]),
+      );
+    }
+    for (const name of deny) {
+      expect(isToolAllowedByPolicies(name, completion.runtimePolicies), name).toBe(false);
+    }
+    if (allow) {
+      expect(isToolAllowedByPolicies("sessions_create", completion.runtimePolicies)).toBe(false);
+    }
+    if (allow && scope === "conversation") {
+      const webSearch = resolveWebSearchToolPolicy({
+        ...params,
+        preparedRequesterPolicy: completion.requesterPolicy,
+      });
+      expect(webSearch.allowed).toBe(true);
+    }
+  });
 
   it("classifies sender/channel restriction provenance", () => {
     const policy = { allow: ["read", "sessions_spawn"] };

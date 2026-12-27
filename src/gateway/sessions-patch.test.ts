@@ -1378,6 +1378,23 @@ describe("gateway sessions patch", () => {
     expect(entry[field]).toEqual(expected);
   });
 
+  test("drops the helper's chat-turn marker when its limits change", async () => {
+    const storeKey = "agent:main:subagent:child";
+    const entry = await patchOk({
+      storeKey,
+      store: {
+        [storeKey]: {
+          sessionId: "child",
+          updatedAt: 1,
+          inheritedToolPolicyScope: "conversation",
+        } as SessionEntry,
+      },
+      inheritedToolDeny: ["exec"],
+    });
+    expect(entry.inheritedToolDeny).toEqual(["exec"]);
+    expect(entry).not.toHaveProperty("inheritedToolPolicyScope");
+  });
+
   test("preserves inheritedToolDeny entries beyond large configured lists", async () => {
     const configuredDeny = Array.from({ length: 150 }, (_, index) => `custom_${index}`);
     const entry = await patchOk({

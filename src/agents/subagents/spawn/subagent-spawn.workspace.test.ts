@@ -175,6 +175,7 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
     {
       ...context,
       inheritedToolPolicySource: "sender",
+      readInheritedToolPolicyScope: () => "conversation",
       inheritedToolAllowlist: ["read", "sessions_spawn", ""],
       inheritedToolDenylist: ["bash", "exec", "read", ""],
       sessionPermissionPolicy: { mode: "read-only", root: "/tmp/requester-workspace/project" },
@@ -191,10 +192,36 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
     inheritedToolDeny: ["exec", "read"],
     inheritedToolPolicyVersion: 1,
   });
+  expect(store[result.childSessionKey!]).not.toHaveProperty("inheritedToolPolicyScope");
   if (sandboxed) {
     expect(store[result.childSessionKey!]).not.toHaveProperty("spawnedCwd");
   }
   expect(request("agent")?.params.sessionKey).toBe(result.childSessionKey);
+});
+
+it.each([
+  { name: "a chat turn", deny: undefined, marker: "restricted-conversation" },
+  { name: "a profile that denies exec", deny: ["exec"], marker: undefined },
+])("records whether the helper's limits came from $name", async ({ deny, marker }) => {
+  const subagentProfile = deny && {
+    pluginId: "test",
+    id: "reviewer",
+    description: "Reviews",
+    instructionsFile: "reviewer.md",
+    instructionsSha256: "0",
+    instructions: "Review.",
+    deny,
+  };
+  const result = await spawn(
+    { agentId: "main" },
+    {
+      ...context,
+      ...(subagentProfile ? { subagentProfile } : {}),
+      readInheritedToolPolicyScope: () => "restricted-conversation",
+    },
+  );
+  expect(result.status).toBe("accepted");
+  expect(store[result.childSessionKey!]?.inheritedToolPolicyScope).toBe(marker);
 });
 
 it.each([{ agentId: "ops" }, { cwd: "/tmp" }, { worktree: true }])(

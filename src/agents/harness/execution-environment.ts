@@ -15,6 +15,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecTarget } from "../../infra/exec-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+} from "../../security/dangerous-tools.js";
+import {
   type ToolGrant,
   isExactToolGrant,
   readToolGrant,
@@ -715,7 +719,7 @@ export function resolvePluginHarnessToolPolicies(
     disableTools: params.disableTools,
     toolsAllow: grant,
   });
-  const explicitPolicies = [
+  const currentPolicies = [
     policy.globalPolicy,
     policy.globalProviderPolicy,
     policy.agentPolicy,
@@ -724,10 +728,10 @@ export function resolvePluginHarnessToolPolicies(
     policy.senderPolicy,
     policy.sandboxPolicy,
     policy.subagentPolicy,
-    policy.inheritedToolPolicy,
     policy.runtimeToolPolicyForInheritance,
     requestedToolPolicy,
   ];
+  const explicitPolicies = [...currentPolicies, policy.inheritedToolPolicy];
   const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
@@ -740,6 +744,50 @@ export function resolvePluginHarnessToolPolicies(
     groupPolicyParams,
     policy.groupPolicy,
   );
+  const currentRestricted =
+    Boolean(policy.delegatedToolPolicy) ||
+    params.swarmCollector === true ||
+    nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
+      true ||
+    currentPolicies.some((explicitPolicy) =>
+      toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
+    );
+  const senderRoleDenies = new Set([
+    ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
+    ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
+  ]);
+  const currentSafeDenies = new Set(
+    collectHarnessSafeDeniedToolNames(currentPolicies, safeDenyToolNameSet),
+  );
+  const helperLimitsFollowConversation =
+    safeDenyToolNameSet !== undefined &&
+    policy.requesterPolicySource === "completion-handoff" &&
+    (policy.inheritedToolPolicyScope === "conversation" ||
+      (policy.inheritedToolPolicyScope === "restricted-conversation" &&
+        currentRestricted &&
+        !toolPolicyRestrictsTools({ allow: policy.inheritedToolPolicy?.allow }))) &&
+    expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
+      const name = normalizeToolPolicyName(entry);
+      return (
+        (policy.inheritedToolPolicyScope === "conversation" &&
+          !currentRestricted &&
+          senderRoleDenies.has(name)) ||
+        (name !== "*" &&
+          !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]) &&
+          (!currentRestricted || !safeDenyToolNameSet.has(name) || currentSafeDenies.has(name)))
+      );
+    });
+  const scopePolicy = helperLimitsFollowConversation
+    ? { ...policy, inheritedToolPolicy: undefined }
+    : policy;
+  const nativeSurfacePolicy = helperLimitsFollowConversation
+    ? {
+        ...policy,
+        inheritedToolPolicy: policy.inheritedToolPolicy?.deny
+          ? { deny: policy.inheritedToolPolicy.deny }
+          : undefined,
+      }
+    : policy;
   return {
     toolPolicyScope: classifyToolPolicyScope({
       disableTools: params.disableTools,
@@ -751,7 +799,7 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy,
+      policy: scopePolicy,
       senderScopedGroupPolicy,
     }),
     sessionEventSteerEligible:
@@ -768,7 +816,7 @@ export function resolvePluginHarnessToolPolicies(
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,
-    requesterPolicy: policy,
+    requesterPolicy: nativeSurfacePolicy,
     runtimePolicies: [
       ...profilePolicies,
       policy.globalPolicy,
@@ -783,13 +831,9 @@ export function resolvePluginHarnessToolPolicies(
     safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
-      Boolean(policy.delegatedToolPolicy) ||
-      params.swarmCollector === true ||
-      nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
-        true ||
-      explicitPolicies.some((explicitPolicy) =>
-        toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
-      ),
+      currentRestricted ||
+      (!helperLimitsFollowConversation &&
+        toolPolicyRestrictsHarnessNativeTools(policy.inheritedToolPolicy, safeDenyToolNameSet)),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }
