@@ -347,10 +347,11 @@ function collectReplyDisposition(
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
   const settleBatch = async (
     batch: QueuedFollowupReplyBatch,
+    wantsReceipt: boolean,
   ): Promise<QueuedFollowupReplyReceipt> => {
-    // Only a callback that opts in says whether it took the reply.
+    // An ordinary turn ends on the callback itself; only a caller that asks gets a receipt.
     const answerOwner = async (): Promise<QueuedFollowupReplyReceipt | undefined> => {
-      if (deliver?.deliverWithReceipt) {
+      if (wantsReceipt && deliver?.deliverWithReceipt) {
         return deliver.deliverWithReceipt(batch);
       }
       await deliver?.(batch);
@@ -379,10 +380,10 @@ function collectReplyDisposition(
     kind: "deliver",
     deliver: Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
-        await settleBatch(batch);
+        await settleBatch(batch, false);
       },
       {
-        deliverWithReceipt: settleBatch,
+        deliverWithReceipt: (batch: QueuedFollowupReplyBatch) => settleBatch(batch, true),
         ownsCompletion: deliver?.ownsCompletion,
         onYielded: deliver?.onYielded
           ? (runId: string) =>

@@ -121,7 +121,7 @@ export function prepareSourceReplyContinuation(
         : selectSourceDeliverablePayloads(batch.payloads, followupRun.run);
       const owned = { ...batch, payloads };
       if (source.deliver.deliverWithReceipt) {
-        return source.deliver.deliverWithReceipt(owned);
+        return await source.deliver.deliverWithReceipt(owned);
       }
       // A callback without a receipt has delivered the reply.
       await source.deliver(owned);

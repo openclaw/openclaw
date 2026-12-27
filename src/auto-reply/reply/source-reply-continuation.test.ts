@@ -13,6 +13,7 @@ import type {
 } from "../get-reply-options.types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
 import {
   resolveReplyDispatchDeliveryOutcome,
   shouldRetryReplyDispatch,
@@ -182,6 +183,38 @@ it.each(["then answers", "then answers nothing"] as const)(
     });
   },
 );
+
+it("keeps the callback's owner until its receipt settles", async () => {
+  const stored = Promise.withResolvers<{ visibleReplySent: boolean }>();
+  const source = Object.assign(vi.fn(), {
+    ownsCompletion: () => true,
+    onYielded: vi.fn(),
+    deliverWithReceipt: vi.fn(() => stored.promise),
+  });
+  const command = createProcessSessionFixture({ id: "slow-store", backgrounded: true });
+  command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
+  addSession(command);
+  await markProcessAwaitedByYield(command, "slow-store");
+  const followupRun = createMockFollowupRun({
+    originatingChannel: "a2a",
+    queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver: source },
+  });
+  const release = vi.fn();
+  Object.assign(followupRun, { [replyCallbackCustody]: { retain: () => release } });
+  await prepareSourceReplyContinuation({ followupRun, sessionKey }, "slow-store")?.settle(yielded);
+  const [waiting] = command.yieldedSourceReplies!;
+  waiting!.finals.push({ text: "answer" });
+
+  const sent = waiting!.send();
+  await new Promise(setImmediate);
+  expect(release).not.toHaveBeenCalled();
+  stored.resolve({ visibleReplySent: true });
+  await expect(sent).resolves.toBe(true);
+  expect(release).toHaveBeenCalledOnce();
+  markExitNoticeAdopted(command);
+  settleNotifyOnExit(command);
+  deleteSession(command.id);
+});
 
 it("frees the other commands when a wake passes the request to a new command", async () => {
   const source = Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
