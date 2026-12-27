@@ -70,6 +70,45 @@ async function attach(getConfig: () => OpenClawConfig) {
   return { context, lifecycle };
 }
 
+it("drops removed agents but keeps a pinned workspace when the default moves", async () => {
+  const pinned = { workspace: state.path("pinned") };
+  let active: OpenClawConfig = {
+    ...config,
+    agents: { ...config.agents, entries: { main: {}, second: {}, pinned } },
+  };
+  mocks.configuredAgentIds = ["main", "second", "pinned"];
+  await publishOwner(active);
+  const { lifecycle } = await attach(() => active);
+  const read = (agentId: string, retainedOnly = false) =>
+    lifecycle.readModelsList(
+      { agentId, params: { view: "configured" }, includeManualSelection: false },
+      { retainedOnly },
+    );
+  const selected = expect.objectContaining({ provider: "openai", id: "gpt-5.4" });
+  for (const agentId of mocks.configuredAgentIds) {
+    expect((await read(agentId))?.models).toContainEqual(selected);
+  }
+  const discovery = createDeferredCore<{ entries: (typeof model)[]; routeVariants: [] }>();
+  mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
+  const rebuild = publishOwner(active);
+  try {
+    active = { ...active, agents: { ...active.agents, entries: { main: {}, pinned } } };
+    expect.soft(await read("second", true)).toBeUndefined();
+    active = {
+      ...active,
+      agents: {
+        ...active.agents,
+        defaults: { ...active.agents?.defaults, workspace: state.path("moved") },
+      },
+    };
+    expect.soft(await read("main", true)).toBeUndefined();
+    expect.soft((await read("pinned", true))?.models).toContainEqual(selected);
+  } finally {
+    discovery.resolve({ entries: [model], routeVariants: [] });
+    await rebuild;
+  }
+});
+
 it("retains unchanged providers during discovery and immediately applies auth and config removals", async () => {
   let activeConfig = structuredClone(config);
   await publishOwner(activeConfig);

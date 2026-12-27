@@ -53,12 +53,15 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
 export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
 
 export function modelListAuthScope(config: OpenClawConfig, agentId: string, inherited: boolean) {
+  const agent = readAgentConfigEntry(config, agentId);
   const inheritedId = inherited ? resolveLegacyInheritedAuthAgentId(config) : undefined;
   return JSON.stringify([
-    readAgentConfigEntry(config, agentId)?.agentDir?.trim(),
-    readAgentConfigEntry(config, agentId)?.workspace?.trim(),
-    config.agents?.defaults?.workspace?.trim(),
-    tryResolveLegacyDataOwnerAgentId(config),
+    Boolean(agent),
+    agent?.agentDir?.trim(),
+    agent?.workspace?.trim() || [
+      config.agents?.defaults?.workspace?.trim(),
+      tryResolveLegacyDataOwnerAgentId(config) === agentId,
+    ],
     inheritedId,
     inheritedId && readAgentConfigEntry(config, inheritedId)?.agentDir?.trim(),
     ...stateDirectoryEnvironmentKeys.map((key) => process.env[key]),
