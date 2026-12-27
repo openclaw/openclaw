@@ -82,7 +82,9 @@ suite.define(() => {
         await expect(input).toBeVisible();
         expect(await gateway.getRequests("memory.search")).toHaveLength(0);
         await search("  Ada  ");
-        await gateway.waitForRequest("memory.search", { match: { agentId: "main", query: "Ada" } });
+        await gateway.waitForRequest("memory.search", {
+          match: { version: 1, agentId: "main", query: "Ada" },
+        });
         await expect(memories).toContainText("5 results");
         await expect(memories).toContainText("hybrid search");
         const rows = memories.locator("article > button");
@@ -139,6 +141,50 @@ suite.define(() => {
         expect(errors).toEqual([]);
       },
     );
+  });
+
+  it("opens LanceDB hits by provider reference for the selected agent", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const reference = {
+        providerId: "memory-lancedb",
+        id: "record-42",
+        revision: "3",
+        fragment: "part",
+      };
+      const config = {
+        plugins: { slots: { memory: reference.providerId } },
+        agents: { entries: { research: {} } },
+      };
+      const gateway = await installMockGateway(page, {
+        assistantAgentId: "research",
+        defaultAgentId: "research",
+        featureMethods: [...defaultControlUiFeatureMethods, "memory.search", "memory.get"],
+        methodResponses: {
+          "config.get": sourceConfigSnapshot(config, "lancedb"),
+          "memory.search": {
+            version: 2,
+            agentId: "research",
+            providerId: reference.providerId,
+            hits: [{ reference, excerpt: "Ada prefers tea" }],
+          },
+          "memory.get": { status: "ok", reference, text: "Ada prefers tea with lemon." },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
+      const memories = page.locator(".memory-memories");
+      const input = memories.getByRole("searchbox");
+      await input.fill("Ada");
+      await input.press("Enter");
+      await gateway.waitForRequest("memory.search", {
+        match: { version: 2, agentId: "research", query: "Ada" },
+      });
+      await memories.getByRole("button", { name: /Ada prefers tea/ }).click();
+      await gateway.waitForRequest("memory.get", { match: { agentId: "research", reference } });
+      await expect(memories.locator(".memory-memories__detail")).toHaveText(
+        "Ada prefers tea with lemon.",
+      );
+      expect(await gateway.getRequests("agents.workspace.get")).toHaveLength(0);
+    });
   });
 
   it("keeps Search in view after a long query finds no memories on mobile", async () => {
