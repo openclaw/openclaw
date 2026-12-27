@@ -295,9 +295,13 @@ async function shellScanner(resources: DisposableStack) {
   return function argumentsIn(
     text: string,
     argv?: { value: string; start: number }[],
+    pathOnly = false,
   ): Set<number> {
     const argumentsAt = new Set<number>();
     for (const words of argv ? [argv] : commandsIn(text)) {
+      if (pathOnly && words[0]?.value.includes("/")) {
+        continue;
+      }
       let wrapper = true;
       let duration = false;
       let wrapperOption: RegExp | undefined;
@@ -367,14 +371,16 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     " ".repeat(continuation.length),
   );
   const instructions = /^.+$/gmu;
-  function runsShell(args: string[], command: boolean) {
+  type ShellMode = false | "normal" | "path";
+  function runsShell(args: string[], command: boolean): ShellMode {
     const [name, ...flags] = args;
     if (!name || !/^(?:.*\/)?(?:a|ba|da|k|z)?sh$/u.test(name)) {
       return false;
     }
     const bash = /(?:^|\/)bash$/u.test(name);
-    const options = bash ? /^-[cabelufhkmpvxBCEHPT]*o?$/u : /^-[ceux]*o?$/u;
+    const options = bash ? /^-[cabelufhkmprvxBCEHPT]*o?$/u : /^-[ceux]*o?$/u;
     let commandString = false;
+    let pathOnly = false;
     for (let i = 0; i < flags.length; i++) {
       const flag = flags[i]!;
       if (bash && /^(?:--login|--noprofile|--norc|--posix|--verbose)$/u.test(flag)) {
@@ -387,17 +393,18 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
         return false;
       }
       commandString ||= flag.includes("c");
+      pathOnly ||= flag.includes("r");
     }
-    return commandString === command;
+    return commandString === command && (pathOnly ? "path" : "normal");
   }
-  const stages = new Map<string, boolean>();
+  const stages = new Map<string, ShellMode>();
   let stage: string | undefined;
-  let shellForm = true;
+  let shellForm: ShellMode = "normal";
   for (let match; (match = instructions.exec(logicalLines));) {
     const [line] = match;
     const from = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+as\s+(\S+))?/iu.exec(line);
     if (from) {
-      shellForm = stages.get(from[1]!.toLowerCase()) ?? true;
+      shellForm = stages.get(from[1]!.toLowerCase()) ?? "normal";
       stage = from[2]?.toLowerCase();
     } else if (/^\s*SHELL\s/iu.test(line)) {
       const vector = line.slice(line.indexOf("["));
@@ -421,7 +428,7 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
       const script =
         instruction?.toUpperCase() === "RUN" &&
         operands.filter((word) => word.startsWith("<<")).length === 1 &&
-        (command.length === 0 || runsShell(command, false));
+        (command.length ? runsShell(command, false) : shellForm);
       for (const word of operands) {
         const marker = /^\d*<<(-?)([^<]+)$/u.exec(word);
         if (!marker) {
@@ -439,15 +446,15 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
           const body = text.slice(bodyStart, terminator.index);
           const first = marker[1] ? body.replace(/^\t+/u, "") : body;
           const shebang = /^#![ \t]*([^\r\n]*)/u.exec(first)?.[1];
-          const executable =
-            command.length > 0 ||
-            shebang === undefined ||
-            runsShell(
-              splitPromptArgs(shebang.replace(/^\/usr\/bin\/env\s+(?:-S\s+)?/u, "")),
-              false,
-            );
-          if (executable) {
-            for (const offset of scan(body)) {
+          const mode =
+            command.length || shebang === undefined
+              ? script
+              : runsShell(
+                  splitPromptArgs(shebang.replace(/^\/usr\/bin\/env\s+(?:-S\s+)?/u, "")),
+                  false,
+                );
+          if (mode) {
+            for (const offset of scan(body, undefined, mode === "path")) {
               offsets.add(bodyStart + offset);
             }
           }
@@ -474,7 +481,7 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     if (!argv && !shellForm) {
       continue;
     }
-    for (const offset of scan(body, argv)) {
+    for (const offset of scan(body, argv, !argv && shellForm === "path")) {
       offsets.add(start + offset);
     }
   }

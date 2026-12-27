@@ -839,6 +839,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ["SCRIPT", null],
     ["RUN <<'SCRIPT' bash -r", null],
     ["/usr/bin/curl --max-time=30 example.test || true", false],
+    ["curl --max-time=30 example.test", true],
     ["SCRIPT", null],
     ...shellExamples,
   ] as const;
