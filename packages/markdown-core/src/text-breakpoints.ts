@@ -45,7 +45,7 @@ export function findParenAwareBreakpoint(
     }
     if (char === "\n") {
       lastNewline = i;
-    } else if (lastNewline <= start && /\s/.test(char)) {
+    } else if (/\s/.test(char)) {
       lastWhitespace = i;
     }
   }
