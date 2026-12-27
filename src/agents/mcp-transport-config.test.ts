@@ -386,14 +386,18 @@ describe("resolveMcpTransportConfig", () => {
     "binds a relative stdio launch to its resolved directory (%s)",
     (cwd) => {
       const probe = { command: process.execPath, args: ["server.mjs"], cwd };
-      const target = mcpStdioTraceTarget("probe", probe)!;
+      const target = mcpStdioTraceTarget("probe", probe);
+      if (cwd && process.platform === "win32") {
+        expect(target).toBeUndefined();
+        return;
+      }
       expect(target).toMatch(/^stdio:/);
       const current = process.cwd();
       const getCwd = vi.spyOn(process, "cwd").mockReturnValue(current + "/replacement");
       try {
         expect(
           resolveMcpTraceTarget(
-            { servers: { probe }, traceContextTargets: { probe: target } },
+            { servers: { probe }, traceContextTargets: { probe: target! } },
             "probe",
             probe,
           ),
