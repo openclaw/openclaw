@@ -94,7 +94,9 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 Channel jobs use the sender's current linked role. Configured command owners keep owner access. Unlinked senders get `gateway.roles.default` and its sandbox.
 
-OpenClaw rejects edits that drop an enabled job's required creator channel and renewals that fail to restore it. `openclaw automations status` counts jobs flagged `reauthorizationRequired`. In the creator's original signed-in conversation, ask the agent to save the same `toolsAllow` list again. Naming only available non-MCP tools skips MCP discovery for that renewal.
+OpenClaw rejects edits that drop an enabled job's required creator channel and renewals that fail to restore it. `openclaw automations status` counts jobs flagged `reauthorizationRequired`.
+
+In the creator's original signed-in chat, ask the agent to save the same `toolsAllow` list again. Set `toolsAllowMode` to `exact` to exclude `cron.defaultTools`. Lists of available non-MCP tools skip MCP discovery unless the edit requires stream authorization.
 
 ### Inference account continuity
 
