@@ -8,6 +8,7 @@ import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
 import "../../../styles/base.css";
 import "../../../styles/chat/grouped.css";
+import "../../../styles/chat/text.css";
 
 const root = document.documentElement;
 const originalTheme = root.getAttribute("data-theme");
@@ -111,3 +112,39 @@ it.each([
     }
   },
 );
+
+it("wraps a long literal output line so a match at its end shows in a phone-width chat", async () => {
+  await page.viewport(390, 844);
+  const line = `[build] ${"step ".repeat(34)}LONG_LINE_END_MARKER`;
+  const item: Extract<ChatItem, { kind: "notice" }> = {
+    kind: "notice",
+    key: "recovered-output",
+    icon: "terminal",
+    label: "Command output recovered after restart",
+    timestamp: new Date(2026, 9, 16, 14, 37).getTime(),
+    text: `Saved output.\n\n\`\`\`text\n${line}\n\`\`\``,
+    collapsedBody: true,
+  };
+  const view = mountSolid(() => <ChatNotice item={item} />);
+  const search = new TranscriptSearchState();
+  const stop = watchChatSearchHighlight(view.container, search);
+  search.toggle();
+  search.setQuery(compileTranscriptSearch("LONG_LINE_END_MARKER"));
+  try {
+    await expect
+      .poll(() =>
+        Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) =>
+          range instanceof Range ? range.toString() : null,
+        ),
+      )
+      .toEqual(["LONG_LINE_END_MARKER"]);
+    const pre = view.container.querySelector("pre")!;
+    const [match] = CSS.highlights.get("openclaw-chat-search")!;
+    const box = (match as Range).getBoundingClientRect();
+    expect(pre.textContent).toBe(`${line}\n`);
+    expect(pre.scrollWidth).toBeLessThanOrEqual(pre.clientWidth);
+    expect(box.right).toBeLessThanOrEqual(pre.getBoundingClientRect().right);
+  } finally {
+    stop();
+  }
+});
