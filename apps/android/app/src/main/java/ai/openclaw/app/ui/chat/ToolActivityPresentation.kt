@@ -18,6 +18,11 @@ private fun normalizedToolName(name: String): String =
     .removePrefix("mcp__openclaw__")
     .removePrefix("mcp_openclaw_")
 
+private fun summaryToolKind(name: String): CompletedToolKind {
+  val normalized = normalizedToolName(name)
+  return if (normalized == "web_search") CompletedToolKind.Search else completedToolKind(normalized)
+}
+
 internal fun completedToolKind(name: String): CompletedToolKind =
   when (name.trim().lowercase()) {
     "bash", "exec", "shell", "run_command", "run_terminal_cmd", "terminal", "exec_command" -> CompletedToolKind.Command
@@ -53,13 +58,13 @@ internal fun completedToolGroupSummary(
   val (summarized, named) =
     items.partition { entry ->
       val tool = entry.activity
-      when (completedToolKind(normalizedToolName(tool.name))) {
+      when (summaryToolKind(tool.name)) {
         CompletedToolKind.Other, CompletedToolKind.Progress -> false
         else -> tool.activity?.let { it.status == "completed" || it.status == "running" } ?: !tool.isError
       }
     }
   val groups =
-    summarized.groupBy { completedToolKind(normalizedToolName(it.activity.name)).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
+    summarized.groupBy { summaryToolKind(it.activity.name).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
   val actions =
     summaryToolKinds.mapNotNull { kind ->
       val tools = groups[kind] ?: return@mapNotNull null
@@ -115,8 +120,8 @@ internal fun completedToolGroupSummary(
     named
       .map { entry ->
         val tool = entry.activity
-        val title = tool.activity?.title ?: completedToolDisplayName(tool.name)
         val status = tool.activity?.status
+        val title = (if (status == null) tool.activity?.summary?.takeIf { it.isNotBlank() } else null) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
         when {
           status == "failed" || status == "blocked" || status == "skipped" -> nativeString("\$title (\$status)", title, status)
           tool.activity == null && tool.isError -> nativeString("\$title (failed)", title)
@@ -182,6 +187,11 @@ internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedT
       },
   )
 }
+
+internal fun hasProgressReceipt(tool: ChatToolActivity): Boolean =
+  tool.hasFailedOutcome || tool.activity?.status == "blocked" || tool.activity?.status == "skipped" ||
+    (tool.arguments?.get("plan") as? JsonArray)?.any { it is JsonObject } == true ||
+    !tool.arguments.nonBlankString("markdown").isNullOrBlank()
 
 internal fun progressReceiptLabel(tool: ChatToolActivity): String {
   if (tool.activity?.status == "skipped") return nativeString("Skipped")

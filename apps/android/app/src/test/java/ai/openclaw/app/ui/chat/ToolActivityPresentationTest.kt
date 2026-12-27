@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
 import ai.openclaw.app.chat.ChatToolActivity
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -9,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ToolActivityPresentationTest {
+  private val json = Json { ignoreUnknownKeys = true }
+
   @Test
   fun `summaries preserve prepared visibility and exceptional outcomes`() {
     val quiet =
@@ -46,7 +49,7 @@ class ToolActivityPresentationTest {
         "running" to "Reading files, Changing files, Running commands, Searching, Fetching pages",
       )) {
         val tools =
-          listOf("ToolSearch", "exec", "exec", "exec", "read", "read", "edit", "write", "grep", "web_fetch").mapIndexed { index, name ->
+          listOf("ToolSearch", "exec", "exec", "exec", "read", "read", "edit", "write", "grep", "web_search", "web_fetch").mapIndexed { index, name ->
             val id = "call-$index"
             tool("$prefix$name").copy(
               toolCallId = id,
@@ -61,9 +64,13 @@ class ToolActivityPresentationTest {
     val completed = cached.copy(toolCallId = "completed-command", activity = ChatAgentActivity("done", "tool", "end", "Run command", toolCallId = "completed-command", status = "completed"), activityPrepared = true, isError = true)
     val running = cached.copy(toolCallId = "running-command", activity = ChatAgentActivity("running", "tool", "start", "Run command", toolCallId = "running-command", status = "running"), activityPrepared = true)
     for (rawError in listOf(false, true)) {
-      val unknown = cached.copy(toolCallId = "unknown-command", isError = rawError, activity = ChatAgentActivity("unknown", "tool", "end", "Outcome unknown"), activityPrepared = true)
+      val activity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:unknown-command","toolCallId":"unknown-command","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}""")
+      val unknown = cached.copy(toolCallId = "unknown-command", isError = rawError, activity = activity, activityPrepared = true)
       assertEquals("Ran commands, Outcome unknown", summary(listOf(completed, unknown)))
       assertEquals("Outcome unknown", summary(listOf(unknown)))
+      assertEquals("Exec", summary(listOf(unknown.copy(activity = ChatAgentActivity("fallback", "tool", "end", "Exec")))))
+      assertEquals("Ran commands", summary(listOf(unknown.copy(activity = activity.copy(status = "completed")))))
+      assertEquals(Json.encodeToString(ChatToolActivity.serializer(), cached.copy(toolCallId = "unknown-command", isError = rawError)), Json.encodeToString(ChatToolActivity.serializer(), unknown))
     }
     assertEquals("Commands", summary(listOf(running)) { false })
     assertEquals("running", running.activity?.status)

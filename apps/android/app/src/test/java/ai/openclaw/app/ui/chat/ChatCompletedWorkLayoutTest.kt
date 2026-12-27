@@ -463,6 +463,25 @@ class ChatCompletedWorkLayoutTest {
       composeRule.onNodeWithText(COMMAND, useUnmergedTree = true).assertDoesNotExist()
       composeRule.onNodeWithText(OUTPUT, useUnmergedTree = true).assertDoesNotExist()
     }
+    for ((kind, arguments, label) in listOf(
+      Triple("plan", """{"plan":[{"step":"Inspect source","status":"completed"},{"step":"Build APK","status":"in_progress"}]}""", "Progress updated — 1/2 · Build APK"),
+      Triple("note", """{"markdown":"Checking the Android build."}""", "Progress note updated"),
+    )) {
+      val id = "standalone-$kind"
+      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"progress_card","arguments":$arguments}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+      showToolResults(
+        listOf(call, toolResult("$id-result", "progress_card", "Receipt acknowledged", false, toolCallId = id)),
+        activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":[]},{"messageId":"$id-result","items":[]}]""").jsonArray,
+      )
+      capture("$id-collapsed")
+      val receiptGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      receiptGroup.assertIsDisplayed().assert(hasText("Progress Card").not())
+      composeRule.onNodeWithText(label).assertDoesNotExist()
+      receiptGroup.performClick()
+      capture("$id-receipt")
+      composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+      receiptGroup.performClick()
+    }
   }
 
   @Test
@@ -579,6 +598,29 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNodeWithText(OUTPUT, useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+    worked.performClick()
+    for (wrapped in listOf(false, true)) {
+      for (prepared in listOf(true, false)) {
+        val id = "search-$wrapped-$prepared"
+        val name = if (wrapped) "tool_call" else "web_search"
+        val args = if (wrapped) """{"id":"web_search","args":{"query":"Android build notes"}}""" else """{"query":"Android build notes"}"""
+        val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$name","arguments":$args}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+        showToolResults(
+          listOf(call, toolResult("$id-result", name, "Search result retained.", false, toolCallId = id)),
+          activity = if (prepared) Json.parseToJsonElement("""[{"messageId":"$id-result","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"web_search","kind":"tool","phase":"end","title":"Web Search","status":"completed"}]}]""").jsonArray else null,
+        )
+        capture("$id-collapsed")
+        val searchGroup = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
+        searchGroup.assert(hasText(if (prepared) "Searched" else "Searches"))
+        searchGroup.performClick()
+        val search = composeRule.onNode(hasClickAction() and hasText("Web Search", substring = true))
+        search.performClick()
+        composeRule.onNodeWithText("Search result retained.").assertIsDisplayed()
+        capture("$id-output")
+        search.performClick()
+        searchGroup.performClick()
+      }
+    }
   }
 
   @Test
@@ -817,12 +859,34 @@ class ChatCompletedWorkLayoutTest {
         activity =
           Json
             .parseToJsonElement(
-              """[{"messageId":"$prefix-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-completed","kind":"tool","phase":"end","title":"Run command","status":"completed"}]},{"messageId":"$prefix-result","items":[{"itemId":"tool:unknown","toolCallId":"$prefix-result","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""",
+              """[{"messageId":"$prefix-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-completed","kind":"tool","phase":"end","title":"Run command","status":"completed"}]},{"messageId":"$prefix-result","items":[{"itemId":"tool:unknown","toolCallId":"$prefix-result","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}]}]""",
             ).jsonArray,
       )
       capture("prepared-unknown-$rawError")
       composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Ran commands, Outcome unknown"))
       composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
+      showToolResults(
+        listOf(
+          toolResult("$prefix-live-completed", "exec", "Command succeeded.", false),
+          toolResult("$prefix-live-result", "exec", "Retained uncertain output.", rawError),
+        ),
+        activity = Json.parseToJsonElement("""[{"messageId":"$prefix-live-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-live-completed","kind":"tool","phase":"end","title":"Exec","status":"completed"}]}]""").jsonArray,
+      )
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:$prefix-live-result","toolCallId":"$prefix-live-result","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}}""")
+      }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "$prefix-live-result" && it.activity?.phase == "end" } } }
+      capture("prepared-unknown-live-$rawError")
+      composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Ran commands, Outcome unknown"))
+      composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
+      for (session in listOf(OTHER_SESSION, SESSION)) {
+        composeRule.runOnIdle { model.switchChatSession(session, "main") }
+        composeRule.waitUntil {
+          composeRule.runOnIdle {
+            model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty()
+          }
+        }
+      }
     }
     showToolResults(
       listOf(toolResult("quiet-poll", "process", "Process finished with useful output.", isError = false)),

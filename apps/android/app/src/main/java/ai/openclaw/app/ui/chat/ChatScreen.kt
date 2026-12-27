@@ -2849,7 +2849,7 @@ private fun ToolActivityDisclosure(
     completedToolGroupSummary(summaryTools) { tool ->
       tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning() != false
     }
-  if (summary.isEmpty() && tools.none { completedToolKind(it.name) != CompletedToolKind.Progress && completedToolResultPresentation(it).expandable }) return
+  if (summary.isEmpty() && tools.none { if (completedToolKind(it.name) == CompletedToolKind.Progress) hasProgressReceipt(it) else completedToolResultPresentation(it).expandable }) return
   val stableKey = "$sessionKey:${item.disclosureKey}"
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
