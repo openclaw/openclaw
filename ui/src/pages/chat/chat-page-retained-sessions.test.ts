@@ -37,6 +37,8 @@ import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts"
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { routeDraft } from "./route-draft.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
+import { snapshot } from "./session-snapshot-store.test-support.ts";
+import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import { openSplitPane } from "./side-chat-split.ts";
 
 type RenderedPane = ChatPaneElement & ChatPaneProps;
@@ -161,7 +163,7 @@ describe("chat page retained sessions", () => {
       narrow: () => false,
       selectReplacement: () => {},
       adoptNavigation: () => {},
-      warmSnapshot: () => undefined,
+      warmSnapshot: () => false,
     });
     retention.retain([pane]);
     expect(retention.retainProvisional([{ ...pane, sessionKey: distinct }]).get("p1")).toEqual([
@@ -618,8 +620,8 @@ describe("chat page retained sessions", () => {
       selectReplacement: () => {},
       adoptNavigation: () => {},
       warmSnapshot: (key) => {
-        const read = createDeferred();
-        reads.set(key, read.resolve);
+        const read = createDeferred<boolean>();
+        reads.set(key, () => read.resolve(false));
         return read.promise;
       },
     });
@@ -1047,6 +1049,19 @@ describe("chat page retained sessions", () => {
       incoming.transcriptSettled = true;
       step();
       expect(covered()).toBe(false);
+    });
+
+    it("leaves the previous chat uncovered when the picked one opens from its stored snapshot", async () => {
+      registerTestCleanup(() => void vi.restoreAllMocks());
+      vi.spyOn(SessionSnapshotStore.prototype, "warm").mockResolvedValue(snapshot());
+      const { paneFor } = await mountRetainedPage("agent:main:a", "agent:main:a");
+      const source = Object.assign(expectDefined(paneFor("agent:main:a"), "agent:main:a"), {
+        transcriptSettled: true,
+      });
+      const commit = vi.fn(() => true);
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat", commit));
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+      expect(source.hasAttribute("data-outgoing")).toBe(false);
     });
 
     it("waits for the last chat picked, not one that finishes loading first", async () => {

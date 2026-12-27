@@ -375,7 +375,7 @@ export function createSessionPrefetch(
   readContext: () => SessionPrefetchContext | undefined,
 ): {
   sync: () => void;
-  warm: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
+  warm: (sessionKey: string, agentId?: string) => Promise<boolean> | boolean;
 } {
   const prefetcher = new SessionPrefetcher(cache, snapshotStore);
   let context: SessionPrefetchContext | undefined;
@@ -386,10 +386,11 @@ export function createSessionPrefetch(
   let paneListeners: AbortController | undefined;
 
   // Reads the stored snapshot only; the network refresh stays with the prefetcher's own rules.
-  function warm(sessionKey: string, agentId?: string): Promise<unknown> | undefined {
+  // Settles true when the session has stored messages a new pane can paint in its mount frame.
+  function warm(sessionKey: string, agentId?: string): Promise<boolean> | boolean {
     const source = context ?? readContext();
     if (!source) {
-      return undefined;
+      return false;
     }
     const snapshotKey = resolveChatSnapshotKey(snapshotHostFor(source), {
       sessionKey,
@@ -397,7 +398,10 @@ export function createSessionPrefetch(
         agentId ??
         source.sessions.state.result?.sessions.find((row) => row.key === sessionKey)?.agentId,
     });
-    return getSessionCacheValue(cache, snapshotKey) ? undefined : snapshotStore.warm(snapshotKey);
+    return (
+      Boolean(getSessionCacheValue(cache, snapshotKey)) ||
+      snapshotStore.warm(snapshotKey).then((snapshot) => snapshot !== null)
+    );
   }
 
   function clearSubscriptions(): void {

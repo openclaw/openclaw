@@ -42,7 +42,7 @@ type RetentionBindings = {
   narrow: () => boolean;
   selectReplacement: (paneId: string, sourceSessionKey: string, sessionKey: string) => void;
   adoptNavigation: (paneId: string, sessionKey: string, agentId?: string) => void;
-  warmSnapshot: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
+  warmSnapshot: (sessionKey: string, agentId?: string) => Promise<boolean> | boolean;
 };
 
 export class ChatPageRetainedSessions {
@@ -426,8 +426,14 @@ export class ChatPageRetainedSessions {
     const held = this.switchHold?.source;
     const source =
       held?.paneId === activePane.id ? held : this.findPane(activePane.id, activePane.sessionKey);
+    // A new pane paints its stored snapshot in its mount frame only if the read finished first.
+    const stored =
+      intent.face === "chat" &&
+      !retainedKey &&
+      this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
     if (
       intent.face === "chat" &&
+      stored !== true &&
       !((retainedPane?.routeFace ?? "chat") === "chat" && retainedPane?.transcriptSettled) &&
       source &&
       (source.routeFace ?? "chat") === "chat" &&
@@ -438,27 +444,25 @@ export class ChatPageRetainedSessions {
       this.releaseSwitch();
     }
     if (!retainedKey || (retainedPane?.routeFace ?? "chat") !== intent.face) {
-      // A new pane paints its stored snapshot in its mount frame only if the read finished first.
-      const warming =
-        intent.face === "chat" &&
-        !retainedKey &&
-        this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
-      if (warming) {
+      if (typeof stored === "object") {
         event.preventDefault();
         const href = window.location.href;
-        const release = () => {
+        const release = (paintsStored = false) => {
           if (this.snapshotHold !== hold) {
             return;
           }
           window.clearTimeout(hold);
           this.snapshotHold = undefined;
           if (this.host.isConnected && window.location.href === href) {
+            if (paintsStored) {
+              this.releaseSwitch();
+            }
             intent.commit();
           }
         };
         const hold = window.setTimeout(release, SESSION_SNAPSHOT_HOLD_MS);
         this.snapshotHold = hold;
-        void warming.finally(release);
+        void stored.then(release, () => release());
       }
       return;
     }
