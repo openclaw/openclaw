@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import * as ts from "typescript/ast";
+import { createFileSystem } from "typescript/fs";
+import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
+import { API, type Checker } from "typescript/sync";
 import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
@@ -142,7 +145,19 @@ function entryFilter(predicate: ts.Expression | undefined): ((key: string) => bo
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
-function fixedTimeouts(source: ts.SourceFile) {
+function absentJsonTransform(argument: ts.Expression | undefined, checker: Checker): boolean {
+  const node = argument && unwrapExpression(argument);
+  if (!node || node.kind === ts.SyntaxKind.NullKeyword) {
+    return true;
+  }
+  if (!ts.isIdentifier(node) || node.text !== "undefined") {
+    return false;
+  }
+  const symbol = checker.getSymbolAtLocation(node);
+  return symbol !== undefined && checker.isUndefinedSymbol(symbol);
+}
+
+function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
@@ -201,12 +216,11 @@ function fixedTimeouts(source: ts.SourceFile) {
       const method = staticMethod(node.expression, "Object");
       const first = node.arguments?.[0];
       const jsonMethod = ts.isCallExpression(node) && staticMethod(node.expression, "JSON");
-      const transform = node.arguments?.[1];
       if (
         first &&
-        (!transform || transform.kind === ts.SyntaxKind.NullKeyword) &&
         ((form === "options" && jsonMethod === "parse") ||
-          (form === "json" && jsonMethod === "stringify"))
+          (form === "json" && jsonMethod === "stringify")) &&
+        absentJsonTransform(node.arguments?.[1], checker)
       ) {
         collectOptions(
           first,
@@ -446,7 +460,8 @@ export function findNewFixedTimeouts(
   );
   const after = options.staged ? loadRatchetSources(root, [...files.keys()]) : undefined;
   const findings: string[] = [];
-  using parser = createNativeTypeScriptParser({ cwd: root });
+  using resources = new DisposableStack();
+  let compiler: API | undefined;
   for (const [file, previous] of files) {
     const path = join(root, file);
     if (!after && !lstatSync(path).isFile()) {
@@ -457,10 +472,39 @@ export function findNewFixedTimeouts(
       continue;
     }
     const prior = previous && before.get(previous);
-    const scan = (source: string): TimeoutHit[] =>
-      jsSource.test(file)
-        ? fixedTimeouts(parser.parseSourceFile(file, source))
-        : nativeTimeouts(source);
+    const scan = (source: string): TimeoutHit[] => {
+      if (!jsSource.test(file)) {
+        return nativeTimeouts(source);
+      }
+      compiler ??= resources.use(
+        new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
+      );
+      const fileName = resolve(path);
+      using snapshot = compiler.createSnapshot({
+        fileSystem: createFileSystem([[fileName, source]]),
+        createPrograms: [
+          {
+            rootFiles: [fileName],
+            compilerOptions: {
+              allowJs: true,
+              experimentalDecorators: true,
+              jsx: JsxEmit.Preserve,
+              noLib: true,
+              noResolve: true,
+              types: [],
+              target: ts.ScriptTarget.ESNext,
+              moduleDetection: ModuleDetectionKind.Force,
+            },
+          },
+        ],
+      });
+      const [program] = snapshot.operation.createdPrograms;
+      const parsed = program.getSourceFile(fileName);
+      if (!parsed) {
+        throw new Error(`Native TypeScript did not parse ${fileName}`);
+      }
+      return fixedTimeouts(parsed, program.getProject().checker);
+    };
     const existing = prior ? scan(prior) : [];
     for (const hit of scan(text)) {
       const index = existing.findIndex(

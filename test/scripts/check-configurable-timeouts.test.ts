@@ -147,6 +147,12 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     [
       "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));",
       "const saved = JSON.stringify({ timeout: 5100 }); axios.get(url, JSON.parse(saved));",
+      "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5200 }, undefined, 2)));",
+      "const data = JSON.stringify({ timeout: 5300 }); axios.get(url, JSON.parse(data, undefined));",
+      'axios.get(url, JSON.parse(JSON.stringify({ timeout: 5400 }, ["headers"])));',
+      'axios.get(url, JSON.parse(JSON.stringify({ timeout: 5500 }), (key, value) => key === "timeout" ? undefined : value));',
+      'function send(undefined = ["headers"]) { axios.get(url, JSON.parse(JSON.stringify({ timeout: 5600 }, undefined))); }',
+      '{ const undefined = (key, value) => key === "timeout" ? 0 : value; axios.get(url, JSON.parse(JSON.stringify({ timeout: 5700 }), undefined)); }',
     ].join("\n"),
   );
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
@@ -187,7 +193,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/extra.ts",
     "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
-  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+  const finalAdvice: string[] = [];
+  expect(
+    findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => finalAdvice.push(message)),
+  ).toEqual([
     "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
@@ -224,8 +233,16 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/sdk.ts:1 fixed timeout: 30000",
     "src/serialized.ts:1 fixed timeout: 5000",
     "src/serialized.ts:2 fixed timeout: 5100",
+    "src/serialized.ts:3 fixed timeout: 5200",
+    "src/serialized.ts:4 fixed timeout: 5300",
     "src/spread.ts:1 fixed timeoutMs: 5000",
     "src/tuples.ts:1 fixed timeoutMs: 3700",
     "src/tuples.ts:3 fixed timeoutMs: 3900",
+  ]);
+  expect(finalAdvice.filter((message) => message.startsWith("src/serialized.ts:"))).toEqual([
+    "src/serialized.ts:5 fixed timeout: 5400",
+    "src/serialized.ts:6 fixed timeout: 5500",
+    "src/serialized.ts:7 fixed timeout: 5600",
+    "src/serialized.ts:8 fixed timeout: 5700",
   ]);
 });
