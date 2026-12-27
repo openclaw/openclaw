@@ -548,7 +548,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
       approvalSince ||= time(earlier.created_at);
       continue;
     }
-    if ((approvalSince || earlier.run_attempt) && time(earlier.created_at) > approvalSince) {
+    if (time(earlier.created_at) > approvalSince) {
       approvalIntervals.push({
         since: approvalSince,
         through: time(earlier.created_at),
@@ -610,23 +610,29 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       continue;
     }
     const result = execution?.released ? execution : ci;
-    if (
-      !ci.approvalIntervals?.length ||
-      (!checkApproval &&
-        !(
-          ci.task &&
-          timeline.some(
-            (entry) =>
-              entry.event === "labeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
-          )
-        ))
-    ) {
+    const checkOverlap =
+      checkApproval ||
+      (ci.task &&
+        timeline.some(
+          (entry) =>
+            entry.event === "labeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
+        ));
+    const checkRelease =
+      result.released && pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id;
+    if (!ci.approvalIntervals?.length || (!checkOverlap && !checkRelease)) {
       return result;
     }
+    let released = result.released;
     const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
+    if (result.approvalSince && result.released) {
+      approvalIntervals.push({ since: result.approvalSince, through: result.released });
+    }
     for (const { since, through, replacement } of ci.approvalIntervals) {
       if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
-        const outcome = await forkRunOutcome(io, replacement, true, since);
+        const outcome = await forkRunOutcome(io, replacement, checkOverlap, since);
+        if (checkRelease && outcome.released > released) {
+          released = outcome.released;
+        }
         approvalIntervals.push(...(outcome.approvalIntervals ?? []));
         if (outcome.approvalSince && outcome.released) {
           approvalIntervals.push({ since: outcome.approvalSince, through: outcome.released });
@@ -637,7 +643,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
         approvalIntervals.push({ since, through });
       }
     }
-    return { ...result, approvalIntervals };
+    return { ...result, released, approvalSince: 0, approvalIntervals };
   }
 }
 

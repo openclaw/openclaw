@@ -990,6 +990,19 @@ describe("Barnacle maintainer handoffs", () => {
     );
   });
 
+  it("honors a writer return between review publication and the delayed label", async () => {
+    const h = harness(requestedChanges("2026-09-02T00:00:00Z"));
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    h.state.timeline[0].created_at = "2026-09-03T00:00:00Z";
+    const due = Date.parse("2026-09-09T00:00:00Z");
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(DECISION, "2026-09-04T00:00:00Z", "unlabeled"));
+    assert.equal((await scan(due)).action, "warn");
+  });
+
   it("keeps the newer proof return through delayed cleanup of the old ready label", async () => {
     const seed = handOff(snapshot(), DECISION, firstProof);
     seed.timeline.unshift(statusEvent(READY, WARNING));
@@ -2271,6 +2284,28 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline)).action, "warn");
     assert.deepEqual(h.reads, []);
     assert.deepEqual(h.writes, []);
+  });
+
+  it("uses the latest first execution when independent fork runs start out of order", async () => {
+    const h = forkRun("2026-09-01T00:00:00Z");
+    h.run.run_attempt = 1;
+    const older = { ...h.run, id: 899, created_at: OLD };
+    h.state.workflowRuns.push(older);
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), "2026-09-09T00:00:00Z"));
+    const later = {
+      ...h.job,
+      run_id: older.id,
+      started_at: RECENT,
+      steps: [{ ...h.job.steps[0], started_at: RECENT }],
+    };
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.run_id === older.id ? { data: { jobs: [later], total_count: 1 } } : list(params);
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    older.pull_requests = [{ number: 11 }];
+    assert.equal((await scan()).action, "close");
   });
 
   it("does not backdate a distinct fork run to an earlier approval release", async () => {

@@ -541,9 +541,13 @@ function contributorReturn(snapshot, marker, status, applied, removed = Infinity
         entry.event === "labeled" && AUTHOR_STATUSES.includes(entry.label?.name?.toLowerCase()),
     )
     .map((entry) => time(entry.created_at));
-  const handbacks = [snapshot.changeRequestedAt, ...authorReturns].filter(
-    (date) => date > after && date <= removed,
-  );
+  const handbacks = authorReturns.filter((date) => date > after && date <= removed);
+  if (
+    snapshot.changeRequestedAt > (latestWait ?? applied) &&
+    snapshot.changeRequestedAt <= removed
+  ) {
+    handbacks.push(snapshot.changeRequestedAt);
+  }
   if (confirming) {
     handbacks.push(marker.at);
   }
@@ -743,7 +747,8 @@ function labelHandoff(snapshot, witnesses) {
   const matching =
     matchesHandoff(marker, status) && reviewInInterval(snapshot, status, marker.at, since);
   const outgoing = typedOutgoing(snapshot, marker, status, since);
-  const handoffAt = Math.max(since, !matching && outgoing ? marker.prior : marker.at);
+  const reviewedAt = !matching && outgoing ? marker.prior : marker.at;
+  const handoffAt = Math.max(since, reviewedAt);
   const push = newHeadRelease(snapshot, marker, status, since, witnesses);
   if (push) {
     return push;
@@ -767,7 +772,7 @@ function labelHandoff(snapshot, witnesses) {
       ? { released: Math.max(released, contributorReturn(snapshot, marker, status, since)) }
       : unknown;
   }
-  if (snapshot.changeRequestedAt > handoffAt) {
+  if (snapshot.changeRequestedAt > reviewedAt) {
     return { released: Math.max(released, snapshot.changeRequestedAt) };
   }
   if (!matching) {
@@ -880,7 +885,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
       !Number.isFinite(authorAt) ||
       (author.length && !authorAt) ||
       (authorAt && authorAt >= assigned) ||
-      changeRequestedAt > assigned
+      changeRequestedAt > (reviewed ?? (confirmed ? marker.assignmentStart : assigned))
     ) {
       return approvalStart;
     }
