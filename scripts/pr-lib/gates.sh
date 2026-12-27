@@ -511,8 +511,10 @@ derive_prepare_gate_change_plan() {
     PREPARE_GATE_DOCS_ONLY=true
   fi
   PREPARE_GATE_CHANGELOG_ONLY=false
-  local changelog_mode
-  changelog_mode=$(release_changelog_file_list_mode "$PREPARE_GATE_CHANGED_FILES") || return 1
+  local changelog_mode=none
+  if [[ $PREPARE_GATE_CHANGED_FILES == *CHANGELOG* ]]; then
+    changelog_mode=$(release_changelog_file_list_mode "$PREPARE_GATE_CHANGED_FILES") || return 1
+  fi
   PREPARE_GATE_CHANGELOG_UPDATE=false
   if [ "$changelog_mode" != "none" ]; then
     PREPARE_GATE_CHANGELOG_UPDATE=true
