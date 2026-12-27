@@ -3,6 +3,7 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension OpenClawChatAttachmentCaptureOwner {
+    /// Provider access can end when the drop callback returns, so every read starts before this method does.
     @discardableResult
     func addDroppedImages(_ providers: [NSItemProvider]) -> Task<Void, Never>? {
         guard self.viewModel.isCurrentSession(self.session) else { return nil }
@@ -12,24 +13,20 @@ extension OpenClawChatAttachmentCaptureOwner {
             else { return nil }
             let metadata = OpenClawChatPickerAttachmentMetadata.resolve(contentType: type)
             let fileName = "\(OpenClawChatGeneratedAttachmentName.picked(.photo)).\(metadata.fileExtension)"
-            let preparation = self.viewModel.beginAttachmentPreparation(
-                fileName: fileName,
-                mimeType: metadata.mimeType)
-            let drop = OpenClawDroppedImage(
-                provider: provider,
-                type: type,
+            return OpenClawDroppedImage(
+                source: OpenClawDroppedImage.startReading(provider, type: type),
                 fileName: fileName,
                 mimeType: metadata.mimeType,
-                preparation: preparation)
-            self.setReload(preparation, drop.load)
-            return drop
+                preparation: self.viewModel.beginAttachmentPreparation(
+                    fileName: fileName,
+                    mimeType: metadata.mimeType))
         }
         guard !drops.isEmpty else { return nil }
         return self.viewModel.runAttachmentPreparation(drops.map(\.preparation)) {
             for drop in drops {
                 guard self.viewModel.isCurrentSession(self.session) else { break }
                 guard !self.viewModel.isAttachmentPreparationRemoved(drop.preparation) else { continue }
-                await drop.load(owner: self)
+                await drop.stage(owner: self)
             }
         }
     }
@@ -37,39 +34,46 @@ extension OpenClawChatAttachmentCaptureOwner {
 
 @MainActor
 private struct OpenClawDroppedImage {
-    let provider: NSItemProvider
-    let type: UTType
+    let source: AsyncThrowingStream<Data, any Error>
     let fileName: String
     let mimeType: String
     let preparation: UUID?
 
-    func load(owner: OpenClawChatAttachmentCaptureOwner) async {
-        do {
-            let data: Data = try await withCheckedThrowingContinuation { continuation in
-                self.provider.loadDataRepresentation(forTypeIdentifier: self.type.identifier) { @Sendable data, error in
-                    if let data {
-                        continuation.resume(returning: data)
-                    } else {
-                        continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown))
-                    }
-                }
+    static func startReading(_ provider: NSItemProvider, type: UTType) -> AsyncThrowingStream<Data, any Error> {
+        let (source, continuation) = AsyncThrowingStream.makeStream(of: Data.self)
+        provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { @Sendable url, error in
+            do {
+                guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
+                try continuation.yield(OpenClawChatViewModel.readImageSource(from: url))
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
             }
-            guard !Task.isCancelled,
-                  owner.viewModel.isCurrentSession(owner.session),
-                  !owner.viewModel.isAttachmentPreparationRemoved(self.preparation)
-            else { return }
-            await owner.viewModel.addImageAttachment(
-                data: data,
-                fileName: self.fileName,
-                mimeType: self.mimeType,
-                for: owner.session,
-                preparation: self.preparation)
+        }
+        return source
+    }
+
+    func stage(owner: OpenClawChatAttachmentCaptureOwner) async {
+        do {
+            for try await data in self.source {
+                guard owner.viewModel.isCurrentSession(owner.session),
+                      !owner.viewModel.isAttachmentPreparationRemoved(self.preparation)
+                else { return }
+                await owner.viewModel.addImageAttachment(
+                    data: data,
+                    fileName: self.fileName,
+                    mimeType: self.mimeType,
+                    for: owner.session,
+                    preparation: self.preparation)
+            }
         } catch {
-            guard !Task.isCancelled, owner.viewModel.isCurrentSession(owner.session) else { return }
-            owner.viewModel.reportAttachmentFailure(
-                OpenClawChatViewModel.couldNotAttachMessage(self.fileName, preparation: self.preparation),
-                preparation: self.preparation,
-                transient: true)
+            guard owner.viewModel.isCurrentSession(owner.session) else { return }
+            let message = if case ChatAttachmentReadError.tooLarge = error {
+                OpenClawChatViewModel.tooLargeMessage(self.fileName, preparation: self.preparation)
+            } else {
+                OpenClawChatViewModel.couldNotAttachMessage(self.fileName, preparation: self.preparation)
+            }
+            owner.viewModel.reportAttachmentFailure(message, preparation: self.preparation)
         }
     }
 }

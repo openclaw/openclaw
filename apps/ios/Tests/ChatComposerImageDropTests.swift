@@ -54,7 +54,42 @@ final class ChatComposerImageDropTests: XCTestCase {
         XCTAssertTrue(model.attachments.isEmpty)
     }
 
-    func testFailedImageLoadLeavesARetryableTile() async throws {
+    func testProviderReadStartsWithoutWaitingForTheMainActor() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let started = DispatchSemaphore(value: 0)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            started.signal()
+            completion(nil, CocoaError(.fileReadUnknown))
+            return nil
+        }
+        let task = OpenClawChatAttachmentCaptureOwner(viewModel: model).addDroppedImages([provider])
+        XCTAssertNotNil(task)
+        // Blocking the main actor keeps the staging task from running, so only the drop callback can start the read.
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+    }
+
+    func testOversizedImageFileReportsItsSize() async throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(OpenClawChatViewModel.maxImageSourceBytes + 1))
+        try handle.close()
+        let provider = try XCTUnwrap(NSItemProvider(contentsOf: url))
+        await OpenClawChatAttachmentCaptureOwner(viewModel: model).addDroppedImages([provider])?.value
+
+        XCTAssertTrue(model.attachments.isEmpty)
+        let tile = try XCTUnwrap(model.preparingAttachments.first)
+        XCTAssertEqual(
+            tile.failure,
+            OpenClawChatViewModel.tooLargeMessage(tile.fileName, preparation: tile.id))
+    }
+
+    func testFailedImageLoadReportsTheFailureWithoutRetry() async throws {
         let model = self.model()
         defer { model.detachTransport() }
         let provider = NSItemProvider()
@@ -68,8 +103,7 @@ final class ChatComposerImageDropTests: XCTestCase {
         XCTAssertTrue(model.attachments.isEmpty)
         let tile = try XCTUnwrap(model.preparingAttachments.first)
         XCTAssertNotNil(tile.failure)
-        XCTAssertTrue(tile.failureIsTransient)
-        XCTAssertNotNil(tile.reload)
+        XCTAssertNil(tile.reload)
     }
 
     func testLoadingDropPinsItsChatAndHonorsRemovedTiles() async throws {
