@@ -477,6 +477,10 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
         }
         return;
       }
+      if (claim.operation?.result?.kind === "aborted") {
+        drop();
+        return;
+      }
       if (claim.inputs.find((source) => parked.queuedInputs?.has(source)) !== input) {
         return;
       }

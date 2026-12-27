@@ -1024,6 +1024,48 @@ describe("Goal parked behind a command turn", () => {
     return { claim, sessionKey: f.params.sessionKey, base: f.params.base };
   }
 
+  it.each(["stopped", "completed"] as const)(
+    "rechecks a Goal after a later refresh when the first was %s",
+    async (outcome) => {
+      const f = fixture();
+      const starter = f.reserveInput();
+      f.params.base.controllerInput = starter;
+      const first = f.reserveInput();
+      const later = f.reserveInput();
+      first.progressCardRefresh = true;
+      later.progressCardRefresh = true;
+      expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+        false,
+      );
+      f.operation.complete();
+      retireSessionControllerInput(starter);
+      await starter.settlement.promise;
+      await f.operation.ownerSettlement;
+      for (const input of [first, later]) {
+        const claim = await claimSessionControllerTask(input, () => {}, "queued_followup");
+        const refresh = createReplyOperation({
+          sessionKey: f.params.sessionKey,
+          sessionId: identity.sessionId,
+          turnKind: "queued_followup",
+          resetTriggered: false,
+          mailboxClaim: claim,
+        });
+        refresh.setPhase("running");
+        const stopped = input === first && outcome === "stopped";
+        if (stopped) {
+          expect(refresh.abortByUser()).toBe(true);
+        }
+        refresh.complete();
+        releaseSessionControllerClaim(claim);
+        await input.settlement.promise;
+        await claim.settlement.promise;
+        await waitForGatewayRootWorkIdle({});
+        expect(refresh.result?.kind).toBe(stopped ? "aborted" : "completed");
+      }
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(outcome === "stopped" ? 0 : 1);
+    },
+  );
+
   it("does not resume a Goal if another source of a refresh claim fails cleanup", async () => {
     const { claim, sessionKey, base } = await claimWaitingInput(true);
     const first = claim.inputs[0];
