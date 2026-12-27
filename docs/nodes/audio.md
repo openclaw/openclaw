@@ -68,9 +68,10 @@ The provider inventory reports the local fallback winner separately from global 
 
 ### Telegram group reuse for auto-detected local audio
 
-Within one active configuration, Telegram accounts can share the computation for
-the same group voice message when auto-detection selects the same local STT
-command. Each account still reads the attachment under its own media policy and
+During mention checks, Telegram accounts in one active configuration can share
+transcription of the first audio attachment in the same group message when
+auto-detection selects the same local STT command. Full audio processing stays
+independent. Each account still reads the attachment under its own media policy and
 performs its own authorization and mention checks. Several explicitly addressed
 bots can therefore respond to the same transcript.
 
@@ -79,7 +80,9 @@ arguments, environment, and transcription limits. It retains at most 64 pending
 or completed computations per configuration. Successful results are not reused
 after 15 seconds; expired entries are removed lazily at the next lookup, not by
 a timed memory purge. Failures, empty results, and results larger than 64 KiB are
-not retained. Publishing a new configuration starts a separate cache generation.
+not retained. If a shared attempt fails or produces no transcript, each waiting
+account tries its own transcription. Publishing a new configuration starts a
+separate cache generation.
 
 Provider-backed transcription, explicitly configured/custom CLI commands, and
 operations with caller-owned cancellation or execution authority remain

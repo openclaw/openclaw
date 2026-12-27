@@ -76,6 +76,7 @@ async function transcribeAudio(
     try {
       result = await runCapability({
         capability: "audio",
+        sharePreflightAudio: firstOnly,
         cfg,
         ctx,
         attachments: cache,

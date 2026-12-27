@@ -475,6 +475,7 @@ async function runAttachmentEntries(
     attachment: MediaAttachment;
     entries: Iterable<ResolvedMediaModelEntry> | AsyncIterable<ResolvedMediaModelEntry>;
     automaticAudio: boolean;
+    sharePreflightAudio?: boolean;
   },
 ): Promise<{
   output: MediaUnderstandingOutput | null;
@@ -578,6 +579,7 @@ export async function runCapability(
     media: MediaAttachment[];
     providerRegistry: LazyProviderRegistry;
     assertCurrent?: () => void;
+    sharePreflightAudio?: boolean;
     execution?: MediaExecutionContext;
     config?: MediaUnderstandingConfig;
     request?: MediaRequestOverrides;

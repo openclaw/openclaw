@@ -8,8 +8,6 @@ const MAX_RESULT_BYTES = 64 * 1024;
 const RESULT_TTL_MS = 15_000;
 type Transcript = Readonly<Omit<MediaUnderstandingOutput, "attachmentIndex">>;
 type Entry = { result: Promise<Transcript | null>; expiresAt: number };
-// Active runtime config objects are publication identities, shared by account
-// handlers. A new config generation must never inherit old transcript results.
 const generations = new WeakMap<object, Map<string, Entry>>();
 
 /** Digest prepared equivalence facts without retaining their credential-bearing source. */
@@ -45,11 +43,14 @@ export async function shareAudioTranscription(
   }
   const existing = transcripts.get(key);
   if (existing) {
-    return existing.result;
+    const shared = await existing.result.catch(() => null);
+    if (shared) {
+      return shared;
+    }
   }
   // Do not evict pending work: that would launch duplicate transcription. A
   // saturated cache declines new sharing rather than growing without bound.
-  if (transcripts.size >= MAX_ENTRIES) {
+  if (existing || transcripts.size >= MAX_ENTRIES) {
     const output = await transcribe();
     if (!output) {
       return null;
