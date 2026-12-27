@@ -165,9 +165,12 @@ class WearRoundLayoutTest {
 
   @Test fun replyAlertsExplainPreviewsWithoutEnablingBackgroundLive() = checkNotificationDisclosure("Reply alerts", expectLive = false)
 
+  @Test fun notificationSettingsExplainPreviewsBeforeTheFirstGrant() = checkNotificationDisclosure("Open notification settings", expectLive = false, expectSettings = true)
+
   private fun checkNotificationDisclosure(
     control: String,
     expectLive: Boolean,
+    expectSettings: Boolean = false,
   ) {
     snapshot = WearScreenshotFixture.snapshot
     loading = false
@@ -178,17 +181,20 @@ class WearRoundLayoutTest {
     val button = compose.onNode(hasText(control))
     button.performClick()
     assertEquals("No system prompt before disclosure", 0, notificationRequests)
+    assertEquals("No settings before disclosure", 0, notificationSettingsOpened)
     assertEquals("No opt-in before confirmation", false, backgroundTalk)
     compose.onNodeWithText("Live mic indicator and chat previews", substring = true).assertIsDisplayed()
     compose.onNodeWithText("turn off “OpenClaw replies” in notification settings", substring = true).assertExists()
     compose.onNodeWithContentDescription("Dismiss").performClick()
     compose.onNodeWithText("Watch notifications").assertDoesNotExist()
     assertEquals(0, notificationRequests)
+    assertEquals(0, notificationSettingsOpened)
     assertEquals(false, backgroundTalk)
     button.performClick()
     compose.onNodeWithContentDescription("Confirm").performClick()
     compose.onNodeWithText("Watch notifications").assertDoesNotExist()
-    assertEquals(1, notificationRequests)
+    assertEquals(if (expectSettings) 0 else 1, notificationRequests)
+    assertEquals(if (expectSettings) 1 else 0, notificationSettingsOpened)
     assertEquals(expectLive, backgroundTalk)
   }
 

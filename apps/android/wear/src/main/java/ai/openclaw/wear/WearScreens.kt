@@ -1174,7 +1174,7 @@ private fun MicrophoneGlyph(
   }
 }
 
-private enum class NotificationRequest { ReplyAlerts, BackgroundLive }
+private enum class NotificationRequest { ReplyAlerts, BackgroundLive, Settings }
 
 @Composable
 private fun ControlsPage(
@@ -1213,8 +1213,12 @@ private fun ControlsPage(
       confirmButton = {
         AlertDialogDefaults.ConfirmButton(onClick = {
           dismiss()
-          if (request == NotificationRequest.BackgroundLive) onBackgroundTalkChange(true)
-          onRequestNotifications()
+          if (request == NotificationRequest.Settings) {
+            onOpenNotificationSettings()
+          } else {
+            if (request == NotificationRequest.BackgroundLive) onBackgroundTalkChange(true)
+            onRequestNotifications()
+          }
         })
       },
       dismissButton = { AlertDialogDefaults.DismissButton(onClick = dismiss) },
@@ -1266,7 +1270,7 @@ private fun ControlsPage(
         SecondaryButton(
           label = stringResource(R.string.open_notification_settings),
           enabled = !actionBusy,
-          onClick = onOpenNotificationSettings,
+          onClick = { notificationRequest = NotificationRequest.Settings },
         )
       }
     }

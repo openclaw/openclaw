@@ -441,13 +441,19 @@ class WearChatEventFlowTest {
       flow.vm.setTalkTestField("talkAttemptId", call.attemptId)
       flow.talk(call)
       assertEquals(call, flow.state.realtimeTalk)
+      val other = "agent:main:other"
+      val current = checkNotNull(flow.state.selectedSession)
+      flow.vm.openSession(current.copy(key = other))
+      flow.idle()
+      assertEquals("A manual chat change is blocked while Live is active", current, flow.state.selectedSession)
+      assertEquals(0, talk.input.closes.get())
+      assertFalse(talk.rpcEntered.isCompleted)
       flow.vm.openNotificationSession("agent:main:proof", "phone-a", "gateway-a")
       flow.idle()
       assertTrue(talk.rpcEntered.isCompleted)
       assertTrue(flow.state.talkStopping)
       assertEquals(call.conversation, flow.state.realtimeTalk.conversation)
 
-      val other = "agent:main:other"
       flow.offListSessionKey = other
       flow.vm.openNotificationSession(other, "phone-a", "gateway-a")
       flow.idle()
