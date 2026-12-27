@@ -496,8 +496,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             result.report === null &&
             result.status === null
           ) {
-            // Before pass one, an empty terminal can be a settings or Git refusal.
-            // Use only fixed hints here: even parser diagnostics can quote private input.
             if (startup === "python") {
               const diagnostic = completed.stderr.slice(0, 8192);
               if (diagnostic.startsWith("autoreview incomplete: Git preflight failed (")) {
