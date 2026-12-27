@@ -50,7 +50,6 @@ import {
 import {
   buildSidebarInboxEntries,
   groupSidebarInboxEntries,
-  sidebarInboxEntryMembers,
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
@@ -257,16 +256,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   get entries(): readonly SidebarInboxEntry[] {
-    return groupSidebarInboxEntries(
-      this.#buildEntries().filter(
-        (entry) =>
-          !entry.dismissal ||
-          (!isSidebarAttentionDismissed(this.#dismissed, entry.dismissal) &&
-            !(
-              entry.dismissal.kind === "outbox" &&
-              this.#reviewedOutbox.has(entry.dismissal.signature)
-            )),
-      ),
+    return groupSidebarInboxEntries(this.#visibleEntries());
+  }
+
+  #visibleEntries(): SidebarInboxEntry[] {
+    return this.#buildEntries().filter(
+      (entry) =>
+        !entry.dismissal ||
+        (!isSidebarAttentionDismissed(this.#dismissed, entry.dismissal) &&
+          !(
+            entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
+          )),
     );
   }
 
@@ -275,7 +275,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   markSeen(): void {
-    this.#seen?.markSeen(this.entries.flatMap(sidebarInboxEntryMembers));
+    this.#seen?.markSeen(this.#visibleEntries());
   }
 
   get reefReviews() {

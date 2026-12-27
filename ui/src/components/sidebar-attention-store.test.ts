@@ -30,6 +30,7 @@ import {
   resolveSidebarAttentionKey,
 } from "./sidebar-attention-dismissals.ts";
 import {
+  inboxEntryIdentity,
   inboxSeenId,
   isNewInboxEntry,
   sidebarInboxEntryDismissals,
@@ -1802,6 +1803,18 @@ describe("sidebar attention source publication", () => {
     expect(isNewInboxEntry(group!, seen)).toBe(false);
     seen.delete(inboxSeenId(sidebarInboxEntryMembers(group!)[3]!)!);
     expect(isNewInboxEntry(group!, seen)).toBe(true);
+    const identity = inboxEntryIdentity(group!, 0, undefined);
+    reviews.splice(0, 3);
+    harness.emitEvent("tick", {});
+    await waitLabels(
+      "Review message to @mira",
+      "Review message from @mira",
+      "Review message to @nora",
+    );
+    expect(inboxEntryIdentity(store.entries[0]!, 0, undefined)).toBe(identity);
+    expect(store.entries[0]).toMatchObject({
+      action: { hash: "#channelsPage.reefReviews.to-mira-4" },
+    });
     channels.dispose();
   });
 });

@@ -91,7 +91,7 @@ function inboxGroupKey(entry: SidebarInboxEntry): string | null {
     : null;
 }
 
-export function inboxEntryIdentity(
+function inboxItemIdentity(
   entry: SidebarInboxEntry,
   connectionRevision: number,
   recoveryScope: string | undefined,
@@ -116,6 +116,17 @@ export function inboxEntryIdentity(
       return entry.type;
   }
   return entry satisfies never;
+}
+
+export function inboxEntryIdentity(
+  entry: SidebarInboxEntry,
+  connectionRevision: number,
+  recoveryScope: string | undefined,
+): string {
+  const group = inboxGroupKey(entry);
+  return group
+    ? JSON.stringify([group, connectionRevision, recoveryScope])
+    : inboxItemIdentity(entry, connectionRevision, recoveryScope);
 }
 
 export function sidebarInboxEntryMembers(entry: SidebarInboxEntry): readonly SidebarInboxEntry[] {
@@ -178,7 +189,7 @@ export function inboxSeenId(entry: SidebarInboxEntry): string | null {
     return null;
   }
   let hash = 0x811c9dc5;
-  for (const char of inboxEntryIdentity(entry, 0, undefined)) {
+  for (const char of inboxItemIdentity(entry, 0, undefined)) {
     hash ^= char.codePointAt(0)!;
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }

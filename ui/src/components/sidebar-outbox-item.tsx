@@ -130,9 +130,11 @@ export function renderSidebarOutboxItem(
                     .some(
                       (current) =>
                         current.type === "outbox" &&
-                        current.id === initialEntry.id &&
                         current.sessionKey === initialEntry.sessionKey &&
-                        current.agentId === initialEntry.agentId,
+                        current.agentId === initialEntry.agentId &&
+                        sidebarInboxEntryMembers(view().entry).some(
+                          (member) => member.type === "outbox" && member.id === current.id,
+                        ),
                     )
                 ) {
                   return;
