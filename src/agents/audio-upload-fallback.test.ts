@@ -73,6 +73,18 @@ describe("overlayTurnRecordings", () => {
       __openclaw: { media },
     }) as never;
 
+  it("does not restore a saved channel recording after queued opt-out", () => {
+    for (const media of [[upload as MediaFact], []]) {
+      const messages = [user("now", [converted])];
+      const result = overlayTurnRecordings(messages, { idempotencyKey: "now", media });
+      const facts = readRuntimePromptMediaFacts(result[0] ?? {});
+      expect(facts).toHaveLength(1);
+      expect(facts?.[0]?.nativeAudio).toBeUndefined();
+      expect(facts?.[0]?.audioTurnOnly).toBeUndefined();
+      expect(messages[0]).toHaveProperty("__openclaw.media.0.nativeAudio", true);
+    }
+  });
+
   it("adds converted recordings to the current message only", () => {
     const messages = [user("old", [upload]), user("now", [wav, upload]), user("later", [upload])];
     const result = overlayTurnRecordings(messages, {

@@ -156,7 +156,7 @@ export function overlayTurnRecordings(
 ): AgentMessage[] {
   const isAudio = (fact: MediaFact) => resolveMediaFactKind(fact) === "audio";
   const recordings = turn.media?.filter(isAudio) ?? [];
-  if (!turn.idempotencyKey || !recordings.some((fact) => fact.audioTurnOnly)) {
+  if (!turn.idempotencyKey) {
     return messages;
   }
   const index = messages.findLastIndex(
@@ -166,12 +166,33 @@ export function overlayTurnRecordings(
   const message = messages[index];
   const saved =
     message && (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message));
-  if (!message || !saved || saved.filter(isAudio).length !== recordings.length) {
+  if (
+    !message ||
+    !saved ||
+    (!saved.some((fact) => fact.audioTurnOnly) && !recordings.some((fact) => fact.audioTurnOnly))
+  ) {
+    return messages;
+  }
+  if (saved.filter(isAudio).length !== recordings.length) {
+    // Do not replay prepared recordings when admission cannot match the slots.
+    if (saved.some((fact) => fact.audioTurnOnly)) {
+      const result = messages.slice();
+      result[index] = attachRuntimePromptMediaFacts(
+        { ...message },
+        saved.map((fact) => (fact.audioTurnOnly ? asOrdinaryAudioUpload(fact) : fact)),
+      );
+      return result;
+    }
     return messages;
   }
   let next = 0;
   const media = saved.map((fact) => {
     const recording = isAudio(fact) ? recordings[next++] : undefined;
+    if (fact.audioTurnOnly) {
+      return recording?.audioTurnOnly && recording.nativeAudio
+        ? recording
+        : asOrdinaryAudioUpload(fact);
+    }
     return recording?.audioTurnOnly && !fact.nativeAudio ? recording : fact;
   });
   const result = messages.slice();
