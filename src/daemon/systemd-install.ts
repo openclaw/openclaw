@@ -403,16 +403,7 @@ async function writeSystemdUnit(
             inlineManagedKeys.add(key);
           }
         }
-        const { existing, literalShellReferenceKeys } = await readSystemdGatewayEnvironmentFiles(
-          stateDir,
-          environment,
-        );
-        if (
-          isNodeSystemdEnvironment(environment ?? env) &&
-          (environmentValueSources?.OPENCLAW_PROXY_URL || existing.OPENCLAW_PROXY_URL)
-        ) {
-          stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
-        }
+        const existingEnvironment = await readSystemdGatewayEnvironmentFiles(stateDir, environment);
 
         const backupSource = existingUnit ?? existingBackup;
         if (backupSource) {
@@ -449,6 +440,15 @@ async function writeSystemdUnit(
           ...stateDirDotEnvVars.keys(),
           ...skippedShellReferenceKeys,
         ]);
+        if (isNodeSystemdEnvironment(environment ?? env)) {
+          if (environmentValueSources?.OPENCLAW_PROXY_URL) {
+            managedKeysToDrop.add("OPENCLAW_PROXY_URL");
+            stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
+          } else if (!environment?.OPENCLAW_PROXY_URL) {
+            managedKeysToDrop.delete("OPENCLAW_PROXY_URL");
+          }
+        }
+        const { existing, literalShellReferenceKeys } = existingEnvironment;
         const operatorOnly = Object.fromEntries(
           Object.entries(existing).filter(([key, value]) => {
             if (isProcessLocalServiceEnv(existing, key, "linux")) {
