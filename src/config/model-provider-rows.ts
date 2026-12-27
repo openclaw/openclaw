@@ -54,7 +54,7 @@ export function recordModelOutputLimit<T extends object>(
   return row;
 }
 
-function copyModelOutputLimit(source: object, target: object): void {
+export function copyModelOutputLimit(source: object, target: object): void {
   const seed = outputLimitSources.get(source);
   if (seed) {
     outputLimitSources.set(target, seed);

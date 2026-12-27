@@ -14,6 +14,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { copyModelOutputLimit } from "../config/model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { ProviderCatalogContext, ProviderCatalogResult, ProviderPlugin } from "./types.js";
 
@@ -174,7 +175,9 @@ export function applyProviderManifestModelDefaults(
       return model;
     }
     changed = true;
-    return { ...model, compat: { ...model.compat, ...source.compat } };
+    const decorated = { ...model, compat: { ...model.compat, ...source.compat } };
+    copyModelOutputLimit(model, decorated);
+    return decorated;
   });
   return changed ? { ...provider, models } : provider;
 }
