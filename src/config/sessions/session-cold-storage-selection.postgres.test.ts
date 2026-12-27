@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { zstdCompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { withEngineStoreAdmission as admit } from "../../infra/database-engine/admission-scope.js";
+import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
 import {
   mixedAgentConnection,
   useMixedAgentPair,
@@ -18,9 +23,16 @@ import {
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
+import {
+  decodeSessionColdRecords,
+  resolveSessionColdArchivePath,
+} from "./session-cold-storage-codec.js";
+import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { readSessionColdStorageInventoryInWorker } from "./session-cold-storage-read.worker.js";
 import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", () => {
@@ -151,4 +163,137 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
       { databaseOptions: input.databaseOptions, sessionId: hotId, snapshot },
     ]);
   });
+});
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript maintenance", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it("archives a long chat beyond query memory and advances on the next pass", async () => {
+    const selection = getDatabaseEngineSelection();
+    assert(selection?.postgres);
+    // Maintenance opens its own connections. SET on the preparation handle alone cannot cover them.
+    const url = new URL(selection.postgres.connection);
+    const options = url.searchParams.get("options") ?? "";
+    url.searchParams.set("options", `${options} -c work_mem=64kB -c jit=off`.trim());
+    await withDatabaseEngineSelection(
+      { ...selection, postgres: { ...selection.postgres, connection: url.href } },
+      exerciseIdlePasses,
+    );
+  });
+
+  async function exerciseIdlePasses() {
+    const options = { agentId: "main" };
+    const sessionId = "long-window";
+    const sessionKey = "agent:main:long";
+    const count = 12_000;
+    // The real maintenance pass takes 128 windows in transcript activity order.
+    const passSize = 128;
+    const laterId = `idle-${passSize}`;
+    const { path } = admit(() =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        const db = getNodeSqliteKysely<DB>(writer.db);
+        writeSessionEntry(writer, sessionKey, { sessionId, updatedAt: 1 });
+        appendTranscriptEventsInTransaction(writer, { ...options, sessionKey, sessionId }, [
+          { type: "session", version: 3, id: sessionId, cwd: "/synthetic" },
+          ...Array.from({ length: count }, (_, index) => ({
+            type: "message",
+            id: `m${index}`,
+            parentId: index === 0 ? null : `m${index - 1}`,
+            message: { role: "user", content: `line ${index}`, timestamp: 1 },
+          })),
+        ]);
+        executeSqliteQuerySync(
+          writer.db,
+          db
+            .deleteFrom("transcript_event_identities")
+            .where("session_id", "=", sessionId)
+            .where("event_id", "=", "m5"),
+        );
+        executeSqliteQuerySync(
+          writer.db,
+          db
+            .updateTable("session_windows")
+            .set({ updated_at: 0, transcript_updated_at: 0 })
+            .where("session_id", "=", sessionId),
+        );
+        for (let index = 1; index <= passSize; index++) {
+          const id = `idle-${index}`;
+          const key = `agent:main:${id}`;
+          writeSessionEntry(writer, key, { sessionId: id, updatedAt: 1 });
+          appendTranscriptEventsInTransaction(
+            writer,
+            { ...options, sessionKey: key, sessionId: id },
+            [
+              {
+                type: "message",
+                id: `user-${index}`,
+                parentId: null,
+                message: { role: "user", content: id, timestamp: 1 },
+              },
+            ],
+          );
+          executeSqliteQuerySync(
+            writer.db,
+            db
+              .updateTable("session_windows")
+              .set({ updated_at: index, transcript_updated_at: index })
+              .where("session_id", "=", id),
+          );
+        }
+        return writer;
+      }, options),
+    );
+    const { preparation } = admit(() => {
+      const { db } = openOpenClawAgentDatabase(options);
+      assert(isPostgresSqlConnection(db));
+      expect(db.query("SHOW work_mem").rows).toEqual([{ work_mem: "64kB" }]);
+      db.exec("ANALYZE session_transcript_fts_rows");
+      db.exec("ANALYZE transcript_event_identities");
+      db.exec("SET jit = off");
+      db.exec("SET work_mem = '64kB'");
+      db.exec("SET statement_timeout = '1s'");
+      return {
+        preparation: prepareSessionColdBatchInWorker({
+          databaseOptions: { ...options, path },
+          admissionIdentities: [],
+          liveSessionKeys: [],
+          cooledSessionIds: [],
+          beforeMs: 100,
+          maxTranscripts: 1,
+          maxBytes: 64 * 1024 * 1024,
+        }),
+      };
+    });
+    const batch = await preparation;
+    const prepared = batch.prepared[0];
+    assert(prepared?.plan.sessionId === sessionId);
+    const { archive } = prepared;
+    const bytes = readFileSync(resolveSessionColdArchivePath(path, archive.archive_name));
+    const searchable = [...decodeSessionColdRecords(bytes, archive)].flatMap((record) =>
+      record.kind === "fts" ? [record.row.message_id] : [],
+    );
+    expect(searchable).toHaveLength(count);
+    expect(searchable).toContain("m5");
+
+    const config = maintenanceConfig(path);
+    const cold = (id: string) =>
+      admit(() => readSessionColdTranscript(openOpenClawAgentDatabase(options).db, id));
+    expect(cold(sessionId)).toBeUndefined();
+    expect(cold(laterId)).toBeUndefined();
+    expect(await runSessionColdStorageMaintenance({ config })).toEqual({
+      archivedTranscripts: passSize,
+      externalizedTranscripts: 0,
+    });
+    expect(cold(sessionId)).toMatchObject({
+      storage: "file",
+      generation: archive.generation,
+      event_count: archive.event_count,
+    });
+    expect(cold(laterId)).toBeUndefined();
+    expect(await runSessionColdStorageMaintenance({ config })).toEqual({
+      archivedTranscripts: 1,
+      externalizedTranscripts: 0,
+    });
+    expect(cold(laterId)).toMatchObject({ storage: "file", session_id: laterId });
+  }
 });
