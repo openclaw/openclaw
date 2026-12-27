@@ -752,7 +752,7 @@ function requestFailureNotification(
   job: CronJob,
   alertConfig: ResolvedFailureAlert,
   incident: FailureAlertSignal,
-  previousAlertNotDelivered = false,
+  previousAlert?: CronFailureNotificationDelivery,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const lastAlert = job.state.lastFailureAlertAtMs;
@@ -764,7 +764,16 @@ function requestFailureNotification(
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
   if (sinceLastAlert < quietMs) {
-    if (!sameFailure || !previousAlertNotDelivered) {
+    if (!sameFailure) {
+      return false;
+    }
+    // A blocked renewal can finish again while the owner's post is still in flight.
+    // Keep its receipt only for the same incident and route, without starting a new one.
+    if (previousAlert?.status === "unknown") {
+      job.state.lastFailureNotificationDeliveryStatus = previousAlert.status;
+      job.state.lastFailureNotificationDeliveryError = previousAlert.error;
+    }
+    if (previousAlert?.status !== "not-delivered") {
       return false;
     }
     startFailureNotification(job);
@@ -978,7 +987,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
   },
@@ -1082,7 +1091,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlert,
     );
     if (!notification) {
       return;
@@ -1184,7 +1193,7 @@ export function finalizeCronFailureNotifications(
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
     pendingTransientRetry?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlert?: CronFailureNotificationDelivery;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
@@ -1211,6 +1220,11 @@ export function finalizeCronFailureNotifications(
   if (params.replay) {
     return;
   }
+  const previousAlert =
+    params.previousAlert?.status === "not-delivered" ||
+    params.result.failureNotificationDetail?.kind === "missing-creator-channel"
+      ? params.previousAlert
+      : undefined;
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
     !params.pendingTransientRetry
@@ -1235,7 +1249,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered: params.previousAlertNotDelivered,
+      previousAlert,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1254,7 +1268,7 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      params.previousAlertNotDelivered,
+      previousAlert,
     );
     if (!notification) {
       return;

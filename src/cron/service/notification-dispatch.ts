@@ -39,8 +39,8 @@ export async function dispatchCronNotification(
           state.deps.defaultAgentId,
         );
   }
-  const cycle = failureAlertCycle(state, notification.job);
   const ownerPost = notification.noticeMode === "owner-post";
+  const cycle = failureAlertCycle(state, notification.job, ownerPost);
   const post = (rejection?: CronFailureNotificationDelivery) =>
     enqueueCronNotification(state, notification, routing, {
       ...(rejection ? { failedTransport: true } : {}),
@@ -161,8 +161,13 @@ async function requestFailureRepair(
     );
 }
 
-function failureAlertCycle(state: CronServiceState, job: CronNotificationIntent["job"]) {
+function failureAlertCycle(
+  state: CronServiceState,
+  job: CronNotificationIntent["job"],
+  ownerPost = false,
+) {
   return {
+    ownerPost,
     jobId: job.id,
     alertAtMs: job.state.lastFailureAlertAtMs,
     runAtMs: job.state.lastRunAtMs,
@@ -199,6 +204,7 @@ async function recordFailureAlertOutcome(
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
           notificationId: cycle.notificationId,
+          ownerPost: cycle.ownerPost,
           outcome:
             "error" in outcome && outcome.error
               ? {

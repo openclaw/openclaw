@@ -54,7 +54,7 @@ import {
   installOperatorRunFixture,
   withCreatorAutomations,
 } from "./run.authority-fixture.test-support.js";
-import { prepareAuthorityConfig } from "./run.authority.test-support.js";
+import { prepareAuthorityConfig, withAuthorityTools } from "./run.authority.test-support.js";
 import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
 import {
   getChannelPluginMock,
@@ -63,6 +63,12 @@ import {
 } from "./run.test-harness.js";
 
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
+await Promise.all([
+  import("../../auto-reply/dispatch.js"),
+  import("../../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+    runtime.prewarmConfigDrivenReplyRuntime(),
+  ),
+]);
 
 function requesterActor() {
   return {
@@ -77,6 +83,7 @@ const DEVICE = createControlUiDevice();
 
 it.each([
   { timing: "recurring", retained: false },
+  { timing: "recurring in-session", retained: false },
   { timing: "recurring", retained: true },
   { timing: "one-time", retained: false },
   { timing: "rescheduled one-time", retained: false },
@@ -84,8 +91,21 @@ it.each([
 ] as const)(
   "recovers a $timing Telegram job through its creator's tools (retained Gateway source=$retained)",
   async ({ timing, retained }) => {
-    const timed = timing !== "recurring";
     const reschedule = timing === "rescheduled one-time";
+    const timed = timing === "one-time" || reschedule;
+    const inSession = timing === "recurring in-session";
+    const model = inSession ? vi.fn() : runEmbeddedAgentMock;
+    if (inSession) {
+      runEmbeddedAgentMock.mockImplementation((params: RunEmbeddedAgentParams) =>
+        withAuthorityTools(params, async () => {
+          model();
+          await params.onExecutionStarted?.();
+          params.onExecutionPhase?.({ phase: "model_call_started" });
+          await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+          return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
+        }),
+      );
+    }
     const config = await prepareAuthorityConfig({
       channels: { telegram: { accounts: { work: {} } } },
       commands: { ownerAllowFrom: ["telegram:123"] },
@@ -94,7 +114,9 @@ it.each([
     const { context, read } = createCronFixture(undefined, config);
     const profileId = ensureProfileForEmail("child-operator@example.test").id;
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const sessionKey = "agent:main:main:thread:report";
+    const sessionKey = inSession
+      ? "agent:main:telegram:work:direct:123"
+      : "agent:main:main:thread:report";
     const owner = { agentId: "main", sessionKey, accountId: "work" };
     const { snapshot, client, target } = await createOperatorRecoveryFixture({
       stateDir,
@@ -104,6 +126,18 @@ it.each([
       sessionKey,
       device: DEVICE,
     });
+    const conversationKey = "agent:main:daily";
+    if (inSession) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: conversationKey, storePath: target.storePath },
+        {
+          sessionId: "daily",
+          updatedAt: Date.now(),
+          lifecycleRevision: "daily",
+          createdActor: { type: "human", source: "profile", id: profileId },
+        },
+      );
+    }
     const toolsAllow = ["read", "exec", "skills_read", "message"];
     const everyMs = 3 * 60 * 60_000;
     const at = (time: number) => ({ kind: "at" as const, at: new Date(time).toISOString() });
@@ -113,7 +147,7 @@ it.each([
       enabled: true,
       schedule: timed ? at(Date.now() + everyMs) : { kind: "every", everyMs },
       deleteAfterRun: false,
-      sessionTarget: "isolated",
+      sessionTarget: inSession ? `session:${conversationKey}` : "isolated",
       wakeMode: "next-heartbeat",
       payload: { kind: "agentTurn", message: "Read the report", toolsAllow },
       delivery: { mode: "none" },
@@ -158,6 +192,7 @@ it.each([
       ok: true,
     }));
     state.deps.enqueueSessionEvent = notifyOwner;
+    const runSession = vi.spyOn(state.deps, "runSessionEvent");
     try {
       await cron.start();
       const due = expectDefined(cron.getJob(saved.id)?.state.nextRunAtMs, "first occurrence");
@@ -166,7 +201,19 @@ it.each([
       await cron.waitForIdle();
       const blocked = expectDefined((await read())[0], "blocked automation");
       expect(blocked.state.lastError).toContain("no recorded creator channel");
-      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+      expect(model).not.toHaveBeenCalled();
+      if (inSession) {
+        const detail = { kind: "missing-creator-channel", requiresGatewayAuthorization: retained };
+        expect(runSession).toHaveBeenCalledOnce();
+        await expect(runSession.mock.results[0]?.value).resolves.toMatchObject({
+          status: "error",
+          executionStarted: false,
+          delivered: false,
+          deliveryAttempted: false,
+          errorClassification: detail,
+          failureNotificationDetail: detail,
+        });
+      }
       expect(blocked.enabled).toBe(!timed);
       expect(blocked.state.nextRunAtMs).toBe(timed ? undefined : due + everyMs);
       const retryAt = due + 60_000;
@@ -175,6 +222,7 @@ it.each([
         clock.setTime(retryAt);
       }
 
+      expect(notifyOwner).toHaveBeenCalledOnce();
       expect(notifyOwner).toHaveBeenCalledWith(
         expect.stringContaining(
           retained ? "original Gateway authorization" : "creator's conversation",
@@ -336,8 +384,8 @@ it.each([
         state: { consecutiveErrors: 0, lastRunAtMs: next },
       });
       expect(renewed.state.nextRunAtMs).toBe(timed ? undefined : due + 2 * everyMs);
-      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);
+      expect(model).toHaveBeenCalledTimes(1);
+      expect(runEmbeddedAgentMock.mock.calls.at(-1)?.[0].toolsAllow).toEqual(toolsAllow);
       const guidance = expectDefined(notifyOwner.mock.calls[0]?.[0], "renewal guidance");
       expect(guidance.includes("choose a future time")).toBe(timed);
       expect(guidance.includes("one fresh attempt")).toBe(timed && !retained);

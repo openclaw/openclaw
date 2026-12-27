@@ -668,6 +668,25 @@ it.each(["delivered", "unknown", "not-delivered"] as const)(
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
       expect(state().lastFailureNotificationDeliveryStatus).toBe("unknown");
       expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+      const { lastRunAtMs, lastFailureNotificationId } = state();
+      expect(lastFailureNotificationId).toBeDefined();
+      await run();
+      expect(state().lastRunAtMs).toBeGreaterThan(expectDefined(lastRunAtMs, "first occurrence"));
+      expect(state().lastFailureNotificationId).toBe(lastFailureNotificationId);
+      const { entries } = readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(context.cronStorePath),
+        jobId: job.id,
+      });
+      expect(entries).toHaveLength(2);
+      const suppressed = expectDefined(
+        entries.find((entry) => entry.runAtMs === state().lastRunAtMs),
+        "second occurrence",
+      );
+      expect(suppressed.failureNotificationDelivery).toBeUndefined();
+      expect(state().lastFailureNotificationDeliveryStatus).toBe("unknown");
+      expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+      expect(webhook).toHaveBeenCalledOnce();
+      expect(enqueue).toHaveBeenCalledOnce();
     } finally {
       gate.resolve();
       await enqueue.mock.results[0]?.value;
