@@ -845,6 +845,63 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["detail", "body"])(
+    "checks a clipped %s against the full SDK message without hiding a sibling",
+    (key) => {
+      const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
+      for (const hint of [undefined, "invalid value", "too many concurrent requests"]) {
+        const error = new APIError(
+          400,
+          { message, [key]: message, ...(hint ? { a: hint } : {}) },
+          undefined,
+          new Headers(),
+        );
+        const signal = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture(projectProviderError(error)),
+        );
+        expect(signal.details?.[0]).toContain(`"${key}":`);
+        expect(signal.details?.[0]).toContain("... [truncated]");
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        const retry = hint === "too many concurrent requests";
+        expect(classification).toMatchObject({ reason: retry ? "rate_limit" : "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+      }
+    },
+  );
+
+  it.each([undefined, "invalid_request_error"])(
+    "does not borrow an earlier rejection for a field on a later 503 (%s)",
+    (errorType) => {
+      const message = "503 upstream returned an empty response";
+      const previous = {
+        status: 422,
+        details: { param: "mode", message: 'Invalid value: "ultra"' },
+      };
+      for (const last of [
+        { status: 503, param: "model", details: message },
+        { status: 503, details: { param: "model", message } },
+        { status: 503, details: { error: { param: "model", message } } },
+      ]) {
+        const errorBody = JSON.stringify({ attempts: [previous, last] });
+        const errorMessage = "422 " + errorBody;
+        const assistant = makeAssistantMessageFixture({
+          errorBody,
+          errorMessage,
+          errorType,
+          stopReason: "error",
+        });
+        for (const signal of [
+          { status: 422, message: errorMessage, errorType },
+          buildAssistantFailoverSignal(assistant),
+        ]) {
+          const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+          expect(classification).toMatchObject({ reason: "server_error" });
+          expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+        }
+      }
+    },
+  );
+
   it("ignores only a matching clipped SDK copy of a confirmed rejected value", () => {
     const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
     for (const body of [{ message }, { detail: message }]) {

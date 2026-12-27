@@ -105,7 +105,13 @@ export function stripRetryTiming(candidate: string): string {
 
 type ErrorDetailPurpose = "display" | "rejection";
 
-export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "display") {
+type RejectedAttempt = (diagnostic: ErrorPayload) => boolean;
+
+export function parseApiErrorInfo(
+  raw?: string,
+  purpose: ErrorDetailPurpose = "display",
+  rejectedAttempt?: RejectedAttempt,
+) {
   const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
     return null;
@@ -119,13 +125,14 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.
   const payload = purpose === "rejection" ? readDiagnostic(body) : parseApiErrorPayload(body);
-  return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose) : null;
+  return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose, rejectedAttempt) : null;
 }
 
 export function apiErrorInfo(
   initialPayload: ErrorPayload,
   status?: number,
   purpose: ErrorDetailPurpose = "display",
+  rejectedAttempt?: RejectedAttempt,
 ) {
   let payload = initialPayload;
   let selectedAttempt: ErrorPayload | undefined;
@@ -204,9 +211,11 @@ export function apiErrorInfo(
     // Use that fact for classification without pairing a nested parameter
     // with the wrapper's headline when negotiating a retry.
     ...(purpose === "rejection" && {
-      hasRejectionField: Boolean(
-        field || readStringField(payload, "param") || readStringField(selectedAttempt, "param"),
-      ),
+      hasRejectionField:
+        Boolean(
+          field || readStringField(payload, "param") || readStringField(selectedAttempt, "param"),
+        ) &&
+        (!selectedAttempt || !rejectedAttempt || rejectedAttempt(payload)),
     }),
     ...(param === undefined ? {} : { param }),
     message: nested

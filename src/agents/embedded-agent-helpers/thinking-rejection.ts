@@ -348,14 +348,20 @@ export function withoutRejectedInput(
   return text + cleanProse(raw.slice(offset), purpose);
 }
 
-function rejectedInputKind(text: string) {
-  const selected = parseApiErrorInfo(text, "rejection");
+function rejectedInputKind(raw: string, text: string) {
+  // The full envelope may have changed only because of a superseded attempt.
+  // A field on the last attempt counts only if that attempt rejected a value.
+  const selected = parseApiErrorInfo(raw, "rejection", (diagnostic) => {
+    const body = JSON.stringify(diagnostic);
+    return withoutRejectedInput(body) !== body;
+  });
+  const selectedMessage = selected?.message && withoutRejectedInput(selected.message);
   // The final attempt can carry its HTTP status only in its diagnostic.
   const status =
-    nonValidationStatus(selected?.upstreamStatus, selected?.message) ?? selected?.upstreamStatus;
+    nonValidationStatus(selected?.upstreamStatus, selectedMessage) ?? selected?.upstreamStatus;
   // Detail and body can hold the only diagnostic. A status-only attempt
   // must not inherit a superseded field from the surrounding history.
-  const message = selected?.message ?? (status === undefined ? text : "");
+  const message = selectedMessage ?? (status === undefined ? text : "");
   if (selected?.hasRejectionField) {
     return { kind: "field", status } as const;
   }
@@ -376,17 +382,22 @@ function withoutRepeatedPreview(detail: string, raw: string) {
   }
   const prefix = detail.slice(0, -marker.length);
   const message = stripRetryTiming(extractErrorHttpStatus(raw)?.rest ?? raw);
-  const body = JSON.stringify({ message });
-  if (message.startsWith(prefix) || body.startsWith(prefix)) {
+  if (message.startsWith(prefix)) {
     return "";
   }
-  // Earlier fields can contain nested messages. Only the last message
-  // can be clipped, and its preceding siblings must form a complete object.
-  const field = prefix.lastIndexOf(',"message":"');
-  if (field > 0 && prefix.startsWith("{") && body.startsWith(`{${prefix.slice(field + 1)}`)) {
-    const preceding = prefix.slice(0, field) + "}";
-    if (isRecord(safeParseJson(preceding))) {
-      return preceding;
+  // Only the last string can be clipped. Preserve independent fields and
+  // reject lookalikes inside nested objects by validating the closed prefix.
+  for (const key of ["message", "detail", "body"]) {
+    const body = JSON.stringify({ [key]: message });
+    if (body.startsWith(prefix)) {
+      return "";
+    }
+    const field = prefix.lastIndexOf(`,"${key}":"`);
+    if (field > 0 && prefix.startsWith("{") && body.startsWith(`{${prefix.slice(field + 1)}`)) {
+      const preceding = prefix.slice(0, field) + "}";
+      if (isRecord(safeParseJson(preceding))) {
+        return preceding;
+      }
     }
   }
   return detail;
@@ -397,7 +408,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   function clean(text: string) {
     const filtered = withoutRejectedInput(text);
     if (filtered !== text && rejection?.status === undefined) {
-      const candidate = rejectedInputKind(filtered);
+      const candidate = rejectedInputKind(text, filtered);
       if (candidate.status !== undefined || !rejection || rejection.kind === "request") {
         rejection = candidate;
       }
