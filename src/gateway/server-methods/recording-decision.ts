@@ -135,15 +135,16 @@ export function recordingDecision(input: {
   if (native === "native") {
     const runtime = resolveSessionCatalogRuntime(session);
     const row = turn && findSelectedCatalogEntry({ catalog: catalog.models, ...turn });
-    if (!row || !runtime) {
+    if (!turn || !runtime || (!row && !facts?.projector.isCurrent())) {
       return unavailable;
     }
-    const { provider, id, name } = row;
+    const { provider, model: id } = turn;
     const agentRuntime = { id: runtime, source: "model" as const };
-    const choice = facts?.project(row, runtime, true) ?? { provider, id, name, agentRuntime };
-    const currentModel = input.present(choice);
+    const ref = { provider, id, name: row?.name ?? id, agentRuntime };
+    const choice = facts?.project(ref, runtime, true) ?? (row && ref);
+    const currentModel = choice && input.present(choice);
     const audio = currentModel?.available !== false && currentModel?.input?.includes("audio");
-    if (!facts || !audio || worker || !supportsRecordingRuntime(runtime)) {
+    if (!row || !facts || !audio || worker || !supportsRecordingRuntime(runtime)) {
       return { ...unavailable, currentModel };
     }
     const { snapshot, metadataSnapshot } = facts.projector;

@@ -535,7 +535,10 @@ it("shares native selection revisions with rows without borrowing host auth", as
         expect((await preview()).currentModel).toMatchObject({ ...model, input: media() });
         const unavailable = { currentModel: null, recording: { supported: false } };
         expect(await preview(blocked)).toMatchObject(unavailable);
-        f.snapshot.routeVariants.splice(-3);
+        ownership = { ...next, modelRef: { provider: model.provider, model: "external" } };
+        f.snapshot.routeVariants.push({ ...route, id: "external" });
+        expect((await preview()).currentModel).toMatchObject({ id: "external", input: media() });
+        f.snapshot.routeVariants.splice(-4);
       }
       expect(current.revision).not.toBe(revision);
       revision = current.revision;

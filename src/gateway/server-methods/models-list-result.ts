@@ -26,7 +26,7 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
 import {
-  matchesNativeSessionScope,
+  matchesNativeSessionScope as inScope,
   nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
   selectedRuntimeRejectsRecording,
@@ -809,9 +809,7 @@ export async function prepareModelsListResult({
               const row = snapshotEntries.find(matches) ?? { id, name, provider };
               const variants = preparedCatalog.variantsOf(row) ?? snapshotEntries.filter(matches);
               if (native) {
-                const entry = variants.find(
-                  (v) => v.nativeRuntime === preferred && matchesNativeSessionScope(v, id),
-                );
+                const entry = variants.find((v) => v.nativeRuntime === preferred && inScope(v, id));
                 if (!entry || entry.inference?.chat === false) {
                   return undefined;
                 }
