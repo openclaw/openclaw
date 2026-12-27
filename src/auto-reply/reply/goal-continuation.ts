@@ -462,29 +462,36 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
     if (!listeners.has(parked.onTakeover)) {
       parked.holds.defer(registerListener(listeners, parked.onTakeover));
     }
+    if (!input.progressCardRefresh) {
+      void input.settlement.promise.catch(drop);
+      continue;
+    }
+    const recheck = () => {
+      if (!input.abortSignal.aborted && parkedGoals.get(parked.turn.sessionKey) === parked) {
+        void runWithGatewayIndependentRootWorkAdmission(
+          () => recheckParkedGoal(parked),
+          "goal:refresh-settled",
+          parked.turn.operation.abortSignal,
+        ).catch(drop);
+      }
+    };
+    const refused = () =>
+      input.claim?.failedBeforeExecution && isStandaloneProgressCardRefresh(input.claim);
     void input.settlement.promise.then(
       () => {
-        if (
-          input.progressCardRefresh &&
-          !input.abortSignal.aborted &&
-          input.claim?.operation?.result?.kind === "completed"
-        ) {
-          void runWithGatewayIndependentRootWorkAdmission(
-            () => recheckParkedGoal(parked),
-            "goal:refresh-settled",
-            parked.turn.operation.abortSignal,
-          ).catch(drop);
+        if (input.claim?.operation?.result?.kind === "completed" || refused()) {
+          recheck();
         }
       },
       (error: unknown) => {
         if (
-          input.claim?.failedBeforeExecution &&
-          isStandaloneProgressCardRefresh(input.claim) &&
+          refused() &&
           (error instanceof OperatorRefusalError || error instanceof SessionAccessRefusedError)
         ) {
-          return;
+          recheck();
+        } else {
+          drop();
         }
-        drop();
       },
     );
   }

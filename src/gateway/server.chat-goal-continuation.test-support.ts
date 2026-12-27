@@ -23,6 +23,8 @@ import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import * as turnPreparation from "../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -100,7 +102,7 @@ export function registerGoalAutomaticContinuationCases(
     );
     await queued.promise;
   };
-  it.each(["before", "after", "claimed", "replacement", "queued refresh"] as const)(
+  it.each(["before", "after", "claimed", "replacement", "queued refresh", "room event"] as const)(
     "continues a Goal after queued message deletion (%s)",
     async (when) => {
       const runId = randomUUID();
@@ -110,7 +112,8 @@ export function registerGoalAutomaticContinuationCases(
       if (withRefresh) {
         await progressCardStore.put(sessionKey, { markdown: "Waiting" }, scope().agentId);
       }
-      if (when === "replacement") {
+      let evictedRoomEvent = false;
+      if (when === "replacement" || when === "room event") {
         await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
       }
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
@@ -168,6 +171,28 @@ export function registerGoalAutomaticContinuationCases(
       using _ = vi
         .spyOn(goalContinuation, "enqueueTurnSuccessor")
         .mockImplementationOnce(async (params) => {
+          if (when === "room event") {
+            const room = createQueueTestRun(
+              {
+                prompt: "A room update",
+                messageId: priorId,
+                currentInboundEventKind: "room_event",
+                onQueueDisposition: (reason) => {
+                  evictedRoomEvent = reason === "queue-cap-old";
+                },
+              },
+              { ...params.base.run, terminalReplyExpectation: "optional" },
+            );
+            enqueueFollowupRun(
+              params.queueKey,
+              room,
+              params.settings,
+              "message-id",
+              params.runFollowup,
+              false,
+              { storePath: params.storePath },
+            );
+          }
           const enqueued = await select(params);
           hadSuccessor = enqueued;
           if (when === "claimed") {
@@ -200,6 +225,7 @@ export function registerGoalAutomaticContinuationCases(
       await expectDrained();
       expect(hadSuccessor).toBe(when === "after" || when === "claimed");
       expect(yielded).toBe(when === "claimed");
+      expect(evictedRoomEvent).toBe(when === "room event");
       expect(deleted).toMatchObject({ aborted: true, runIds: [runId] });
       if (withRefresh) {
         expect((await progressCardStore.get(sessionKey, scope().agentId))?.markdown).toBe(

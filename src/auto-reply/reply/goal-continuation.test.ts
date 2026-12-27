@@ -1007,6 +1007,7 @@ describe("Goal parked behind a command turn", () => {
     if (!input) {
       throw new Error("Missing claimed input");
     }
+    children.mockResolvedValue([{ runId: "pending-child" }]);
     claim.failedBeforeExecution = true;
     input.custody.failure = failure;
     releaseSessionControllerClaim(claim);
@@ -1016,10 +1017,31 @@ describe("Goal parked behind a command turn", () => {
     } else {
       await claim.settlement.promise;
     }
+    await waitForGatewayRootWorkIdle({});
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    children.mockResolvedValue([]);
     await settleCommand(sessionKey);
     await resumeParkedGoal(sessionKey, "settle-run");
     expect(enqueueFollowupRun).toHaveBeenCalledTimes(wakes);
+  });
+
+  it("resumes the original Goal when a refused refresh was the last blocker", async () => {
+    const { claim } = await claimWaitingInput(true);
+    const [input] = claim.inputs;
+    if (!input) {
+      throw new Error("Missing claimed input");
+    }
+    const failure = new OperatorRefusalError("access-ended");
+    claim.failedBeforeExecution = true;
+    input.custody.failure = failure;
+    releaseSessionControllerClaim(claim);
+    await expect(input.settlement.promise).rejects.toBe(failure);
+    await expect(claim.settlement.promise).rejects.toThrow("Source cleanup failed");
+    await waitForGatewayRootWorkIdle({});
+    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+      ["goal", identity.sessionId, identity.goalId, "run-1"].join(":"),
+    );
   });
 
   it("keeps Gateway drain waiting during the queued refresh Goal recheck", async () => {
