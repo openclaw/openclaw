@@ -233,18 +233,23 @@ private fun WearUiState.displayedTalkStartFailure(): WearRealtimeTalkSnapshot? =
 
 private fun WearUiState.recoverableTalkStart(): WearRealtimeTalkSnapshot? = talkStartToRestore ?: displayedTalkStartFailure()
 
+private fun WearUiState.pendingLegacyNotice(unansweredStart: WearRealtimeTalkSnapshot? = null): WearLegacyTalkNotice? {
+  val target = selectedSession ?: sessionToRestore ?: return legacyTalkNotice
+  if (target.gatewayRoute != null) return null
+  return when {
+    unansweredStart != null -> WearLegacyTalkNotice(target.phoneNodeId, unansweredStart.statusText)
+    displayedTalkStartFailure() != null -> WearLegacyTalkNotice(target.phoneNodeId, "")
+    else -> legacyTalkNotice
+  }
+}
+
 internal fun WearUiState.resetForPhoneChange(
   nodeId: String?,
   unansweredStart: WearRealtimeTalkSnapshot? = null,
 ): WearUiState {
   val target = selectedSession ?: sessionToRestore
   val restore = target?.takeIf { it.gatewayRoute != null && (nodeId == null || it.phoneNodeId == nodeId) }
-  val notice =
-    if (unansweredStart != null && target != null && target.gatewayRoute == null) {
-      WearLegacyTalkNotice(target.phoneNodeId, unansweredStart.statusText)
-    } else {
-      legacyTalkNotice
-    }
+  val notice = pendingLegacyNotice(unansweredStart)
   return WearUiState(
     draftNotice = draftNotice,
     sessionToRestore = restore,
@@ -258,11 +263,11 @@ internal fun WearUiState.retainTalkStartFor(
   phoneNodeId: String,
   connected: Boolean = true,
 ): WearUiState {
-  val notice = legacyTalkNotice?.takeIf { it.phoneNodeId == phoneNodeId }
+  val notice = (if (connected) legacyTalkNotice else pendingLegacyNotice())?.takeIf { it.phoneNodeId == phoneNodeId }
   if (connected && notice != null && session?.phoneNodeId == phoneNodeId && session.gatewayRoute == null) {
     return clearTalk().copy(talkStartFailed = true, realtimeTalk = WearRealtimeTalkSnapshot().startFailure(null, notice.message))
   }
-  val target = selectedSession ?: sessionToRestore
+  val target = selectedSession ?: sessionToRestore?.takeIf { it.gatewayRoute != null }
   val recovery = recoverableTalkStart()
   if (connected && target != null && wearTranscriptRequestIsCurrent(target, session, phoneNodeId)) {
     return if (recovery == null) this else copy(realtimeTalk = recovery, talkStartFailed = true, talkStartToRestore = null)
@@ -292,14 +297,6 @@ private fun WearUiState.clearSessionSearch(): WearUiState =
     sessionSearchNextOffset = null,
   )
 
-private fun WearUiState.withoutSessionRoster(): WearUiState =
-  clearSessionSearch().copy(
-    connected = false,
-    sessions = emptyList(),
-    selectedSession = null,
-    sessionToRestore = selectedSession ?: sessionToRestore,
-  )
-
 private fun WearUiState.clearTalk(
   restore: WearRealtimeTalkSnapshot? = null,
   notice: WearLegacyTalkNotice? = null,
@@ -315,8 +312,17 @@ private fun WearUiState.clearTalk(
   )
 
 private fun WearUiState.disconnected(): WearUiState {
-  val restore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null }
-  return withoutSessionRoster().clearReplyState().clearTalk(restore, legacyTalkNotice)
+  val target = selectedSession ?: sessionToRestore
+  val restore = recoverableTalkStart()?.takeIf { target?.gatewayRoute != null }
+  return clearSessionSearch()
+    .clearReplyState()
+    .clearTalk(restore, pendingLegacyNotice())
+    .copy(
+      connected = false,
+      sessions = emptyList(),
+      selectedSession = null,
+      sessionToRestore = target,
+    )
 }
 
 private fun WearUiState.clearConversationContext(): WearUiState =
@@ -1578,10 +1584,10 @@ internal class WearViewModel(
             reloadForPreferredPhone(WearPhoneChange.Uncertain)
             return@launch
           }
-          cancelPendingRealtimeTalkStart()
+          disconnectRealtimeTalk()
           markDisconnectedContext(mutableState.value.phoneNodeId)
           mutableState.update {
-            it.withoutSessionRoster().clearReplyState().copy(
+            it.disconnected().copy(
               loading = false,
               phoneNodeId = null,
               gatewayRoute = null,

@@ -831,6 +831,46 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun failedRosterRefreshDoesNotRestoreLegacyLiveContentUnderAReusedChatKey() = assertRosterRecovery(legacy = true)
+
+  @Test
+  fun failedRosterRefreshRestoresLiveContentOnlyWithAMatchingGateway() = assertRosterRecovery(legacy = false)
+
+  private fun assertRosterRecovery(legacy: Boolean) =
+    withFlow { flow ->
+      if (legacy) {
+        flow.gatewayRoute = null
+        flow.vm.refresh()
+        flow.idle()
+      }
+      val original = checkNotNull(flow.state.selectedSession)
+      val refusal =
+        WearRealtimeTalkSnapshot(
+          attemptId = "start-a",
+          status = WearRealtimeTalkStatus.ERROR,
+          statusText = "Stop Talk on your phone.",
+          conversation = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply")),
+        )
+      val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
+      state.value = flow.state.copy(realtimeTalk = refusal, talkStartFailed = true)
+      flow.sessionsFails = true
+      flow.vm.refresh()
+      flow.idle()
+      assertNull(flow.state.selectedSession)
+      val unavailable = flow.state.realtimeTalk
+      flow.sessionsFails = false
+      flow.sessionList = """[{"key":"${original.key}","displayName":"Reconnected chat","hasActiveRun":false}]"""
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(original.key, flow.state.selectedSession?.key)
+      assertTrue(flow.state.talkStartFailed)
+      val notice = WearRealtimeTalkSnapshot(status = WearRealtimeTalkStatus.ERROR, statusText = "")
+      assertEquals(if (legacy) notice else refusal, flow.state.realtimeTalk)
+      assertEquals(WearRealtimeTalkSnapshot(), unavailable)
+      assertFalse(flow.state.realtimeCapturing)
+    }
+
+  @Test
   fun displayedLiveRefusalSurvivesRediscoveryOnlyInTheOriginalChat() =
     withFlow { flow ->
       val refusal =
