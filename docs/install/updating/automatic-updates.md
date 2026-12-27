@@ -116,6 +116,10 @@ interrupted activation.
 When updating a node by hand, use the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the node.
 Reinstalling keeps the service’s `NODE_EXTRA_CA_CERTS` path. To change it, set `NODE_EXTRA_CA_CERTS` when you reinstall.
 
+On Linux, the node keeps a proxy you set in the shell with `OPENCLAW_PROXY_URL`. If an older installation uses a different proxy from the one in `.env` or `gateway.env`, set the one you want in the shell on the first reinstall. On macOS and Windows, the service uses the current environment each time you reinstall.
+
+To stop using the [proxy](/security/network-proxy), first remove `proxy.proxyUrl` from config and `OPENCLAW_PROXY_URL` from the state directory's `.env` if present. If you use the default state directory, also remove `OPENCLAW_PROXY_URL` from `~/.config/openclaw/gateway.env` if present. Then clear the service's saved value with `OPENCLAW_PROXY_URL= npx -y openclaw@latest node install --force`.
+
 ## Auto-updater
 
 Gateway automatic updates are off by default. Enable them in

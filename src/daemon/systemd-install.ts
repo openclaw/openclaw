@@ -316,9 +316,8 @@ async function writeSystemdUnit(
         return restored;
       };
       const publish = async () => {
-        const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
-          resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
-        );
+        const prior = resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env));
+        const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(prior?.environment);
         const { entries: stateDirDotEnvEntries, skippedShellReferenceKeys } =
           readStateDirDotEnvFromStateDir(stateDir);
         const stateDirDotEnvVars = new Map(
@@ -393,6 +392,17 @@ async function writeSystemdUnit(
           ...stateDirDotEnvVars.keys(),
           ...skippedShellReferenceKeys,
         ]);
+        if (isNodeSystemdEnvironment(environment ?? env)) {
+          if (environmentValueSources?.OPENCLAW_PROXY_URL) {
+            managedKeysToDrop.add("OPENCLAW_PROXY_URL");
+            stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
+          } else if (
+            !environment?.OPENCLAW_PROXY_URL &&
+            hasEnvironmentFileSource(prior?.environmentValueSources?.OPENCLAW_PROXY_URL)
+          ) {
+            managedKeysToDrop.delete("OPENCLAW_PROXY_URL");
+          }
+        }
         const { existing, literalShellReferenceKeys } = existingEnvironment;
         const operatorOnly = Object.fromEntries(
           Object.entries(existing).filter(([key, value]) => {

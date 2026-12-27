@@ -37,7 +37,11 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
-import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
+import {
+  hasEnvironmentFileSource,
+  omitProcessLocalServiceEnv,
+  readManagedServiceEnvKeysFromEnvironment,
+} from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import {
@@ -47,6 +51,7 @@ import {
 } from "../../daemon/systemd.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -92,6 +97,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   commands?: string[];
   allCommands?: boolean;
   authFromEnv?: boolean;
+  shellProxyUrl?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -313,8 +319,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const shellConfig = resolveConfigPath(process.env);
-  const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
-  const freshShellConfig = resolveConfigPath(resolveStartupEnv(freshShellEnv));
+  const freshShellEnv = resolveStartupEnv({
+    ...process.env,
+    OPENCLAW_CONFIG_PATH: undefined,
+    OPENCLAW_PROXY_URL: undefined,
+  });
+  const freshShellConfig = resolveConfigPath(freshShellEnv);
 
   const recordedRuntime =
     opts.runtime === undefined &&
@@ -372,13 +382,33 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warn,
     title: "Node daemon runtime",
   });
+  const shellCaEnv = omitProcessLocalServiceEnv(process.env);
+  const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const proxyFromFile = hasEnvironmentFileSource(
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
+  );
+  const systemd = process.platform === "linux";
+  const savedProxy = systemd ? installedEnv.OPENCLAW_PROXY_URL : undefined;
+  const explicitProxy =
+    systemd &&
+    (opts.shellProxyUrl !== undefined ||
+      (savedProxy !== undefined &&
+        readManagedServiceEnvKeysFromEnvironment(installedEnv).has("OPENCLAW_PROXY_URL")));
+  const currentProxyUrl = explicitProxy
+    ? opts.shellProxyUrl
+    : resolveEnvironmentValue(installEnv, "OPENCLAW_PROXY_URL");
+  const proxyFromDotEnv =
+    systemd &&
+    !explicitProxy &&
+    currentProxyUrl !== undefined &&
+    currentProxyUrl === freshShellEnv.OPENCLAW_PROXY_URL;
+  const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
+  const proxyUrl = currentProxyUrl ?? savedProxy;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(
-        omitProcessLocalServiceEnv(process.env),
-        omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {}),
-      ),
+      OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
+      NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
@@ -387,6 +417,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     // runtime toolchain on PATH for sibling binaries when needed.
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
+  if (explicitProxy && proxyUrl?.trim()) {
+    environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS = "OPENCLAW_PROXY_URL";
+  }
   if (gatewayTarget?.kind === "openclaw-id") {
     // This service resumes an enrolled key, not the installing shell's WebSocket credentials.
     delete environment.OPENCLAW_GATEWAY_TOKEN;
@@ -477,6 +510,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               environment.NODE_EXTRA_CA_CERTS ===
                 existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
                 ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
+              ...((explicitProxy || proxyFromDotEnv) && !keepProxyFile
+                ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
                 : {}),
               ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH
                 ? { OPENCLAW_CONFIG_PATH: installedConfigSource }
