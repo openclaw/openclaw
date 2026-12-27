@@ -573,6 +573,8 @@ const incompleteRecovery =
   "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.";
 const invalidRecovery =
   "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.";
+const startupRecovery =
+  "Auto Review stopped before preparing a review. Check the Git target, review options and sandbox defaults. If they are correct, verify the installed skill and retry.";
 
 function posixTerminal(terminal: { code: number; stdout: string; stderr: string }) {
   const run = context.sandbox!.run;
@@ -611,12 +613,53 @@ it.each(["python", "native"] as const)(
     expect(failure.message).toBe(
       guest === "python"
         ? "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry."
-        : invalidRecovery,
+        : startupRecovery,
     );
     expect(admitted).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  [
+    "python",
+    "usage: autoreview [options]\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY: 'P4'",
+    "Supply maxPriority from P0 through P3, or correct AUTOREVIEW_MAX_PRIORITY in the sandbox, then retry.",
+  ],
+  [
+    "python",
+    "usage: autoreview [options]\nautoreview: error: invalid helper option",
+    startupRecovery,
+  ],
+  [
+    "native",
+    "usage: autoreview [options]\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY: 'P4'",
+    startupRecovery,
+  ],
+  ["windows", "", startupRecovery],
+] as const)("provides fixed %s guidance for a refused startup", async (guest, stderr, guidance) => {
+  const empty = { code: 2, report: null, status: null };
+  if (guest === "windows") {
+    windowsExchange([empty], 2);
+  } else {
+    guestKind = guest;
+    exitBeforeFirstPosixPass(json(empty, 2, `${stderr}\n${rejectedFinding}`));
+  }
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(guidance);
+  expect(admitted).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("keeps an incomplete startup envelope separate from a refused setting", async () => {
+  guestKind = "python";
+  const stderr =
+    "usage: autoreview\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY: 'P4'";
+  exitBeforeFirstPosixPass(json({ code: 2, report: null }, 2, stderr));
+  await expect(execute({})).rejects.toThrow(invalidRecovery);
+  expect(admitted).not.toHaveBeenCalled();
+});
 
 const cleanTerminal = {
   code: 0,
