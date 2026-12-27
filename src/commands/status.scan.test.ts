@@ -275,6 +275,37 @@ describe("status scans", () => {
     expectCall(mocks.getUpdateCheckResult, { fetchGit: false, includeRegistry: false });
   });
 
+  it.each([false, true])(
+    "reports channel config errors only while the local Gateway is down (reachable=%s)",
+    async (gatewayReachable) => {
+      const snapshot = createTestConfigSnapshot(cfg, cfg, "/tmp/openclaw.json");
+      const issues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
+      mocks.readConfigFileSnapshotWithPluginMetadata.mockImplementation(async (options) => ({
+        snapshot: options?.skipPluginValidation ? snapshot : { ...snapshot, valid: false, issues },
+      }));
+      const result = await collectStatusScanOverview({
+        commandName: "status",
+        opts: createStatusGatewayProbeBudget(1234),
+        showSecrets: false,
+        gatewaySnapshot: {
+          gatewayConnection: { url, urlSource: "local loopback", message: "" },
+          remoteUrlMissing: false,
+          gatewayMode: "local",
+          gatewayProbeAuth: {},
+          gatewayProbe: gatewayReachable ? reachableProbe : null,
+          gatewayReachable,
+          gatewaySelf: null,
+        },
+      });
+      expect(result.configDiagnostics).toEqual(
+        gatewayReachable ? null : { path: "/tmp/openclaw.json", issues },
+      );
+      expect(mocks.readConfigFileSnapshotWithPluginMetadata).toHaveBeenCalledTimes(
+        gatewayReachable ? 1 : 2,
+      );
+    },
+  );
+
   it("uses gateway fallback overrides for channels.status when requested", async () => {
     const sourceConfig: OpenClawConfig = { session: { dmScope: "per-peer" } };
     mocks.readConfigFileSnapshotWithPluginMetadata.mockResolvedValue({

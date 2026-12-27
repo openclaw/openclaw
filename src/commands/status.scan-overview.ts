@@ -180,7 +180,7 @@ export async function collectStatusScanOverview(params: {
   const skipMissingConfig = coldStart && params.allowMissingConfigFastPath === true;
   const sourceConfig = skipMissingConfig ? {} : snapshot.sourceConfig;
   const loadedConfig = skipMissingConfig ? {} : snapshot.runtimeConfig;
-  const configDiagnostics =
+  let configDiagnostics: StatusScanOverviewResult["configDiagnostics"] =
     skipMissingConfig || snapshot.valid ? null : { path: snapshot.path, issues: snapshot.issues };
   const { resolvedConfig: cfg, diagnostics } = skipMissingConfig
     ? { resolvedConfig: loadedConfig, diagnostics: [] }
@@ -270,6 +270,27 @@ export async function collectStatusScanOverview(params: {
   setProgressLabel("probingGateway");
   const gatewaySnapshot = await bootstrap.gatewayProbePromise;
   params.progress?.tick();
+  if (
+    !configDiagnostics &&
+    snapshot.exists &&
+    gatewaySnapshot.gatewayMode === "local" &&
+    !gatewaySnapshot.gatewayReachable
+  ) {
+    // The first read skips channel and plugin schemas, and those can be what keeps the Gateway down.
+    configDiagnostics = await measureCliCommandStartup(
+      "status.config-validation",
+      async () => {
+        const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
+        const validated = await readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(
+          () => null,
+        );
+        return validated && !validated.snapshot.valid
+          ? { path: validated.snapshot.path, issues: validated.snapshot.issues }
+          : null;
+      },
+      { config: cfg, env },
+    );
+  }
   const signal = getAsyncWorkSignal();
   let runtimeDegradation: StatusScanOverviewResult["runtimeDegradation"] = null;
   if (gatewaySnapshot.gatewayReachable) {
