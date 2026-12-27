@@ -545,6 +545,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
         catalog: this.catalog,
         metadata: this.metadataState,
+        linkedModel: this.metadataState.modelSelectionPolicy?.restricted
+          ? undefined
+          : this.initialModel || undefined,
       },
       this.effectiveModel,
     );

@@ -941,7 +941,7 @@ it.each([
   await waitForFast(() => expect(offered().modelCatalog).toHaveLength(partial.models.length));
   flush();
   expect(control.selected).toBe("openai/gpt-5.6-sol");
-  expect(control.thinkingLevel).toBe("high");
+  expect(control.thinkingLevel).toBe("");
   offered().onFastModeSelect?.("on", "new-session:main");
   expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
   expect(stored()).toBe("high");
@@ -963,13 +963,32 @@ it.each([{ pendingProviders: ["openai"] }, { refreshFailed: true }])(
     await waitForFast(() => expect(request).toHaveBeenCalled());
     flush();
     expect(control.selected).toBe("openai/gpt-5.6-sol");
-    expect(control.thinkingLevel).toBe("high");
+    expect(control.thinkingLevel).toBe("");
     expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
     await publish(effortModels);
     await waitForFast(() => expect(control.selected).toBe(""));
     expect(saved()?.model).toBeUndefined();
   },
 );
+
+it("does not send an unchecked effort for a kept model without a row", async () => {
+  const { control, load, request, publish, emitCatalogChanged, save, offered, saved } =
+    setupRemembered();
+  save({ model: "openai/gpt-5.6-sol", thinkingLevel: "xhigh" });
+  load();
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+
+  request.mockResolvedValue({ models: effortModels, pendingProviders: ["openai"] });
+  emitCatalogChanged();
+
+  await waitForFast(() => expect(offered().modelCatalog).toHaveLength(effortModels.length));
+  flush();
+  expect(control.selected).toBe("openai/gpt-5.6-sol");
+  expect(control.thinkingLevel).toBe("");
+  expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "xhigh" });
+});
 
 it("keeps a restricted selection that a partial answer omits", async () => {
   const { control, load, request, emitCatalogChanged, save, offered, saved } = setupRemembered();
@@ -987,7 +1006,7 @@ it("keeps a restricted selection that a partial answer omits", async () => {
   await waitForFast(() => expect(offered().modelCatalog).toHaveLength(effortModels.length));
   flush();
   expect(control.selected).toBe("openai/gpt-5.6-sol");
-  expect(control.thinkingLevel).toBe("high");
+  expect(control.thinkingLevel).toBe("");
   expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
 });
 

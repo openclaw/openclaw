@@ -366,7 +366,17 @@ export abstract class NewSessionModelSelection {
         thinkingLevel: remembered,
         keepUnlisted: true,
       }).thinkingLevel;
-      if (this.withheldThinkingLevel) {
+      const unchecked =
+        options.metadata.hasSnapshot &&
+        !options.metadata.displayOnly &&
+        model &&
+        model !== options.linkedModel &&
+        (!this.agentRuntime || this.agentRuntime === "openclaw") &&
+        !resolveDraftModelTarget(model, undefined, options.catalog, this.agentRuntime)?.entry;
+      if (unchecked) {
+        this.thinkingLevel = "";
+        this.withheldThinkingLevel = remembered;
+      } else if (this.withheldThinkingLevel) {
         this.thinkingLevel = roster;
       }
       return;
