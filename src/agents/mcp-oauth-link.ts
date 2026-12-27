@@ -1,12 +1,26 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import { resolveGatewayPort } from "../config/paths.js";
+import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { configuredMcpOAuthClient, reusableMcpOAuthDiscoveryState } from "./mcp-oauth-provider.js";
+import {
+  isMcpOAuthAttemptAdmitted,
+  readMcpOAuthAttemptSession,
+  resolveMcpOAuthSession,
+} from "./mcp-oauth-session-admission.js";
 import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
+import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
-import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
+import {
+  assertMcpOAuthClientRedirect,
+  completeOAuthCallback,
+  startMcpOAuthAuthorization,
+} from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export const MCP_OAUTH_LINK_CALLBACK_PATH = "/oauth/mcp/callback";
@@ -29,6 +43,7 @@ type ConnectionParams = {
   cfg: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  serverEnabled?: boolean;
 };
 
 type SharedConnection = { config: ResolvedHttpMcpTransportConfig };
@@ -41,6 +56,7 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
         config: params.cfg,
         metadata: params.metadata,
         serverName: params.serverName,
+        serverEnabled: params.serverEnabled,
       });
     if (connection) {
       return {
@@ -57,26 +73,47 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
 }
 
 export async function startOperatorMcpOAuthLink(
-  params: ConnectionParams & { assertCurrent?: () => void },
+  params: ConnectionParams & {
+    session?: { agentId?: string; sessionKey: string };
+    assertCurrent?: () => void;
+  },
   connection?: SharedConnection,
 ): Promise<McpOAuthLinkStart> {
   const { identity, config } = resolveConnection(params, connection);
   const redirectUrl = resolveMcpOAuthLinkRedirectUrl(params.cfg);
   try {
     params.assertCurrent?.();
+    const session =
+      params.serverEnabled === true && params.session
+        ? resolveMcpOAuthSession(params.cfg, params.session)
+        : undefined;
     const stored = await readMcpOAuthStore(identity.storeKey);
-    const state = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams.get("state");
+    const pendingUrl = URL.parse(stored.lastAuthorizationUrl ?? "");
+    const state = pendingUrl?.searchParams.get("state");
+    const discovery = reusableMcpOAuthDiscoveryState(stored.discoveryState, config.oauth);
+    const endpoint = URL.parse(
+      discovery?.authorizationServerMetadata?.authorization_endpoint ?? "",
+    );
     params.assertCurrent?.();
+    assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
+      isDeepStrictEqual(readMcpOAuthAttemptSession(stored), session) &&
+      isMcpOAuthStoreBoundToClient(stored, configuredMcpOAuthClient(config.oauth)) &&
       stored.codeVerifier &&
+      (config.oauth?.clientSecret === undefined ||
+        (pendingUrl?.origin === endpoint?.origin && pendingUrl?.pathname === endpoint?.pathname)) &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+        : await startMcpOAuthAuthorization(
+            identity,
+            await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
+            { redirectUrl, session },
+          );
     params.assertCurrent?.();
     return result.status === "authorized"
       ? { status: "authorized", serverName: params.serverName }
@@ -129,12 +166,25 @@ export async function completeOperatorMcpOAuthLink(
     ) {
       return "expired";
     }
+    const readConfig = createRuntimeConfigReader(params.cfg);
+    const session = readMcpOAuthAttemptSession(stored);
+    const isAdmitted = () => isMcpOAuthAttemptAdmitted(readConfig(), params.serverName, session);
+    if (!isAdmitted()) {
+      return "expired";
+    }
     const iss = callback.searchParams.get("iss");
-    return await completeOAuthCallback(identity, config, {
-      code,
-      state,
-      ...(iss === null ? {} : { iss }),
-    });
+    return await completeOAuthCallback(
+      identity,
+      {
+        resolveConfig: () => resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
+        isAdmitted,
+      },
+      {
+        code,
+        state,
+        ...(iss === null ? {} : { iss }),
+      },
+    );
   } catch (error) {
     throw await createMcpOAuthSignInError(
       error,

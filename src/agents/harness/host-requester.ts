@@ -40,6 +40,7 @@ export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRun
     modelFallbacksOverride: attempt.modelFallbacksOverride,
     skipPreparedUserTurnMessage: attempt.skipPreparedUserTurnMessage,
     githubPublicationAvailable: attempt.githubPublicationAvailable,
+    sessionMcpServers: attempt.toolOverrides?.mcpServers && { ...attempt.toolOverrides.mcpServers },
     sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
     recordedInputProvenance: attempt.inputProvenance
       ? undefined

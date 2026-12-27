@@ -1,7 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import type { McpToolCatalogDiagnostic } from "../agents/agent-bundle-mcp-catalog.types.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import {
+  resolveMcpOAuthClientSecret,
+  type McpOAuthClientSecretResolver,
+} from "../agents/mcp-oauth-client-secret.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
@@ -76,11 +81,21 @@ export async function probeMcpServers(
 ) {
   const { recoverMcpDockerServers } = await import("../agents/mcp-docker-recovery.js");
   await recoverMcpDockerServers(Object.values(servers));
+  const secretFailures = new Map<string, string>();
+  const resolveOAuthClientSecret: McpOAuthClientSecretResolver = async (name, server) => {
+    try {
+      return await resolveMcpOAuthClientSecret(config, name, server);
+    } catch (err) {
+      secretFailures.set(name, formatErrorMessage(err));
+      throw err;
+    }
+  };
   const runtime = await createSessionMcpRuntime({
     sessionId,
     workspaceDir: process.cwd(),
     cfg: { ...config, mcp: { ...config.mcp, servers } },
     manifestRegistry: { plugins: [] },
+    resolveOAuthClientSecret,
   });
   let result: Awaited<ReturnType<typeof readMcpProbeResult>>;
   let cleanupError: string | undefined;
@@ -94,7 +109,21 @@ export async function probeMcpServers(
       cleanupError = `${formatErrorMessage(err)}. Rerun this command; if local cleanup still fails, restart the process that owns the MCP connection.`;
     }
   }
-  return { ...result, ...(cleanupError ? { cleanupError } : {}) };
+  const diagnostics: McpToolCatalogDiagnostic[] = [];
+  for (const diagnostic of result.diagnostics) {
+    const { serverName, safeServerName, launchSummary, promptMessage } = diagnostic;
+    const server = servers[serverName];
+    if (promptMessage && server) {
+      await resolveOAuthClientSecret(serverName, server).catch(() => undefined);
+    }
+    const message = secretFailures.get(serverName);
+    diagnostics.push(message ? { serverName, safeServerName, launchSummary, message } : diagnostic);
+  }
+  return {
+    ...result,
+    diagnostics,
+    ...(cleanupError ? { cleanupError } : {}),
+  };
 }
 
 export function resolveMcpProbeIssue(params: {

@@ -130,6 +130,10 @@ one sign-in. To give each person their own account, see
 The next message can use the account; you do not need to restart the Gateway. You can
 also ask the agent to connect in a direct chat and use its **Sign in** button.
 
+If a server is turned off for everyone but on in one chat, connect from that chat and
+keep the server on there until the page says you're connected. Turning it off first
+makes the sign-in link expire.
+
 To sign out, run `openclaw mcp logout docs`. If sign-in gets stuck, sign out and try
 again.
 
@@ -176,6 +180,41 @@ instead of signing in again:
 ```bash
 openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"authProfileId":"docs:mcp"}}'
 ```
+
+### Pre-registered OAuth clients
+
+If the provider requires your own OAuth app, set `auth: "oauth"` and add the app's
+client ID and exact issuer to the server's `oauth` settings. For a confidential client,
+use a [SecretRef](/gateway/secrets) for the secret:
+
+The issuer must use HTTPS, except that a loopback issuer may use HTTP.
+With a client secret, sign-in and refresh always verify the certificates of the issuer and
+token endpoint, even with `sslVerify: false`. For a private CA, set
+[`NODE_EXTRA_CA_CERTS`](/help/environment) to its PEM file before OpenClaw starts.
+
+```json5 validate=false
+{
+  clientId: "your-client-id",
+  issuer: "https://accounts.google.com",
+  clientSecret: { source: "env", provider: "default", id: "MCP_CLIENT_SECRET" },
+}
+```
+
+Register the exact callback URL for each way you sign in:
+
+| Sign-in                                     | Callback                                                             |
+| ------------------------------------------- | -------------------------------------------------------------------- |
+| Chat, or `mcp login` with a running Gateway | `/oauth/mcp/callback` on your Gateway                                |
+| Settings                                    | `/oauth/provider/callback` on your Gateway                           |
+| `mcp login` with the Gateway stopped        | `oauth.redirectUrl` (default `http://127.0.0.1:8989/oauth/callback`) |
+
+If you set `oauth.redirectUrl`, it must match the callback used for sign-in. Changing
+the client or issuer requires a new sign-in. The client secret stays out of the stored
+sign-in record. This works only for the shared sign-in, and you cannot combine it with
+`oauth.authProfileId` or `oauth.clientMetadataUrl`. Set it on a remote server in
+`mcp.servers`; stdio and node-hosted servers reject it.
+
+For a pre-registered Google client, OpenClaw adds `access_type=offline` and `prompt=consent` at sign-in so Google can issue a new refresh token each time, including after `mcp logout`. Google shows its consent screen at every sign-in. [Google's offline access documentation](https://developers.google.com/identity/protocols/oauth2/web-server#offline) (checked December 26, 2026).
 
 ### Separate accounts for each person
 

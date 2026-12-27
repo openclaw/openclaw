@@ -82,6 +82,7 @@ export type GuardedFetchOptions = {
   proxyEnv?: NodeJS.ProcessEnv;
   resolveDispatcherPolicy?: (url: URL) => PinnedDispatcherPolicy | undefined;
   retainAuthorizationRedirectHostnameAllowlist?: string[];
+  validateRedirect?: (from: URL, to: URL) => void;
   mode?: GuardedFetchMode;
   pinDns?: boolean;
   /** @deprecated use `mode: "trusted_env_proxy"` for trusted/operator-controlled URLs. */
@@ -680,6 +681,7 @@ async function fetchWithSsrFGuardInternal(
           throw new Error(`Redirect missing location header (${response.status})`);
         }
         const nextParsedUrl = new URL(location, parsedUrl);
+        params.validateRedirect?.(parsedUrl, nextParsedUrl);
         const nextUrl = nextParsedUrl.toString();
         const retainedAuthorization = resolveRetainedAuthorizationForRedirect({
           init: currentInit,

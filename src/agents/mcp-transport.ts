@@ -18,6 +18,7 @@ import {
   OpenClawSSEClientTransport,
   OpenClawStreamableHTTPClientTransport,
 } from "./mcp-http-transport.js";
+import type { McpOAuthClientSecretResolver } from "./mcp-oauth-client-secret.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
@@ -84,6 +85,7 @@ export function resolveMcpTransport(
     requestHeaders?: Record<string, string>;
     modernClientCapabilities?: ClientCapabilities;
     beforeRequest?: () => void;
+    resolveOAuthClientSecret?: McpOAuthClientSecretResolver;
   },
 ): ResolvedMcpTransport | null {
   const resolved = resolveMcpTransportConfig(serverName, rawServer);
@@ -166,9 +168,19 @@ export function resolveMcpTransport(
             timeoutMs: resolved.requestTimeoutMs,
             beforeRequest: options?.beforeRequest,
             headers,
+            oauth: resolved.oauth,
           }),
           identity: oauthIdentity,
           config: resolved.oauth,
+          resolveExchangeConfig: async () => {
+            if (options?.resolveOAuthClientSecret) {
+              return (await options.resolveOAuthClientSecret(serverName, resolved)).oauth;
+            }
+            const { resolveSessionMcpOAuthTransport } =
+              await import("./mcp-oauth-client-secret.js");
+            return (await resolveSessionMcpOAuthTransport(options?.cfg, serverName, resolved))
+              .oauth;
+          },
         })
       : baseFetch;
   if (resolved.transportType === "streamable-http") {

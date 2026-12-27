@@ -1,6 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { requesterMcpOAuthStoreKeyPrefix } from "../agents/mcp-oauth-identity.js";
+import {
+  operatorMcpOAuthIdentity,
+  requesterMcpOAuthStoreKeyPrefix,
+} from "../agents/mcp-oauth-identity.js";
+import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
+import { McpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SecretRef } from "../config/types.secrets.js";
 
 const mocks = vi.hoisted(() => ({
   complete: vi.fn(),
@@ -25,8 +32,14 @@ import { createRequest, createResponse } from "./server-http.test-harness.js";
 
 const SERVER_URL = "https://calendar.example.com/mcp";
 const STORE_KEY = `${requesterMcpOAuthStoreKeyPrefix("calendar", SERVER_URL)}fedcba9876543210`;
+const SHARED_STORE_KEY = operatorMcpOAuthIdentity("calendar", SERVER_URL).storeKey;
 const AUTHORIZATION_URL =
   "https://accounts.example.com/authorize?state=state-1234567890&client_id=openclaw";
+const SHARED_PENDING = {
+  lastAuthorizationUrl: AUTHORIZATION_URL,
+  redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+};
+const session = { agentId: "main", sessionKey: "agent:main:owner-chat" };
 const server = {
   url: SERVER_URL,
   transport: "streamable-http",
@@ -36,6 +49,31 @@ const server = {
 
 function callbackConfig(serverName = "calendar"): OpenClawConfig {
   return { mcp: { servers: { [serverName]: server } } };
+}
+
+function sharedCallbackConfig(clientSecret?: SecretRef): OpenClawConfig {
+  return {
+    secrets: {
+      providers: {
+        private_vault: { source: "file", path: "/synthetic/private-secret", mode: "singleValue" },
+      },
+    },
+    mcp: {
+      servers: {
+        calendar: {
+          ...(clientSecret ? { enabled: false } : {}),
+          url: SERVER_URL,
+          transport: "streamable-http",
+          auth: "oauth",
+          oauth: {
+            clientId: "synthetic-client",
+            issuer: "https://accounts.example.com",
+            ...(clientSecret ? { clientSecret } : {}),
+          },
+        },
+      },
+    },
+  };
 }
 
 async function dispatch(
@@ -50,6 +88,14 @@ async function dispatch(
     { config: options?.config ?? callbackConfig(), log: { warn } },
   );
   return { handled, response, warn };
+}
+
+function selectCalendarInSession() {
+  replaceSessionEntrySync(session, {
+    sessionId: "owner-chat",
+    updatedAt: Date.now(),
+    toolOverrides: { mcpServers: { calendar: true } },
+  });
 }
 
 function expectPage(
@@ -146,6 +192,126 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
     expect(result.warn).toHaveBeenCalledOnce();
   }
 });
+
+it("shows fixed HTTPS recovery when a shared callback's discovery was downgraded", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  mocks.complete.mockRejectedValue(
+    new McpOAuthTransportError(
+      "redirected from https://private.example/discovery to http://private.example (SYNTHETIC_DETAIL)",
+      false,
+      { reason: "insecure-redirect" },
+    ),
+  );
+
+  const result = await dispatch(undefined, { config: sharedCallbackConfig() });
+
+  expectPage(result, 400, "redirected from HTTPS to HTTP");
+  expect(result.response.getBody()).toContain(
+    "Ask the provider administrator to restore HTTPS, then ask the bot to connect again.",
+  );
+  expect(result.response.getBody()).not.toMatch(
+    /private\.example|SYNTHETIC_DETAIL|authorization-code|state-1234567890|calendar|synthetic-client/,
+  );
+  expect(result.warn).toHaveBeenCalledOnce();
+});
+
+it("shows fixed certificate recovery for a validated shared callback", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  mocks.complete.mockRejectedValue(
+    new McpOAuthTransportError(
+      "certificate failure at https://private.example/token (SYNTHETIC_CERT_CODE)",
+      false,
+      { reason: "tls-certificate" },
+    ),
+  );
+
+  const result = await dispatch(undefined, { config: sharedCallbackConfig() });
+
+  expectPage(result, 400, "couldn’t verify the sign-in provider’s security certificate");
+  expect(result.response.getBody()).toContain("NODE_EXTRA_CA_CERTS");
+  expect(result.response.getBody()).not.toMatch(
+    /private\.example|SYNTHETIC_CERT_CODE|authorization-code|calendar|synthetic-client/,
+  );
+  expect(result.warn).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, { ...session, state: "an-earlier-attempt" }])(
+  "refuses a disabled server's callback without this attempt's session: %j",
+  async (authorizationSession) => {
+    selectCalendarInSession();
+    mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+    mocks.readStore.mockResolvedValue({ ...SHARED_PENDING, authorizationSession });
+
+    const config = sharedCallbackConfig({ source: "env", provider: "default", id: "UNUSED" });
+
+    expectPage(await dispatch(undefined, { config }));
+    expect(mocks.complete).not.toHaveBeenCalled();
+  },
+);
+
+it("asks for the app secret when a session's server cannot read it, before using the code", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  selectCalendarInSession();
+  mocks.readStore.mockResolvedValue({
+    ...SHARED_PENDING,
+    authorizationSession: { ...session, state: "state-1234567890" },
+  });
+  const exchange = vi.fn();
+  mocks.complete.mockImplementation(
+    async (_identity, settlement: { resolveConfig: () => Promise<unknown> }) => {
+      await settlement.resolveConfig();
+      exchange();
+      return "authorized";
+    },
+  );
+  const config = sharedCallbackConfig({
+    source: "file",
+    provider: "private_vault",
+    id: "value",
+  });
+
+  const result = await dispatch(undefined, { config });
+
+  expectPage(result, 400, "Ask the Gateway administrator to restore the OAuth app secret");
+  expect(result.response.getBody()).toContain("ask the bot to connect again");
+  expect(result.response.getBody()).not.toMatch(
+    /private_vault|private-secret|clientSecret|authorization-code|state-1234567890|calendar|synthetic-client/,
+  );
+  expect(mocks.complete).toHaveBeenCalledOnce();
+  expect(exchange).not.toHaveBeenCalled();
+  expect(result.warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("SecretRef is unresolved (file:private_vault:value)"),
+  );
+});
+
+it("keeps other client configuration failures generic", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SHARED_PENDING);
+  mocks.complete.mockRejectedValue(
+    new McpOAuthClientConfigError("The discovered issuer does not match for private.example"),
+  );
+
+  const result = await dispatch(undefined, { config: sharedCallbackConfig() });
+
+  expectPage(result, 400, "Sign-in didn’t complete");
+  expect(result.response.getBody()).not.toMatch(/app secret|issuer|private\.example/);
+});
+
+it.each(["tls-certificate", "insecure-redirect"] as const)(
+  "keeps %s failures generic for requester callbacks",
+  async (reason) => {
+    mocks.complete.mockRejectedValue(
+      new McpOAuthTransportError("sensitive certificate details", false, { reason }),
+    );
+
+    const result = await dispatch();
+
+    expectPage(result, 400, "Ask the bot to connect again.");
+    expect(result.response.getBody()).not.toMatch(/certificate|sensitive|HTTPS/i);
+  },
+);
 
 it("leaves other methods and paths unclaimed", async () => {
   const wrongMethod = await dispatch(undefined, { method: "POST" });

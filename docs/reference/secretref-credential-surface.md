@@ -121,6 +121,10 @@ The lists are generated from the source registry. Do not edit them by hand.
 - `gateway.remote.password`
 - `gateway.remote.token`
 
+#### `mcp`
+
+- `mcp.servers.*.oauth.clientSecret`
+
 #### `memory`
 
 - `memory.search.remote.apiKey`

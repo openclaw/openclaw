@@ -4,7 +4,7 @@ import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { findEdgeAuthIssue } from "../shared/gateway-edge-auth-headers.js";
 import { parseMcpTraceparentOrigin } from "./mcp-traceparent-origin.js";
-import { McpServerSchema } from "./zod-schema.mcp-server.js";
+import { McpServerSchema, NodeHostMcpServerSchema } from "./zod-schema.mcp-server.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
 import { NodeHostAgentRunsSchema, NodeHostWorkerRunsSchema } from "./zod-schema.node-host.js";
 import { SecretInputSchema } from "./zod-schema.secret-input.js";
@@ -249,7 +249,14 @@ export const NodeHostMcpServerNameSchema = McpServerNameSchema.refine(
   "MCP server name must be non-empty and must not have surrounding whitespace",
 );
 
-function createMcpServersSchema(serverNameSchema: z.ZodType<string>) {
+export type McpServersSchema<TServer extends z.ZodType = typeof McpServerSchema> = z.ZodPreprocess<
+  z.ZodRecord<z.ZodType<string>, TServer>
+>;
+
+function createMcpServersSchema<TServer extends z.ZodType>(
+  serverNameSchema: z.ZodType<string>,
+  serverSchema: TServer,
+): McpServersSchema<TServer> {
   return z.preprocess(
     (value, ctx) => {
       if (
@@ -267,7 +274,7 @@ function createMcpServersSchema(serverNameSchema: z.ZodType<string>) {
       }
       return value;
     },
-    z.record(serverNameSchema, McpServerSchema),
+    z.record(serverNameSchema, serverSchema),
   );
 }
 
@@ -287,7 +294,7 @@ export function validateHttpOrigin(value: string): boolean {
 export const McpConfigSchema = z
   .strictObject({
     sessionIdleTtlMs: z.number().finite().min(0).optional(),
-    servers: createMcpServersSchema(McpServerNameSchema).optional(),
+    servers: createMcpServersSchema(McpServerNameSchema, McpServerSchema).optional(),
     traceparentOrigins: z
       .record(
         McpServerNameSchema,
@@ -334,7 +341,10 @@ export const NodeHostSchema = z
       .optional(),
     mcp: z
       .strictObject({
-        servers: createMcpServersSchema(NodeHostMcpServerNameSchema).optional(),
+        servers: createMcpServersSchema(
+          NodeHostMcpServerNameSchema,
+          NodeHostMcpServerSchema,
+        ).optional(),
       })
       .optional(),
     skills: z

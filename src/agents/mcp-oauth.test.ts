@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { OAuthClientProvider } from "@modelcontextprotocol/client";
+import type { FetchLike, OAuthClientProvider } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRequestText as readOAuthBody } from "../../test/helpers/gateway-integration-fixtures.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { handleMcpOAuthCallback } from "../gateway/mcp-oauth-callback.js";
 import { createRequest, createResponse } from "../gateway/server-http.test-harness.js";
+import { redactSensitiveText } from "../logging/redact.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -16,6 +18,8 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { formatOperatorMcpOAuthLinkResult } from "./agent-bundle-mcp-requester-connect.js";
+import { loadMergedBundleMcpConfig } from "./bundle-mcp-config.js";
+import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import {
@@ -24,6 +28,7 @@ import {
 } from "./mcp-oauth-store.js";
 import {
   cancelMcpOAuthAuthorization,
+  completeOAuthCallback,
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
@@ -43,9 +48,15 @@ import {
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 const authMock = vi.hoisted(() => vi.fn());
+const registeredClient = (clientId: string, issuer = "https://issuer.example") => ({
+  clientId,
+  issuer,
+});
 const ROTATED_ACCESS = "gateway-token";
 // The MCP SDK stamps every credential it saves with its issuer.
 const ISSUER = "https://auth.example.com";
+const SELECTED_ISSUER = "https://configured.example/tenant";
+const OTHER_ADVERTISED_ISSUER = "https://other.example/tenant";
 const REMOTE_IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 const CALENDLY_IDENTITY = operatorMcpOAuthIdentity("Calendly", "https://mcp.calendly.com/");
 const metadataUrl = () => new URL("https://mcp.example.com/.well-known/oauth-protected-resource");
@@ -62,6 +73,67 @@ const startAuthorization = () =>
 
 const completeAuthorization = (code: string) =>
   completeMcpOAuthAuthorization(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), { code });
+
+function multiIssuerNetwork(advertised: string[]) {
+  const requests: string[] = [];
+  const fetchFn: FetchLike = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    requests.push(`${init?.method ?? "GET"} ${url.href}`);
+    if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+      return Response.json({
+        resource: REMOTE_IDENTITY.serverUrl,
+        authorization_servers: advertised,
+      });
+    }
+    if (url.href === "https://configured.example/.well-known/oauth-authorization-server/tenant") {
+      return Response.json({
+        issuer: SELECTED_ISSUER,
+        authorization_endpoint: "https://configured.example/authorize",
+        token_endpoint: "https://configured.example/token",
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_methods_supported: ["client_secret_basic"],
+        code_challenge_methods_supported: ["S256"],
+      });
+    }
+    if (url.href === "https://configured.example/token") {
+      return Response.json({
+        access_token: "selected-access",
+        refresh_token: "selected-refresh",
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    }
+    if (url.origin === new URL(OTHER_ADVERTISED_ISSUER).origin) {
+      return Response.json({
+        issuer: OTHER_ADVERTISED_ISSUER,
+        authorization_endpoint: `${OTHER_ADVERTISED_ISSUER}/authorize`,
+        token_endpoint: `${OTHER_ADVERTISED_ISSUER}/token`,
+        response_types_supported: ["code"],
+      });
+    }
+    throw new Error("unexpected request");
+  };
+  return { fetchFn, requests };
+}
+
+function seedExpiredRegisteredClient(
+  oauth: ReturnType<typeof registeredClient>,
+  authorizationServerUrl = oauth.issuer,
+): void {
+  seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+    preRegisteredClient: true,
+    clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
+    tokens: {
+      access_token: "expired-access",
+      refresh_token: "saved-refresh",
+      token_type: "Bearer",
+      issuer: oauth.issuer,
+    },
+    tokensAuthorizationServerUrl: authorizationServerUrl,
+    tokenExpiresAt: Date.now() - 1_000,
+  });
+}
 
 async function runGatewayOAuthCallback(params: {
   server: McpServerConfig;
@@ -99,24 +171,32 @@ function sendOAuthJson(response: ServerResponse, body: unknown, status = 200): v
 async function startAuthorizationServer(inject?: {
   authorizeQuery?: string;
   registerError?: string;
+  issuerPath?: string;
+  resourceMetadataPath?: string;
 }) {
   const registrations: unknown[] = [];
+  const tokenRequests: URLSearchParams[] = [];
+  const issuerPath = inject?.issuerPath ?? "";
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? "/", issuer);
-    if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+    const url = new URL(request.url ?? "/", origin);
+    if (
+      inject?.resourceMetadataPath
+        ? url.pathname === inject.resourceMetadataPath
+        : url.pathname.startsWith("/.well-known/oauth-protected-resource")
+    ) {
       return sendOAuthJson(response, {
-        resource: `${issuer}/mcp`,
+        resource: `${origin}/mcp`,
         authorization_servers: [issuer],
       });
     }
-    if (url.pathname === "/.well-known/oauth-authorization-server") {
+    if (url.pathname === `/.well-known/oauth-authorization-server${issuerPath}`) {
       return sendOAuthJson(response, {
         issuer,
         authorization_endpoint: inject?.authorizeQuery
-          ? `${issuer}/authorize?note=${encodeURIComponent(inject.authorizeQuery)}`
-          : `${issuer}/authorize`,
-        token_endpoint: `${issuer}/token`,
-        registration_endpoint: `${issuer}/register`,
+          ? `${origin}/authorize?note=${encodeURIComponent(inject.authorizeQuery)}`
+          : `${origin}/authorize`,
+        token_endpoint: `${origin}/token`,
+        registration_endpoint: `${origin}/register`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
@@ -137,6 +217,7 @@ async function startAuthorizationServer(inject?: {
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(await readOAuthBody(request));
+      tokenRequests.push(form);
       const challenge = createHash("sha256")
         .update(form.get("code_verifier") ?? "")
         .digest("base64url");
@@ -163,10 +244,13 @@ async function startAuthorizationServer(inject?: {
   });
   const address = server.address();
   assert(address && typeof address !== "string");
-  const issuer = `http://127.0.0.1:${address.port}`;
+  const origin = `http://127.0.0.1:${address.port}`;
+  const issuer = `${origin}${issuerPath}`;
   return {
+    origin,
     issuer,
     registrations,
+    tokenRequests,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -760,6 +844,523 @@ describe("MCP OAuth provider", () => {
       redirectUrl: expect.anything(),
     });
   });
+
+  itWithHome(
+    "clears a consumed callback attempt after an ordinary completion failure",
+    async () => {
+      const state = "consumed-state";
+      const failure = new Error("synthetic dependency failure");
+      seedMcpOAuthStoreForTest(
+        REMOTE_IDENTITY.storeKey,
+        {
+          codeVerifier: "fixture-verifier",
+          lastAuthorizationUrl: `https://auth.example.com/authorize?state=${state}`,
+          redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+        },
+        state,
+      );
+      authMock.mockRejectedValueOnce(failure);
+
+      await expect(
+        completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+          code: "fixture-code",
+          state,
+        }),
+      ).rejects.toBe(failure);
+
+      expect(await readPending(state)).toBeUndefined();
+      expect(await readStore()).toEqual({});
+      await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY)).resolves.toEqual({
+        state: "unauthenticated",
+      });
+    },
+  );
+
+  itWithHome("retains a saved grant while clearing a failed callback attempt", async () => {
+    const state = "consumed-state-with-grant";
+    const tokens = makeTokens("saved-access", "saved-refresh");
+    seedMcpOAuthStoreForTest(
+      REMOTE_IDENTITY.storeKey,
+      {
+        authorizationId: "saved-authorization",
+        tokens,
+        tokenExpiresAt: Date.now() + 3_600_000,
+        codeVerifier: "fixture-verifier",
+        lastAuthorizationUrl: `https://auth.example.com/authorize?state=${state}`,
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+      },
+      state,
+    );
+    authMock.mockRejectedValueOnce(new Error("synthetic dependency failure"));
+
+    await expect(
+      completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+        code: "fixture-code",
+        state,
+      }),
+    ).rejects.toThrow("synthetic dependency failure");
+
+    expect(await readStore()).toMatchObject({
+      authorizationId: "saved-authorization",
+      tokens,
+    });
+    expect(await readStore()).not.toMatchObject({
+      codeVerifier: expect.anything(),
+      lastAuthorizationUrl: expect.anything(),
+      redirectUrl: expect.anything(),
+    });
+  });
+
+  itWithHome("refuses the grant when sign-in is withdrawn just before it is saved", async () => {
+    const state = "withdrawn-before-commit";
+    const tokens = makeTokens("saved-access", "saved-refresh");
+    seedMcpOAuthStoreForTest(
+      REMOTE_IDENTITY.storeKey,
+      {
+        authorizationId: "saved-authorization",
+        tokens,
+        codeVerifier: "fixture-verifier",
+        lastAuthorizationUrl: `https://auth.example.com/authorize?state=${state}`,
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+        authorizationSession: { state, agentId: "main", sessionKey: "agent:main:owner-chat" },
+      },
+      state,
+    );
+    let admitted = true;
+    authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+      admitted = false;
+      return await authorize(provider);
+    });
+
+    await expect(
+      completeOAuthCallback(
+        REMOTE_IDENTITY,
+        {
+          resolveConfig: async () => resolvedOAuthConfig(REMOTE_IDENTITY),
+          isAdmitted: () => admitted,
+        },
+        { code: "fixture-code", state },
+      ),
+    ).resolves.toBe("expired");
+
+    expect(authMock).toHaveBeenCalledOnce();
+    expect(await readStore()).toEqual({ authorizationId: "saved-authorization", tokens });
+  });
+
+  itWithHome("keeps a newer attempt when the settled one cannot read its secret", async () => {
+    const state = "superseded-while-resolving";
+    const attempt = (attemptState: string) => ({
+      codeVerifier: `${attemptState}-verifier`,
+      lastAuthorizationUrl: `https://auth.example.com/authorize?state=${attemptState}`,
+      redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+    });
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, attempt(state), state);
+    const newer = attempt("newer-state");
+
+    await expect(
+      completeOAuthCallback(
+        REMOTE_IDENTITY,
+        {
+          resolveConfig: async () => {
+            seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, newer, "newer-state");
+            throw new Error("secret unavailable");
+          },
+          isAdmitted: () => true,
+        },
+        { code: "fixture-code", state },
+      ),
+    ).rejects.toThrow("secret unavailable");
+
+    expect(await readStore()).toEqual(newer);
+    expect(await readPending("newer-state")).toBe(REMOTE_IDENTITY.storeKey);
+    expect(authMock).not.toHaveBeenCalled();
+  });
+
+  itWithHome("does not clear a distinct attempt selected by a stale callback state", async () => {
+    const consumedState = "consumed-state";
+    const currentState = "current-state";
+    const current = {
+      codeVerifier: "current-verifier",
+      lastAuthorizationUrl: `https://auth.example.com/authorize?state=${currentState}`,
+      redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+    };
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, current, consumedState);
+
+    await expect(
+      completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+        code: "fixture-code",
+        state: consumedState,
+      }),
+    ).resolves.toBe("expired");
+
+    expect(await readPending(consumedState)).toBeUndefined();
+    expect(await readStore()).toEqual(current);
+    expect(authMock).not.toHaveBeenCalled();
+  });
+
+  itWithHome(
+    "refuses pre-registered client credentials on first lookup for a different issuer",
+    async () => {
+      const config = { ...registeredClient("registered-app"), clientSecret: "fixture-secret" };
+      await withMcpOAuthProviderForTest({ identity: REMOTE_IDENTITY, config }, async (provider) => {
+        expect(redactSensitiveText(config.clientSecret, { mode: "off" })).not.toBe(
+          config.clientSecret,
+        );
+        await expect(
+          provider.clientInformation({ issuer: "https://other.example" }),
+        ).rejects.toThrow("does not match the configured OAuth issuer");
+        await expect(provider.clientInformation({ issuer: config.issuer })).resolves.toEqual({
+          client_id: config.clientId,
+          issuer: config.issuer,
+          client_secret: config.clientSecret,
+        });
+        await expect(readStore()).resolves.toMatchObject({
+          preRegisteredClient: true,
+          clientInformation: { client_id: config.clientId, issuer: config.issuer },
+        });
+      });
+    },
+  );
+
+  itWithHome("requests offline access in the Google sign-in URL", async () => {
+    const signInUrl = async (issuer: string, prompt?: string) => {
+      const requested = new URL("/o/oauth2/v2/auth?scope=drive.readonly", issuer);
+      if (prompt) {
+        requested.searchParams.set("prompt", prompt);
+      }
+      await withMcpOAuthProviderForTest(
+        {
+          identity: REMOTE_IDENTITY,
+          config: registeredClient("app", issuer),
+          allowAuthorizationRedirect: true,
+        },
+        async (provider) => provider.redirectToAuthorization(new URL(requested)),
+      );
+      const saved = (await readStore()).lastAuthorizationUrl;
+      assert(saved);
+      return { requested, saved: new URL(saved) };
+    };
+    for (const [prompt, expected] of [
+      [undefined, "consent"],
+      ["consent", "consent"],
+      ["select_account", "select_account consent"],
+    ]) {
+      const { saved } = await signInUrl("https://accounts.google.com", prompt);
+      expect(Object.fromEntries(saved.searchParams)).toEqual({
+        scope: "drive.readonly",
+        access_type: "offline",
+        prompt: expected,
+      });
+      expect(saved.searchParams.getAll("prompt")).toHaveLength(1);
+    }
+    const { requested, saved } = await signInUrl("https://issuer.example");
+    expect(saved.href).toBe(requested.href);
+  });
+
+  itWithHome("does not retry a pre-registered client on another loopback host", async () => {
+    authMock.mockRejectedValueOnce(new Error("invalid_client_metadata: redirect_uri rejected"));
+    await expect(
+      startMcpOAuthAuthorization(
+        CALENDLY_IDENTITY,
+        {
+          ...resolvedOAuthConfig(CALENDLY_IDENTITY),
+          oauth: registeredClient("registered-app"),
+        },
+        {},
+      ),
+    ).rejects.toThrow("invalid_client_metadata");
+    expect(authMock).toHaveBeenCalledTimes(1);
+    expect(authMock.mock.calls[0]?.[0]?.redirectUrl).toBe("http://127.0.0.1:8989/oauth/callback");
+  });
+
+  itWithHome("requires sign-in when saved tokens belong to another registration", async () => {
+    const original = registeredClient("old-app", ISSUER);
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+      preRegisteredClient: true,
+      clientInformation: { client_id: original.clientId, issuer: original.issuer },
+      tokens: makeTokens("old-access", "old-refresh"),
+      tokenExpiresAt: Date.now() + 3_600_000,
+    });
+    await expect(resolveRemoteToken({ config: original })).resolves.toBe("old-access");
+    for (const oauth of [
+      {},
+      registeredClient("new-app"),
+      registeredClient("old-app", "https://other.example"),
+    ]) {
+      await expect(resolveRemoteToken({ config: oauth })).rejects.toThrow(loginInstruction);
+      await expect(
+        readMcpOAuthCredentialsStatuses([{ ...REMOTE_IDENTITY, oauth }]),
+      ).resolves.toMatchObject([{ state: "requires-authorization" }]);
+    }
+  });
+
+  itWithHome("never reuses another issuer's token for a pre-registered client", async () => {
+    const config = registeredClient("registered-app");
+    for (const tokenExpiresAt of [Date.now() + 3_600_000, Date.now() - 1_000]) {
+      seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+        preRegisteredClient: true,
+        clientInformation: { client_id: config.clientId, issuer: config.issuer },
+        tokens: makeTokens("foreign-access", "foreign-refresh"),
+        tokenExpiresAt,
+      });
+      await expect(resolveRemoteToken({ config })).rejects.toThrow(loginInstruction);
+      await expect(resolveRemoteToken({ config, allowMissingToken: true })).resolves.toBe(
+        undefined,
+      );
+      const identity = { ...REMOTE_IDENTITY, oauth: config };
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toEqual({
+        state: "requires-authorization",
+      });
+      await expect(readMcpOAuthCredentialsStatuses([identity])).resolves.toEqual([
+        { state: "requires-authorization" },
+      ]);
+      await withMcpOAuthProviderForTest({ identity: REMOTE_IDENTITY, config }, async (provider) => {
+        await expect(provider.tokens()).resolves.toBeUndefined();
+      });
+    }
+    expect(authMock).not.toHaveBeenCalled();
+  });
+
+  itWithHome("finishes sign-in while the row still holds another issuer's token", async () => {
+    const oauth = registeredClient("registered-app");
+    const config = { ...resolvedOAuthConfig(REMOTE_IDENTITY), oauth };
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+      preRegisteredClient: true,
+      clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
+      tokens: makeTokens("foreign-access", "foreign-refresh"),
+      tokenExpiresAt: Date.now() + 3_600_000,
+    });
+    authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+      await provider.clientInformation({ issuer: oauth.issuer });
+      await provider.state?.();
+      return persistRedirect(provider);
+    });
+    const started = await startMcpOAuthAuthorization(REMOTE_IDENTITY, config, {
+      redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+      login: {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        onAuthorizationPublished: () => {},
+        beforeTokensSaved: () => {},
+        onTokensSaved: () => {},
+      },
+    });
+    assert(started.status === "redirect", "expected MCP OAuth redirect");
+    expect((await readStore()).tokens?.access_token).toBe("foreign-access");
+
+    const { serverName, serverUrl: url } = REMOTE_IDENTITY;
+    const cfg: OpenClawConfig = {
+      gateway: { port: 18790 },
+      mcp: { servers: { [serverName]: { url, auth: "oauth", oauth } } },
+    };
+    await expect(startOperatorMcpOAuthLink({ cfg, serverName })).resolves.toMatchObject({
+      status: "redirect",
+      authorizationUrl: started.authorizationUrl,
+    });
+    expect(authMock).toHaveBeenCalledTimes(1);
+
+    authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+      await provider.clientInformation({ issuer: oauth.issuer });
+      await provider.saveTokens({
+        ...makeTokens("own-access", "own-refresh"),
+        issuer: oauth.issuer,
+      });
+      return "AUTHORIZED";
+    });
+    await completeMcpOAuthAuthorization(REMOTE_IDENTITY, config, { code: "code-123" });
+    await expect(resolveRemoteToken({ config: oauth })).resolves.toBe("own-access");
+  });
+
+  itWithHome("signs in at the new issuer after an offline issuer change", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    const resourceMetadataPath = "/metadata/resource";
+    const fixture = await startAuthorizationServer({ issuerPath: "/new", resourceMetadataPath });
+    try {
+      const identity = operatorMcpOAuthIdentity("fixture", `${fixture.origin}/mcp`);
+      const previous = registeredClient("registered-app", `${fixture.origin}/old`);
+      seedMcpOAuthStoreForTest(identity.storeKey, {
+        preRegisteredClient: true,
+        clientInformation: { client_id: previous.clientId, issuer: previous.issuer },
+        tokens: { ...makeTokens("old-access", "old-refresh"), issuer: previous.issuer },
+        tokenExpiresAt: Date.now() - 1_000,
+        tokensAuthorizationServerUrl: previous.issuer,
+        discoveryState: {
+          authorizationServerUrl: previous.issuer,
+          resourceMetadataUrl: `${fixture.origin}${resourceMetadataPath}`,
+          authorizationServerMetadata: {
+            issuer: previous.issuer,
+            authorization_endpoint: `${previous.issuer}/authorize`,
+            token_endpoint: `${previous.issuer}/token`,
+            response_types_supported: ["code"],
+          },
+        },
+      });
+      const configFor = (issuer: string) => ({
+        ...resolvedOAuthConfig(identity),
+        oauth: registeredClient("registered-app", issuer),
+      });
+      const current = configFor(fixture.issuer);
+      const wrong = configFor(`${fixture.origin}/wrong`);
+
+      await expect(resolveToken({ identity, config: current.oauth })).rejects.toThrow(
+        "requires OAuth authorization",
+      );
+
+      const started = await startMcpOAuthAuthorization(identity, current, {});
+      assert(started.status === "redirect", "expected MCP OAuth redirect");
+      expect(new URL(started.authorizationUrl).pathname).toBe("/authorize");
+      const code = authorizationCode(started.authorizationUrl);
+      await expect(completeMcpOAuthAuthorization(identity, wrong, { code })).rejects.toThrow(
+        "Missing MCP OAuth authorization session",
+      );
+      expect(fixture.tokenRequests).toEqual([]);
+
+      await completeMcpOAuthAuthorization(identity, current, { code });
+      expect(fixture.tokenRequests.map((form) => form.get("grant_type"))).toEqual([
+        "authorization_code",
+      ]);
+      expect(await readStoreFor(identity.storeKey)).toMatchObject({
+        clientInformation: { client_id: "registered-app", issuer: fixture.issuer },
+        tokens: { issuer: fixture.issuer },
+        discoveryState: { authorizationServerMetadata: { issuer: fixture.issuer } },
+      });
+      expect(fixture.registrations).toEqual([]);
+
+      await expect(startMcpOAuthAuthorization(identity, wrong, {})).rejects.toThrow(
+        "the discovered issuer does not match the configured OAuth issuer",
+      );
+      expect(fixture.tokenRequests.map((form) => form.get("grant_type"))).toEqual([
+        "authorization_code",
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  itWithHome(
+    "selects the configured issuer from the advertised authorization servers",
+    async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const oauth = {
+        ...registeredClient("registered-app", SELECTED_ISSUER),
+        clientSecret: "synthetic",
+      };
+      const withSlash = `${SELECTED_ISSUER}/`;
+      for (const { advertised, selected } of [
+        { advertised: [OTHER_ADVERTISED_ISSUER, SELECTED_ISSUER], selected: SELECTED_ISSUER },
+        { advertised: [withSlash], selected: withSlash },
+        { advertised: [OTHER_ADVERTISED_ISSUER, withSlash], selected: withSlash },
+        { advertised: [withSlash, SELECTED_ISSUER], selected: SELECTED_ISSUER },
+      ]) {
+        const { fetchFn, requests } = multiIssuerNetwork(advertised);
+        seedExpiredRegisteredClient(oauth, selected);
+
+        await expect(resolveRemoteToken({ config: oauth, fetchFn })).resolves.toBe(
+          "selected-access",
+        );
+        expect(requests).toEqual([
+          "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+          "GET https://configured.example/.well-known/oauth-authorization-server/tenant",
+          "POST https://configured.example/token",
+        ]);
+        expect(await readStore()).toMatchObject({
+          discoveryState: {
+            authorizationServerUrl: selected,
+            authorizationServerMetadata: { issuer: SELECTED_ISSUER },
+          },
+          tokens: { access_token: "selected-access", issuer: SELECTED_ISSUER },
+        });
+      }
+    },
+  );
+
+  itWithHome("sends no grant or secret when the configured issuer is not advertised", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    for (const { issuer, advertised } of [
+      { issuer: SELECTED_ISSUER, advertised: OTHER_ADVERTISED_ISSUER },
+      { issuer: `${SELECTED_ISSUER}/`, advertised: SELECTED_ISSUER },
+    ]) {
+      const oauth = { ...registeredClient("registered-app", issuer), clientSecret: "synthetic" };
+      const { fetchFn, requests } = multiIssuerNetwork([advertised]);
+      seedExpiredRegisteredClient(oauth);
+
+      await expect(resolveRemoteToken({ config: oauth, fetchFn })).rejects.toThrow(
+        loginInstruction,
+      );
+      expect(requests).toEqual([
+        "GET https://mcp.example.com/.well-known/oauth-protected-resource/mcp",
+        `GET ${new URL(advertised).origin}/.well-known/oauth-authorization-server/tenant`,
+      ]);
+      expect((await readStore()).tokens?.refresh_token).toBe("saved-refresh");
+    }
+  });
+
+  itWithHome("keeps saved sign-ins for plugin servers that declare their own client", async () => {
+    const { serverName, serverUrl: url } = REMOTE_IDENTITY;
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+      clientInformation: { client_id: "dynamic-client", issuer: ISSUER },
+      tokens: makeTokens("saved-access", "saved-refresh"),
+      tokenExpiresAt: Date.now() + 3_600_000,
+    });
+    for (const client of [{ clientId: "plugin-app" }, registeredClient("plugin-app", ISSUER)]) {
+      const oauth = { ...client, scope: "docs.read" };
+      const plugin = createPluginManifestRecordFixture({
+        id: "docs",
+        enabledByDefault: true,
+        rootDir: import.meta.dirname,
+        mcpServers: {
+          [serverName]: { url, transport: "streamable-http", auth: "oauth", oauth },
+          external: { url, transport: "streamable-http", oauth },
+        },
+      });
+      const { config } = loadMergedBundleMcpConfig({
+        workspaceDir: plugin.rootDir,
+        manifestRegistry: { plugins: [plugin] },
+        cfg: { plugins: { entries: { docs: { enabled: true } } } },
+      });
+      expect(config.mcpServers[serverName]?.oauth).toMatchObject({ scope: "docs.read" });
+      expect(config.mcpServers.external?.oauth).toEqual(oauth);
+      const projected = await resolveMcpBearerBundleConfig({ config, tokenProjection: "literal" });
+      expect(projected.config.mcpServers[serverName]?.headers).toEqual({
+        Authorization: "Bearer saved-access",
+      });
+    }
+  });
+
+  itWithHome(
+    "refuses a Gateway sign-in link for a client registered with another callback",
+    async () => {
+      const oauth = {
+        ...registeredClient("registered-app"),
+        redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+      };
+      const cfg: OpenClawConfig = {
+        gateway: { port: 18790 },
+        mcp: { servers: { docs: { url: "https://mcp.example.com/mcp", auth: "oauth", oauth } } },
+      };
+      authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+        await provider.clientInformation({ issuer: oauth.issuer });
+        return persistRedirect(provider);
+      });
+      expect((await startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).status).toBe(
+        "redirect",
+      );
+      oauth.redirectUrl = "http://127.0.0.1:8989/oauth/callback";
+      await expect(startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).rejects.toThrow(
+        "oauth.redirectUrl",
+      );
+      expect(authMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   itWithHome("forbids hidden noninteractive authorization", async () => {
     await withProvider(async (provider) => {

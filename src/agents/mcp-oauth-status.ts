@@ -36,13 +36,42 @@ export type McpOAuthPrincipalStatus =
   | { state: "pending-authorization" }
   | { state: "unauthenticated" };
 
+export type McpOAuthClientBinding = { client_id: string; issuer: string };
+
+export type McpOAuthStatusQuery = { storeKey: string; client?: McpOAuthClientBinding };
+
+export function isMcpOAuthStoreBoundToClient(
+  store: McpOAuthStore,
+  client: McpOAuthClientBinding | undefined,
+): boolean {
+  return client
+    ? store.preRegisteredClient === true &&
+        store.clientInformation?.client_id === client.client_id &&
+        store.clientInformation.issuer === client.issuer
+    : !store.preRegisteredClient;
+}
+
+export function isMcpOAuthTokenBoundToClient(
+  store: McpOAuthStore,
+  client: McpOAuthClientBinding | undefined,
+): boolean {
+  return (
+    isMcpOAuthStoreBoundToClient(store, client) &&
+    (!client || store.tokens?.issuer === client.issuer)
+  );
+}
+
 export function projectMcpOAuthCredentialsStatus(
   store: McpOAuthStore,
-  { includeRecheck = false }: { includeRecheck?: boolean } = {},
+  {
+    client,
+    includeRecheck = false,
+  }: { client?: McpOAuthClientBinding; includeRecheck?: boolean } = {},
 ): McpOAuthPrincipalStatus {
   if (
     store.pendingAuthorizationChallenge?.requiresAuthorization === true ||
-    store.refreshClaim !== undefined
+    store.refreshClaim !== undefined ||
+    (store.tokens !== undefined && !isMcpOAuthTokenBoundToClient(store, client))
   ) {
     return { state: "requires-authorization" };
   }
@@ -62,7 +91,11 @@ export function projectMcpOAuthCredentialsStatus(
     };
   }
   if (store.lastAuthorizationUrl && store.codeVerifier && store.redirectUrl) {
-    return { state: "pending-authorization" };
+    return {
+      state: isMcpOAuthStoreBoundToClient(store, client)
+        ? "pending-authorization"
+        : "requires-authorization",
+    };
   }
   return { state: "unauthenticated" };
 }

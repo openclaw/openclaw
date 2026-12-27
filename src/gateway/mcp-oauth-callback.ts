@@ -1,13 +1,21 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveSessionMcpOAuthTransport } from "../agents/mcp-oauth-client-secret.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
 import { MCP_OAUTH_LINK_CALLBACK_PATH } from "../agents/mcp-oauth-link.js";
+import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
+import {
+  isMcpOAuthAttemptAdmitted,
+  readMcpOAuthAttemptSession,
+} from "../agents/mcp-oauth-session-admission.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
+import { findMcpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
 import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
+import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { OAUTH_PAGE_CSP } from "../infra/oauth-page-csp.js";
@@ -36,6 +44,26 @@ const EXPIRED_HTML = renderOAuthPage({
   state: "error",
   message: "Ask the bot to connect again.",
 });
+const CERTIFICATE_RECOVERY_HTML = renderOAuthPage({
+  title: "Sign-in needs a certificate fix",
+  heading: "OpenClaw couldn’t verify the sign-in provider’s security certificate",
+  state: "error",
+  message:
+    "Fix the certificate. If a private CA issued it, set NODE_EXTRA_CA_CERTS to that CA’s PEM file before OpenClaw starts, then ask the bot to connect again.",
+});
+const HTTPS_RECOVERY_HTML = renderOAuthPage({
+  title: "Sign-in needs an HTTPS fix",
+  heading: "Sign-in discovery was redirected from HTTPS to HTTP",
+  state: "error",
+  message: "Ask the provider administrator to restore HTTPS, then ask the bot to connect again.",
+});
+const SECRET_RECOVERY_HTML = renderOAuthPage({
+  title: "Sign-in needs the app secret",
+  heading: "OpenClaw couldn’t read the OAuth app secret",
+  state: "error",
+  message:
+    "Ask the Gateway administrator to restore the OAuth app secret, then ask the bot to connect again.",
+});
 
 type CallbackLog = Pick<Console, "warn">;
 
@@ -45,6 +73,20 @@ function respondHtml(res: ServerResponse, status: number, body: string): void {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Content-Security-Policy", OAUTH_PAGE_CSP);
   res.end(body);
+}
+
+function sharedServerFailurePage(error: unknown): string {
+  if (error instanceof McpOAuthClientConfigError && error.reason === "secret-unavailable") {
+    return SECRET_RECOVERY_HTML;
+  }
+  switch (findMcpOAuthTransportError(error)?.reason) {
+    case "tls-certificate":
+      return CERTIFICATE_RECOVERY_HTML;
+    case "insecure-redirect":
+      return HTTPS_RECOVERY_HTML;
+    default:
+      return RETRY_HTML;
+  }
 }
 
 function isPerRequesterServer(server: Record<string, unknown>): boolean {
@@ -91,6 +133,7 @@ export async function handleMcpOAuthCallback(
       config: params.config,
       metadata,
       serverName,
+      serverEnabled: params.config.mcp?.servers?.[serverName]?.enabled === false ? true : undefined,
     });
     return connection ? [{ serverName, resolved: connection.config }] : [];
   });
@@ -128,7 +171,11 @@ export async function handleMcpOAuthCallback(
         )
       : undefined;
   const configuredServer = requesterServer ?? sharedServer;
-  if (!configuredServer) {
+  const readConfig = createRuntimeConfigReader(params.config);
+  const session = pending && readMcpOAuthAttemptSession(pending);
+  const isAdmitted = () =>
+    !sharedServer || isMcpOAuthAttemptAdmitted(readConfig(), sharedServer.serverName, session);
+  if (!configuredServer || !isAdmitted()) {
     respondHtml(res, 404, EXPIRED_HTML);
     return true;
   }
@@ -151,7 +198,17 @@ export async function handleMcpOAuthCallback(
         serverName: configuredServer.serverName,
         serverUrl: configuredServer.resolved.url,
       },
-      configuredServer.resolved,
+      sharedServer
+        ? {
+            resolveConfig: () =>
+              resolveSessionMcpOAuthTransport(
+                params.config,
+                sharedServer.serverName,
+                sharedServer.resolved,
+              ),
+            isAdmitted,
+          }
+        : configuredServer.resolved,
       { code, state, ...(iss === null ? {} : { iss }) },
       undefined,
       context,
@@ -165,7 +222,7 @@ export async function handleMcpOAuthCallback(
     params.log.warn(
       `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
     );
-    respondHtml(res, 400, RETRY_HTML);
+    respondHtml(res, 400, sharedServer ? sharedServerFailurePage(error) : RETRY_HTML);
   }
   return true;
 }

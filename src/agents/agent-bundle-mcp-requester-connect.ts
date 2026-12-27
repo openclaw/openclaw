@@ -109,10 +109,9 @@ export function buildRequesterConnectCatalog(
   };
 }
 
-export function listOAuthServers(
+function listRequesterOAuthServers(
   serverNames: Iterable<string>,
   mcpServers: Record<string, BundleMcpServerConfig>,
-  identity: "per-requester" | "shared" = "per-requester",
 ) {
   return [...serverNames]
     .toSorted((a, b) => a.localeCompare(b))
@@ -122,7 +121,7 @@ export function listOAuthServers(
       });
       return resolved?.kind === "http" &&
         resolved.auth === "oauth" &&
-        (resolved.oauth?.identity === "per-requester") === (identity === "per-requester")
+        resolved.oauth?.identity === "per-requester"
         ? [{ serverName, resolved }]
         : [];
     });
@@ -160,7 +159,7 @@ export function buildConfiguredRequesterConnectCatalog(params: {
   mcpServers: Record<string, BundleMcpServerConfig>;
   safeServerNamesByServer: ReadonlyMap<string, string>;
 }): McpToolCatalog | undefined {
-  const configured = listOAuthServers(params.serverNames, params.mcpServers);
+  const configured = listRequesterOAuthServers(params.serverNames, params.mcpServers);
   return configured.length > 0
     ? buildRequesterConnectCatalog(
         configured.map(({ serverName }) => serverName),
@@ -177,7 +176,7 @@ export async function createRequesterMcpConnect(params: {
   cfg?: OpenClawConfig;
   configFingerprint: string;
 }): Promise<RequesterMcpConnect | undefined> {
-  const configured = listOAuthServers(params.serverNames, params.mcpServers);
+  const configured = listRequesterOAuthServers(params.serverNames, params.mcpServers);
   if (configured.length === 0) {
     return undefined;
   }

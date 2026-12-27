@@ -171,6 +171,11 @@ function absolutizeBundleMcpServer(params: {
     );
   }
 
+  if (next.auth === "oauth" && isRecord(next.oauth)) {
+    const { clientId: _clientId, issuer: _issuer, clientSecret: _secret, ...oauth } = next.oauth;
+    next.oauth = oauth;
+  }
+
   if (params.pluginDataDir && typeof next.command === "string") {
     next.env = {
       ...(isRecord(next.env) ? next.env : {}),
