@@ -148,7 +148,7 @@ Errors you may need to act on:
 
 #### Captured files and cleanup
 
-Source copies live under `<stateDir>/tmp/plugin-captures/`. State backups exclude this directory because its contents can be rebuilt. There is no disk quota. The Gateway removes unused copies at startup and then hourly while it is idle; files that are in use are kept.
+Source copies live under `<stateDir>/tmp/plugin-captures/`. On Windows, plugin module preparation uses `<stateDir>/tmp/pg/` to keep native executable paths short. State backups exclude both directories because their contents can be rebuilt. There is no disk quota. The Gateway removes unused copies at startup and then hourly while it is idle.
 
 `openclaw doctor` reports older untracked copies in the state temporary directory, `~/.openclaw/tmp`, the system temporary directory, `/tmp` on POSIX hosts, and recorded service `TMPDIR` locations. `openclaw doctor --fix` removes them only when it can confirm that no other OpenClaw process is running, and prints what it removed. Windows and container environments only report. For a container that shares the host's temporary directory, stop the OpenClaw containers and run Doctor on the host.
 

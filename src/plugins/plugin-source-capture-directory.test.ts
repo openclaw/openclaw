@@ -167,6 +167,40 @@ it.each(["generation-first", "native-first"] as const)(
   },
 );
 
+it("excludes the owned generation fallback when the state parent is unavailable", async () => {
+  fs.mkdirSync(path.join(stateDir, "tmp"));
+  fs.writeFileSync(capturePlacement.resolvePluginGenerationDirectory(stateDir), "occupied");
+  const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  cleanups.push(() => instance.releaseAsync());
+  const capture = instance.createDirectory("p");
+  const root = path.dirname(path.dirname(capture));
+  expect(instance.managedRoot).toBe(root);
+  expect(path.basename(root)).toMatch(/^openclaw-plugin-captures-[0-9a-f]{32}-[a-zA-Z0-9]{6}$/u);
+  await instance.releaseAsync();
+  expect(fs.existsSync(root)).toBe(false);
+});
+
+it("continues ordinary cleanup when Windows generation discovery is denied", async () => {
+  const ordinary = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
+  const retired = path.join(ordinary, "retired");
+  fs.mkdirSync(path.join(retired, "captures"), { recursive: true });
+  acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
+  const roots = capturePlacement.managedPluginCaptureRoots;
+  vi.spyOn(capturePlacement, "managedPluginCaptureRoots").mockImplementation(
+    (state, _, onFailure) => {
+      vi.spyOn(fsPromises, "realpath").mockRejectedValueOnce(
+        Object.assign(new Error("Generation directory unavailable"), { code: "EACCES" }),
+      );
+      return roots(state, "win32", onFailure);
+    },
+  );
+  const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
+    startup: true,
+  });
+  expect(result.warnings).toEqual(["Generation directory unavailable"]);
+  expect(fs.existsSync(retired)).toBe(false);
+});
+
 it("reclaims retired generation tokens from stable state after TEMP changes", async () => {
   const roots = capturePlacement.managedPluginCaptureRoots;
   vi.spyOn(capturePlacement, "managedPluginCaptureRoots").mockImplementation((state) =>

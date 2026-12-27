@@ -3,7 +3,10 @@ import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 
 const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "SingletonSocket"]);
 const VOLATILE_DIRECTORY_RULES = [
-  [["sandbox/skills-workspaces", "cache/control-ui-assets", "tmp/plugin-captures"], undefined],
+  [
+    ["sandbox/skills-workspaces", "cache/control-ui-assets", "tmp/plugin-captures", "tmp/pg"],
+    undefined,
+  ],
   [
     ["sessions", "cron/runs", "logs"],
     [".jsonl", ".log"],

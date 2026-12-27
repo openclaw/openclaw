@@ -283,7 +283,11 @@ export async function hasPluginNativeCaptureReclaimCandidates(stateDir: string):
   const collect = () => {
     found = true;
   };
-  for (const { directory, admits } of await managedPluginCaptureRoots(stateDir)) {
+  for (const { directory, admits } of await managedPluginCaptureRoots(
+    stateDir,
+    process.platform,
+    recordFailure,
+  )) {
     await reclaimInstances(directory, recordFailure, false, undefined, admits, collect).catch(
       recordFailure,
     );
@@ -314,7 +318,11 @@ export async function prunePluginNativeCaptureDirectories(
   await assertCurrent();
   const recordFailure = (error: unknown) => warnings.push(formatErrorMessage(error));
   const maintenance = { retainedPaths, assertCurrent, removed, ...options };
-  for (const { directory, admits } of await managedPluginCaptureRoots(stateDir)) {
+  for (const { directory, admits } of await managedPluginCaptureRoots(
+    stateDir,
+    process.platform,
+    recordFailure,
+  )) {
     await reclaimInstances(directory, recordFailure, false, maintenance, admits).catch(
       recordFailure,
     );
@@ -339,22 +347,31 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
     };
     const candidates: PluginCaptureReclaimCandidate[] = [];
     const collect = (candidate: PluginCaptureReclaimCandidate) => candidates.push(candidate);
-    sweep = (async () => {
-      for (const { directory, admits } of await managedPluginCaptureRoots(stateDir)) {
-        await reclaimInstances(directory, recordFailure, false, undefined, admits, collect).catch(
+    sweep = reclaimInstances(root, recordFailure, false, undefined, undefined, collect)
+      .catch(recordFailure)
+      .then(async () => {
+        for (const { directory, admits } of await managedPluginCaptureRoots(
+          stateDir,
+          process.platform,
           recordFailure,
-        );
-      }
-      const prefix = await resolvePluginSourceCaptureFallbackPrefixAsync(stateDir);
-      await reclaimInstances(
-        tmpdir(),
-        recordFailure,
-        false,
-        undefined,
-        (name) => name.startsWith(prefix),
-        collect,
-      ).catch(recordFailure);
-    })()
+        )) {
+          if (!admits) {
+            continue;
+          }
+          await reclaimInstances(directory, recordFailure, false, undefined, admits, collect).catch(
+            recordFailure,
+          );
+        }
+        const prefix = await resolvePluginSourceCaptureFallbackPrefixAsync(stateDir);
+        await reclaimInstances(
+          tmpdir(),
+          recordFailure,
+          false,
+          undefined,
+          (name) => name.startsWith(prefix),
+          collect,
+        ).catch(recordFailure);
+      })
       .then(async () => {
         const visited = new Set<string>();
         for (const candidate of [path.join(stateDir, "tmp"), tmpdir()]) {
@@ -435,6 +452,9 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       const captures = path.join(canonical, kind);
       fs.mkdirSync(captures, { mode: 0o700 });
       const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));
+      if (instance.compactGeneration && fallback) {
+        instance.managedRoot = canonical;
+      }
       instance.root = canonical;
       instance.token = token;
       ownedRoots.add(canonical);

@@ -52,6 +52,8 @@ export function resolvePluginGenerationDirectory(stateDir: string): string {
 export async function managedPluginCaptureRoots(
   stateDir: string,
   platform = process.platform,
+  onFailure = (error: unknown) =>
+    process.emitWarning(`Plugin generation cleanup deferred: ${String(error)}`),
 ): Promise<
   Array<{
     directory: string;
@@ -63,17 +65,21 @@ export async function managedPluginCaptureRoots(
     return [ordinary];
   }
   const directory = resolvePluginGenerationDirectory(stateDir);
-  const physical = await fsPromises.realpath(directory).catch(ignoreMissingPath);
-  if (
-    !physical ||
-    path.relative(
-      resolvePluginGenerationDirectory(await fsPromises.realpath(stateDir)),
-      physical,
-    ) !== ""
-  ) {
-    return [ordinary];
+  try {
+    const physical = await fsPromises.realpath(directory).catch(ignoreMissingPath);
+    if (
+      physical &&
+      path.relative(
+        resolvePluginGenerationDirectory(await fsPromises.realpath(stateDir)),
+        physical,
+      ) === ""
+    ) {
+      return [ordinary, { directory: physical, admits: (name) => /^[0-9a-z]{25}$/u.test(name) }];
+    }
+  } catch (error) {
+    onFailure(error);
   }
-  return [ordinary, { directory: physical, admits: (name) => /^[0-9a-z]{25}$/u.test(name) }];
+  return [ordinary];
 }
 
 export function createPluginGenerationParent(stateDir: string): string {

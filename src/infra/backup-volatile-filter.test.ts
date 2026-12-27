@@ -19,6 +19,8 @@ it.each([
   [`${stateDir}/cache/control-ui-assets/generation/assets/app.js`, true],
   [`${stateDir}/tmp/plugin-captures/instance/captures/source.js`, true],
   [`${stateDir}/tmp/plugin-captures-saved/source.js`, false],
+  [`${stateDir}/tmp/pg/instance/captures/source.js`, true],
+  [`${stateDir}/tmp/pg-saved/source.js`, false],
   [`${stateDir}/sessions/s-abc/meta.json`, false],
   [`${stateDir}/browser/openclaw/user-data/Preferences`, false],
   [`${stateDir}/browser/openclaw/user-data/nested/SingletonSocket`, false],
