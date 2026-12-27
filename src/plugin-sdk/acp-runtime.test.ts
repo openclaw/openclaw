@@ -64,9 +64,9 @@ describe("tryDispatchAcpReplyHook", () => {
         sendPolicy: "deny",
         ctx: buildTestCtx({
           SessionKey: "agent:test:session",
-          CommandBody: "write a test",
-          BodyForCommands: "write a test",
-          BodyForAgent: "write a test",
+          CommandBody: "!?? Really?",
+          BodyForCommands: "!?? Really?",
+          BodyForAgent: "!?? Really?",
         }),
       },
       ctx,

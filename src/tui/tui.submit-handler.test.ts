@@ -119,7 +119,7 @@ describe("createEditorSubmitHandler", () => {
     ] as const
   ).flatMap(([prefixName, prefix]) =>
     ["", "\n"].flatMap((suffix) =>
-      ["!cmd", "!", "!cmd\nnotes"].flatMap((body) =>
+      ["!cmd", "!", "!cmd\nnotes", "!?? Really?", "!!!", "![diagram](image.png)"].flatMap((body) =>
         [false, true].map((blocked) => {
           const wrappedCommand = body === "!cmd" && (prefix !== "" || suffix !== "");
           return {

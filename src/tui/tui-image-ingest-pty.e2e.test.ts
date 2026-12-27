@@ -147,14 +147,14 @@ it("finishes intercepted image-path ingestion before submitting when Enter arriv
   await writeFile(pngPath, TINY_PNG);
 
   const fixture = await imageFixture(context);
-  await fixture.write(`describe this\u001b[200~${pngPath}\u001b[201~\r`);
+  await fixture.write(`!?? Really?\u001b[200~${pngPath}\u001b[201~\r`);
 
   const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
   const firstPayload = first.payload as {
     message?: unknown;
     attachments?: Array<{ fileName?: unknown; content?: unknown }>;
   };
-  expect(firstPayload.message).toBe("describe this");
+  expect(firstPayload.message).toBe("!?? Really?");
   expect(firstPayload.attachments).toHaveLength(1);
   expect(firstPayload.attachments?.[0]).toMatchObject({
     fileName: "capture.png",

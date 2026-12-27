@@ -70,7 +70,7 @@ describe("createTuiMessageQueue", () => {
     expect(queue.list(work)).toMatchObject([{ text: "carry over", ...work }]);
   });
 
-  it.each([" !printf recall-proof", "/exit\n", "!printf pasted\n"])(
+  it.each([" !printf recall-proof", "/exit\n", "!printf pasted\n", "!?? Really?", "!!!"])(
     "recalls %j as the same chat text it was queued as",
     (raw) => {
       const queue = createTuiMessageQueue();

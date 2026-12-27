@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isBangCommandInput } from "../shared/bash-command-input.js";
 import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import type {
   TuiChatSubmitAdmission,
@@ -19,7 +20,8 @@ export function resolveEditorSubmitAction(text: string): TuiSubmitAction {
   if (text.includes("\n")) {
     return "message";
   }
-  if (text.startsWith("!") && text.trimEnd() !== "!") {
+  // A leading space still sends the line as chat; isBangCommandInput trims start.
+  if (text.startsWith("!") && isBangCommandInput(text) && text.trimEnd() !== "!") {
     return "local shell";
   }
   return text.trimStart().startsWith("/") ? "command" : "message";
