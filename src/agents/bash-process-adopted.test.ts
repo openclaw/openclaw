@@ -2,6 +2,35 @@ import { expect, it, vi } from "vitest";
 import { adoptSandboxGroup } from "./bash-process-adopted.js";
 import { deleteSession } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
+import { createProcessTool } from "./bash-tools.process.js";
+
+it("offers the same process kill after the launching turn has ended", async () => {
+  const scopeKey = "sandbox-retry";
+  const tool = createProcessTool({ scopeKey });
+  const terminate = vi
+    .fn(async () => {})
+    .mockRejectedValueOnce(new Error("permission denied token=private-value"));
+  const group = adoptSandboxGroup(
+    { ...createProcessSessionFixture({ id: "parent" }), scopeKey },
+    async () => true,
+    terminate,
+  );
+  const sessionId = group.id;
+  try {
+    await tool.execute("first", { action: "kill", sessionId });
+    await vi.waitFor(() => expect(group.cleanupUncertain).toBe(true));
+    const poll = await tool.execute("read", { action: "poll", sessionId, timeout: 0 });
+    expect(JSON.stringify(poll.content)).toContain(`Retry process kill ${sessionId}`);
+    expect(JSON.stringify(poll.content)).not.toContain("private-value");
+    await tool.execute("retry", { action: "kill", sessionId });
+    await vi.waitFor(() => expect(group.exited).toBe(true));
+    expect(terminate).toHaveBeenCalledTimes(2);
+    expect(group.cleanupUncertain).toBe(false);
+  } finally {
+    await group.adopted!.stop();
+    deleteSession(sessionId);
+  }
+});
 
 it.each([
   ["Sandbox process IDs survived SIGKILL: 42", "survived SIGKILL"],

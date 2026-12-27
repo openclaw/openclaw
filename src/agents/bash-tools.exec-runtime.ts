@@ -26,7 +26,10 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
-import { registerSandboxStop } from "../process/supervisor/released-processes.js";
+import {
+  registerPendingSandboxStop,
+  type StopOutcome,
+} from "../process/supervisor/released-processes.js";
 import type { SpawnInput, TerminationReason } from "../process/supervisor/types.js";
 import type {
   SecretEgressProcessGrant,
@@ -444,29 +447,22 @@ export async function runExecProcess({
   let probeSandboxProcess: (() => Promise<boolean>) | undefined;
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
-  let releasePendingStop: (() => void) | undefined;
+  let releasePendingStop: ReturnType<typeof registerPendingSandboxStop> | undefined;
+  let sandboxGroupAdopted = false;
+  const stopSandboxParent = async (): Promise<StopOutcome> => {
+    session.requestCancelled = true;
+    beginSandboxTermination();
+    return (await sandboxTermination)
+      ? { status: "uncertain", reason: "sandbox cleanup failed" }
+      : { status: "stopped" };
+  };
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
   const beginSandboxTermination = () => {
     const terminate = terminateSandboxProcess;
     if (!terminate || sandboxTermination || session.exited) {
       return;
     }
-    // Shutdown drains released groups as soon as the local launcher exits. Join the
-    // same stop, including publication of a retry handle if the backend fails.
-    const terminationSettled = createDeferredCore();
-    const unregister = registerSandboxStop(async () => {
-      const failure = await sandboxTermination;
-      if (!failure) {
-        return { status: "stopped" };
-      }
-      await terminationSettled.promise;
-      return { status: "uncertain", reason: "sandbox cleanup failed" };
-    });
-    releasePendingStop = () => {
-      unregister();
-      terminationSettled.resolve();
-      releasePendingStop = undefined;
-    };
+    releasePendingStop ??= registerPendingSandboxStop(stopSandboxParent);
     sandboxTermination = runInProcessContext(async () => {
       try {
         await terminate();
@@ -525,29 +521,31 @@ export async function runExecProcess({
         probeSandboxProcess &&
         terminateSandboxProcess
       ) {
+        releasePendingStop ??= registerPendingSandboxStop(stopSandboxParent);
         finalOutcome = await settleSandboxDescendants(
           session,
           outcome,
           opts.warnings,
           probeSandboxProcess,
           terminateSandboxProcess,
-          async () => {
-            session.requestCancelled = true;
-            beginSandboxTermination();
-            return (await sandboxTermination)
-              ? { status: "uncertain", reason: "sandbox cleanup failed" }
-              : { status: "stopped" };
-          },
+          earlyTermination !== undefined,
+          stopSandboxParent,
           () => {
             const release = retainSandboxGroup?.();
             terminateSandboxProcess = undefined;
             return release;
+          },
+          (stop) => {
+            sandboxGroupAdopted = true;
+            releasePendingStop?.(stop);
+            releasePendingStop = undefined;
           },
           opts.processContinuationAvailable !== false,
         );
       }
       await sandboxTermination;
       releasePendingStop?.();
+      releasePendingStop = undefined;
       const [artifacts] = await Promise.allSettled([
         finalizeSandboxExec({
           status: outcome.status,
@@ -558,7 +556,9 @@ export async function runExecProcess({
       const termination = sandboxTermination ? await sandboxTermination : undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
-        ...(termination ? [termination.error] : []),
+        // Only the adopted group can confirm its retry. Do not permanently mark
+        // the launcher or its request owner failed for that same attempt.
+        ...(termination && !sandboxGroupAdopted ? [termination.error] : []),
       ];
       if (artifacts.status === "rejected") {
         errors.push(artifacts.reason);

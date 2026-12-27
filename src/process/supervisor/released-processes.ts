@@ -1,4 +1,5 @@
 import { readProcessIdentity, isSupported } from "@openclaw/proc-safe/identity";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
@@ -196,6 +197,23 @@ const sandboxStops = resolveGlobalSingleton(
 export function registerSandboxStop(stop: () => Promise<StopOutcome>) {
   sandboxStops.add(stop);
   return () => sandboxStops.delete(stop);
+}
+
+// Shutdown snapshots registrations. Keep a captured drain attached across adoption,
+// joining any request Stop already running on the newly published group.
+export function registerPendingSandboxStop(stopParent: () => Promise<StopOutcome>) {
+  const handoff = createDeferredCore<StopOutcome>();
+  let draining = false;
+  const unregister = registerSandboxStop(async () => {
+    draining = true;
+    const outcome = await stopParent();
+    return outcome.status === "stopped" ? outcome : handoff.promise;
+  });
+  return (retry?: () => Promise<StopOutcome>) => {
+    if (unregister() && draining) {
+      handoff.resolve(retry ? retry() : { status: "uncertain", reason: "sandbox cleanup failed" });
+    }
+  };
 }
 
 export async function stopReleasedProcesses(): Promise<void> {

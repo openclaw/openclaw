@@ -2,9 +2,8 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import type { ManagedRun } from "../process/supervisor/index.js";
-import { registerSandboxStop, type StopOutcome } from "../process/supervisor/released-processes.js";
+import type { StopOutcome } from "../process/supervisor/released-processes.js";
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { adoptExecSurvivors, adoptSandboxGroup } from "./bash-process-adopted.js";
 import { appendOutput, type ProcessSession } from "./bash-process-registry.js";
 import { joinExecFailureOutput, type ExecProcessOutcome } from "./bash-tools.exec-output.js";
@@ -33,50 +32,41 @@ export async function settleSandboxDescendants(
   warnings: string[],
   probe: () => Promise<boolean>,
   terminate: () => Promise<void>,
+  earlyStopFailed: boolean,
   stopParent: () => Promise<StopOutcome>,
   handOff: () => (() => void) | undefined,
+  onAdopted: (stop: () => Promise<StopOutcome>) => void,
   processToolAvailable: boolean,
 ): Promise<ExecProcessOutcome> {
-  const settled = createDeferredCore();
-  const unregister = registerSandboxStop(async () => {
-    const result = await stopParent();
-    if (result.status === "uncertain") {
-      await settled.promise;
-    }
-    return result;
-  });
+  let uncertain = earlyStopFailed;
   try {
-    let uncertain = false;
-    try {
-      if (!(await probe())) {
-        return outcome;
-      }
-    } catch {
-      uncertain = true;
+    if (!(await probe())) {
+      return outcome;
     }
-    if (session.requestCancelled || session.cancellationRequested) {
-      if ((await stopParent()).status === "stopped") {
-        return outcome;
-      }
-      // Keep a retryable process handle when parent cleanup could not confirm extinction.
-      uncertain = true;
-    }
-    const group = adoptSandboxGroup(session, probe, terminate, handOff());
-    const note = uncertain
-      ? "Sandbox processes may still be running"
-      : "Sandbox processes still running";
-    return withNote(
-      session,
-      outcome,
-      warnings,
-      processToolAvailable
-        ? `${note} as session ${group.id}. Use process kill ${group.id} to stop them.`
-        : `${note} as session ${group.id}. Use Stop on the current request to stop them.`,
-    );
-  } finally {
-    unregister();
-    settled.resolve();
+  } catch {
+    uncertain = true;
   }
+  if (!earlyStopFailed && (session.requestCancelled || session.cancellationRequested)) {
+    if ((await stopParent()).status === "stopped") {
+      return outcome;
+    }
+    // Keep a retryable process handle when parent cleanup could not confirm extinction.
+    uncertain = true;
+  }
+  const group = adoptSandboxGroup(session, probe, terminate, handOff());
+  group.cleanupUncertain = uncertain;
+  onAdopted(group.adopted!.stop);
+  const note = uncertain
+    ? "Sandbox processes may still be running"
+    : "Sandbox processes still running";
+  return withNote(
+    session,
+    outcome,
+    warnings,
+    processToolAvailable
+      ? `${note} as session ${group.id}. Use process kill ${group.id} to stop them.`
+      : `${note} as session ${group.id}. Use Stop on the current request to stop them.`,
+  );
 }
 
 export async function settleHostExecDescendants(

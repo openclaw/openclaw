@@ -252,7 +252,7 @@ export function adoptSandboxGroup(
       void check();
     }, delay).unref();
     return {
-      async stop() {
+      async stop(): Promise<StopOutcome> {
         if (done) {
           return { status: "stopped" };
         }
@@ -264,7 +264,7 @@ export function adoptSandboxGroup(
         } catch (error) {
           return {
             status: "uncertain",
-            reason: `${sandboxStopFailure(error)}. Retry Stop or inspect the sandbox and terminate remaining processes manually`,
+            reason: `${sandboxStopFailure(error)}. ${group.cancellationRequested && !group.requestCancelled ? `Retry process kill ${group.id}` : "Retry Stop"} or inspect the sandbox and terminate remaining processes manually`,
           };
         } finally {
           stopping = false;

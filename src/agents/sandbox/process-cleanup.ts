@@ -80,18 +80,19 @@ export function createSandboxProcessCleanup(
   };
 }
 
-// POSIX sh has no portable pipefail. Check tr separately so grep's normal
-// no-match status cannot hide a failed read of a still-running process.
+// Open each environment on the brace group: an unrelated UID may deny the
+// open even when test -r succeeds. Once open, a failed tr is a scanner error.
 const SANDBOX_REMOTE_SCAN = `
 find_owned_pids() {
   for pid_dir in /proc/[0-9]*; do
     [ "$pid_dir" != '/proc/[0-9]*' ] || return 1
     env_file="$pid_dir/environ"
-    [ -e "$env_file" ] || continue
-    entries="$(tr '\\0' '\\n' 2>/dev/null < "$env_file")" || {
-      [ ! -e "$env_file" ] && continue
-      return 1
-    }
+    {
+      entries="$(tr '\\0' '\\n')" || {
+        [ ! -e "$env_file" ] && continue
+        return 1
+      }
+    } 2>/dev/null < "$env_file" || continue
     if printf '%s\\n' "$entries" | grep -Fqx "$1"; then
       printf '%s\\n' "\${pid_dir##*/}"
     else
