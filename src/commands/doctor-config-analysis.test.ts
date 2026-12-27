@@ -14,11 +14,14 @@ import {
   stripUnknownConfigKeys,
 } from "./doctor-config-analysis.js";
 
-const { noteMock, resolveEnabledProviderPluginIdsMock, manifestPlugins } = vi.hoisted(() => ({
-  noteMock: vi.fn(),
-  resolveEnabledProviderPluginIdsMock: vi.fn(),
-  manifestPlugins: [] as unknown[],
-}));
+const { noteMock, resolveEnabledProviderPluginIdsMock, manifestPlugins, installed } = vi.hoisted(
+  () => ({
+    noteMock: vi.fn(),
+    resolveEnabledProviderPluginIdsMock: vi.fn(),
+    manifestPlugins: [] as unknown[],
+    installed: { records: {} as Record<string, unknown> },
+  }),
+);
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
 // mock-isolation: Synthetic plugin activity keeps advisory coverage independent of installed providers.
@@ -29,8 +32,13 @@ vi.mock("../plugins/providers.js", () => ({
 vi.mock("../plugins/manifest-contract-eligibility.js", () => ({
   loadManifestMetadataSnapshot: () => ({ manifestRegistry: { plugins: manifestPlugins } }),
 }));
+// mock-isolation: The installed QQBot version decides whether its tool policy is reported.
+vi.mock("../plugins/installed-plugin-index-records.js", () => ({
+  loadInstalledPluginIndexInstallRecordsSync: () => installed.records,
+}));
 beforeEach(() => {
   noteMock.mockClear();
+  installed.records = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
   resolveEnabledProviderPluginIdsMock.mockReset().mockReturnValue([]);
   manifestPlugins.length = 0;
 });
@@ -363,5 +371,38 @@ describe("origin warnings", () => {
     const warnings = await collectWarnings(cfg);
     expect(warnings).toHaveLength(fragments.length ? 1 : 0);
     expectContains(warnings[0], fragments);
+  });
+
+  it("names QQBot groups whose restricted policy leaves their tools available", async () => {
+    const restricted = { toolPolicy: "restricted" };
+    const none = { toolPolicy: "none" };
+    const warnings = await collectWarnings({
+      channels: {
+        qqbot: {
+          appId: "1",
+          groups: { ABC1: restricted, abc2: none, ABC3: restricted, abc3: none, abc4: {} },
+          accounts: {
+            work: { appId: "2", groups: { "*": none, abc5: restricted, ABC6: restricted } },
+            idle: { groups: { abc8: restricted } },
+            default: { appId: "3", groups: { abc7: restricted } },
+          },
+        },
+      },
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
+      "plugin 2.0.5: channels.qqbot.groups.ABC1, channels.qqbot.accounts.work.groups.abc5.",
+    );
+  });
+
+  it.each([
+    [undefined, 0],
+    [{ source: "npm", version: "2.0.6" }, 0],
+    [{ source: "npm", resolvedVersion: "2.0.5" }, 1],
+  ])("checks the QQBot version in install record %j", async (record, count) => {
+    installed.records = record ? { "openclaw-qqbot": record } : {};
+    const qqbot = { appId: "1", groups: { abc1: { toolPolicy: "restricted" } } };
+    expect(await collectWarnings({ channels: { qqbot } })).toHaveLength(count);
   });
 });

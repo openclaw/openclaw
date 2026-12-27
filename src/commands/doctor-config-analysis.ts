@@ -13,6 +13,7 @@ import { CONFIG_PATH } from "../config/config.js";
 import { INCLUDE_KEY } from "../config/includes.js";
 import { logConfigWarningsOnce } from "../config/io.warnings.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
+import { getRecord } from "../config/legacy.shared.js";
 import { getAuthoredConfigSecretRef, hasUnresolvedConfigPath } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { OpenClawSchema } from "../config/zod-schema.js";
@@ -20,9 +21,11 @@ import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveCliModelEntry } from "../media-understanding/resolve.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-records.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
+import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
 const configLog = createSubsystemLogger("config");
@@ -256,7 +259,26 @@ export async function noteConfigAdvisories(
   noteMcpOriginWarning(cfg);
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
+  noteQQBotRestrictedTools(cfg);
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
+}
+
+function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
+  const paths = listQQBotConfigEntries(getRecord(cfg.channels?.qqbot) ?? {}).flatMap((item) => {
+    const active = item.entry.appId && item.aliasSuffix !== "default";
+    const groups = (active ? getRecord(item.entry.groups) : undefined) ?? {};
+    const policy = (id: string) => getRecord(groups[id])?.toolPolicy;
+    const effective = (id: string) => policy(id.toLowerCase()) ?? policy("*") ?? "restricted";
+    return Object.keys(groups)
+      .filter((id) => policy(id) === "restricted" && effective(id) === "restricted")
+      .map((id) => `${item.path}.groups.${id}`);
+  });
+  const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
+  const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
+  if (["2.0.3", "2.0.4", "2.0.5"].includes(version)) {
+    const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too. Automations created in that group then stop working; recreate them in another chat.`;
+    note(sanitizeDoctorNote(text), "Doctor warnings");
+  }
 }
 
 function noteDeprecatedConfiguredModels(
