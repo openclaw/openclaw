@@ -1599,7 +1599,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
-  it.each([
+  it.each<{
+    name: string;
+    agent?: string;
+    events: AcpRuntimeEvent[];
+    text: string;
+    visible: string;
+  }>([
     {
       name: "one visible message split into chunks",
       events: [chunk("Fir"), chunk("st.")],
@@ -1665,6 +1671,168 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "split silent segments",
       events: [chunk("NO_"), chunk("REPLY"), tool, chunk("NO"), chunk("_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    ...[
+      { label: "usage_update", event: usage, agent: "antigravity" },
+      { label: "thought", event: thought, agent: "fixture" },
+    ].flatMap(({ label, event, agent }) =>
+      [
+        { suffix: "_REPLY", text: "NO_REPLY", visible: "" },
+        { suffix: "_REPLY{% endraw %}", text: "NO_REPLY", visible: "" },
+        { suffix: "more text", text: "NO\n\nmore text", visible: "NO\n\nmore text" },
+      ].map(({ suffix, text, visible }) => ({
+        name: `NO across ${label} followed by ${suffix}`,
+        agent,
+        events: [chunk("NO"), event, chunk(suffix)],
+        text,
+        visible,
+      })),
+    ),
+    {
+      name: "a silent token split across multiple boundaries",
+      agent: "antigravity",
+      events: [chunk("NO"), usage, chunk("_RE"), thought, chunk("PLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a Liquid tag split across usage_update events after NO_REPLY",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("{% end"), usage, chunk("raw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a Liquid tag split by a thought after NO_REPLY",
+      events: [chunk("NO_REPLY{%"), thought, chunk(" endraw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a standalone space inside a Liquid tag split by a thought",
+      events: [chunk("NO_REPLY{%"), thought, chunk(" "), chunk("endraw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a standalone space inside a Liquid tag split by usage_update",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY{%"), usage, chunk(" "), chunk("endraw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "literal continuation after a standalone space inside a Liquid tag",
+      events: [chunk("NO_REPLY{%"), thought, chunk(" "), chunk("oops")],
+      text: "NO_REPLY{%\n\n oops",
+      visible: "NO_REPLY{%\n\n oops",
+    },
+    {
+      name: "a late literal continuation after a split silent candidate",
+      events: [chunk("NO"), thought, chunk("_REPLY"), chunk(".")],
+      text: "NO\n\n_REPLY.",
+      visible: "NO\n\n_REPLY.",
+    },
+    {
+      name: "a late literal continuation across multiple split boundaries",
+      agent: "antigravity",
+      events: [chunk("NO"), usage, chunk("_RE"), thought, chunk("PLY"), chunk(".")],
+      text: "NO\n\n_RE\n\nPLY.",
+      visible: "NO\n\n_RE\n\nPLY.",
+    },
+    {
+      name: "an incomplete split silent candidate at turn end",
+      events: [chunk("NO"), thought, chunk("_RE")],
+      text: "NO\n\n_RE",
+      visible: "NO\n\n_RE",
+    },
+    {
+      name: "separation after an empty chunk following usage_update",
+      agent: "antigravity",
+      events: [chunk("NO"), usage, chunk(""), chunk(" more text")],
+      text: "NO\n\n more text",
+      visible: "NO\n\n more text",
+    },
+    {
+      name: "leading whitespace before usage_update and NO_REPLY",
+      agent: "antigravity",
+      events: [chunk(" "), usage, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a newline after NO_REPLY and usage_update",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("\n")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "separate token fragments across a tool call",
+      events: [chunk("NO"), tool, chunk("_REPLY")],
+      text: "_REPLY",
+      visible: "_REPLY",
+    },
+    {
+      name: "separate token fragments with distinct message IDs",
+      events: [chunk("NO", "one"), thought, chunk("_REPLY", "two")],
+      text: "NO\n\n_REPLY",
+      visible: "NO\n\n_REPLY",
+    },
+    {
+      name: "an anonymous chunk after an identified fragment and thought",
+      events: [chunk("NO", "one"), thought, chunk("_REPLY"), chunk(".", "two")],
+      text: "NO\n\n_REPLY.",
+      visible: "NO\n\n_REPLY.",
+    },
+    {
+      name: "an anonymous chunk after an identified fragment and usage_update",
+      agent: "antigravity",
+      events: [chunk("NO", "one"), usage, chunk("_REPLY"), chunk(".", "two")],
+      text: "NO\n\n_REPLY.",
+      visible: "NO\n\n_REPLY.",
+    },
+    {
+      name: "an identified chunk after an anonymous fragment and thought",
+      events: [chunk("NO"), thought, chunk("_REPLY", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY\n\n.",
+      visible: "NO\n\n_REPLY\n\n.",
+    },
+    {
+      name: "a late ID on a split silent token after a thought",
+      events: [chunk("NO"), thought, chunk("_RE"), chunk("PLY", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY\n\n.",
+      visible: "NO\n\n_REPLY\n\n.",
+    },
+    {
+      name: "a late ID on a trailing space after a thought",
+      events: [chunk("NO"), thought, chunk("_REPLY"), chunk(" ", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY \n\n.",
+      visible: "NO\n\n_REPLY \n\n.",
+    },
+    {
+      name: "a late ID on a split Liquid tag after a thought",
+      events: [
+        chunk("NO_REPLY{%"),
+        thought,
+        chunk(" "),
+        chunk("endraw %}", "one"),
+        chunk(".", "two"),
+      ],
+      text: "NO_REPLY{%\n\n endraw %}\n\n.",
+      visible: "NO_REPLY{%\n\n endraw %}\n\n.",
+    },
+    {
+      name: "a late ID after an empty chunk and a thought boundary",
+      events: [chunk("NO"), thought, chunk(""), chunk("_REPLY", "one"), chunk(".", "two")],
+      text: "NO\n\n_REPLY\n\n.",
+      visible: "NO\n\n_REPLY\n\n.",
+    },
+    {
+      name: "a same-ID silent token split by a thought",
+      events: [chunk("NO", "one"), thought, chunk("_REPLY", "one")],
       text: "NO_REPLY",
       visible: "",
     },
@@ -1816,6 +1984,20 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
     },
     {
+      name: "a visible wake-up after a complete silent reply",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("\n\n"), chunk("Done.")],
+      text: "\n\nDone.",
+      visible: "\n\nDone.",
+    },
+    {
+      name: "a split silent wake-up after a complete silent reply",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("\n\n"), chunk("NO_"), chunk("REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
       name: "a visible Antigravity wake-up reply",
       agent: "antigravity",
       events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
@@ -1859,7 +2041,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       makeInput({ onAgentEvent, onPartialReply }),
       makeRuntime(),
       ["fixture"],
-      "agent" in scenario ? scenario.agent : "fixture",
+      scenario.agent ?? "fixture",
     );
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);
@@ -2126,6 +2308,42 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     });
     expect(order.slice(0, 2)).toEqual(["commentary:Checking...", "tool:t-1"]);
     expect(result.assistantTexts).toEqual(["All set."]);
+  });
+  it.each([
+    { suffix: "_RE", preamble: "NO\n\n_RE" },
+    { suffix: "_REPLY", preamble: "" },
+  ])("resolves NO → thought → $suffix before a tool call", async ({ suffix, preamble }) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of [chunk("NO"), thought, chunk(suffix), tool, chunk("Done.")]) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const order: string[] = [];
+    const result = await runAttempt(
+      makeInput({
+        onPartialReply: ({ text }: { text: string }) => order.push(`partial:${text}`),
+        onCommentaryText: ({ text }: { text: string }) => order.push(`commentary:${text}`),
+        onAgentEvent: (event: { stream: string; data: { phase?: string } }) => {
+          if (event.stream === "tool" && event.data.phase === "start") {
+            order.push("tool");
+          }
+        },
+      }),
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["Done."]);
+    expect(order).toEqual([
+      ...(preamble ? [`partial:${preamble}`, `commentary:${preamble}`] : []),
+      "tool",
+      "partial:Done.",
+    ]);
   });
   it("routes pre-tool commentary through block streaming or commentary payloads depending on flush callback", async () => {
     const runWith = async (overrides: Record<string, unknown>) => {

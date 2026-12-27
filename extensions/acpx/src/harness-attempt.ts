@@ -591,6 +591,7 @@ export async function runAcpHarnessAttempt(params: {
   let preToolFallbackText = "";
   let publishedLength = 0;
   let segmentText = "";
+  let silentParts: string[] = [];
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
@@ -604,19 +605,19 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
-  const joinedText = () => {
+  const joinedText = (segment = segmentText) => {
     if (!text) {
-      return plainSilentLine(segmentText);
+      return plainSilentLine(segment);
     }
-    const reply = plainSilentLine(segmentText.replace(/^\r?\n\r?\n/u, ""));
+    const reply = plainSilentLine(segment.replace(/^\r?\n\r?\n/u, ""));
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
-  const visibleText = () => {
+  const visibleText = (next = joinedText()) => {
     if (!antigravity) {
-      return joinedText();
+      return next;
     }
-    const joined = joinedText().trimEnd();
+    const joined = next.trimEnd();
     const notice = AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
@@ -624,11 +625,41 @@ export async function runAcpHarnessAttempt(params: {
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
   };
-  const finishSegment = () => {
-    if (isSilentReplyText(plainSilentLine(segmentText))) {
+  const commitSegmentPart = (part: string) => {
+    if (isSilentReplyText(plainSilentLine(part))) {
       sawSilentSegment = true;
-    } else if (segmentText.trim()) {
-      text = joinedText();
+    } else if (part.trim()) {
+      text = joinedText(part);
+    }
+  };
+  const flushSilentParts = (keepLast: boolean) => {
+    const parts = keepLast ? silentParts.slice(0, -1) : silentParts;
+    let prefix = "";
+    let start = 0;
+    for (const [index, part] of parts.entries()) {
+      prefix += part;
+      if (isSilentReplyText(plainSilentLine(prefix))) {
+        start = index + 1;
+      }
+    }
+    if (start > 0) {
+      sawSilentSegment = true;
+    }
+    for (const part of parts.slice(start)) {
+      commitSegmentPart(part);
+    }
+    if (keepLast) {
+      segmentText = silentParts.at(-1) ?? "";
+    }
+    silentParts = [];
+  };
+  const continuesSilentSegment = (delta: string) =>
+    !toolBoundaryPending && segmentMayBeSilent && mayBecomeAcpSilentText(segmentText + delta);
+  const finishSegment = () => {
+    if (silentParts.length > 0) {
+      flushSilentParts(false);
+    } else {
+      commitSegmentPart(segmentText);
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -1834,11 +1865,18 @@ export async function runAcpHarnessAttempt(params: {
               segmentMessageId &&
               event.messageId === segmentMessageId,
             );
+            const continueAcrossBoundary = Boolean(
+              segmentText &&
+              !event.messageId &&
+              !segmentMessageId &&
+              fallbackBoundary &&
+              continuesSilentSegment(event.text),
+            );
             if (
               segmentText &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : fallbackBoundary)
+                : fallbackBoundary && !continueAcrossBoundary)
             ) {
               finishSegment();
             }
@@ -1855,16 +1893,42 @@ export async function runAcpHarnessAttempt(params: {
               }
             }
             fallbackBoundary = false;
+            if (event.messageId && silentParts.length > 0) {
+              flushSilentParts(true);
+              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+            }
             segmentMessageId = event.messageId ?? segmentMessageId;
+            if (continueAcrossBoundary) {
+              if (silentParts.length === 0) {
+                silentParts = [segmentText, event.text];
+              } else {
+                silentParts.push(event.text);
+              }
+            } else if (silentParts.length > 0) {
+              silentParts[silentParts.length - 1] = `${silentParts.at(-1) ?? ""}${event.text}`;
+            }
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+              if (!segmentMayBeSilent && silentParts.length > 0) {
+                flushSilentParts(true);
+                segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+              }
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
             }
           }
         } else {
+          // A tool call ends a deferred silent reply; stream any recovered preamble first.
+          if (silentParts.length > 0) {
+            const previousText = text;
+            finishSegment();
+            if (text !== previousText && !delivered?.aborted) {
+              await publishText(visibleText(text));
+              assertActive();
+            }
+          }
           fallbackBoundary = true;
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
