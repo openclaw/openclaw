@@ -32,6 +32,9 @@ import {
   publishTelegramTestConfig,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
+import { createTelegramMessageCache } from "./message-cache.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
 
@@ -178,7 +181,10 @@ it.each([
   ["included topic sender", "topic-included", "command", "menu", "/think"],
   ["excluded topic owner", "topic-excluded", "owner", "no-menu", "/status"],
   ["direct sender scope", "scoped-direct", "command", "no-menu", "/status"],
-  ["restricted owner", "group", "restricted", "silent", "/status"],
+  ["restricted owner fork", "group", "restricted", "refusal", "/fork"],
+  ["restricted owner status", "group", "restricted", "refusal", "/status"],
+  ["restricted owner excluded topic", "topic-excluded", "restricted", "silent", "/fork"],
+  ["restricted owner disabled topic", "disabled-topic", "restricted", "silent", "/fork"],
 ] as const)("%s", async (_name, scope, grant, outcome, command) => {
   const direct = scope === "dm" || scope === "scoped-direct";
   const owner = { ownerAllowFrom: [`telegram:${from.id}`] };
@@ -232,6 +238,14 @@ it.each([
     expect(apiCalls.mock.calls).toContainEqual(pairing);
   } else if (outcome === "silent") {
     expect(apiPayloads("sendMessage")).toEqual([]);
+  } else if (outcome === "refusal") {
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({
+        chat_id: groupChat.id,
+        message_thread_id: 99,
+        text: "You are not authorized to use this command.",
+      }),
+    ]);
   } else {
     const menu = [
       "sendMessage",
@@ -245,6 +259,63 @@ it.each([
       expect(apiCalls.mock.calls).not.toContainEqual(menu);
     }
   }
+});
+
+it("records an admitted owner's command edit and answers Stop only through the callback", async () => {
+  const storePath = resolveStorePath(undefined, { agentId: "main" });
+  const bot = await configuredBot(
+    {
+      ...openUnstreamed,
+      groupPolicy: "open",
+      groups: { "*": { requireMention: true } },
+    },
+    {
+      session: { store: storePath },
+      commands: {
+        native: true,
+        ownerAllowFrom: [`telegram:${from.id}`],
+        allowFrom: { telegram: ["99999"] },
+      },
+    },
+  );
+  const original = { ...groupCommand("/fork"), text: "Before edit", entities: [] };
+  const cache = createTelegramMessageCache({ scope: resolveTelegramMessageCacheScope(storePath) });
+  const target = {
+    accountId: "default",
+    chatId: groupChat.id,
+    messageId: String(original.message_id),
+  };
+  await handleMessage(bot, nextTelegramTestMessageId(), original);
+  expect((await cache.get(target))?.body).toBe("Before edit");
+  await bot.handleUpdate({
+    update_id: nextTelegramTestMessageId(),
+    edited_message: {
+      ...original,
+      text: "/fork",
+      entities: [{ type: "bot_command", offset: 0, length: 5 }],
+      edit_date: original.date + 1,
+    },
+  });
+  expect((await cache.get(target))?.body).toBe("/fork");
+  const answerCallbackQuery = vi.spyOn(bot.api, "answerCallbackQuery");
+  await bot.handleUpdate({
+    update_id: nextTelegramTestMessageId(),
+    callback_query: {
+      id: "denied-owner-stop",
+      data: TELEGRAM_STOP_CALLBACK_DATA,
+      chat_instance: "denied-owner-forum",
+      from,
+      message: original,
+    },
+  });
+  expect(answerCallbackQuery).toHaveBeenCalledOnce();
+  await answerCallbackQuery.mock.results[0]?.value;
+  answerCallbackQuery.mockRestore();
+  expect(apiPayloads("answerCallbackQuery")).toEqual([
+    expect.objectContaining({ text: "You are not authorized to stop this run." }),
+  ]);
+  expect(apiPayloads("sendMessage")).toEqual([]);
+  expect(harness.replySpy).not.toHaveBeenCalled();
 });
 
 it("enforces sender identity for ordinary senderless messages", async () => {

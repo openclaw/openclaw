@@ -225,7 +225,7 @@ export const buildTelegramMessageContext = async ({
   const effectiveGroupAllow = normalizeAllowFrom(expandedGroupAllowFrom);
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   const senderUsername = msg.from?.username ?? "";
-  const commandAuthorizedByConfig = await resolveTelegramNativeCommandAdmission({
+  const nativeCommandAccess = await resolveTelegramNativeCommandAdmission({
     // A joined forward burst drops forward_origin; its originals still carry it.
     msg: options?.bufferedMessages?.find((m) => m.forward_origin) ?? msg,
     nativeCommandNames,
@@ -237,6 +237,7 @@ export const buildTelegramMessageContext = async ({
     chatId,
     senderId,
   });
+  const commandAuthorizedByConfig = nativeCommandAccess?.authorizedByConfig ?? false;
   const baseAccess = evaluateTelegramGroupBaseAccess({
     groupConfig,
     topicConfig,
