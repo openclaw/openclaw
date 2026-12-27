@@ -42,8 +42,10 @@ export function createDiagnosticsTraceRuntime(
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const activeExportedSpan = (spanId: string) =>
-    activeTrustedSpans.get(spanId) ?? activeGatewayHttpSpans.get(spanId);
+  const activeExportedSpan = (spanId: string, httpRequest = false) =>
+    httpRequest
+      ? activeGatewayHttpSpans.get(spanId)
+      : (activeTrustedSpans.get(spanId) ?? activeGatewayHttpSpans.get(spanId));
   const activeTrustedSpanAliases = new Map<
     string,
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
@@ -217,19 +219,20 @@ export function createDiagnosticsTraceRuntime(
     if (!traceContext.spanId) {
       return undefined;
     }
-    const activeSpan = activeExportedSpan(traceContext.spanId);
+    const activeSpan = activeExportedSpan(traceContext.spanId, traceContext.httpRequest);
     const spanContext =
-      activeSpan?.spanContext() ?? retainedTrustedSpanContext(traceContext, traceContext.spanId);
+      activeSpan?.spanContext() ??
+      (traceContext.httpRequest
+        ? retainedHttpContexts.get(
+            retainedTrustedSpanContextKey(traceContext.traceId, traceContext.spanId),
+          )
+        : retainedTrustedSpanContext(traceContext, traceContext.spanId));
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
   const messageParentContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => {
     const diagnostic = internalOrTrustedTraceContext(evt, metadata);
-    if (diagnostic?.httpRequest && diagnostic.spanId) {
-      const http =
-        activeGatewayHttpSpans.get(diagnostic.spanId)?.spanContext() ??
-        retainedHttpContexts.get(
-          retainedTrustedSpanContextKey(diagnostic.traceId, diagnostic.spanId),
-        );
+    if (diagnostic?.httpRequest) {
+      const http = exportedSpanContextForDiagnosticTraceContext(diagnostic);
       return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
     }
     const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);

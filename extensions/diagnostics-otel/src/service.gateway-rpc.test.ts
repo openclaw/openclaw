@@ -93,10 +93,14 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   const live = resolve?.(request);
   const message = { channel: "web", trace: request };
   emit({ type: "message.dispatch.started", ...message, source: "http" });
+  await waitForDiagnosticEventsDrained();
+  expect(resolve?.(request)?.spanId).toBe(live?.spanId);
   emit({ type: "message.processed", ...message, ...completed });
   await waitForDiagnosticEventsDrained();
+  expect(resolve?.(request)?.spanId).toBe(live?.spanId);
   expect(spanNamed(sdk.exporter.getFinishedSpans(), "POST")).toBeUndefined();
   end?.(503);
+  expect(resolve?.(request)?.spanId).toBe(live?.spanId);
   start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(404);
   const run = { runId: "late", trace: createChildDiagnosticTraceContext(request) };
   emit({ type: "run.started", ...run });
@@ -152,6 +156,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     start?.(createDiagnosticTraceContext(), "GET", "http")(200);
   }
   expect(resolve?.(probe)).toBeUndefined();
+  expect(resolve?.(request)).toBeUndefined();
   expect(resolve?.(run.trace)?.spanId).toBe(child.spanContext().spanId);
   const scopes = [
     structuredClone(createChildDiagnosticTraceContext(copiedParent!)),

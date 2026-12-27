@@ -698,7 +698,7 @@ export function createDiagnosticsOtelService(
                 (dispatch && trace.getSpanContext(dispatch)) ??
                 diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
                 (retained && trace.getSpanContext(retained)) ??
-                (purpose === "postgres" && traceContext.parentSpanId
+                (purpose === "postgres" && !traceContext.httpRequest && traceContext.parentSpanId
                   ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
                       traceId: traceContext.traceId,
                       spanId: traceContext.parentSpanId,
@@ -712,8 +712,9 @@ export function createDiagnosticsOtelService(
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
-                      diagnosticsTrace.activeExportedSpan(traceContext.spanId)?.isRecording() ===
-                        true,
+                      diagnosticsTrace
+                        .activeExportedSpan(traceContext.spanId, traceContext.httpRequest)
+                        ?.isRecording() === true,
                   }
                 : undefined;
             },
