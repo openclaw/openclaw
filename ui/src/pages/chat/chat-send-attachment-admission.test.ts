@@ -899,6 +899,14 @@ it.each([
 it.each(["", "A newer draft"])(
   "restores interrupted composer input on returning to the chat, without replacing %j",
   async (newer) => {
+    const style = document.documentElement.getAttribute("style");
+    onTestFinished(() => {
+      if (style === null) {
+        document.documentElement.removeAttribute("style");
+      } else {
+        document.documentElement.setAttribute("style", style);
+      }
+    });
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
       window.setTimeout(() => callback(performance.now()), 0),
     );
