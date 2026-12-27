@@ -56,6 +56,7 @@ import {
   MODEL_SELECTION_LOCKED_RESET_MESSAGE,
 } from "../sessions/model-overrides.js";
 import {
+  captureSessionControllerSettlement,
   captureSessionTarget,
   hasOnlySessionMutationKindActive,
   isSessionMutationActive,
@@ -307,6 +308,13 @@ async function performPreparedGatewaySessionReset({
       `Session ${params.key} has another lifecycle mutation in progress; try again.`,
     );
   }
+  const mutationTarget = captureSessionTarget({
+    storeScope: resetTarget.storePath,
+    sessionKey: resetTarget.target.canonicalKey,
+    aliases: resetLifecycleIdentities,
+    agentId: resetTarget.target.agentId,
+    incarnation: initialResetEntry?.sessionId,
+  });
   let resetPreparationError: ReturnType<typeof errorShape> | undefined;
   let preparedResetSessionId: string | undefined;
   let preparedResetEntry: SessionEntry | undefined;
@@ -315,13 +323,7 @@ async function performPreparedGatewaySessionReset({
   try {
     return await runSessionMutation({
       diagnosticLabel: "reset",
-      target: captureSessionTarget({
-        storeScope: resetTarget.storePath,
-        sessionKey: resetTarget.target.canonicalKey,
-        aliases: resetLifecycleIdentities,
-        agentId: resetTarget.target.agentId,
-        incarnation: initialResetEntry?.sessionId,
-      }),
+      target: mutationTarget,
       kind: "reset",
       policy: "preempt",
       assertCurrent: assertReadAuthorized,
@@ -329,7 +331,20 @@ async function performPreparedGatewaySessionReset({
         activeRun: "abort",
         waitingInputs: "cancel",
         reason: createAgentRunDirectAbortError("reset"),
-        shouldPreempt: () => resetPreparationError === undefined,
+        shouldPreempt: () => {
+          if (
+            !resetPreparationError &&
+            params.onBusy &&
+            captureSessionControllerSettlement({ target: mutationTarget })
+          ) {
+            params.onBusy();
+            resetPreparationError = errorShape(
+              ErrorCodes.UNAVAILABLE,
+              `Session ${params.key} is still active; try again in a moment.`,
+            );
+          }
+          return resetPreparationError === undefined;
+        },
         stopChildren: async (applyParentStop, onSaveWait) => {
           const cleanup = await prepareSessionResetCleanupGuard({
             agentId: resetTarget.target.agentId,

@@ -47,6 +47,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { callGateway } from "../call.js";
+import { bindInProcessIdleSessionReset } from "../in-process-idle-reset.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { performGatewaySessionReset } from "../session-reset-service.js";
 import { sessionDeleteHandlers } from "./sessions-delete.js";
@@ -221,6 +222,29 @@ test("collector cleanup retry preserves a reset session", async () => {
   await reopen();
   await sweepAndExpectSession(beforeRetry, 1);
   await expectResultRetained();
+});
+
+test("an idle-only reset leaves a busy chat alone", async () => {
+  const work = await beginSessionEffect({
+    scope: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+    identities: [key, originalSessionId],
+    assertAllowed: () => {},
+  });
+  const idle = { onBusy: vi.fn(), onCommitted: vi.fn() };
+  const reset = () => request("sessions.reset", bindInProcessIdleSessionReset({ key }, idle));
+  try {
+    await expect(reset()).rejects.toThrow("still active");
+    expect(work.isActive()).toBe(true);
+  } finally {
+    work.release();
+  }
+  expect(idle.onBusy).toHaveBeenCalledOnce();
+  expect(idle.onCommitted).not.toHaveBeenCalled();
+  expect(readSession()?.lifecycleRevision).toBe("original");
+  await reset();
+  expect(idle.onBusy).toHaveBeenCalledOnce();
+  expect(idle.onCommitted).toHaveBeenCalledOnce();
+  expect(readSession()?.lifecycleRevision).not.toBe("original");
 });
 
 async function reopen() {

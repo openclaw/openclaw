@@ -1,21 +1,30 @@
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import type { SessionEventOutcome } from "../../auto-reply/reply/session-event-contract.js";
+import * as sessionEvents from "../../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetPermissionCeiling } from "../../auto-reply/reply/session-event-target.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import { readInProcessIdleSessionReset } from "../../gateway/in-process-idle-reset.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import * as sessionLifecycle from "../../sessions/session-controller.lifecycle.js";
 import {
   beginSessionEffect,
-  captureSessionTarget,
   withSessionControllerOwner,
 } from "../../sessions/session-controller.lifecycle.js";
+import * as messageInjection from "../../sessions/session-controller.message-injection.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -25,6 +34,7 @@ import { createTestOperatorAuthority } from "../admitted-run-context.test-suppor
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
+import { scheduleSelfReset } from "./sessions-tool-reset.js";
 import { createSessionsTool } from "./sessions-tool.js";
 import { withSessionToolTestCaller } from "./sessions-tool.test-helpers.js";
 
@@ -289,6 +299,11 @@ describe("sessions tool self-snooze", () => {
 });
 
 describe("sessions tool self-reset", () => {
+  afterEach(() => {
+    clearRuntimeConfigSnapshot();
+    vi.restoreAllMocks();
+  });
+
   async function scheduleReset(
     session: Awaited<ReturnType<typeof createArchiveSession>>,
     gateway: AgentToolGatewayRequestCaller,
@@ -298,7 +313,8 @@ describe("sessions tool self-reset", () => {
     ) => Promise<void> | void = () => {},
     message?: string,
   ) {
-    const { sessionKey, sessionId } = session;
+    const { sessionKey, sessionId, storePath } = session;
+    setRuntimeConfigSnapshot({ session: { store: storePath } });
     using continuation = vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext");
     const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
     const tool = session.createTool(gateway);
@@ -314,13 +330,23 @@ describe("sessions tool self-reset", () => {
     await Promise.all(continuation.mock.results.map((result) => result.value));
   }
 
-  async function sendUserInput(session: Awaited<ReturnType<typeof createArchiveSession>>) {
-    const { sessionKey, sessionId, storePath } = session;
-    const recorder = createUserTurnTranscriptRecorder({
-      target: { agentId: "main", sessionKey, sessionId, storePath, sessionEntry: undefined },
-      input: { text: "Wait, one more thing", idempotencyKey: "newer-human" },
+  function commitReset(request: Parameters<AgentToolGatewayRequestCaller>[0]) {
+    readInProcessIdleSessionReset(request.params as object)?.onCommitted();
+    return {} as never;
+  }
+
+  function stubFollowUp(outcome: Partial<SessionEventOutcome> = {}) {
+    return vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+      id: "follow-up",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({
+        status: "completed",
+        executionStarted: true,
+        delivered: true,
+        ...outcome,
+      }),
     });
-    expect(await recorder.persistApproved()).toBeDefined();
   }
 
   it.each([
@@ -331,20 +357,24 @@ describe("sessions tool self-reset", () => {
     ["failed", 0],
   ] as const)("resets once the turn settles: %s", async (scenario, resets) => {
     const session = await createArchiveSession("self-reset");
-    const { sessionKey } = session;
+    const { sessionKey, sessionId, storePath } = session;
     const requests: unknown[] = [];
     await scheduleReset(
       session,
       async (request) => {
         requests.push({ method: request.method, params: request.params });
-        return {} as never;
+        return commitReset(request);
       },
       async (operation, tool) => {
         expect(requests).toEqual([]);
         if (scenario === "repeated") {
           await tool.execute("again", { action: "reset", sessionKey });
         } else if (scenario === "newer user input") {
-          await sendUserInput(session);
+          const recorder = createUserTurnTranscriptRecorder({
+            target: { agentId: "main", sessionKey, sessionId, storePath, sessionEntry: undefined },
+            input: { text: "Wait, one more thing", idempotencyKey: "newer-human" },
+          });
+          expect(await recorder.persistApproved()).toBeDefined();
         } else if (scenario === "aborted") {
           operation.abortByUser();
         } else if (scenario === "failed") {
@@ -360,46 +390,26 @@ describe("sessions tool self-reset", () => {
     );
   });
 
-  it.each([
-    [
-      "the requesting chat",
-      {
-        turnSourceChannel: "telegram",
-        turnSourceTo: "-100",
-        turnSourceAccountId: "ops",
-        turnSourceThreadId: 7,
-      },
-      {
-        deliver: true,
-        channel: "telegram",
-        to: "-100",
-        accountId: "ops",
-        threadId: "7",
-        bestEffortDeliver: true,
-      },
-    ],
-    ["the session only", { turnSourceChannel: "webchat" }, { deliver: false, channel: "webchat" }],
-  ] as const)("hands the message to the fresh session, answering in %s", async (_, turn, route) => {
+  it("hands the latest message to the fresh session within the turn's own limits", async () => {
     const session = await createArchiveSession("reset-message");
-    const { sessionKey } = session;
-    const requesterOrigin = { sessionKey, messageProvider: "telegram", senderId: "42" };
-    const caller = { agentId: "main", sessionKey, requesterOrigin };
-    const continuation = inProcessGateway.runWithGatewayToolContinuationContext;
-    vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext").mockImplementation(
-      <T>(run: () => Promise<T>, options?: { retainRequester?: true }) =>
-        continuation(() =>
-          options?.retainRequester ? withGatewayToolCallerIdentity(caller, run) : run(),
-        ),
-    );
-    const requests: Parameters<AgentToolGatewayRequestCaller>[0][] = [];
+    const { sessionKey, sessionId } = session;
+    await session.update({ sessionId, permissionMode: "full", updatedAt: 2 });
+    const followUp = stubFollowUp();
+    vi.spyOn(messageInjection, "readReplyOperationPermissionCeiling").mockReturnValue("guarded");
+    const settings = { permissionMode: "workspace" as const };
     await withGatewayToolCallerIdentity(
-      { agentId: "main", sessionKey, requesterOrigin, ...turn },
+      {
+        agentId: "main",
+        sessionKey,
+        sessionEventToolsAllow: ["read", "sessions"],
+        sessionEventSettings: settings,
+      },
       () =>
         scheduleReset(
           session,
           async (request) => {
-            requests.push(request);
-            return {} as never;
+            expect(followUp).not.toHaveBeenCalled();
+            return commitReset(request);
           },
           async (_operation, tool) => {
             await tool.execute("again", { action: "reset", sessionKey, message: "Ship the docs" });
@@ -407,19 +417,13 @@ describe("sessions tool self-reset", () => {
           "Superseded",
         ),
     );
-    expect(requests.map((request) => request.method)).toEqual(["sessions.reset", "agent"]);
-    expect(requests[1]!.agentToolCaller).toMatchObject({ sessionKey, requesterOrigin });
-    expect(requests[1]!.params).toEqual({
-      sessionKey,
-      message: "You reset this session and left this for the fresh one:\n\nShip the docs",
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: sessionKey,
-        sourceTool: "sessions_reset",
-      },
-      ...route,
-      idempotencyKey: expect.any(String),
-    });
+    expect(followUp).toHaveBeenCalledExactlyOnceWith(
+      "You reset this session and left this for the fresh one:\n\nShip the docs",
+      expect.objectContaining({ agentId: "main", sessionKey, source: "tool_handoff" }),
+    );
+    const target = followUp.mock.calls[0]![1].expectedTarget!;
+    expect(target).toMatchObject({ toolsAllow: ["read", "sessions"], settings });
+    expect(readSessionEventTargetPermissionCeiling(target)).toBe("guarded");
   });
 
   it("rejects a message for another session", async () => {
@@ -443,75 +447,149 @@ describe("sessions tool self-reset", () => {
 
   it("waits for a competing turn after the requesting turn", async () => {
     const session = await createArchiveSession("reset-competing");
-    const { storePath, sessionKey } = session;
+    const { sessionKey } = session;
     const competing = await session.beginAdmission();
-    const gateway = vi.fn(async () => ({}) as never);
-    const target = captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" });
+    const gateway = vi.fn(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) =>
+      commitReset(request),
+    );
     const waiting = createDeferredCore();
     const capture = sessionLifecycle.captureSessionControllerSettlement;
-    using _ = vi
-      .spyOn(sessionLifecycle, "captureSessionControllerSettlement")
-      .mockImplementation((params) => {
+    vi.spyOn(sessionLifecycle, "captureSessionControllerSettlement").mockImplementation(
+      (params) => {
         const settlement = capture(params);
         if (settlement) {
           waiting.resolve();
         }
         return settlement;
-      });
-    const settled = scheduleReset(session, gateway);
+      },
+    );
+    const settled = scheduleReset(session, gateway as AgentToolGatewayRequestCaller);
     try {
       await waiting.promise;
-      expect(capture({ target })).toBeDefined();
       expect(gateway).not.toHaveBeenCalled();
     } finally {
       competing.release();
     }
     await settled;
-    expect(gateway).toHaveBeenCalledOnce();
+    expect(gateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ params: { key: sessionKey, reason: "reset" } }),
+    );
   });
 
-  it.each([
-    ["reset failed", ["sessions.reset"], "reset"],
-    ["archived first", [], "reset-archived"],
-    ["message failed", ["sessions.reset", "agent"], "reset-message"],
-  ] as const)("reports what did not happen: %s", async (scenario, methods, reported) => {
-    const session = await createArchiveSession("reset-outcome");
-    const { sessionId } = session;
-    const called: string[] = [];
+  it("waits again when work arrives before the reset takes the chat", async () => {
+    const session = await createArchiveSession("reset-busy");
+    const followUp = stubFollowUp();
+    let attempts = 0;
+    let arrived: Admission | undefined;
     await scheduleReset(
       session,
       async (request) => {
-        called.push(request.method);
-        if (scenario === "message failed" && request.method === "sessions.reset") {
-          return {} as never;
+        attempts += 1;
+        if (attempts === 1) {
+          arrived = await session.beginAdmission();
+          readInProcessIdleSessionReset(request.params as object)?.onBusy();
+          setImmediate(() => arrived?.release());
+          throw new Error("still active");
         }
-        throw new Error("Transport failed: /private/session/path");
+        expect(arrived?.isActive()).toBe(false);
+        return commitReset(request);
       },
-      async () => {
-        if (scenario === "archived first") {
-          await session.update({ sessionId, archivedAt: Date.now(), updatedAt: Date.now() });
-        }
-      },
+      undefined,
       "Continue",
     );
-    expect(called).toEqual(methods);
+    expect(attempts).toBe(2);
+    expect(followUp).toHaveBeenCalledOnce();
+    expect(await session.events()).toEqual([]);
+  });
+
+  const failed = "Transport failed: /private/session/path";
+  it.each([
+    [
+      "refused",
+      () => {
+        throw new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message: "Restore it before starting new work.",
+        });
+      },
+      {},
+      0,
+      "This session wasn’t reset: Restore it before starting new work.",
+    ],
+    [
+      "failed",
+      () => {
+        throw new Error(failed);
+      },
+      {},
+      0,
+      expect.stringContaining("couldn’t confirm the scheduled reset"),
+    ],
+    [
+      "skipped by its owner",
+      () => ({}) as never,
+      {},
+      0,
+      expect.stringContaining("couldn’t confirm the scheduled reset"),
+    ],
+    [
+      "acknowledgement lost",
+      (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
+        commitReset(request);
+        throw new Error(failed);
+      },
+      {},
+      1,
+      undefined,
+    ],
+    [
+      "follow-up never started",
+      commitReset,
+      { status: "failed", executionStarted: false, error: failed },
+      1,
+      expect.stringContaining("couldn’t start the follow-up message"),
+    ],
+    [
+      "follow-up failed while running",
+      commitReset,
+      { status: "failed", executionStarted: true, error: failed },
+      1,
+      undefined,
+    ],
+  ] as const)("reports only what did not happen: %s", async (_, reset, outcome, sent, notice) => {
+    const session = await createArchiveSession("reset-outcome");
+    const followUp = stubFollowUp(outcome);
+    await scheduleReset(session, async (request) => reset(request), undefined, "Continue");
+    expect(followUp).toHaveBeenCalledTimes(sent);
     const recorded = await session.events();
-    expect(recorded.filter((event) => asNullableRecord(event)?.type === "custom_message")).toEqual([
-      expect.objectContaining({
-        customType: `session-${reported}-failed`,
-        display: true,
-        excludeFromContext: true,
-      }),
-    ]);
+    const notices = recorded.filter((event) => asNullableRecord(event)?.type === "custom_message");
+    expect(notices).toEqual(
+      notice
+        ? [expect.objectContaining({ content: notice, display: true, excludeFromContext: true })]
+        : [],
+    );
     expect(JSON.stringify(recorded)).not.toContain("/private/session/path");
   });
 
-  it("requires the active requesting turn", async () => {
-    const { sessionKey, createTool } = await createArchiveSession("reset-without-turn");
+  it.each([
+    ["agent:main:dashboard:incognito-private", undefined, /incognito/],
+    ["agent:main:cron:job:run:1", "Continue", /automation run/],
+    ["agent:main:reset-without-turn", undefined, /requesting turn/],
+  ])("refuses %s", async (key, message, error) => {
+    const session = await createArchiveSession("reset-refused");
+    await session.update({ sessionId: "refused", updatedAt: 1 }, key);
     const gateway = vi.fn();
     await expect(
-      createTool(gateway).execute("reset", { action: "reset", sessionKey }),
-    ).rejects.toThrow(/requesting turn/);
+      scheduleSelfReset({
+        cfg: { session: { store: session.storePath } },
+        key,
+        agentId: "main",
+        agentScope: {},
+        message,
+        inProcessGatewayAvailable: true,
+        callGateway: gateway,
+      }),
+    ).rejects.toThrow(error);
     expect(gateway).not.toHaveBeenCalled();
   });
 });

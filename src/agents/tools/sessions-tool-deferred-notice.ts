@@ -10,8 +10,8 @@ import { captureSessionControlAuthority } from "./sessions-operator-authority.js
 
 export async function reportDeferredSessionVisibilityFailure(
   params: (
-    | { operation: "archive" | "reset" | "reset-archived" | "reset-message"; outcome?: never }
-    | { operation: "snooze"; outcome: "failed" | "unconfirmed" }
+    | { operation: "archive" | "reset" | "reset-message"; outcome?: never; refusal?: string }
+    | { operation: "snooze"; outcome: "failed" | "unconfirmed"; refusal?: never }
   ) & {
     target: { agentId: string; storePath: string; sessionKey: string; sessionId: string };
     gateway: ReturnType<typeof getInProcessGatewayToolContext>;
@@ -43,14 +43,14 @@ export async function reportDeferredSessionVisibilityFailure(
               operation === "archive"
                 ? "The scheduled session archive could not be confirmed. Check whether this session is archived before trying again."
                 : operation === "reset"
-                  ? "OpenClaw couldn’t confirm the scheduled reset, so this conversation may continue. Send /reset to start fresh."
-                  : operation === "reset-archived"
-                    ? "This session was archived before its scheduled reset, so it wasn’t reset. Restore it, then send /reset to start fresh."
-                    : operation === "reset-message"
-                      ? "This session was reset, but OpenClaw couldn’t start the follow-up message. Send it again to continue."
-                      : outcome === "failed"
-                        ? "The requested snooze time isn’t set. Ask OpenClaw to try again."
-                        : "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",
+                  ? params.refusal
+                    ? `This session wasn’t reset: ${params.refusal}`
+                    : "OpenClaw couldn’t confirm the scheduled reset, so this conversation may continue. Send /reset to start fresh."
+                  : operation === "reset-message"
+                    ? "This session was reset, but OpenClaw couldn’t start the follow-up message. Send it again to continue."
+                    : outcome === "failed"
+                      ? "The requested snooze time isn’t set. Ask OpenClaw to try again."
+                      : "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",
             display: true,
             excludeFromContext: true,
             details: { operation, outcome },

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
+  type SessionEventTarget,
 } from "../../auto-reply/reply/session-event-handoff.js";
 import {
   assertSessionEventSettingsCurrent,
@@ -56,6 +58,29 @@ export type HandoffScope = { assertCurrent: () => void; signal: AbortSignal };
 type HandoffWork =
   | { run: (scope: HandoffScope) => Promise<Record<string, unknown>>; request?: never }
   | { request: { method: "plugins.reload"; params: Record<string, unknown> }; run?: never };
+
+/** Resumes a chat whose session record changed, keeping the original turn's route and limits. */
+export async function enqueueForReplacedSession(
+  original: SessionEventTarget,
+  text: string,
+  options: Parameters<typeof enqueueSessionEventForHost>[1],
+  permissionCeiling?: SessionPermissionMode,
+) {
+  const expectedTarget = await captureSessionEventTargetForHost(
+    options.agentId,
+    options.sessionKey,
+    {
+      operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+      producerPolicy: { toolsAllow: original.toolsAllow, settings: original.settings },
+      permissionCeiling,
+    },
+  );
+  expectedTarget.deliver = original.deliver;
+  expectedTarget.deliveryContext = original.deliveryContext;
+  return runOutsidePluginRuntimeRegistryScope(() =>
+    enqueueSessionEventForHost(text, { ...options, expectedTarget }),
+  );
+}
 
 export async function handoffSessionTool(
   params: HandoffWork & {
@@ -188,19 +213,7 @@ export async function handoffSessionTool(
               if (!original) {
                 throw new Error("The moved conversation has no resume target.");
               }
-              const expectedTarget = await captureSessionEventTargetForHost(
-                caller.agentId,
-                caller.sessionKey,
-                {
-                  operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
-                  producerPolicy: { toolsAllow: original.toolsAllow, settings: original.settings },
-                },
-              );
-              expectedTarget.deliver = original.deliver;
-              expectedTarget.deliveryContext = original.deliveryContext;
-              return runOutsidePluginRuntimeRegistryScope(() =>
-                enqueueSessionEventForHost(text, { ...options, expectedTarget }),
-              );
+              return enqueueForReplacedSession(original, text, options);
             })
         : undefined;
     }

@@ -23,6 +23,7 @@ import {
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
+import { readInProcessIdleSessionReset } from "../in-process-idle-reset.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -698,6 +699,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     }
 
     const reason = params.reason === "new" ? "new" : "reset";
+    const idleReset = readInProcessIdleSessionReset(params);
     const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
     const captured = await prepareGatewayOperatorRunAuthority({
       client,
@@ -729,6 +731,8 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         workerPlacementContext: context,
         assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
         expectedSessionId: params.expectedSessionId,
+        onBusy: idleReset?.onBusy,
+        onCommitted: idleReset?.onCommitted,
       });
       if (!result.ok) {
         respond(false, undefined, result.error);

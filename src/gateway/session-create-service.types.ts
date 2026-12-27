@@ -224,6 +224,8 @@ export type CreateGatewaySessionParams = {
 };
 
 export type GatewaySessionResetParams = {
+  /** Refuse the reset, instead of interrupting, while the chat has running or waiting work. */
+  onBusy?: () => void;
   creationOperation?: SessionCreationOperation;
   key: string;
   agentId?: string;

@@ -1,28 +1,30 @@
 import { randomUUID } from "node:crypto";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import { captureSessionEventTargetForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { bindInProcessIdleSessionReset } from "../../gateway/in-process-idle-reset.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { resolveExternalBestEffortDeliveryTarget } from "../../infra/outbound/best-effort-delivery.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   captureSessionControllerSettlement,
   captureSessionTarget,
   getCurrentSessionControllerOwner,
 } from "../../sessions/session-controller.lifecycle.js";
+import { readReplyOperationPermissionCeiling } from "../../sessions/session-controller.message-injection.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { readSessionControllerOperationState } from "../../sessions/session-controller.state.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { jsonResult, ToolInputError } from "./common.js";
-import {
-  getGatewayToolCallerIdentity,
-  resolveGatewayToolOperatorSelection,
-} from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
   runWithGatewayToolContinuationContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
+import { enqueueForReplacedSession } from "./session-tool-handoff.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
 import { reportDeferredSessionVisibilityFailure } from "./sessions-tool-deferred-notice.js";
 
@@ -43,6 +45,14 @@ export async function scheduleSelfReset(params: {
   if (!params.inProcessGatewayAvailable) {
     throw new ToolInputError("Self-reset requires the running Gateway");
   }
+  if (isIncognitoSessionKey(key)) {
+    throw new ToolInputError("Resetting an incognito session deletes it, so it can't reset itself");
+  }
+  if (message && isCronRunSessionKey(key)) {
+    throw new ToolInputError(
+      "An automation run ends with this turn, so message can't start another",
+    );
+  }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const target = { agentId, sessionKey: key, storePath };
   const requestingTurn = params.runId
@@ -56,7 +66,7 @@ export async function scheduleSelfReset(params: {
   ) {
     throw new ToolInputError("Self-reset requires the active requesting turn");
   }
-  const readEntry = () =>
+  const readSessionId = () =>
     withSessionEntryReadOnlyInWorker(
       target,
       () => {},
@@ -67,56 +77,18 @@ export async function scheduleSelfReset(params: {
         if (!read.value || !owner.scope) {
           throw new ToolInputError("The chat selected for self-reset is unavailable.");
         }
-        return {
-          sessionId: read.value.sessionId,
-          archived: read.value.archivedAt !== undefined,
-        };
+        return read.value.sessionId;
       },
     );
-  await readEntry();
+  await readSessionId();
   const gateway = getInProcessGatewayToolContext();
-  const caller = getGatewayToolCallerIdentity();
-  const delivery = resolveExternalBestEffortDeliveryTarget({
-    channel: caller?.turnSourceChannel,
-    to: caller?.turnSourceTo,
-    accountId: caller?.turnSourceAccountId,
-    threadId: caller?.turnSourceThreadId,
-  });
+  const origin = message
+    ? await captureSessionEventTargetForHost(agentId, key, { retainRequesterOwner: true })
+    : undefined;
+  const permissionCeiling = readReplyOperationPermissionCeiling(requestingTurn);
   const resetKey = `${storePath}\0${key}`;
   const request = Symbol(resetKey);
   latestResets.set(resetKey, request);
-  const startFollowUp = async (followUp: string) => {
-    const requester = getGatewayToolCallerIdentity();
-    await params.callGateway({
-      method: "agent",
-      ...(requester
-        ? {
-            agentToolCaller: {
-              agentId: requester.agentId,
-              sessionKey: requester.sessionKey,
-              runtimePolicySessionKey: requester.runtimePolicySessionKey,
-              requesterOrigin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
-                .requesterOrigin,
-            },
-          }
-        : {}),
-      params: {
-        sessionKey: key,
-        ...params.agentScope,
-        message: `You reset this session and left this for the fresh one:\n\n${followUp}`,
-        inputProvenance: {
-          kind: "inter_session",
-          sourceSessionKey: key,
-          sourceTool: "sessions_reset",
-        },
-        ...(delivery.deliver
-          ? { ...delivery, bestEffortDeliver: true }
-          : { deliver: false, channel: INTERNAL_MESSAGE_CHANNEL }),
-        idempotencyKey: randomUUID(),
-      },
-      timeoutMs: null,
-    });
-  };
   void runWithGatewayToolContinuationContext(
     async () => {
       await requestingTurn.ownerSettlement;
@@ -124,44 +96,86 @@ export async function scheduleSelfReset(params: {
         return;
       }
       const chat = captureSessionTarget({ storeScope: storePath, sessionKey: key, agentId });
-      let busy = captureSessionControllerSettlement({ target: chat });
-      while (busy) {
-        await busy;
-        busy = captureSessionControllerSettlement({ target: chat });
-      }
-      if (latestResets.get(resetKey) !== request) {
-        return;
-      }
-      const current = await readEntry();
-      const reportFailure = (operation: "reset" | "reset-archived" | "reset-message") =>
+      const reportFailure = async (operation: "reset" | "reset-message", refusal?: string) =>
         reportDeferredSessionVisibilityFailure({
           operation,
-          target: { ...target, sessionId: current.sessionId },
+          refusal,
+          target: { ...target, sessionId: await readSessionId() },
           gateway,
           assertCurrent: () => {},
         });
-      if (current.archived) {
-        await reportFailure("reset-archived");
-        return;
-      }
-      try {
-        await params.callGateway({
-          method: "sessions.reset",
-          params: { key, ...params.agentScope, reason: "reset" },
-          timeoutMs: null,
-        });
-      } catch (error) {
-        log.warn(`self-reset failed for ${key}: ${formatErrorMessage(error)}`);
+      let outcome: "busy" | "committed" | undefined;
+      do {
+        let working = captureSessionControllerSettlement({ target: chat });
+        while (working) {
+          await working;
+          working = captureSessionControllerSettlement({ target: chat });
+        }
+        if (latestResets.get(resetKey) !== request) {
+          return;
+        }
+        outcome = undefined;
+        try {
+          await params.callGateway({
+            method: "sessions.reset",
+            params: bindInProcessIdleSessionReset(
+              { key, ...params.agentScope, reason: "reset" },
+              {
+                onBusy: () => {
+                  outcome = "busy";
+                },
+                onCommitted: () => {
+                  outcome = "committed";
+                },
+              },
+            ),
+            timeoutMs: null,
+          });
+        } catch (error) {
+          if (!outcome) {
+            log.warn(`self-reset failed for ${key}: ${formatErrorMessage(error)}`);
+            await reportFailure(
+              "reset",
+              error instanceof GatewayClientRequestError &&
+                error.gatewayCode === ErrorCodes.INVALID_REQUEST
+                ? error.message
+                : undefined,
+            );
+            return;
+          }
+        }
+      } while (outcome === "busy");
+      if (!outcome) {
         await reportFailure("reset");
         return;
       }
-      if (message) {
-        try {
-          await startFollowUp(message);
-        } catch (error) {
-          log.warn(`self-reset follow-up did not start for ${key}: ${formatErrorMessage(error)}`);
-          await reportFailure("reset-message");
+      if (!message || !origin) {
+        return;
+      }
+      try {
+        const receipt = await enqueueForReplacedSession(
+          origin,
+          `You reset this session and left this for the fresh one:\n\n${message}`,
+          {
+            agentId,
+            sessionKey: key,
+            source: "tool_handoff",
+            sourceRunId: params.runId,
+            contextKey: `self-reset:${randomUUID()}`,
+          },
+          permissionCeiling,
+        );
+        const accepted = await receipt.accepted;
+        if (!accepted.ok) {
+          throw new Error(accepted.error);
         }
+        const settled = await receipt.settled;
+        if (settled.status === "failed" && !settled.executionStarted) {
+          throw new Error(settled.error ?? "The follow-up did not start");
+        }
+      } catch (error) {
+        log.warn(`self-reset follow-up did not start for ${key}: ${formatErrorMessage(error)}`);
+        await reportFailure("reset-message");
       }
     },
     { retainRequester: true, agentId },
