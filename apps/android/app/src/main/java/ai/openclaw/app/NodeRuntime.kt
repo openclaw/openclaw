@@ -2351,6 +2351,7 @@ class NodeRuntime internal constructor(
 
     if (!phoneAvailable()) return null
     val app = appContext as? NodeApp ?: return null
+    val resolvedLanguage = talkMode.resolveRealtimeLanguageHint(language)
     val claim =
       app.wearRealtimeChannels.claim(
         nodeId = nodeId,
@@ -2358,7 +2359,6 @@ class NodeRuntime internal constructor(
         attemptScopedAudio = attemptScopedAudio,
       ) ?: return null
     val owner = claim.owner
-    val resolvedLanguage = talkMode.resolveRealtimeLanguageHint(language)
     var started = false
     return try {
       wearRealtimeLifecycleMutex.withLock {

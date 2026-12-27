@@ -249,7 +249,7 @@ internal class WearProxyClient(
     val nodeId = change.nodeId
     val changed =
       synchronized(preferredPhoneLock) {
-        val changed = registeredPhone?.nodeId != nodeId
+        val changed = nodeId == null || registeredPhone?.nodeId != nodeId
         preferredPhoneGeneration += 1
         registeredPhone = nodeId?.let { PreferredPhoneRegistration(it, preferredPhoneGeneration) }
         changed

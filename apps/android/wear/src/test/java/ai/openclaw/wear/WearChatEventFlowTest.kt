@@ -562,6 +562,15 @@ class WearChatEventFlowTest {
       assertEquals(reads, flow.historyRequests)
       assertTrue(flow.hasAppText("Multiple phones"))
 
+      flow.changeReachablePhone(null)
+      flow.settleApp()
+      assertTrue(flow.hasAppText(app.getString(R.string.phone_unavailable)))
+      assertFalse(flow.hasAppText("Multiple phones"))
+      flow.changeReachablePhone("phone-a", "phone-b")
+      flow.settleApp()
+      assertTrue(flow.hasAppText("Multiple phones"))
+      assertFalse(flow.hasAppText(app.getString(R.string.phone_unavailable)))
+
       flow.changeReachablePhone("phone-a")
       flow.settleApp()
       assertEquals(original, flow.state.selectedSession)
