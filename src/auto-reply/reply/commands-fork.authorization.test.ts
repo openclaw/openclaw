@@ -390,7 +390,7 @@ it.each([
       if (label.startsWith("refuses")) {
         expect(text).toMatch(
           label.includes("Draft")
-            ? /^\/fork is unavailable here\./
+            ? /^Drafts can't be forked from a channel\. Use Fork conversation in the OpenClaw app\.$/
             : others === "invited"
               ? /^OpenClaw did not fork this conversation\. Only the session creator or an admin/
               : /^OpenClaw did not fork this conversation\. Your role/,

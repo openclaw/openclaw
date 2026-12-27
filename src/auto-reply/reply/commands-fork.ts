@@ -227,7 +227,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         isNamedOperatorRoleEnforcementEnabled(params.cfg)
       ) {
         return commandReply(
-          "/fork is unavailable here. Use a supported channel thread, or Fork conversation in the OpenClaw app.",
+          "Drafts can't be forked from a channel. Use Fork conversation in the OpenClaw app.",
         );
       }
       const forkKey = `agent:${agentId}:fork:${randomUUID()}`;
