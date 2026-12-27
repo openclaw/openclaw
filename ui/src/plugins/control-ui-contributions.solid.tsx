@@ -22,6 +22,7 @@ import {
 } from "./control-ui-actions.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
+import { clonePluginSession } from "./control-ui-scope.ts";
 import { PluginContribution } from "./control-ui-view.solid.tsx";
 import { navigationDestination, navigationItemCurrent } from "./navigation-sections.ts";
 
@@ -63,7 +64,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       return entry.value.resolve?.({
         sessionKey: host.sessionKey,
         agentId: host.agentId ?? session?.agentId,
-        session: session ? structuredClone(session) : undefined,
+        session: session ? clonePluginSession(session) : undefined,
         ...(host.kind === "message" ? { messageId: host.messageId } : {}),
         draft: host.composer?.draft,
       });

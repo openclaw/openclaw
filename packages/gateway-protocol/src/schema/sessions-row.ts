@@ -206,6 +206,7 @@ export const SessionRowSchema = Type.Object(
     controlOwnerSessionKey: Type.Optional(Type.String()),
     childOwnerSessionKeys: Type.Optional(Type.Array(NonEmptyString, { maxItems: 2 })),
     childSessions: Type.Optional(Type.Array(Type.String())),
+    categorizedChildSessions: Type.Optional(Type.Array(Type.String())),
     sidebarMoves: Type.Optional(
       Type.Object(
         { added: Type.Array(Type.String()), removed: Type.Array(Type.String()) },

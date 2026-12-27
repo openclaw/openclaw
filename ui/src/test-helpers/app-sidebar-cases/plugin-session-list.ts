@@ -27,6 +27,7 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
   const initialKeys = ["agent:main:main", "agent:main:first"];
   const nextKeys = ["agent:main:main", "agent:main:next"];
   const sessions = S.createSessionsHarness("main", initialKeys);
+  sessions.sessions.state.result!.sessions[1]!.categorizedChildSessions = ["agent:other:child"];
   const context = S.createContext(S.createGateway(client), sessions.sessions, S.TWO_AGENTS);
   context.gateway.snapshot.hello = gatewayHelloForMethods(["plugins.controlUi.list"]);
   const reportError = vi.fn();
@@ -70,6 +71,7 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
       const update = ({ props }: typeof initial) => {
         rows.replaceChildren();
         for (const session of props.sessions) {
+          expect(session).not.toHaveProperty("categorizedChildSessions");
           div(rows, { pluginSessionKey: session.key }, session.label ?? session.key);
         }
       };

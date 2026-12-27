@@ -9,7 +9,7 @@ import { i18n } from "../i18n/lib/translate.ts";
 import type { ComposerTasks } from "../lib/chat/composer-tasks.runtime.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
-import { scopeControlUiHost } from "./control-ui-scope.ts";
+import { clonePluginSession, scopeControlUiHost } from "./control-ui-scope.ts";
 
 export type PluginActionItem = {
   key: string;
@@ -44,7 +44,7 @@ export function pluginSessionMenuActions(
         const state = entry.value.resolve?.({
           sessionKey: session.key,
           agentId: session.agentId,
-          session: structuredClone(session),
+          session: clonePluginSession(session),
         });
         return state?.hidden
           ? []
@@ -108,7 +108,7 @@ export async function runControlUiPluginAction(
     ...(params.placement === "message" ? { messageId: params.messageId } : {}),
     sessionKey: params.sessionKey,
     agentId: params.agentId ?? params.session?.agentId,
-    session: params.session ? structuredClone(params.session) : undefined,
+    session: params.session ? clonePluginSession(params.session) : undefined,
   };
   const composer = params.placement === "composer" ? params.composer : undefined;
   const state = entry.value.resolve?.({

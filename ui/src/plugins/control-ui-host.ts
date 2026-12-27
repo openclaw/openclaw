@@ -26,6 +26,7 @@ import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
+import { clonePluginSession } from "./control-ui-scope.ts";
 import { pluginPageLocation } from "./page-location.ts";
 
 export function createControlUiPluginHost(
@@ -149,7 +150,7 @@ export function createControlUiPluginHost(
       get rows() {
         const rows = current().sessions.state.result?.sessions;
         if (rows !== rosterSource) {
-          const snapshot = structuredClone(rows ?? []);
+          const snapshot = (rows ?? []).map(clonePluginSession);
           const pending: object[] = [snapshot];
           while (pending.length) {
             const value = Object.freeze(pending.pop()!);
@@ -192,7 +193,7 @@ export function createControlUiPluginHost(
                 error,
                 result: result
                   ? {
-                      sessions: structuredClone(result.sessions),
+                      sessions: result.sessions.map(clonePluginSession),
                       hasMore: result.hasMore,
                       nextOffset: result.nextOffset,
                       totalCount: result.totalCount,

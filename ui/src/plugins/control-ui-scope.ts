@@ -1,5 +1,13 @@
-import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
+import type { ControlUiHost, ControlUiSession } from "../../../src/plugin-sdk/control-ui.js";
 import { listen } from "../lib/reactive/listener.ts";
+
+export function clonePluginSession(session: ControlUiSession): ControlUiSession {
+  const copy = structuredClone(session);
+  if ("categorizedChildSessions" in copy) {
+    delete copy.categorizedChildSessions;
+  }
+  return copy;
+}
 
 export function scopeControlUiHost(
   host: ControlUiHost,

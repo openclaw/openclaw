@@ -36,7 +36,7 @@ export type ControlUiConnection = {
 };
 
 export type ControlUiSession = Readonly<
-  SessionRow & {
+  Omit<SessionRow, "categorizedChildSessions"> & {
     hasActiveRun?: boolean;
   }
 >;
