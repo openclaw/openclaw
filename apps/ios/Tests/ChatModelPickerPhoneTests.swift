@@ -175,6 +175,29 @@ struct ChatModelPickerPhoneTests {
         #expect(model.canSend)
     }
 
+    @Test(arguments: [false, true])
+    func `live history confirms the model before health finishes`(_ hasCachedRow: Bool) async {
+        let transport = OpeningTransport(olderChat: true)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:older", transport: transport)
+        defer { model.detachTransport() }
+        if hasCachedRow {
+            model.sessions = [.init(key: model.sessionKey, modelProvider: "fixture", model: "atlas")]
+        }
+        model.load()
+        await transport.checking.wait()
+        await model.presentationModelCatalogRequest?.task.value
+        #expect(model.isLoading)
+        #expect(!model.hasCurrentSessionMetadata)
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+        #expect(model.composerModelAvailabilityMessage == nil)
+        model.invalidateSessionMetadataReadiness()
+        #expect(model.isWaitingForComposerModelName)
+        transport.release.open()
+        transport.publish.open()
+        await model.bootstrapTask?.value
+    }
+
     @Test func `a replacement retires the original opening read`() async throws {
         let catalog = CatalogReads()
         let transport = OpeningTransport(catalog: catalog)

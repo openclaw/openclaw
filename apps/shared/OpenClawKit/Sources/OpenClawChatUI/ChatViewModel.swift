@@ -94,6 +94,7 @@ public final class OpenClawChatViewModel {
     #if os(iOS)
     var refreshingConfirmedModel = false
     var isAwaitingModelCatalog = false
+    var historyModelMetadataGeneration: UInt64?
     #endif
     var hasReceivedModelCatalog = false
     var modelCatalogIssue: ChatModelCatalogIssue?

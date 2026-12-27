@@ -936,6 +936,16 @@ extension OpenClawChatViewModel {
         // A retained/cache-painted transcript is display, not evidence against a fresh empty page.
         let preservingOptimisticLocalMessages = preservingOptimisticLocalMessages && !self.isShowingCachedTranscript
         self.applyHistorySessionInfo(payload)
+        #if os(iOS)
+        if !self.isUpdatingSessionSettings,
+           let row = payload.sessionRow, row.model != nil,
+           self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),
+           let active = self.activeSessionEntry(),
+           active.model == row.model, active.modelProvider == row.modelProvider
+        {
+            self.historyModelMetadataGeneration = self.sessionMetadataGeneration
+        }
+        #endif
         let replacingCanonicalHistory = replacingCanonicalHistory || request.replacingCanonicalHistory
         let isDelta = payload.kind == "delta"
         guard request.deltaCursor == self.historyDeltaCursor else { return false }
