@@ -66,6 +66,10 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
   if (text.length <= hardMaxChars && countLines(text) <= maxLines) {
     return [text];
   }
+  return splitDiscordText(text, hardMaxChars, maxLines);
+}
+
+function splitDiscordText(text: string, hardMaxChars: number, maxLines: number): string[] {
   const maxChars =
     hardMaxChars >= MIN_REASONING_ITALICS_CHUNK_CHARS && hasReasoningItalics(text)
       ? hardMaxChars - REASONING_ITALICS_MARKER_CHARS
