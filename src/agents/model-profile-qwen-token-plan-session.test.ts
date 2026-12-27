@@ -243,8 +243,9 @@ it.each([
   async (providerId, id, generated) => {
     const configured = { type: "enabled", clear_thinking: true };
     const { send } = captureConfiguredClear(providerId, id, "off", configured);
-    for (const result of ["in-place", "shallow", "deep"]) {
-      const edited = await send((body) => {
+    for (const result of ["in-place", "shallow", "deep", "edit-copy"]) {
+      const edited = await send((source) => {
+        const body = result === "edit-copy" ? structuredClone(source) : source;
         assert(body && typeof body === "object" && "thinking" in body);
         const { thinking } = body;
         assert(thinking && typeof thinking === "object" && "clear_thinking" in thinking);
@@ -255,7 +256,7 @@ it.each([
         if (result === "deep") {
           return Promise.resolve(structuredClone(body));
         }
-        return undefined;
+        return result === "edit-copy" ? body : undefined;
       });
       expect(edited).toMatchObject({
         reasoning_effort: null,
@@ -549,18 +550,25 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
-    for (const result of ["in-place", "shallow", "deep"]) {
-      const edited = await send(stream, async (input) => {
-        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
-        const args = input.chat_template_kwargs;
-        assert(args && typeof args === "object" && "formatting" in args);
-        const formatting = args.formatting;
-        assert(formatting && typeof formatting === "object" && "compact" in formatting);
-        formatting.compact = false;
+    function editFormatting(input: unknown) {
+      assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+      const args = input.chat_template_kwargs;
+      assert(args && typeof args === "object" && "formatting" in args);
+      const formatting = args.formatting;
+      assert(formatting && typeof formatting === "object" && "compact" in formatting);
+      formatting.compact = false;
+      return { input, args };
+    }
+    for (const result of ["in-place", "shallow", "deep", "edit-copy"]) {
+      const edited = await send(stream, async (source) => {
+        const { input } = editFormatting(result === "edit-copy" ? structuredClone(source) : source);
         if (result === "deep") {
           return structuredClone(input);
         }
-        return result === "shallow" ? { ...input } : undefined;
+        if (result === "shallow") {
+          return { ...input };
+        }
+        return result === "edit-copy" ? input : undefined;
       });
       expect(edited).toMatchObject({
         reasoning_effort: null,
@@ -569,6 +577,20 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
       expect(template.formatting.compact).toBe(true);
       expect(await send(stream)).toEqual(original);
     }
+
+    const off = configuredTransport(model, "off", extraParams);
+    const repaired = await captureCompletion(model, "off").send(off, (input) => {
+      const { input: copy, args } = editFormatting(structuredClone(input));
+      Object.assign(args, { enable_thinking: true, reasoning_effort: "high" });
+      return { ...copy, reasoning: { effort: "high" } };
+    });
+    expect(repaired).toMatchObject({
+      reasoning_effort: null,
+      chat_template_kwargs: { enable_thinking: false, formatting: { compact: false } },
+    });
+    expect(repaired).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+    expect(repaired).not.toHaveProperty("reasoning");
+    expect(await send(stream)).toEqual(original);
   },
 );
 

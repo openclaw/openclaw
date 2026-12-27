@@ -59,15 +59,37 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
+// Only carry edits to options still shared by the original request and the
+// provider's validated copy. A replacement by either side breaks that link.
+function copiedOptions(issued: unknown, returned: unknown, validated: unknown) {
+  if (issued !== validated || issued === returned) {
+    return undefined;
+  }
+  const options = asOptionalRecord(issued);
+  const edited = asOptionalRecord(returned);
+  if (!options || !edited) {
+    return undefined;
+  }
+  const result = { ...options };
+  for (const key of Object.keys(options)) {
+    if (Object.hasOwn(edited, key)) {
+      result[key] = edited[key];
+    }
+  }
+  return result;
+}
+
 function restoreCopiedClear(
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
   template: Record<string, unknown> | undefined,
   switches: WeakMap<object, unknown> | undefined,
+  thinking: WeakMap<object, object> | undefined,
 ) {
   const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
   const configured = bodyTemplate ?? template;
   const input = asOptionalRecord(payload.chat_template_kwargs);
+  const returnedThinking = payload.thinking;
   // Compare only configured reasoning controls. A deep copy loses object
   // identity, and a newly injected field still needs full provider cleanup.
   const retained = ["enable_thinking", "thinking", "reasoning"].filter(
@@ -80,14 +102,33 @@ function restoreCopiedClear(
     for (const key of retained) {
       checked[key] = payload[key];
     }
+    const issued = asOptionalRecord(original.thinking);
+    const saved = issued && thinking?.get(issued);
+    if (thinking && saved && issued) {
+      const edited = copiedOptions(issued, returnedThinking, checked.thinking);
+      if (edited && edited.type === issued.type) {
+        // Reconciliation can rerun the patch. Only tag our own detached
+        // copy so an unrelated object cannot bypass the provider's switch.
+        thinking.set(edited, saved);
+        checked.thinking = edited;
+      }
+    }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {
+      const output = { ...validated };
+      const prior = asOptionalRecord(original.chat_template_kwargs);
+      for (const key of Object.keys(configured)) {
+        const edited = copiedOptions(prior?.[key], input[key], validated[key]);
+        if (edited) {
+          output[key] = edited;
+        }
+      }
       const hasSwitch = Object.hasOwn(configured, "enable_thinking");
       const enabled = switches?.get(original);
       if (input.enable_thinking !== enabled) {
+        checked.chat_template_kwargs = output;
         return;
       }
-      const output = { ...validated };
       if (
         Object.hasOwn(configured, "reasoning_effort") &&
         input.reasoning_effort === configured.reasoning_effort
@@ -168,7 +209,7 @@ function createCopiedClearPolicy(
             }
             // Record the retained clear before the extra body is reapplied to a copy.
             if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
-              copies.set(copy, restoreCopiedClear(copy, body, template, switches));
+              copies.set(copy, restoreCopiedClear(copy, body, template, switches, thinking));
             } else {
               copies.delete(copy);
             }
