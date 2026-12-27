@@ -67,6 +67,12 @@ extension OpenClawChatViewModel {
         self.turnToolCallsById = [:]
     }
 
+    func updateTurnToolCalls(_ update: (inout [String: OpenClawChatPendingToolCall]) -> Void) {
+        var calls = self.turnToolCallsById
+        update(&calls)
+        if calls != self.turnToolCallsById { self.turnToolCallsById = calls }
+    }
+
     static func applyActivityItem(
         _ evt: OpenClawAgentEventPayload,
         to calls: inout [String: OpenClawChatPendingToolCall])

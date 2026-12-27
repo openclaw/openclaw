@@ -75,6 +75,7 @@ export function makeAssistantFailureInput(
       advanceAuthProfile: vi.fn(async () => false),
       transientRetryCount: 0,
       overloadProfileRotationLimit: 3,
+      rateLimitProfileRotations: 0,
     },
     emptyErrorRetries: 0,
     overloadProfileRotations: 0,
