@@ -1,6 +1,8 @@
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
+import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
+import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -14,6 +16,20 @@ import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import { recordingDecision } from "./recording-decision.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+
+export async function readRetainedModelsList(
+  context: GatewayRequestHandlerOptions["context"],
+  request: PreparedModelsListRequest,
+) {
+  if (request.params.refresh === true) {
+    return undefined;
+  }
+  const retained = await context.readPreparedModelsList?.(request, { retainedOnly: true });
+  if (!retained && getPendingPreparedModelRuntimeReplacement() !== undefined) {
+    throw new PreparedModelRuntimeOwnerNotPublishedError("Model catalog updating. Retry.");
+  }
+  return retained;
+}
 
 export async function prepareSessionModelsList({
   context,

@@ -17,6 +17,7 @@ import {
 import { createMetadataConfig, model } from "./server-chat-metadata-lifecycle.auth.test-support.js";
 import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import * as modelRoutes from "./server-methods/models-list-result.openai-routes.test-support.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 
 const mocks = getPreparedModelRuntimeMocks();
@@ -103,6 +104,8 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
     };
     expect.soft(await read("main", true)).toBeUndefined();
     expect.soft((await read("pinned", true))?.models).toContainEqual(selected);
+    pinned.workspace += "/.";
+    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
   } finally {
     discovery.resolve({ entries: [model], routeVariants: [] });
     await rebuild;
@@ -112,26 +115,41 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
 it("retains unchanged providers during discovery and immediately applies auth and config removals", async () => {
   let activeConfig = structuredClone(config);
   await publishOwner(activeConfig);
-  const { lifecycle } = await attach(() => activeConfig);
-  const read = async () => {
+  const { context, lifecycle } = await attach(() => activeConfig);
+  const request = {
+    agentId: "main",
+    params: { view: "configured" as const },
+    includeManualSelection: false,
+  };
+  const withinBudget = async <T>(operation: Promise<T>) => {
     let timer: NodeJS.Timeout | undefined;
     const budget = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("models.list waited for the rebuild")), 1_000);
     });
     try {
-      const result = await Promise.race([
-        lifecycle.readModelsList({
-          agentId: "main",
-          params: { view: "configured" },
-          includeManualSelection: false,
-        }),
-        budget,
-      ]);
-      return result?.models.map(({ provider, id }) => `${provider}/${id}`);
+      return await Promise.race([operation, budget]);
     } finally {
       clearTimeout(timer);
     }
   };
+  const read = async () => {
+    const result = await withinBudget(lifecycle.readModelsList(request));
+    return result?.models.map(({ provider, id }) => `${provider}/${id}`);
+  };
+  const rpc = () => modelRoutes.requestModelsList(context, request.params);
+  const retry = async () => {
+    const response = await withinBudget(rpc());
+    const [ok, result, error] = expectDefined(response.mock.calls[0], "models.list reply");
+    expect({ ok, result, error }).toMatchObject({
+      ok: false,
+      result: undefined,
+      error: { code: "UNAVAILABLE", retryable: true, retryAfterMs: 0 },
+    });
+  };
+  const initial = await rpc();
+  expect(initial.mock.calls[0]?.[1]).toMatchObject({
+    models: expect.arrayContaining([expect.objectContaining({ id: model.id })]),
+  });
   const published = await read();
   expect(published).toContain("openai/gpt-5.4");
   expect(published).not.toContain("studio/solo");
@@ -140,17 +158,13 @@ it("retains unchanged providers during discovery and immediately applies auth an
   const rebuild = publishOwner(activeConfig).catch((error: unknown) => error);
   try {
     expect(await read()).toContain("openai/gpt-5.4");
-    const request = {
-      agentId: "main",
-      params: { view: "configured" as const },
-      includeManualSelection: false,
-    };
     const main = expectDefined(activeConfig.agents?.entries?.main, "main agent");
     main.agentDir = state.path("replacement-agent");
     expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
     delete main.agentDir;
     main.workspace = state.path("replacement-workspace");
     expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await retry();
     delete main.workspace;
     const defaults = expectDefined(activeConfig.agents?.defaults, "agent defaults");
     defaults.authInheritance = { agentId: "other" };
@@ -169,6 +183,7 @@ it("retains unchanged providers during discovery and immediately applies auth an
     lookup.mockRestore();
     mocks.preparedAuthStore = undefined;
     expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await retry();
     mocks.preparedAuthStore = structuredClone(signedIn);
     activeConfig = { ...config, plugins: { allow: ["other-plugin"] } };
     expect(await read()).not.toContain("openai/gpt-5.4");

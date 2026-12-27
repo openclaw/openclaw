@@ -34,7 +34,7 @@ import {
   ChatMetadataStartingError,
   generationFactsMatch,
   modelListAuthScope,
-  type PreparedGenerationFacts,
+  type CapturedGenerationFacts,
 } from "./chat-metadata-facts.js";
 import {
   createChatMetadataModelList,
@@ -73,7 +73,7 @@ type AgentProjectionEntry =
   | { state: "ready"; projection: PreparedChatMetadataProjection };
 
 type PreparedMetadataGeneration = {
-  facts: PreparedGenerationFacts;
+  facts: CapturedGenerationFacts;
   modelLists: ReturnType<typeof createChatMetadataModelList>;
   agentsById: Map<string, PreparedAgentEntry>;
   neutralProjectionByAgentId: Map<string, AgentProjectionEntry>;
@@ -116,8 +116,8 @@ export function createGatewayChatMetadataRuntime(params: {
   let lastError: Error | undefined;
   let replacement: Deferred | undefined;
   let failed = false;
-  let lastNotifiedFacts: PreparedGenerationFacts | undefined;
-  const notifyChanged = (facts?: PreparedGenerationFacts, catalogStatusChanged = false) => {
+  let lastNotifiedFacts: CapturedGenerationFacts | undefined;
+  const notifyChanged = (facts?: CapturedGenerationFacts, catalogStatusChanged = false) => {
     const previous = lastNotifiedFacts;
     lastNotifiedFacts = facts;
     if (
@@ -389,7 +389,7 @@ export function createGatewayChatMetadataRuntime(params: {
     const readProjection = await project(generation).catch((error: unknown) => {
       if (error instanceof ChatMetadataOwnerRetiredError && current) {
         const id = normalizeAgentId(agentId);
-        const ownerForAgent = (facts: PreparedGenerationFacts) =>
+        const ownerForAgent = (facts: CapturedGenerationFacts) =>
           facts.agents.find((agent) => agent.agentId === id)?.owner;
         const retired = ownerForAgent(generation.facts);
         const successor = ownerForAgent(current.facts);
