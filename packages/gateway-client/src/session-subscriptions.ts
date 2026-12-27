@@ -23,6 +23,7 @@ export type GatewaySessionMessageSubscription = {
   includeApprovals?: true;
   includeLiveToolOutput?: true;
   approvalReplay?: unknown;
+  onApprovalRecovery?: (pending: Promise<unknown>) => void | Promise<void>;
   initialHistory?: GatewaySessionInitialHistoryResult;
 };
 
@@ -81,7 +82,7 @@ type SessionMessageSubscriptionEntry = {
   admission: "pending" | "active" | "uncertain";
   handles: Set<GatewaySessionMessageSubscription>;
   pending: Set<PendingSubscription>;
-  earlyApproval?: { signal: AbortSignal; request?: Promise<GatewaySessionMessageSubscription> };
+  earlyApproval?: { signal: AbortSignal; request: Promise<GatewaySessionMessageSubscription> };
   cleanupRequired?: PendingSubscription;
   repair?: Promise<unknown>;
   backgroundCleanup?: boolean;
@@ -174,15 +175,15 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         ? racePromiseWithAbortSignal(work, signal)
         : raceWithTimeout(work, waiter.deadline - performance.now(), timeout, { signal });
     const sharing = (entry: SessionMessageSubscriptionEntry) => {
-      const owner = [...entry.pending].find((pending) => pending.opening);
+      const pending = [...entry.pending];
+      const owner = pending.find((listener) => listener.opening);
       if (
         !opening &&
-        ((owner &&
-          (owner.initialHistory || owner.opening?.timeoutMs || entry.admission === "pending")) ||
+        (entry.plainFallback ||
+          (owner &&
+            (owner.initialHistory || owner.opening?.timeoutMs || entry.admission === "pending")) ||
           (signal && entry.earlyApproval?.signal === signal) ||
-          [...(entry.approvalRequest?.waiters ?? [])].some(
-            (pending) => !pending.opening && pending.deadline !== undefined,
-          ))
+          pending.some((listener) => !listener.opening && listener.deadline !== undefined))
       ) {
         waiter.deadline = joinDeadline;
       }
@@ -264,7 +265,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       await bounded<unknown>(blocking.catch(() => undefined));
     }
 
-    const interrupted = entry.repair && (opening || waiter.deadline !== undefined);
+    const joining = !opening && waiter.deadline !== undefined;
+    const interrupted = entry.repair && (opening || joining);
     entry.pending.add(waiter);
     try {
       if (needsAdmission) {
@@ -274,9 +276,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         void entry.ready.catch(() => undefined);
       }
       const capability = this.#acquireCapability(entry, waiter);
-      const result = await (!opening && waiter.deadline && !needsAdmission
-        ? bounded(capability)
-        : capability);
+      const result = await (joining && !needsAdmission ? bounded(capability) : capability);
       signal?.throwIfAborted();
       if (!waiter.sent && waiter.deadline !== undefined && waiter.deadline <= performance.now()) {
         timeout();
@@ -285,7 +285,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (!narration && entry.mode === "narration") ||
         (includeLiveToolOutput && !entry.includeLiveToolOutput)
       ) {
-        const queued = !opening && waiter.deadline && entry.wireRequest;
+        const queued = joining && entry.wireRequest;
         const upgrade = this.#requestSubscribe(entry, { waiter });
         await (queued ? bounded(upgrade) : upgrade);
         signal?.throwIfAborted();
@@ -319,6 +319,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     } catch (error) {
       const renewal =
         includeApprovals &&
+        (!opening || entry.includeApprovals) &&
         entry.handles.size &&
         !waiter.initialHistory &&
         (narration || !entry.mode) &&
@@ -326,7 +327,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (
         (signal && entry.earlyApproval?.signal === signal) ||
         (interrupted && entry.admission === "uncertain") ||
-        ((opening || waiter.deadline !== undefined) && !renewal && isSentTimeout(error))
+        ((opening || joining) && !renewal && isSentTimeout(error))
       ) {
         entry.admission = "uncertain";
         entry.cleanupRequired ??= waiter;
@@ -396,8 +397,19 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.repair = retired;
       try {
         if (owners.length) {
-          entry.includeApprovals = owners.some((owner) => owner.includeApprovals);
-          await Promise.all([retired, this.#requestSubscribe(entry, { repair: retired })]);
+          const approvals = owners.filter((owner) => owner.includeApprovals);
+          entry.includeApprovals = approvals.length > 0;
+          const restore = this.#requestSubscribe(entry, { repair: retired });
+          const replay = restore.catch(() => undefined);
+          void Promise.allSettled(
+            approvals.map(async (owner) => {
+              const read = replay.then((r) =>
+                entry.handles.has(owner) ? r?.approvalReplay : undefined,
+              );
+              await owner.onApprovalRecovery?.(read);
+            }),
+          );
+          await Promise.all([retired, restore]);
         } else {
           await retired;
           if (entry.repair === retired) {
@@ -588,16 +600,13 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (this.#retired) {
         throw new Error("Session message subscription belongs to a replaced Gateway connection");
       }
-      const replay =
+      const deadline = (waiter: PendingSubscription) => waiter.deadline ?? Infinity;
+      const eligible = () =>
         options.replay &&
-        [...options.replay]
-          .filter(
-            (waiter) =>
-              entry.pending.has(waiter) &&
-              !waiter.signal?.aborted &&
-              (waiter.deadline ?? Infinity) > performance.now(),
-          )
-          .toSorted((a, b) => (b.deadline ?? Infinity) - (a.deadline ?? Infinity));
+        [...options.replay].filter(
+          (w) => entry.pending.has(w) && !w.signal?.aborted && deadline(w) > performance.now(),
+        );
+      const replay = eligible()?.toSorted((a, b) => deadline(b) - deadline(a));
       if (replay?.length === 0) {
         if (entry.approvalRequest?.waiters === options.replay) {
           entry.approvalRequest = null;
@@ -652,14 +661,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         if (
           !initialHistory &&
           isSentTimeout(error) &&
-          [...(options.replay ?? [])].some(
-            (waiter) =>
-              waiter !== owner &&
-              entry.pending.has(waiter) &&
-              !waiter.signal?.aborted &&
-              waiter.deadline !== undefined &&
-              waiter.deadline > performance.now(),
-          )
+          eligible()?.some((waiter) => waiter !== owner && waiter.deadline !== undefined)
         ) {
           return send();
         }
@@ -730,7 +732,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const early = entry.earlyApproval;
     entry.earlyApproval = undefined;
     if (
-      early?.request &&
+      early &&
       signal === early.signal &&
       !opening &&
       !initialHistory &&
@@ -770,11 +772,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
                 owner: { signal },
                 background: true,
               });
-              const replay: SessionMessageSubscriptionEntry["earlyApproval"] = { signal, request };
-              entry.earlyApproval = replay;
-              void request.catch(() => {
-                replay.request = undefined;
-              });
+              entry.earlyApproval = { signal, request };
+              void request.catch(() => undefined);
             }
           });
         }

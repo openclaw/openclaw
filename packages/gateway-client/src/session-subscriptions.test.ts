@@ -89,7 +89,6 @@ it.each([false, true])(
 );
 
 const subscribe = "sessions.messages.subscribe";
-const unsubscribeMethod = "sessions.messages.unsubscribe";
 it("times out public bundled history without a compensating request", async () => {
   vi.useFakeTimers();
   const { client, request } = createStalledRequestClient(subscribe, "main");
@@ -624,14 +623,19 @@ it.each([false, true])(
     });
     const expired = expect(opening).rejects.toMatchObject({ timeoutMs: 45_000, requestSent: true });
     await vi.advanceTimersByTimeAsync(20_000);
+    request.mockImplementation(async (_method, params) => ({
+      key: params.key,
+      approvalReplay: params.includeApprovals ? ["pending"] : undefined,
+    }));
     const joining = coordinator.acquire("main", { includeApprovals });
     const admitted = expect(joining).resolves.toMatchObject({ key: "main" });
     await Promise.all([expired, admitted, vi.advanceTimersByTimeAsync(25_000)]);
     expect(request.mock.lastCall?.[1].initialHistory).toBeUndefined();
     expect(request.mock.lastCall?.[2]).toEqual({ timeoutMs: 5_000 });
+    expect((await joining).approvalReplay).toEqual(includeApprovals ? ["pending"] : undefined);
     await coordinator.release(await joining);
     expect(request.mock.calls.filter(([, params]) => params.initialHistory)).toHaveLength(1);
-    expect(request.mock.lastCall?.[0]).toBe(unsubscribeMethod);
+    expect(request.mock.lastCall?.[0]).toBe("sessions.messages.unsubscribe");
   },
 );
 

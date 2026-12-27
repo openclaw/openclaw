@@ -420,29 +420,24 @@ it("does not release held requests when async hello acceptance retires its socke
   expect(client.hasPendingRequests).toBe(false);
 });
 
-it.each([false, true])(
-  "expires queued history before a late hello (opening: %s)",
-  async (opening) => {
-    const { client, connection } = startProtocolHarness({ connectTimeoutMs: 65_000 });
-    receiveConnectChallenge(connection);
-    const expired = vi.fn();
-    void getGatewaySessionMessageSubscriptionCoordinator(client)
-      .acquire("main", {
-        initialHistory: { limit: 24 },
-        opening: opening ? { deadline: performance.now() + 30_000, timeoutMs: 45_000 } : undefined,
-      })
-      .catch(expired);
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(expired).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(expired).toHaveBeenCalledWith(
-      expect.objectContaining({ timeoutMs: 30_000, requestSent: false }),
-    );
-    receiveHello(connection);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
-  },
-);
+it.each([undefined, 45_000])("expires queued history (opening timeout: %s)", async (timeoutMs) => {
+  const { client, connection } = startProtocolHarness({ connectTimeoutMs: 65_000 });
+  receiveConnectChallenge(connection);
+  const expired = vi.fn();
+  void getGatewaySessionMessageSubscriptionCoordinator(client)
+    .acquire("main", {
+      initialHistory: { limit: 24 },
+      opening: timeoutMs ? { deadline: performance.now() + 30_000, timeoutMs } : undefined,
+    })
+    .catch(expired);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(expired).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(expired.mock.lastCall).toMatchObject([{ timeoutMs: 30_000, requestSent: false }]);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
+});
 
 it("keeps history without requesting approvals when the access check rejects before hello", async () => {
   const { client, connection } = startProtocolHarness();
@@ -455,12 +450,11 @@ it("keeps history without requesting approvals when the access check rejects bef
   await vi.advanceTimersByTimeAsync(1);
   receiveHello(connection);
   await vi.advanceTimersByTimeAsync(0);
-  expect(connection.frames.map((frame) => frame.method)).toEqual([
-    "connect",
-    "sessions.messages.subscribe",
+  expect(connection.frames).toMatchObject([
+    { method: "connect" },
+    { method: "sessions.messages.subscribe", params: { initialHistory: { limit: 24 } } },
   ]);
   const frame = lastFrame(connection);
-  expect(frame).toHaveProperty("params.initialHistory.limit", 24);
   expect(frame).not.toHaveProperty("params.includeApprovals");
   respond(connection, frame.id, { key: "main" });
   await expect(history).resolves.toMatchObject({ key: "main" });

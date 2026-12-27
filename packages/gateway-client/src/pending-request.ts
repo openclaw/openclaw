@@ -6,6 +6,7 @@ import {
   isGatewaySuspendUnavailableError,
 } from "@openclaw/gateway-protocol/restart-unavailable";
 import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import type { GatewayProtocolClientOptions } from "./protocol-client-contract.js";
 import {
@@ -181,7 +182,7 @@ export class GatewayPendingRequests {
       return Promise.reject(toStringifiedError(error));
     }
     const { signal, timeoutMs: requestedTimeoutMs = this.opts.requestTimeoutMs } = options ?? {};
-    const requestTimeoutMs =
+    const requestMs =
       typeof requestedTimeoutMs === "number" && Number.isFinite(requestedTimeoutMs)
         ? resolveSafeTimeoutDelayMs(requestedTimeoutMs, { minMs: 0 })
         : undefined;
@@ -196,7 +197,7 @@ export class GatewayPendingRequests {
         reject,
         expectFinal: options?.expectFinal === true,
         onAccepted: options?.onAccepted,
-        unbounded: requestTimeoutMs === undefined,
+        unbounded: requestMs === undefined,
         method,
         startedAtMs: this.nowMs(),
         prepareRetry: () => {
@@ -247,8 +248,9 @@ export class GatewayPendingRequests {
         return;
       }
       pending.cleanup = cleanup;
+      const responseWindow = deferUntilHello && options?.initialHistoryResponseWindow;
       let deadline: number | undefined;
-      const armTimeout = (start: number, timeoutMs = requestTimeoutMs) => {
+      const armTimeout = (start: number, timeoutMs = requestMs) => {
         if (timeoutMs === undefined) {
           return;
         }
@@ -264,7 +266,6 @@ export class GatewayPendingRequests {
         }, timeoutMs);
         timeout.unref?.();
       };
-      const responseWindow = options?.initialHistoryResponseWindow;
       if (deferUntilHello === "cursor") {
         this.settleCursor = (error) => {
           this.settleCursor = undefined;
@@ -277,19 +278,18 @@ export class GatewayPendingRequests {
           }
         };
       }
-      if (!deferUntilHello || responseWindow === false) {
-        armTimeout(pending.startedAtMs);
-      } else if (deferUntilHello === true && requestTimeoutMs !== undefined) {
-        const waitMs =
+      if (requestMs !== undefined && (deferUntilHello !== "cursor" || responseWindow === false)) {
+        armTimeout(
+          pending.startedAtMs,
           responseWindow === "afterHello"
             ? addSafeTimeoutDelayGraceMs(
                 this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
-                requestTimeoutMs,
+                requestMs,
               )
             : typeof responseWindow === "object"
-              ? responseWindow.beforeHelloMs
-              : requestTimeoutMs;
-        armTimeout(pending.startedAtMs, waitMs);
+              ? resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 })
+              : requestMs,
+        );
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -389,14 +389,10 @@ export class GatewayPendingRequests {
       }
       return;
     }
-    const startupDetails = frame.error?.details;
     const startupRefusal =
       !frame.ok &&
       isRetryableGatewayStartupUnavailableError(frame.error) &&
-      startupDetails !== null &&
-      typeof startupDetails === "object" &&
-      "method" in startupDetails &&
-      startupDetails.method === pending.method;
+      asRecord(frame.error?.details).method === pending.method;
     if (startupRefusal && !pending.acceptedNotified) {
       if (pending.prepareRetry()) {
         pending.retryStartup?.(frame.error?.retryAfterMs);
