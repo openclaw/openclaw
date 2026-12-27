@@ -54,10 +54,11 @@ internal fun completedToolGroupSummary(
     tools.filter { entry ->
       val tool = entry.activity
       (tool.activity?.isVisible ?: !tool.activityPrepared) &&
-        (
-          summaryToolKind(tool) != CompletedToolKind.Progress ||
-            (tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError)
-        )
+        when (summaryToolKind(tool)) {
+          CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError
+          CompletedToolKind.Other -> tool.activity != null || tool.isError
+          else -> true
+        }
     }
   val items =
     visible

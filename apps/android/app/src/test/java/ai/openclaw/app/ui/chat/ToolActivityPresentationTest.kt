@@ -82,13 +82,20 @@ class ToolActivityPresentationTest {
     val wrapper = tool("mcp__openclaw__dispatch_action")
     val semanticCommand = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "exec"), activityPrepared = true)
     assertEquals("Ran commands", summary(listOf(semanticCommand)))
-    assertEquals("Mcp Openclaw Dispatch Action", summary(listOf(wrapper)))
+    assertEquals("", summary(listOf(wrapper)))
     for (name in listOf(null, " \t")) {
       assertEquals("Ran commands", summary(listOf(completed.copy(activity = checkNotNull(completed.activity).copy(name = name)))))
     }
     val semanticLookup = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "ToolSearch", title = "Find tools"), activityPrepared = true)
     assertEquals("Ran commands", summary(listOf(semanticCommand, semanticLookup)))
     assertEquals("Find tools", summary(listOf(semanticLookup)))
+    val process = tool("process", result = "Process output retained.")
+    assertEquals("", summary(listOf(process)))
+    assertEquals("Commands", summary(listOf(cached, process)))
+    assertEquals("Find tools", summary(listOf(semanticLookup, process)))
+    assertEquals("Commands, Process (failed)", summary(listOf(cached, process.copy(isError = true))))
+    assertEquals("Commands, Process", summary(listOf(cached, process.copy(activity = ChatAgentActivity("process", "tool", "end", "Process", status = "completed"), activityPrepared = true))))
+    assertEquals("Process output retained.", completedToolResultPresentation(process).output)
   }
 
   @Test
