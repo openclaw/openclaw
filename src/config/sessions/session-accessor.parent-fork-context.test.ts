@@ -18,7 +18,10 @@ import {
 import type { SessionEntry } from "../../agents/sessions/session-manager-types.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { forkSessionFromParent } from "../../auto-reply/reply/session-fork.js";
+import {
+  forkSessionEntryFromParent,
+  forkSessionFromParent,
+} from "../../auto-reply/reply/session-fork.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sanitizeGoogleGeminiReplayHistoryAsync } from "../../plugins/provider-replay-helpers.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -42,7 +45,7 @@ const context = { systemPrompt: "Follow policy.", messages: [] };
 
 type Row = Record<string, unknown>;
 
-async function fork(
+async function prepareParent(
   older: Row[],
   after: Row[] = [],
   compacted = true,
@@ -113,9 +116,14 @@ async function fork(
     storePath,
     config,
   };
+  return { full, parent };
+}
+
+async function fork(...params: Parameters<typeof prepareParent>) {
+  const { full, parent } = await prepareParent(...params);
   const thread = await forkSessionFromParent({ ...parent, sessionKey: "agent:main:thread" });
   assert(thread);
-  return { full, recent: readEntries(thread.sessionId, storePath), parent, thread };
+  return { full, recent: readEntries(thread.sessionId, parent.storePath), parent, thread };
 }
 
 function readEntries(sessionId: string, databasePath: string) {
@@ -132,6 +140,17 @@ async function forkOrdinary(parent: Awaited<ReturnType<typeof fork>>["parent"]) 
   });
   assert(ordinary.status === "created");
   return ordinary.transcript;
+}
+
+async function forkHelper(parent: Awaited<ReturnType<typeof fork>>["parent"]) {
+  const { parentEntry: _parentEntry, ...target } = parent;
+  const helper = await forkSessionEntryFromParent({
+    ...target,
+    sessionKey: "agent:main:subagent:helper",
+    fallbackEntry: { sessionId: "", updatedAt: 1 },
+  });
+  assert(helper.status === "forked");
+  return readEntries(helper.fork.sessionId, parent.storePath);
 }
 
 async function copies(older: Row[]) {
@@ -552,16 +571,59 @@ it("carries every custom entry a plugin saved before the compaction", async () =
     { type: "custom", customType: "example.state", data: { step: 2 } },
     { type: "custom", customType: "openclaw.example", data: 3 },
   ];
-  const { full, recent } = await copies([
+  const { full, recent, parent } = await copies([
     ...saved,
     { type: "custom", customType: "openclaw.cache-ttl", data: { timestamp: 1 } },
   ]);
+  const helper = await forkHelper(parent);
+  expect(helper.length).toBeLessThan(full.length);
   const values = (entries: SessionEntry[]) =>
     customEntries(entries).flatMap(({ customType, data }) =>
       customType === "openclaw.cache-ttl" ? [] : [{ type: "custom", customType, data }],
     );
   expect(values(full)).toEqual(saved);
   expect(values(recent)).toEqual(saved);
+  expect(values(helper)).toEqual(saved);
+});
+
+it.each([
+  { name: "all 10,000 older plugin entries", count: 10_000, kept: 10_000 },
+  { name: "no older plugin entries when there are 10,001", count: 10_001, kept: 0 },
+  { name: "no older plugin entries above 16 MiB", bytes: 17 * 1024 * 1024, kept: 0 },
+  { name: "no older plugin entries that aren't indexed", unindexed: true, kept: 0 },
+])("gives a helper $name", async ({ count = 1, bytes = 1, unindexed, kept }) => {
+  const saved = Array.from({ length: count }, (_, step) => ({
+    type: "custom",
+    customType: "example.state",
+    data: { step, text: "x".repeat(bytes) },
+  }));
+  const store = {
+    type: "custom",
+    customType: "openclaw.code-mode-store",
+    data: { set: { key: 1 }, delete: [], networkContent: { key: false } },
+  };
+  const later = { type: "custom", customType: "example.later", data: 1 };
+  const uncounted = [
+    { type: "custom", customType: "openclaw.cache-ttl", data: { timestamp: 1 } },
+    { type: "custom", customType: "openclaw.system-prompt", data: {} },
+  ];
+  const { full, parent } = await prepareParent(
+    [...uncounted, ...saved, ...uncounted, store],
+    [{ ...later, id: "later", parentId: "last", timestamp }],
+    true,
+    [],
+    {},
+    unindexed,
+  );
+  openOpenClawAgentDatabase({ agentId: "main", path: parent.storePath })
+    .db.prepare("DELETE FROM session_transcript_active_event_facts WHERE seq <= 4 OR seq >= ?")
+    .run(count + 4);
+  const helper = await forkHelper(parent);
+  expect(helper.length).toBeLessThan(full.length);
+  expect(customEntries(helper).map(({ customType, data }) => ({ customType, data }))).toEqual(
+    [...saved.slice(0, kept), store, later].map(({ customType, data }) => ({ customType, data })),
+  );
+  expect(buildSessionContext(helper).messages).toEqual(buildSessionContext(full).messages);
 });
 
 it("drops reasoning from before a model switch the parent made before its compaction", async () => {
@@ -589,7 +651,9 @@ it("drops reasoning from before a model switch the parent made before its compac
     }),
   };
   const switched = { ...snapshot("model-b", at + 1), id: "switch", parentId: "last", timestamp };
-  const { full, recent } = await fork([snapshot("model-a", at - 1)], [switched], true, [reasoning]);
+  const { full, recent, parent } = await fork([snapshot("model-a", at - 1)], [switched], true, [
+    reasoning,
+  ]);
   expect(recent.length).toBeLessThan(full.length);
   const replay = async (entries: SessionEntry[]) => {
     const messages = buildSessionContext(entries).messages;
@@ -608,6 +672,7 @@ it("drops reasoning from before a model switch the parent made before its compac
   const expected = await replay(full);
   expect(expected).not.toContain("rs_old");
   expect(await replay(recent)).toBe(expected);
+  expect(await replay(await forkHelper(parent))).toBe(expected);
 });
 
 it("gives a CLI thread the same history as a full copy", async () => {
