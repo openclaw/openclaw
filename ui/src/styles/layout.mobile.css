@@ -188,7 +188,7 @@
 }
 
 .shell--mobile-nav {
-  .topbar {
+  .topbar:where(:not(.topbar--floating)) {
     display: flex;
   }
 
