@@ -631,8 +631,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
           attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
             ? input.abortSignal
             : undefined,
-        supportsNativeAudio,
         supportsOgg,
+        supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
