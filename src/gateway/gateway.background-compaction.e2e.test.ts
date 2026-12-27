@@ -525,6 +525,17 @@ it("drops the summary when the chat starts over", async () => {
   expect(answers.at(-1)).not.toContain("First question");
 }, 180_000);
 
+it("forgets the early notes of a chat that starts over", async () => {
+  await start("memory");
+  const key = "agent:main:notes-reset";
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  await summaryReady(key);
+  expect(promptCacheKeepWarmState.earlyNotes.size).toBe(1);
+  await chat.client.request("sessions.reset", { key });
+  await until(() => expect(promptCacheKeepWarmState.earlyNotes.size).toBe(0));
+}, 180_000);
+
 it("saves notes after the reply so the request at the trigger waits for nothing", async () => {
   await start("memory");
   const key = "agent:main:notes";

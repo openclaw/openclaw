@@ -252,9 +252,9 @@ export function notePromptCacheKeepWarmChange(
     (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
   ) {
     const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
-    promptCacheKeepWarmState.early
-      .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
-      ?.cancelIfReplaced();
+    const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
+    promptCacheKeepWarmState.earlyNotes.delete(key);
+    promptCacheKeepWarmState.early.get(key)?.cancelIfReplaced();
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;
