@@ -255,14 +255,27 @@ export class SandboxFsPathGuard {
       throw refusal;
     }
     assertNotOpenClawIdKey(resolved.canonicalHostPath);
-    // For multiple mounts, keep the suffix reported by the running guest.
-    // The current host realpath may now describe an entirely different tree.
-    const identity =
-      this.mountsByContainer.length > 1
-        ? resolved.canonicalHostPath
-        : normalizeSandboxHostPath(
-            await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
-          );
+    // The guest path is authoritative even if a host bind has been replaced.
+    const identity = resolved.canonicalHostPath;
+    if (this.mountsByContainer.length === 1) {
+      const mount = resolved.mount;
+      const host = normalizeSandboxHostPath(await resolveIdentityPathViaExistingAncestor(identity));
+      if (mount && host !== identity && isPathInside(mount.canonicalHostRoot, host)) {
+        const candidate = path.posix.join(
+          mount.containerRoot,
+          ...path.relative(mount.canonicalHostRoot, host).split(path.sep),
+        );
+        if (
+          this.mapCanonicalEndpoint(candidate, true).mount === mount &&
+          (await this.probeDirectoryNames(physical, [physical, candidate], signal)).get(
+            candidate,
+          ) === "y"
+        ) {
+          return { policyPath: candidate, pinnedPath: physical };
+        }
+      }
+      return physical;
+    }
     const paths = new Set<string>();
     for (const mount of this.mountsByContainer) {
       if (!isPathInside(mount.canonicalHostRoot, identity)) {
@@ -275,7 +288,7 @@ export class SandboxFsPathGuard {
         paths.add(candidate);
       }
     }
-    if (paths.size && this.mountsByContainer.length > 1) {
+    if (paths.size) {
       await this.verifyAttachedDirectoryPaths(identity, paths, physical, signal);
     }
     const policyPath = paths.has(physical) ? physical : paths.values().next().value;
@@ -306,12 +319,17 @@ export class SandboxFsPathGuard {
       ...new Set([
         physical,
         ...mounts.map((mount) => mount.containerRoot),
-        ...[...paths].filter((name) =>
-          mounts.some((mount) => path.posix.dirname(name) === mount.containerRoot),
-        ),
+        // Check configured projections at the endpoint even when an enclosing
+        // bind reaches it through a different intermediate directory.
+        ...paths,
       ]),
     ];
     const observed = await this.probeDirectoryNames(physical, direct, signal);
+    for (const name of paths) {
+      if (observed.get(name) === "u") {
+        throw new Error("Cannot verify directory identity");
+      }
+    }
     // Never descend just because a root is searchable. For each possible
     // suffix, a deeper step requires a live match to the target's ancestry.
     const projections = new Set<string>(paths);
@@ -355,6 +373,9 @@ export class SandboxFsPathGuard {
       }
       const extra = await this.probeDirectoryNames(physical, [physical, ...next], signal);
       for (const [candidate, match] of extra) {
+        if (match === "u") {
+          throw new Error("Cannot verify directory identity");
+        }
         observed.set(candidate, match);
       }
     }
@@ -387,7 +408,7 @@ export class SandboxFsPathGuard {
           "  else",
           "    parent=${candidate%/*}",
           '    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
-          '    [ -f "${parent:-/}" ] || { [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ]; } || exit 1',
+          '    [ -f "${parent:-/}" ] || { [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ]; } || { printf u; continue; }',
           "    printf n",
           "  fi",
           "done",
@@ -399,7 +420,7 @@ export class SandboxFsPathGuard {
       throw new Error("Cannot verify directory identity", { cause: error });
     }
     const matches = result.stdout.toString("utf8");
-    if (matches[0] !== "y" || matches.length !== candidates.length || /[^ynra]/u.test(matches)) {
+    if (matches[0] !== "y" || matches.length !== candidates.length || /[^ynrau]/u.test(matches)) {
       throw new Error("Cannot verify directory identity");
     }
 

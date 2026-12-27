@@ -94,6 +94,50 @@ describe("sandbox effective filesystem mounts", () => {
         await fs.unlink(mirror);
         await fs.mkdir(path.join(mirror, "docs"), { recursive: true });
         await expect(resolve()).resolves.toBe("/data/docs");
+        const shadow = path.join(workspace, "shadow");
+        await fs.mkdir(shadow);
+        await fs.symlink(path.join(source, "docs"), path.join(shadow, "docs"));
+        const nestedGuard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            { hostRoot: source, containerRoot: "/data", source: "workspace", writable: true },
+            { hostRoot: workspace, containerRoot: "/outer", source: "bind", writable: false },
+            { hostRoot: mirror, containerRoot: "/private/nested", source: "bind", writable: false },
+          ],
+          runCommand: async (script, options) => {
+            if (!script.includes(" -ef ")) {
+              return { stdout: Buffer.from("/data/docs\n") };
+            }
+            const args = (options?.args ?? []).map((arg) =>
+              arg
+                .replace(/^\/data(?=\/|$)/u, source)
+                .replace(/^\/outer\/source(?=\/|$)/u, shadow)
+                .replace(/^\/outer(?=\/|$)/u, workspace),
+            );
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...args],
+              { encoding: "buffer" },
+            );
+            const states = [...stdout.toString()];
+            for (const [index, arg] of args.slice(1).entries()) {
+              if (arg === "/private/nested") {
+                states[index] = "u";
+              }
+            }
+            return { stdout: Buffer.from(states.join("")) };
+          },
+        });
+        await expect(
+          nestedGuard.resolveDirectoryReadPolicyPath({
+            containerPath: "/data/docs",
+            hostPath: path.join(source, "docs"),
+            relativePath: "docs",
+            writable: true,
+          }),
+        ).resolves.toMatchObject({
+          policyPath: "/data/docs",
+          additionalPolicyPaths: ["/outer/source/docs"],
+        });
         const enclosing = path.join(workspace, "enclosing");
         await fs.symlink(workspace, enclosing);
         const outer = new SandboxFsPathGuard({
@@ -514,10 +558,15 @@ describe("sandbox effective filesystem mounts", () => {
         });
         const resolve = () => bridge.resolveDirectoryReadPolicyPath!({ filePath: "requested" });
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("yy"));
         await expect(resolve()).resolves.toEqual({
           policyPath: "/workspace/real",
           pinnedPath: "/workspace/host-alias",
         });
+        // The replacement host symlink is not present in a retained workspace.
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("yn"));
+        await expect(resolve()).resolves.toBe("/workspace/host-alias");
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
         await expect(resolve()).rejects.toMatchObject({ code: "SANDBOX_CONTAINER_ONLY" });
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));

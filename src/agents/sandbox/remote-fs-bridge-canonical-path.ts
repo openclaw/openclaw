@@ -145,6 +145,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   let policyPath: string | undefined;
   let offset = 0;
   for (const root of params.roots) {
+    const verified = new Set<string>();
     const physical = fields[offset++];
     while (fields[offset]) {
       const projection = fields[offset++]!;
@@ -163,6 +164,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
           verifiedBind = alias;
         }
       }
+      verified.add(alias);
       matches.add(alias);
     }
     if (fields[offset++] !== "") {
@@ -172,7 +174,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       continue;
     }
     const logical = path.posix.join(root, path.posix.relative(physical, pinnedPath));
-    matches.add(logical);
+    if (!verified.has(logical)) {
+      continue;
+    }
     if (
       physical.length > bestRoot.length ||
       (physical.length === bestRoot.length && logical === requested)

@@ -224,6 +224,19 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     });
   });
 
+  it("rejects a shadowed remote projection without live endpoint evidence", async () => {
+    const { runtime, bridge } = await createFixture(true);
+    runtime.runRemoteShellScript = async ({ args }) =>
+      shellResult(
+        ["/physical/docs", ...(args ?? []).slice(1).flatMap(() => ["/physical", ""]), ""].join(
+          "\0",
+        ),
+      );
+    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" })).rejects.toThrow(
+      "escapes allowed mounts",
+    );
+  });
+
   it("requires a verified root and endpoint for a bind-only policy target", async () => {
     const { runtime, bridge, at } = await createFixture(true);
     const resolve = (marker: string) => {
