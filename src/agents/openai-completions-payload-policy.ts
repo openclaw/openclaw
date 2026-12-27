@@ -247,12 +247,6 @@ function createCopiedClearPolicy(
       const original = controls.get(payload);
       if (original) {
         controls.delete(payload);
-        if (copies.has(payload)) {
-          // Apply the clear last on the replacement. A later switch setter
-          // could otherwise change the effort before provider validation.
-          delete original.body.reasoning_effort;
-          original.body.reasoning_effort = null;
-        }
         return original;
       }
       // A returned copy can become the input of a later payload hook.
@@ -293,12 +287,9 @@ function createCopiedClearPolicy(
             !hasPayloadSerializer(replacement) &&
             Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
           const retained = original && scalar && retainedClear(replacement, scalar);
-          // A switch setter can share state with the scalar getter. Snapshot
-          // the clear before any provider writes a switch or removes a tier.
-          const copy =
-            retained && (!scalar.writable || !scalar.configurable)
-              ? copyWithClearedEffort(replacement, "request")
-              : replacement;
+          // A switch setter can replace even a writable data property.
+          // Isolate the clear before applying any configured or provider switch.
+          const copy = retained ? copyWithClearedEffort(replacement, "request") : replacement;
           if (local) {
             controls.set(copy, local);
           }

@@ -803,6 +803,125 @@ it.each([true, false])(
   },
 );
 
+it.each([false, true])(
+  "isolates a switch-installed effort setter when serialization is %s",
+  async (serialize) => {
+    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", "high", {});
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        set thinking(mode: unknown) {
+          let effort = "max";
+          Object.defineProperty(this, "reasoning_effort", {
+            enumerable: true,
+            configurable: true,
+            get: () => effort,
+            set(value: unknown) {
+              assert(typeof value === "string");
+              effort = value;
+            },
+          });
+          Object.assign(this, { mode });
+          if (serialize) {
+            Object.assign(this, {
+              toJSON(this: object) {
+                return { ...this };
+              },
+            });
+          }
+        },
+      };
+    });
+    expect(sent).toMatchObject({ mode: { type: "enabled" }, reasoning_effort: null });
+  },
+);
+
+it.each(["high", "off"] as const)(
+  "does not send a locked serializer's conflicting effort on %s",
+  async (level) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+    });
+    const stream = configuredTransport(model, level, { extra_body: { reasoning_effort: null } });
+    const requests: Request[] = [];
+    const response = await runWithAiTransportHost(captureHost(requests, model.id), () =>
+      stream(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        {
+          apiKey: "fixture",
+          reasoning: level,
+          onPayload(input) {
+            assert(input && typeof input === "object");
+            let effort: string | null = null;
+            const copy = {
+              ...input,
+              set thinking(_mode: unknown) {
+                effort = "max";
+                Object.assign(this, {
+                  toJSON(this: object) {
+                    return { ...this };
+                  },
+                });
+              },
+            };
+            return Object.defineProperty(copy, "reasoning_effort", {
+              enumerable: true,
+              configurable: false,
+              get: () => effort,
+              set(value: unknown) {
+                if (typeof value === "string") {
+                  effort = value;
+                }
+              },
+            });
+          },
+        },
+      ),
+    );
+    const result = await response.result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("Return a plain object");
+    expect(requests).toHaveLength(0);
+  },
+);
+
+it("reads a staged MiMo switch only once when no effort is configured", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "mimo-v2.5",
+    provider: "xiaomi",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const stream = configuredTransport(model, "high", {
+    extra_body: { thinking: { type: "enabled" } },
+  });
+  const { send } = captureCompletion(model, "high");
+  const sent = await send(stream, (input) => {
+    assert(input && typeof input === "object");
+    let staged: unknown;
+    return {
+      ...input,
+      get thinking() {
+        assert(staged !== undefined);
+        const value = staged;
+        staged = undefined;
+        return value;
+      },
+      set thinking(value: unknown) {
+        staged = structuredClone(value);
+      },
+    };
+  });
+  expect(sent).toMatchObject({ thinking: { type: "enabled" } });
+});
+
 it("keeps a copied clear with inherited non-callable toJSON data", async () => {
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const sent = await send((input) => {

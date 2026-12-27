@@ -73,11 +73,12 @@ export function keepsConfiguredThinking(
   if (configured === undefined) {
     return false;
   }
-  if (payload.thinking === configured) {
+  const thinking = payload.thinking;
+  if (thinking === configured) {
     return true;
   }
   const patchOptions: PatchOptions | undefined = options;
-  const local = asOptionalObjectRecord(payload.thinking);
+  const local = asOptionalObjectRecord(thinking);
   return (
     local !== undefined &&
     patchOptions?.[copiedPayloadOverrides]?.thinking?.get(local) === configured
@@ -132,20 +133,31 @@ export function copyWithClearedEffort(
     },
   });
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
+  // Late serializers read the original receiver. Use a data field if
+  // possible. A locked setter can ignore a clear without reporting failure.
+  function commitEffort(): boolean {
+    const field = Object.getOwnPropertyDescriptor(scalar, effort);
+    if (!field) {
+      return !Object.hasOwn(target, effort) || Reflect.deleteProperty(target, effort);
+    }
+    return (
+      target[effort] === field.value ||
+      Reflect.defineProperty(target, effort, field) ||
+      (Reflect.set(target, effort, field.value) && target[effort] === field.value)
+    );
+  }
   return new Proxy(scalar, {
     get(_object, key, receiver) {
-      // A switch can change an accessor's backing value and add a serializer.
-      // Apply the final scalar to the real instance before a lazy serializer
-      // can capture that value. Never send a validation write to its setter.
-      if (key === "toJSON" && phase === "request" && hasPayloadSerializer(target)) {
-        const field = Object.getOwnPropertyDescriptor(scalar, effort);
-        if (field && target[effort] !== field.value) {
-          Reflect.set(target, effort, field.value);
-          // An accessor can ignore a clear even when its setter succeeds.
-          if (target[effort] !== field.value) {
-            Object.defineProperty(target, effort, field);
-          }
-        }
+      // A lazy serializer can snapshot fields as soon as it is read.
+      if (
+        key === "toJSON" &&
+        phase === "request" &&
+        hasPayloadSerializer(target) &&
+        !commitEffort()
+      ) {
+        throw new TypeError(
+          "The custom serializer cannot apply reasoning_effort. Return a plain object from the payload hook.",
+        );
       }
       const value: unknown = Reflect.get(owner(key), key);
       if (key !== "toJSON" || typeof value !== "function") {
