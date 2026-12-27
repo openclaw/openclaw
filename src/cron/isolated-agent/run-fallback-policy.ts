@@ -240,48 +240,54 @@ export function resolveCronFallbackPolicy(
           profileId: selected,
         });
       }
-      if (auth && saved && selected === saved && (!credential || credential.type === "api_key")) {
-        if (job.inferenceBinding?.source === "auto") {
-          const { store } = auth;
-          const routes = resolveProviderModelAuthRoutes({
-            provider: candidate.provider,
-            modelId: candidate.model,
-            config: auth.cfg,
-          });
-          substitute = resolveAuthProfileOrder({
-            ...auth,
-            provider: candidate.provider,
-            forModel: candidate.model,
-            includePendingOAuthRefresh: true,
-          }).find((id) => {
-            const profile = store.profiles[id];
-            if (!profile || profile.type === "api_key") {
-              return false;
-            }
-            const account = {
-              provider: profile.provider,
-              mode: profile.type,
-              authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
-            };
-            return routes?.kind === "routes"
-              ? routes.routes.some(({ api, baseUrl }) =>
-                  isAuthModeAllowedForModel({ ...account, modelApi: api, modelBaseUrl: baseUrl }),
-                )
-              : isAuthModeAllowedForModel(account);
-          });
-          if (substitute) {
-            return substitute;
-          }
-        }
-        throw refuseMissingCronPinnedAccount(
-          createSelectedAuthProfileUnavailableError({
-            provider: candidate.provider,
-            modelId: candidate.model,
-            profileId: saved,
-          }),
-        );
+      if (!auth || !saved || selected !== saved) {
+        return pin;
       }
-      return pin;
+      if (job.inferenceBinding?.source === "auto") {
+        const { store } = auth;
+        const routes = resolveProviderModelAuthRoutes({
+          provider: candidate.provider,
+          modelId: candidate.model,
+          config: auth.cfg,
+        });
+        const canServe = (id: string) => {
+          const profile = store.profiles[id];
+          if (!profile || profile.type === "api_key") {
+            return false;
+          }
+          const account = {
+            provider: profile.provider,
+            mode: profile.type,
+            authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
+          };
+          return routes?.kind === "routes"
+            ? routes.routes.some(({ api, baseUrl }) =>
+                isAuthModeAllowedForModel({ ...account, modelApi: api, modelBaseUrl: baseUrl }),
+              )
+            : isAuthModeAllowedForModel(account);
+        };
+        if (canServe(saved)) {
+          return pin;
+        }
+        substitute = resolveAuthProfileOrder({
+          ...auth,
+          provider: candidate.provider,
+          forModel: candidate.model,
+          includePendingOAuthRefresh: true,
+        }).find(canServe);
+        if (substitute) {
+          return substitute;
+        }
+      } else if (credential && credential.type !== "api_key") {
+        return pin;
+      }
+      throw refuseMissingCronPinnedAccount(
+        createSelectedAuthProfileUnavailableError({
+          provider: candidate.provider,
+          modelId: candidate.model,
+          profileId: saved,
+        }),
+      );
     },
   };
 }

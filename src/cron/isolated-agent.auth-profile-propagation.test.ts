@@ -169,6 +169,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     "replaced",
     "other subscription",
     "deleted auto",
+    "incompatible",
     "sticky failure",
     "resumed renewal",
     "failed sign-in",
@@ -182,6 +183,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const sticky = kind === "sticky failure";
     const retry = kind === "failed sign-in" || sticky;
     const deleted = kind === "deleted auto";
+    const sharing = deleted || kind === "incompatible";
     const renewal = kind === "renew" || kind === "overflow" || resumed;
     const replaced =
       kind === "replaced" || kind === "other subscription" || kind === "replaced pin" || resumed;
@@ -223,16 +225,20 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
     const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
     const onFallbackStep = vi.fn();
-    if (deleted || (replaced && kind !== "replaced")) {
+    if (sharing || (replaced && kind !== "replaced")) {
       await saveProfiles({
-        [backupId]: deleted ? { ...oauth(), authFlow: "chatgpt-token-sharing" } : oauth(),
+        [backupId]: sharing ? { ...oauth(), authFlow: "chatgpt-token-sharing" } : oauth(),
       });
       cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
       cfg.auth!.order!.openai = [backupId, subscriptionId, platformId];
     }
+    const model =
+      kind === "other subscription"
+        ? "gpt-5.3-codex-spark"
+        : kind === "incompatible"
+          ? "chat-latest"
+          : "gpt-4.1";
     if (kind === "other subscription") {
-      const model = "gpt-5.3-codex-spark";
-      h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model });
       await saveProfiles({ "openai:shared": { ...oauth(), authFlow: "chatgpt-token-sharing" } });
       cfg.auth!.profiles!["openai:shared"] = { provider: "openai", mode: "oauth" };
       cfg.auth!.order!.openai!.unshift("openai:shared");
@@ -242,12 +248,13 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     } else if (replaced) {
       cfg.auth!.profiles![subscriptionId] = { provider: "openai", mode: "api_key" };
     }
-    if (renewal || replaced || retry || deleted) {
+    if (renewal || replaced || retry || sharing) {
+      h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model });
       if (!retry) {
         await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
       }
       cfg.agents!.defaults!.model = {
-        primary: kind === "other subscription" ? "openai/gpt-5.3-codex-spark" : "openai/gpt-4.1",
+        primary: `openai/${model}`,
         fallbacks: retry ? [`openai/gpt-4o@${platformId}`] : [claudeRef],
       };
       const { runWithModelFallback } = await vi.importActual<
@@ -274,8 +281,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
           cfg,
           provider: "openai",
           model: "gpt-4.1",
-          run: async (_, model) => {
-            if (model === "gpt-4.1") {
+          run: async (_, candidate) => {
+            if (candidate === "gpt-4.1") {
               throw new FailoverError("Rate limited", { reason: "rate_limit" });
             }
             return "ok";
@@ -355,7 +362,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledTimes(kind === "fallback" || resumed ? 2 : 1);
     for (const [request] of h.runEmbeddedAgentMock.mock.calls) {
       expect(request).toMatchObject({
-        authProfileId: kind === "other subscription" || resumed || deleted ? backupId : profileId,
+        authProfileId: kind === "other subscription" || resumed || sharing ? backupId : profileId,
         authProfileIdSource: "user",
         allowAuthProfileFallback: false,
       });
