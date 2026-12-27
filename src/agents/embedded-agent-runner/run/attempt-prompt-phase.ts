@@ -153,6 +153,7 @@ export async function runEmbeddedAttemptPromptPhase(
       diagnosticTrace,
       isRawModelRun,
       ...(orphanRepair ? { orphanRepair } : {}),
+      ...(preparedUserTurnMessage ? { preparedUserTurnMessage } : {}),
       sessionAgentId,
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,

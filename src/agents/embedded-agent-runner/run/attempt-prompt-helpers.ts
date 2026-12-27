@@ -47,6 +47,8 @@ type PromptBuildHookRunner = Pick<HookRunner, "runBeforePromptBuild"> &
 export async function resolvePromptBuildHookResult(params: {
   config: OpenClawConfig;
   prompt: string;
+  currentUserMessage?: string;
+  currentUserMessageId?: string;
   messages: unknown[];
   hookCtx: PluginHookAgentContext;
   hookRunner?: PromptBuildHookRunner | null;
@@ -64,6 +66,12 @@ export async function resolvePromptBuildHookResult(params: {
         .runBeforePromptBuild(
           {
             prompt: params.prompt,
+            ...(params.currentUserMessage !== undefined
+              ? { currentUserMessage: params.currentUserMessage }
+              : {}),
+            ...(params.currentUserMessageId !== undefined
+              ? { currentUserMessageId: params.currentUserMessageId }
+              : {}),
             messages: params.messages,
           },
           params.hookCtx,
