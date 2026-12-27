@@ -230,6 +230,21 @@ it.each(["anyOf", "oneOf"])("ignores false when counting required %s fields", (k
   expect(() => validate(parameters, {})).toThrow(/city/);
 });
 
+it("keeps the difference between one and multiple matching object alternatives", () => {
+  const place = required({ city: { type: "string" } });
+  for (const alternative of [{}, true, { type: ["object", "null"] }]) {
+    const branches = [place, alternative];
+    const any = Compile(normalize({ type: "object", anyOf: branches }));
+    const one = Compile(normalize({ type: "object", oneOf: branches }));
+    for (const value of [{}, { city: 1 }]) {
+      expect(any.Check(value)).toBe(true);
+      expect(one.Check(value)).toBe(true);
+    }
+    expect(any.Check({ city: "Oslo" })).toBe(true);
+    expect(one.Check({ city: "Oslo" })).toBe(false);
+  }
+});
+
 it.each([{}, true, required({})])(
   "advertises optional fields beside %j without requiring their values",
   (empty) => {
@@ -708,7 +723,12 @@ it("does not turn missing items into an evaluation of every array entry under a 
   const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
   expect(tool).toHaveProperty("parameters.properties.unrelated.items", {});
   expect(tool).toHaveProperty("parameters.properties.weather.unevaluatedItems", false);
-  expect(tool).toHaveProperty("parameters.properties.weather.anyOf.1", { type: "array" });
+  expect(tool).toHaveProperty("parameters.properties.weather.anyOf.1", {
+    type: "array",
+    items: {},
+  });
+  expect(tool).toHaveProperty("parameters.properties.weather.maxItems", 0);
+  expect(parameters).toHaveProperty("properties.weather.anyOf.1", { type: "array" });
   expect(validator.Check({ weather: { city: "Oslo", unit: "C" } })).toBe(true);
   expect(validator.Check({ weather: [] })).toBe(true);
   expect(validator.Check({ weather: ["C"] })).toBe(false);

@@ -8,23 +8,27 @@ import {
 import { inheritToolSchemaTruncation, truncateToolSchemaDepth } from "./tool-schema-depth.js";
 import { hasMixedEvaluationScopes, setOwnSchemaProperty } from "./tool-schema-refs.js";
 
-// An isolated array or object rule still contributes evaluated locations to
-// its parent. Keep it in an equivalent positive branch when allOf is excluded.
-function retainEvaluationScope(
+export function retainEvaluationScope(
   parent: Record<string, unknown>,
   assertion: unknown,
   excluded: ReadonlySet<string>,
-): void {
-  for (const key of ["anyOf", "oneOf"]) {
+): boolean {
+  for (const key of ["allOf", "anyOf", "oneOf"]) {
     if (!(key in parent) && !excluded.has(key)) {
       parent[key] = [assertion];
-      return;
+      return true;
     }
   }
-  if (["if", "then", "else"].every((key) => !(key in parent) && !excluded.has(key))) {
+  if (
+    !excluded.has("if") &&
+    !excluded.has("then") &&
+    !["if", "then", "else"].some((key) => key in parent)
+  ) {
     parent.if = true;
     setOwnSchemaProperty(parent, "then", assertion);
+    return true;
   }
+  return false;
 }
 
 function stripSchemaKeywords(schema: unknown, unsupportedKeywords: ReadonlySet<string>): unknown {

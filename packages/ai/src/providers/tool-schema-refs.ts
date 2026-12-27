@@ -188,7 +188,6 @@ function needsSeparateScope(
   schema: Record<string, unknown>,
   other: Record<string, unknown>,
 ): boolean {
-  // additionalProperties only sees names declared in its own schema.
   if (
     "additionalProperties" in schema &&
     schema.additionalProperties !== true &&
@@ -203,8 +202,6 @@ function needsSeparateScope(
   );
 }
 
-// These branches contribute annotations for the current instance, unlike
-// properties or items, which evaluate a child value.
 export const EVALUATING_BRANCH_KEYS: readonly string[] = [
   "allOf",
   "anyOf",
@@ -214,8 +211,6 @@ export const EVALUATING_BRANCH_KEYS: readonly string[] = [
   "else",
 ];
 
-// Object keys and array indices are evaluated independently. A constraint on
-// one must not hide the other kind of annotation from the reference site.
 function changesEvaluatedLocations(
   target: Record<string, unknown>,
   other: Record<string, unknown>,
@@ -241,7 +236,6 @@ function changesEvaluatedLocations(
   );
 }
 
-// Only like-for-like bounds can be tightened without changing the keyword's scope.
 const tighterBound = new Map([
   ["minimum", Math.max],
   ["maximum", Math.min],
@@ -268,7 +262,6 @@ function intersectProperty(base: unknown, other: unknown): unknown {
 }
 
 function isScalarEnum(value: unknown): value is (string | number | boolean | null)[] {
-  // Structured enum values require structural equality rather than Set membership.
   return (
     Array.isArray(value) &&
     value.every(
@@ -360,8 +353,6 @@ function* allOfMembers(parts: unknown[]): Generator {
   }
 }
 
-// Make plain field and tuple declarations visible before provider filtering.
-// Reapply the outer limits only after all the declarations are combined.
 function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, unknown> {
   if (
     !Array.isArray(schema.allOf) ||
@@ -382,7 +373,6 @@ function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, 
       remaining.push(part);
       continue;
     }
-    // Keep member documentation in place without overriding the object title.
     const fields = { ...part };
     const annotations = Object.entries(part).filter(([key]) => SCHEMA_ANNOTATIONS.has(key));
     for (const [key] of annotations) {
@@ -418,16 +408,11 @@ function isScopeKeyword(key: string): boolean {
   );
 }
 
-// A failed subschema contributes no evaluated names or items. Negating the
-// failure tests the original constraint without sharing its evaluation scope.
-// Preserve any rule already forbidden at this level.
 export function assertInSeparateScope(schema: Record<string, unknown>, forbidden?: unknown) {
   const failure = { not: schema };
   return { not: forbidden === undefined ? failure : { anyOf: [forbidden, failure] } };
 }
 
-// New fields may need an independent object scope. A bound on an already
-// declared field can still be combined with that field in the visible target.
 function intersectKnownProperties(
   target: Record<string, unknown>,
   sibling: Record<string, unknown>,
@@ -446,7 +431,6 @@ function intersectKnownProperties(
       continue;
     }
     setOwnSchemaProperty(declared, name, combined);
-    // additionalProperties only exempts names declared in its own scope.
     if ("additionalProperties" in sibling) {
       setOwnSchemaProperty(separate, name, true);
     } else {
@@ -471,8 +455,6 @@ export function hasMixedEvaluationScopes(
   );
 }
 
-// Keep declarations visible to providers that remove a composition keyword.
-// A closed definition must still recognize the names declared inside it.
 function scopeReferencedAssertions(
   target: Record<string, unknown>,
   siblings: Record<string, unknown>,
@@ -510,7 +492,6 @@ export function intersectToolSchemas(
   reference: Record<string, unknown>,
   constraints: Record<string, unknown>,
 ): Record<string, unknown> {
-  // Apply nullable before adding a union or allOf that could let null bypass a const.
   const normalized =
     reference.nullable === true || constraints.nullable === true
       ? applyOpenApiNullable(reference)
@@ -530,12 +511,8 @@ export function intersectToolSchemas(
   const result = { ...target };
   const inner = { ...siblings };
   intersectKnownProperties(result, inner);
-  // Counts and scalar assertions do not depend on which branch evaluates a
-  // property. Keep compatible constraints from either side outside allOf.
   for (const [key, value] of Object.entries(inner)) {
     if (key === "unevaluatedProperties" || key === "unevaluatedItems") {
-      // If the target already evaluates every name or item, the corresponding
-      // rule beside the reference never sees any left over.
       if (!Object.hasOwn(target, key)) {
         result[key] = value;
       }
@@ -553,8 +530,6 @@ export function intersectToolSchemas(
     delete inner[key];
   }
   if (Object.keys(inner).length > 0) {
-    // Keep the target visible if a provider drops allOf. A sibling must
-    // not open a closed target simply by evaluating an extra name or item.
     const assertion = changesEvaluatedLocations(target, inner)
       ? assertInSeparateScope(inner)
       : inner;
@@ -596,10 +571,7 @@ function inlineLocalSchemaRefsWithDefs(
   }
   const obj = schema;
   const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
-  // In Draft-07 a reference ignores its sibling identifier and definitions.
   const legacyRef = refValue && resource.legacyRefs;
-  // A nested resource has its own fragment base, and inherits the dialect
-  // unless it declares its own. Sibling branches keep the enclosing resource.
   const active =
     !legacyRef && obj !== resource.root && typeof obj.$id === "string" && obj.$id !== ""
       ? {
@@ -611,7 +583,6 @@ function inlineLocalSchemaRefsWithDefs(
   const nextDefs = legacyRef ? defs : extendSchemaDefs(active === resource ? defs : undefined, obj);
   const resolved = refValue ? tryResolveLocalRef(refValue, nextDefs, active.root) : undefined;
   let target: Record<string, unknown> | undefined;
-  // Identical fragments in two resources can point at different schemas.
   if (refValue && !refStack?.has(resolved)) {
     if (resolved === undefined) {
       if (refValue.startsWith("#/") || parseLocalSchemaRefPointer(refValue)) {
@@ -634,7 +605,6 @@ function inlineLocalSchemaRefsWithDefs(
       return inlined;
     }
     if (active.legacyRefs) {
-      // Legacy references ignore assertions but still supply tool help.
       if (isSchemaRecord(inlined)) {
         copySchemaMeta(obj, inlined);
       }
@@ -647,8 +617,6 @@ function inlineLocalSchemaRefsWithDefs(
     }
   }
 
-  // On inline-only routes, charge the extra walk beside a reference. Its
-  // target must remain available even when the sibling budget is spent.
   const visit = (child: unknown) =>
     inlineLocalSchemaRefsWithDefs(
       child,
@@ -661,7 +629,6 @@ function inlineLocalSchemaRefsWithDefs(
     );
   const result: Record<string, unknown> = {};
   if (refValue && active.legacyRefs) {
-    // A cycle cuts off the target but does not turn legacy siblings into assertions.
     copySchemaMeta(obj, result);
     return result;
   }
@@ -728,8 +695,6 @@ export function inlineLocalToolSchemaRefs(
     compact !== undefined,
   );
   const overBudget = state.remainingRefNodes < 0;
-  // Prefer the complete, compact input to dropping later arguments on routes
-  // that accept self-contained root definitions. Never bypass the depth limit.
   if (overBudget && compact) {
     return !state.depthExceeded && canPreserveRootSchemaRefs(schema, compact.filterAllOf)
       ? schema
@@ -760,7 +725,6 @@ export function canPreserveRootSchemaRefs(schema: unknown, filterAllOf = false):
     if (!isSchemaRecord(node)) {
       return true;
     }
-    // Resolve fields evaluated by allOf before a compatibility filter removes it.
     if (
       (filterAllOf && Array.isArray(node.allOf)) ||
       "$id" in node ||
@@ -773,8 +737,6 @@ export function canPreserveRootSchemaRefs(schema: unknown, filterAllOf = false):
     const checksItems = parentChecksItems || "unevaluatedItems" in node;
     if ("$ref" in node) {
       if (
-        // Inline before adding default array items so the reference site's
-        // unevaluatedItems also governs the referenced array.
         checksItems ||
         typeof node.$ref !== "string" ||
         !/^#\/(\$defs|definitions)\/[^/]+$/.test(node.$ref) ||

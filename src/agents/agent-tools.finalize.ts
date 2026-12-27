@@ -159,8 +159,6 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   if (pluginMetadataSnapshot) {
     snapshotSchemas.set(pluginMetadataSnapshot, memo);
   }
-  // Both Responses serializers apply keyword exclusions to the request.
-  // Keep the same assertions for local argument validation across those routes.
   const modelCompat =
     options.modelCompat?.unsupportedToolSchemaKeywords?.length &&
     isOpenAIResponsesApi(options.modelApi)

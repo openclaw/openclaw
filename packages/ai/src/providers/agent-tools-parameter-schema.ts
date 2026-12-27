@@ -11,7 +11,7 @@ import {
 import type { TSchema } from "typebox";
 import { cleanSchemaForGemini, type GeminiToolSchemaPolicy } from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
-import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
+import { retainEvaluationScope, stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import {
   inheritToolSchemaTruncation,
   reportToolSchemaTruncation,
@@ -111,6 +111,36 @@ function extractEnumValues(schema: unknown, requireAllVariants = false): unknown
   return undefined;
 }
 
+function allowsObjectType(type: unknown): boolean {
+  return type === undefined || (Array.isArray(type) ? type.includes("object") : type === "object");
+}
+
+function acceptsEveryToolObject(branch: unknown): boolean {
+  return (
+    branch === true ||
+    (isSchemaRecord(branch) &&
+      allowsObjectType(branch.type) &&
+      hasOnlyFieldDeclarations(branch) &&
+      (!isSchemaRecord(branch.properties) || !Object.keys(branch.properties).length) &&
+      !filterStringEntries(branch.required).length)
+  );
+}
+
+function canMatchToolObject(branch: unknown): boolean {
+  if (!isSchemaRecord(branch)) {
+    return branch === true;
+  }
+  return (
+    allowsObjectType(branch.type) &&
+    (!("const" in branch) || isSchemaRecord(branch.const)) &&
+    (!Array.isArray(branch.enum) || branch.enum.some(isSchemaRecord)) &&
+    !acceptsEveryToolObject(branch.not) &&
+    (!Array.isArray(branch.allOf) || branch.allOf.every(canMatchToolObject)) &&
+    (!Array.isArray(branch.anyOf) || branch.anyOf.some(canMatchToolObject)) &&
+    (!Array.isArray(branch.oneOf) || branch.oneOf.some(canMatchToolObject))
+  );
+}
+
 function isUnconstrainedStringSchema(schema: unknown): schema is Record<string, unknown> {
   return (
     isSchemaRecord(schema) &&
@@ -173,9 +203,76 @@ function mergePropertySchemas(
 
 type ArrayItemsMode = "add" | "omit" | "normalize";
 
+function projectArrayRule(schema: Record<string, unknown>, excluded: ReadonlySet<string>): boolean {
+  const rule = schema.unevaluatedItems;
+  if (rule === undefined || schema.items !== undefined) {
+    return false;
+  }
+  let declaresArray = schema.type === "array";
+  let dynamic = "contains" in schema;
+  function inspect(branch: unknown) {
+    if (!isSchemaRecord(branch) || dynamic) {
+      return;
+    }
+    if (branch !== schema) {
+      declaresArray ||= branch.type === "array";
+      dynamic = ["items", "prefixItems", "contains", "unevaluatedItems"].some(
+        (key) => key in branch,
+      );
+    }
+    for (const key of EVALUATING_BRANCH_KEYS) {
+      const value = branch[key];
+      if (Array.isArray(value)) {
+        value.forEach(inspect);
+      } else if (value) {
+        inspect(value);
+      }
+    }
+  }
+  inspect(schema);
+  if (!declaresArray) {
+    return false;
+  }
+  if (dynamic) {
+    if (schema.type !== "array") {
+      return false;
+    }
+    const assertion: Record<string, unknown> = {};
+    const scope: Record<string, unknown> = {};
+    if (!retainEvaluationScope(scope, assertion, excluded)) {
+      return false;
+    }
+    for (const key of [
+      "unevaluatedItems",
+      "prefixItems",
+      "contains",
+      "minContains",
+      "maxContains",
+      ...EVALUATING_BRANCH_KEYS,
+    ]) {
+      if (key in schema) {
+        assertion[key] = schema[key];
+        delete schema[key];
+      }
+    }
+    Object.assign(schema, scope);
+    return true;
+  }
+  if (rule === false && !excluded.has("maxItems")) {
+    const count = Array.isArray(schema.prefixItems) ? schema.prefixItems.length : 0;
+    schema.maxItems =
+      typeof schema.maxItems === "number" ? Math.min(count, schema.maxItems) : count;
+  } else if (rule !== true) {
+    schema.items = rule;
+    delete schema.unevaluatedItems;
+  }
+  return true;
+}
+
 function normalizeArraySchemaItems(
   schema: unknown,
   mode: ArrayItemsMode,
+  wireExclusions?: ReadonlySet<string>,
   parentChecksItems = false,
 ): unknown {
   if (Array.isArray(schema)) {
@@ -189,13 +286,12 @@ function normalizeArraySchemaItems(
     return schema;
   }
 
-  // Synthetic items: {} evaluates every entry and defeats unevaluatedItems,
-  // including when a branch provides just the array type.
-  const checksItems = parentChecksItems || "unevaluatedItems" in schema;
-  const missingItems =
-    mode !== "omit" && !checksItems && schema.type === "array" && schema.items === undefined;
-  let changed = missingItems;
   const normalized: Record<string, unknown> = { ...schema };
+  const projected = wireExclusions !== undefined && projectArrayRule(normalized, wireExclusions);
+  const checksItems = parentChecksItems || (!projected && "unevaluatedItems" in schema);
+  const missingItems =
+    mode !== "omit" && !checksItems && schema.type === "array" && normalized.items === undefined;
+  let changed = missingItems || projected;
   if (missingItems) {
     if (mode === "add") {
       normalized.items = {};
@@ -211,9 +307,11 @@ function normalizeArraySchemaItems(
     inheritItems: boolean,
   ): unknown => {
     if (!Array.isArray(value)) {
-      return normalizeArraySchemaItems(value, valueMode, inheritItems);
+      return normalizeArraySchemaItems(value, valueMode, wireExclusions, inheritItems);
     }
-    const entries = value.map((entry) => normalizeArraySchemaItems(entry, valueMode, inheritItems));
+    const entries = value.map((entry) =>
+      normalizeArraySchemaItems(entry, valueMode, wireExclusions, inheritItems),
+    );
     return entries.some((entry, index) => entry !== value[index]) ? entries : value;
   };
   for (const [key, value] of Object.entries(normalized)) {
@@ -232,7 +330,7 @@ function normalizeArraySchemaItems(
     if (SCHEMA_MAP_KEYS.has(key) && isSchemaRecord(value)) {
       const entries = Object.entries(value);
       for (const entry of entries) {
-        entry[1] = normalizeArraySchemaItems(entry[1], mode);
+        entry[1] = normalizeArraySchemaItems(entry[1], mode, wireExclusions);
       }
       if (entries.some(([entryKey, entry]) => entry !== value[entryKey])) {
         next = Object.fromEntries(entries);
@@ -255,7 +353,10 @@ function normalizeArraySchemaItems(
   return changed ? normalized : schema;
 }
 
-export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSchemaOptions) {
+export function prepareToolParameterSchemaNormalizer(
+  options?: ToolParameterSchemaOptions,
+  destination: "local" | "openai" = "local",
+) {
   const normalizedProvider = normalizeLowercaseStringOrEmpty(options?.modelProvider);
   const normalizedModelId = normalizeLowercaseStringOrEmpty(options?.modelId);
   const normalizedToolSchemaProfile = normalizeLowercaseStringOrEmpty(
@@ -265,6 +366,7 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
   const omitEmptyArrayItems = shouldOmitEmptyArrayItems(options?.modelCompat);
   const geminiToolSchema = options?.modelCompat?.geminiToolSchema;
   const cacheKey = JSON.stringify([
+    destination,
     normalizedProvider,
     normalizedModelId,
     normalizedToolSchemaProfile,
@@ -285,6 +387,7 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
     !["$ref", "$defs", "definitions"].some((key) => unsupportedToolSchemaKeywords.has(key));
   const policy = {
     cacheKey,
+    destination,
     geminiToolSchema,
     cleanForGemini,
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
@@ -318,6 +421,7 @@ function normalizeToolParameterSchemaForPolicy(
   toolName: string | undefined,
   policy: {
     cacheKey: string;
+    destination: "local" | "openai";
     geminiToolSchema?: GeminiToolSchemaPolicy;
     cleanForGemini: boolean;
     cleanForLlamacpp: boolean;
@@ -370,9 +474,14 @@ function normalizeToolParameterSchemaForPolicy(
     if (unsupportedToolSchemaKeywords.size > 0) {
       cleaned = stripUnsupportedSchemaKeywords(cleaned, unsupportedToolSchemaKeywords);
     }
-    // Only a surviving unevaluatedItems rule needs to suppress the array default.
     if (!unsupportedToolSchemaKeywords.has("items")) {
-      cleaned = normalizeArraySchemaItems(cleaned, omitEmptyArrayItems ? "normalize" : "add");
+      cleaned = normalizeArraySchemaItems(
+        cleaned,
+        omitEmptyArrayItems ? "normalize" : "add",
+        policy.destination === "openai" && !omitEmptyArrayItems
+          ? unsupportedToolSchemaKeywords
+          : undefined,
+      );
     }
     return rememberResult(cleaned as TSchema);
   }
@@ -403,9 +512,7 @@ function normalizeToolParameterSchemaForPolicy(
       Object.keys(schemaRecord).length === 0 ? { type: "object", properties: {} } : inlinedSchema,
     );
   }
-  const variants = (schemaRecord[flattenableVariantKey] as unknown[]).filter(
-    (entry) => entry !== false,
-  );
+  const variants = (schemaRecord[flattenableVariantKey] as unknown[]).filter(canMatchToolObject);
   if (variants.length === 0) {
     return applyProviderCleaning(schemaRecord);
   }
@@ -420,28 +527,17 @@ function normalizeToolParameterSchemaForPolicy(
   const mergedProperties: Record<string, unknown> = {};
   const propertyAlternatives = new Map<string, unknown[]>();
   const requiredCounts = new Map<string, number>();
-  // Even an always-valid alternative must not hide annotations from the
-  // other successful branches when the root checks unevaluated names.
   const evaluatesNames =
     base.additionalProperties === undefined &&
     (base.unevaluatedProperties === false || isSchemaRecord(base.unevaluatedProperties));
 
-  let acceptsAnyObject = false;
+  const acceptsAnyObject = variants.some(acceptsEveryToolObject);
   for (const entry of variants) {
     if (!isSchemaRecord(entry)) {
-      acceptsAnyObject ||= entry === true;
       continue;
     }
     const fields = isSchemaRecord(entry.properties) ? Object.entries(entry.properties) : [];
     const requiredFields = filterStringEntries(entry.required);
-    if (
-      fields.length === 0 &&
-      requiredFields.length === 0 &&
-      (entry.type === undefined || entry.type === "object") &&
-      hasOnlyFieldDeclarations(entry)
-    ) {
-      acceptsAnyObject = true;
-    }
     for (const [key, value] of fields) {
       const alternatives = propertyAlternatives.get(key);
       if (alternatives) {
@@ -462,8 +558,6 @@ function normalizeToolParameterSchemaForPolicy(
     (isSchemaRecord(base.patternProperties) ||
       variants.some((entry) => isSchemaRecord(entry) && !hasOnlyFieldDeclarations(entry)));
 
-  // A new declaration exempts the field from additionalProperties. Let the
-  // validator check the original names and patterns when such a field occurs.
   if (
     (base.additionalProperties === false || isSchemaRecord(base.additionalProperties)) &&
     isSchemaRecord(base.patternProperties) &&
@@ -490,8 +584,6 @@ function normalizeToolParameterSchemaForPolicy(
     }
   }
   for (const [key, alternatives] of propertyAlternatives) {
-    // Naming a new field exempts it from additionalProperties. Carry its original
-    // rule onto the field unless a pattern may already evaluate the name.
     if (
       !Object.hasOwn(rootProperties, key) &&
       isSchemaRecord(base.additionalProperties) &&
@@ -504,9 +596,7 @@ function normalizeToolParameterSchemaForPolicy(
       if (declared) {
         continue;
       }
-      if (acceptsAnyObject && flattenableVariantKey === "anyOf" && !evaluatesNames) {
-        // An empty branch accepts any value. Advertise the field and its
-        // suggested choices without making the other branch mandatory.
+      if (acceptsAnyObject && !evaluatesNames) {
         const hint = alternatives.find(isSchemaRecord);
         const examples = uniqueValues(
           alternatives.flatMap((option) => extractEnumValues(option) ?? []),
@@ -519,13 +609,10 @@ function normalizeToolParameterSchemaForPolicy(
         continue;
       }
       if (dynamic) {
-        // Another branch may also evaluate this name via a pattern.
         setOwnSchemaProperty(mergedProperties, key, {});
         continue;
       }
     }
-    // If a successful branch omits the field, its value can instead pass
-    // the root's schema for names left unevaluated.
     if (
       evaluatesNames &&
       !declared &&
@@ -539,8 +626,6 @@ function normalizeToolParameterSchemaForPolicy(
         isUnconstrainedStringSchema(alternative) ||
         isStringArray(extractEnumValues(alternative, true)),
     );
-    // A first-branch approximation can narrow a declared field. Project the
-    // disjunction on that field when it cannot be represented by one enum.
     if (
       (declared || evaluatesNames) &&
       alternatives.length > 1 &&
@@ -560,24 +645,19 @@ function normalizeToolParameterSchemaForPolicy(
   const required = Array.from(requiredCounts)
     .filter(([, count]) => count === variants.length)
     .map(([key]) => key);
-  // A root union evaluates fields in the same scope as its parent. Apply the
-  // parent's closure after folding those fields, not inside a separate target.
   const { unevaluatedProperties, ...declared } = root;
   const projected = intersectToolSchemas(declared, {
     properties: mergedProperties,
     ...(required.length > 0 ? { required } : {}),
   });
-  // A flat field list cannot tell which branch succeeded. Keep the original
-  // evaluation in a separate scope for correlated or dynamically named fields.
   if (
-    evaluatesNames &&
-    (dynamic ||
-      propertyAlternatives.size > 1 ||
-      [...requiredCounts.keys()].some((key) => !propertyAlternatives.has(key)) ||
-      flattenableVariantKey === "oneOf")
+    (acceptsAnyObject && flattenableVariantKey === "oneOf") ||
+    (evaluatesNames &&
+      (dynamic ||
+        propertyAlternatives.size > 1 ||
+        [...requiredCounts.keys()].some((key) => !propertyAlternatives.has(key)) ||
+        flattenableVariantKey === "oneOf"))
   ) {
-    // The outer object already validates root fields. Only their names
-    // contribute to the inner scope, so avoid copying large field schemas.
     const scope = { ...schemaRecord, properties: names(rootProperties) };
     Object.assign(projected, assertInSeparateScope(scope));
   }

@@ -626,6 +626,53 @@ describe("createBundleMcpToolRuntime", () => {
     }
   });
 
+  it.each(["anyOf", "oneOf"])(
+    "requires MCP fields shared by viable object branches of %s",
+    (keyword) => {
+      const place = {
+        type: "object",
+        properties: { city: { type: "string" } },
+        required: ["city"],
+      };
+      const check = (alternative: unknown) => {
+        const inputSchema = {
+          type: "object",
+          unevaluatedProperties: false,
+          [keyword]: [place, alternative],
+        };
+        const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
+        const tool = firstTool({
+          tools: finalizeAgentTools({
+            tools: buildBundleMcpToolsFromCatalog({ catalog }),
+            modelApi: "openai-responses",
+            hookContext: {},
+            wrapBeforeToolCallHook: false,
+          }),
+        });
+        return (args: Record<string, unknown>) =>
+          validateToolArguments(tool, {
+            type: "toolCall",
+            id: "call",
+            name: tool.name,
+            arguments: args,
+          });
+      };
+      for (const other of [
+        { type: "null" },
+        { type: ["array", "string"] },
+        { const: null },
+        { enum: [1, 2] },
+        { anyOf: [{ type: "null" }, { type: "array" }] },
+        { not: { type: "object" } },
+      ]) {
+        const validate = check(other);
+        expect(validate({ city: "Oslo" })).toEqual({ city: "Oslo" });
+        expect(() => validate({})).toThrow(/validation/i);
+      }
+      expect(check({ type: ["object", "null"] })({})).toEqual({});
+    },
+  );
+
   it("keeps root fields callable when an MCP input schema uses a root union (#128743)", async () => {
     const inputSchema = {
       type: "object",

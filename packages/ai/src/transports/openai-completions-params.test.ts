@@ -1182,13 +1182,62 @@ describe("OpenAI completions compatibility and tools", () => {
       "properties.tags",
       { type: "array" },
     );
-    expect(responsesSchema(parameters, [])).toHaveProperty("properties.tags", tags);
+    expect(responsesSchema(parameters, [])).toHaveProperty(
+      "properties.tags.unevaluatedItems",
+      false,
+    );
+  });
+
+  it("declares items without opening an unfiltered Responses array", () => {
+    const text = { type: "string" };
+    const tags = { type: "array", unevaluatedItems: false };
+    const parameters = objectSchema({
+      tags,
+      tuple: { ...tags, prefixItems: [text] },
+      matches: { ...tags, contains: text, minContains: 0 },
+      nested: {
+        anyOf: [{ oneOf: [{ type: "array", maxItems: 2 }, text] }, { type: "null" }],
+        unevaluatedItems: false,
+      },
+      strings: { type: "array", unevaluatedItems: text },
+      typed: { ...tags, items: text },
+      choice: { anyOf: [{ type: "array" }, text], unevaluatedItems: false },
+    });
+    const projected = responsesSchema(parameters, []);
+    expect(projected).toMatchObject({
+      properties: {
+        tags: { type: "array", items: {}, maxItems: 0 },
+        tuple: { type: "array", prefixItems: [text], items: {}, maxItems: 1 },
+        matches: {
+          type: "array",
+          items: {},
+          allOf: [{ contains: text, minContains: 0, unevaluatedItems: false }],
+        },
+        strings: { type: "array", items: text },
+        typed: { type: "array", items: text },
+        choice: { anyOf: [{ type: "array", items: {} }, text], maxItems: 0 },
+      },
+    });
+    expect(projected).not.toHaveProperty("properties.typed.maxItems");
+    expect(projected).toHaveProperty("properties.nested.maxItems", 0);
+    expect(projected).toHaveProperty("properties.nested.anyOf.0.oneOf.0.items", {});
+    expect(responsesSchema(parameters, ["allOf"])).toHaveProperty(
+      "properties.matches.anyOf.0.contains",
+      text,
+    );
+    expect(responsesSchema(parameters, [], true)).toHaveProperty("properties.tags", tags);
+    expect(responsesSchema(parameters, ["items"])).toHaveProperty("properties.tags", tags);
+    expect(parameters.properties.tags).toEqual({ type: "array", unevaluatedItems: false });
   });
 
   it.each([
-    { filter: "anyOf", sibling: { type: "object" } },
-    { filter: "oneOf", sibling: { anyOf: [{}, { prefixItems: [{ type: "string" }] }] } },
-    { filter: "allOf", sibling: { anyOf: [{}], oneOf: [{}, false], required: ["city"] } },
+    { filter: ["anyOf"], sibling: { type: "object" } },
+    { filter: ["oneOf"], sibling: { anyOf: [{}, { prefixItems: [{ type: "string" }] }] } },
+    { filter: ["allOf"], sibling: { anyOf: [{}], oneOf: [{}, false], required: ["city"] } },
+    {
+      filter: ["allOf", "anyOf", "oneOf", "else"],
+      sibling: { anyOf: [{}, { prefixItems: [{ type: "string" }] }] },
+    },
   ])(
     "keeps referenced required fields visible when Responses excludes $filter",
     ({ filter, sibling }) => {
@@ -1213,14 +1262,20 @@ describe("OpenAI completions compatibility and tools", () => {
           },
         },
       );
-      const projected = responsesSchema(parameters, [filter]);
+      const projected = responsesSchema(parameters, filter);
       expect(projected).toHaveProperty("properties.weather.properties", {
         city: text,
         country: text,
       });
       const required = "required" in sibling ? ["country", "city"] : ["country"];
       expect(projected).toHaveProperty("properties.weather.required", required);
-      expect(projected).not.toHaveProperty(`properties.weather.${filter}`);
+      for (const keyword of filter) {
+        expect(projected).not.toHaveProperty(`properties.weather.${keyword}`);
+      }
+      if (filter.includes("else")) {
+        expect(projected).toHaveProperty("properties.weather.if", true);
+        expect(projected).toHaveProperty("properties.weather.then.unevaluatedItems", false);
+      }
       expect(JSON.stringify(projected)).toContain('"unevaluatedItems":false');
       if ("type" in sibling) {
         expect(projected).toHaveProperty("properties.weather.type", "object");
