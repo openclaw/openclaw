@@ -738,6 +738,7 @@ async function queueAccountRetry(
   delivery: NonNullable<Parameters<typeof makeAttemptResult>[0]>,
   steer?: string,
   afterSteer?: "read" | "message",
+  rejection: "quota" | "billing" = "quota",
 ) {
   const { registerAgentRunContext, clearAgentRunContext } =
     await import("../../infra/agent-run-registry.js");
@@ -767,12 +768,17 @@ async function queueAccountRetry(
     model,
     stopReason: "error",
     content: [],
-    errorType: "usage_limit_reached",
-    errorMessage: "HTTP 429: Monthly usage limit reached",
+    errorType: rejection === "billing" ? "billing" : "usage_limit_reached",
+    errorMessage:
+      rejection === "billing"
+        ? "HTTP 402: Insufficient credits"
+        : "HTTP 429: Monthly usage limit reached",
   });
   const isRejection = (value: unknown) => value === rejected;
   mockedIsFailoverAssistantError.mockImplementation(isRejection);
-  mockedIsRateLimitAssistantError.mockImplementation(isRejection);
+  mockedIsRateLimitAssistantError.mockImplementation(
+    (value) => rejection === "quota" && isRejection(value),
+  );
   attempt.mockImplementationOnce(async (params) => {
     const original = userMessage(params.prompt);
     params.onUserMessagePersisted?.(original);
@@ -834,10 +840,22 @@ async function queueAccountRetry(
   });
 }
 
-it.each(["answered", "steered", "read", "message"] as const)(
+it.each(["answered", "steered", "read", "message", "steered during retry"] as const)(
   "keeps a final source reply scoped to its input across account rotation (%s)",
   async (scenario) => {
     const steered = scenario !== "answered";
+    const duringRetry = scenario === "steered during retry";
+    const { createReplyOperation } = await import("../../sessions/session-controller.js");
+    const replyOperation = duringRetry
+      ? createReplyOperation({
+          sessionId: fixtureRunParams().sessionId,
+          sessionKey: "agent:main:steer-retry",
+          resetTriggered: false,
+        })
+      : undefined;
+    onTestFinished(() => {
+      replyOperation?.complete();
+    });
     const text = "Status delivered by the message tool.";
     const progress = "Checking the status.";
     const receipts = delivered({ text });
@@ -854,15 +872,20 @@ it.each(["answered", "steered", "read", "message"] as const)(
       {
         ...receipts,
         sourceReplyDeliveryState: steered ? "missing" : "delivered",
-        sourceReplyDelivered: true,
-        didDeliverSourceReplyViaMessageTool: true,
+        sourceReplyDelivered: duringRetry ? undefined : true,
+        didDeliverSourceReplyViaMessageTool: !duringRetry,
       },
-      steered ? "Please repeat the exact same status." : undefined,
+      steered && !duringRetry ? "Please repeat the exact same status." : undefined,
       scenario === "read" || scenario === "message" ? scenario : undefined,
     );
     attempt.mockImplementationOnce(async (params) => {
       if (scenario === "message") {
         await params.onBlockReply?.({ text: progress });
+      }
+      if (replyOperation) {
+        await params.onBlockReply?.({ text });
+        expect(blocks).toEqual([]);
+        replyOperation.markSteeredInputAccepted({ inboundAudio: false });
       }
       const answer = steered ? text : "Another answer for the original input.";
       await params.onPartialReply?.({ text: answer });
@@ -880,6 +903,8 @@ it.each(["answered", "steered", "read", "message"] as const)(
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
     const result = await run({
+      replyOperation,
+      sessionKey: replyOperation?.key,
       modelFallbacksOverride: ["fixture-provider/backup"],
       isFinalFallbackAttempt: false,
       messageChannel: "telegram",
@@ -916,60 +941,65 @@ it.each(["answered", "steered", "read", "message"] as const)(
   },
 );
 
-it("keeps the pending tool reply and its delivery identity across a steer and quota failure", async () => {
-  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
-  const { buildEmbeddedRunPayloads } =
-    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
-  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
-  const text = "Attached is the earlier report.";
-  const mediaUrls = ["https://example.test/status.pdf"];
-  const idempotencyKey = "first:report";
-  await queueAccountRetry(
-    text,
-    {
-      sourceReplyDeliveryState: "missing",
-      messagingToolSourceReplyPayloads: [
-        {
-          text,
-          mediaUrls,
-          idempotencyKey,
-          toolAuthored: true,
-          toolAuthoredForToolCallId: "committed-message",
-          sourceReplyFinal: true,
-        },
-      ],
-    },
-    "Now check the totals.",
-  );
-  const answer = "The total is 42.";
-  const last = assistant(answer);
-  attempt.mockResolvedValueOnce(
-    makeAttemptResult({
-      sourceReplyDeliveryState: "missing",
-      assistantTexts: [answer],
-      lastAssistant: last,
-      currentAttemptAssistant: last,
-      lastAssistantTextMessageIndex: 1,
-    }),
-  );
-  const result = await run({
-    sessionKey: "agent:main:telegram:123",
-    modelFallbacksOverride: ["fixture-provider/backup"],
-    isFinalFallbackAttempt: false,
-    messageChannel: "telegram",
-    messageTo: "telegram:123",
-    sourceReplyDeliveryMode: "automatic",
-  });
-  expect(attempt).toHaveBeenCalledTimes(2);
-  const pending = result.payloads?.filter((p) => p.text === text) ?? [];
-  expect(pending).toMatchObject([{ text, mediaUrls }]);
-  expect(getReplyPayloadMetadata(pending[0]!)?.sourceReplyTranscriptMirror).toMatchObject({
-    text,
-    mediaUrls,
-    idempotencyKey,
-  });
-  expect(result.payloads?.filter((p) => p.text === answer)).toHaveLength(1);
-});
+it.each(["quota", "billing"] as const)(
+  "keeps the pending tool reply and its delivery identity across a steer and %s failure",
+  async (rejection) => {
+    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const text = "Attached is the earlier report.";
+    const mediaUrls = ["https://example.test/status.pdf"];
+    const idempotencyKey = "first:report";
+    await queueAccountRetry(
+      text,
+      {
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          {
+            text,
+            mediaUrls,
+            idempotencyKey,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: "committed-message",
+            sourceReplyFinal: true,
+          },
+        ],
+      },
+      "Now check the totals.",
+      undefined,
+      rejection,
+    );
+    const answer = "The total is 42.";
+    const last = assistant(answer);
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: [answer],
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: 1,
+      }),
+    );
+    const result = await run({
+      sessionKey: "agent:main:telegram:123",
+      modelFallbacksOverride: rejection === "billing" ? [] : ["fixture-provider/backup"],
+      isFinalFallbackAttempt: rejection === "billing",
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const pending = result.payloads?.filter((p) => p.text === text) ?? [];
+    expect(pending).toMatchObject([{ text, mediaUrls }]);
+    expect(getReplyPayloadMetadata(pending[0]!)?.sourceReplyTranscriptMirror).toMatchObject({
+      text,
+      mediaUrls,
+      idempotencyKey,
+    });
+    expect(result.payloads?.filter((p) => p.text === answer)).toHaveLength(1);
+  },
+);
 
 it.each([
   { name: "another target", otherRoute: true, toolOnly: false, mirror: false },

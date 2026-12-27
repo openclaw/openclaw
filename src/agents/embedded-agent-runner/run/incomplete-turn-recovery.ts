@@ -12,7 +12,10 @@ import {
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
-import { isSteeredInputForRun } from "../../../sessions/reply-operation-steered-input.js";
+import {
+  hasUnansweredSteeredUserInput,
+  isSteeredInputForRun,
+} from "../../../sessions/reply-operation-steered-input.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -100,9 +103,21 @@ type IncompleteTurnRecoveryParams = {
   attempt: IncompleteTurnAttempt;
 };
 
-export function hasUnsentPrecedingAnswer(attempt: EmbeddedRunAttemptWithReceiptEvidence): boolean {
-  return (
-    attempt.answerSegments?.some(({ lastAssistant, keptAnswer, sourceReplyDeliveryState }) => {
+export function settledReplyStopReason(
+  attempt: Pick<
+    EmbeddedRunAttemptWithReceiptEvidence,
+    "answerSegments" | "sourceReplyDeliveryState"
+  >,
+  operation: object | undefined,
+): "reply_delivered" | "reply_composed" | undefined {
+  if (
+    attempt.sourceReplyDeliveryState === "delivered" &&
+    !hasUnansweredSteeredUserInput(operation)
+  ) {
+    return "reply_delivered";
+  }
+  const unsent = attempt.answerSegments?.some(
+    ({ lastAssistant, keptAnswer, sourceReplyDeliveryState }) => {
       if (sourceReplyDeliveryState === "delivered") {
         return false;
       }
@@ -123,8 +138,9 @@ export function hasUnsentPrecedingAnswer(attempt: EmbeddedRunAttemptWithReceiptE
           lastAssistant.openclawDelivery?.tts?.text ||
           lastAssistant.openclawDelivery?.audioAsVoice),
       );
-    }) ?? false
+    },
   );
+  return unsent ? "reply_composed" : undefined;
 }
 
 export async function resolveReplyAfterFailedModelStep(

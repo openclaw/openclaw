@@ -7,7 +7,6 @@ import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
-import { hasUnansweredSteeredUserInput } from "../../../sessions/reply-operation-steered-input.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -65,7 +64,7 @@ import {
 import { buildErrorAgentMeta } from "./helpers.js";
 import {
   canContinueSettledTranscript,
-  hasUnsentPrecedingAnswer,
+  settledReplyStopReason,
   isEmptyLengthStop,
   resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
@@ -670,11 +669,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     attemptAssistant?.stopReason === "error" &&
     (failureReason === "rate_limit" || attempt.answerSegments?.length)
   ) {
-    const answered =
-      attempt.sourceReplyDeliveryState === "delivered" &&
-      !hasUnansweredSteeredUserInput(params.replyOperation);
-    if (answered || hasUnsentPrecedingAnswer(attempt)) {
-      recordRecoveryDecision("rejected", answered ? "reply_delivered" : "reply_composed");
+    const stop = settledReplyStopReason(attempt, params.replyOperation);
+    if (stop) {
+      recordRecoveryDecision("rejected", stop);
       return { action: "proceed", settledToolContinuation: "finish" };
     }
   }

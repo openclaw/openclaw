@@ -12,10 +12,13 @@ import {
 } from "../../prepared-model-runtime.errors.js";
 import {
   buildAttemptReplayMetadata,
-  hasAsyncActivity,
   resolveCurrentAttemptAssistant,
 } from "./attempt-terminal-evidence.js";
-import { resolveSettledToolBatchEvidence } from "./incomplete-turn-recovery.js";
+import {
+  resolveSettledToolBatchEvidence,
+  settledReplyStopReason,
+  settledToolsAllowContinuation,
+} from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import {
   isEmbeddedRunTerminalInterrupted,
@@ -112,30 +115,35 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   });
   const evidence = readSubscriptionCompletionEvidence(input.subscription);
   const currentReplay = buildAttemptReplayMetadata(evidence);
-  const itemLifecycle = input.subscription.getItemLifecycle();
   const settledEvidence = resolveSettledToolBatchEvidence(
     {
+      ...evidence,
       terminal: input.terminal,
       currentAttemptAssistant: attemptAssistant,
-      assistantTexts: [],
       messagesSnapshot: input.messagesSnapshot,
-      toolMetas: evidence.toolMetas,
-      itemLifecycle,
-      didSendViaMessagingTool: evidence.didSendViaMessagingTool,
-      messagingToolSentTexts: evidence.messagingToolSentTexts,
-      messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls,
-      messagingToolSentTargets: evidence.messagingToolSentTargets,
       didDeliverSourceReplyViaMessageTool: false,
-      didSendDeterministicApprovalPrompt: input.subscription.didSendDeterministicApprovalPrompt(),
       replayMetadata: currentReplay,
     },
     { run: input.attempt },
   );
-  const toolsAllowContinuation =
-    !settledEvidence.intentionalTermination &&
-    !hasAsyncActivity(evidence.toolMetas) &&
-    !input.subscription.didSendDeterministicApprovalPrompt();
+  const toolsAllowContinuation = settledToolsAllowContinuation(evidence, settledEvidence);
 
+  if (
+    toolsAllowContinuation &&
+    settledEvidence.allToolsProvenSettled &&
+    attemptAssistant?.stopReason === "error" &&
+    !projectAgentRunAttemptTerminal(input.terminal).promptError &&
+    input.subscription.answerSegments?.length &&
+    settledReplyStopReason(
+      {
+        answerSegments: input.subscription.answerSegments,
+        sourceReplyDeliveryState: evidence.sourceReplyDeliveryState,
+      },
+      input.attempt.replyOperation,
+    )
+  ) {
+    return false;
+  }
   return canRecoverSupersededPreparedRuntimeAttempt({
     terminal: input.terminal,
     terminalInterrupted: isEmbeddedRunTerminalInterrupted(terminalState.outcome),
@@ -144,7 +152,7 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
     currentAttemptReplaySafe: currentReplay.replaySafe && !currentReplay.hadPotentialSideEffects,
     allToolsProvenSettled: settledEvidence.allToolsProvenSettled,
     toolsAllowContinuation,
-    activeItemCount: itemLifecycle.activeCount,
+    activeItemCount: evidence.itemLifecycle.activeCount,
     pluginHarnessOwnsTransport: false,
     yieldDetected: input.yieldDetected,
     hasClientToolCalls: input.hasClientToolCalls,

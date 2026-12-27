@@ -37,6 +37,7 @@ type ResultInput = {
   currentAttemptCompletedAssistant?: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   hasSuccessfulModelResponse?: boolean;
   messagesSnapshot?: EmbeddedRunAttemptResult["messagesSnapshot"];
+  answerSegments?: ReturnType<typeof createSubscriptionMock>["answerSegments"];
   latestMcpAppChannelView?: EmbeddedRunAttemptResult["latestMcpAppChannelView"];
   toolMetas?: EmbeddedRunAttemptResult["toolMetas"];
   replyOptional?: boolean;
@@ -74,7 +75,7 @@ function createResultFixture(params: ResultInput = {}) {
   };
   const subscription = {
     ...createSubscriptionMock(),
-    answerSegments: undefined,
+    answerSegments: params.answerSegments,
     assistantTexts: [...(params?.assistantTexts ?? [])],
     didSendViaMessagingTool: () => params?.didSendViaMessagingTool ?? false,
     getLatestMcpAppChannelView: () => params?.latestMcpAppChannelView,
@@ -524,6 +525,14 @@ describe("attempt result projection", () => {
   it.each([
     { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
     { name: "same-run steer", retries: 0, activeCount: 0, steer: "run-1", outputs: 0 },
+    {
+      name: "same-run steer after a composed answer",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      outputs: 1,
+    },
     { name: "another run's steer", retries: 0, activeCount: 0, steer: "run-2", outputs: 1 },
     {
       name: "retry cap exhausted",
@@ -534,7 +543,7 @@ describe("attempt result projection", () => {
     { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
   ])(
     "defers llm_output only when supersession recovery will continue ($name)",
-    ({ retries, activeCount, steer, outputs }) => {
+    ({ retries, activeCount, steer, composed, outputs }) => {
       const followUp = {
         role: "user" as const,
         content: "Include the totals.",
@@ -551,9 +560,21 @@ describe("attempt result projection", () => {
         errorCode: new PreparedModelRuntimePublicationSupersededError().code,
         errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
       });
+      const earlier = textAssistant("The note was saved.");
       const fixture = createResultFixture({
         hasSuccessfulModelResponse: true,
         currentAttemptCompletedAssistant: supersededAssistant,
+        answerSegments: composed
+          ? [
+              {
+                textEnd: 1,
+                messageEnd: 2,
+                finalMessageStart: 2,
+                lastAssistant: earlier,
+                sourceReplyDeliveryState: "missing",
+              },
+            ]
+          : undefined,
         messagesSnapshot: [
           { role: "user", content: "finish work", timestamp: 1 } as never,
           toolAssistant,
@@ -565,6 +586,7 @@ describe("attempt result projection", () => {
             isError: false,
             timestamp: 2,
           } as never,
+          ...(composed ? [earlier] : []),
           ...(steer ? [followUp] : []),
           supersededAssistant,
         ],
