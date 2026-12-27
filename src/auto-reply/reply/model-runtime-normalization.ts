@@ -147,6 +147,7 @@ export async function prepareModelSelectionRuntime(params: {
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   thinkingPolicyRequired?: boolean;
   profileOverride?: string;
+  profileSelection?: { accountOnly: boolean; catalogResources: AsyncDisposableStack };
   sessionEntry?: Pick<
     SessionEntry,
     | "agentRuntimeOverride"
@@ -216,13 +217,12 @@ export async function prepareModelSelectionRuntime(params: {
     modelApi: selected?.api,
     modelBaseUrl: selected?.baseUrl,
   };
+  const effectiveRuntime =
+    runtime.kind === "set"
+      ? runtime.runtime
+      : resolveEffectiveAgentRuntime({ ...runtimeFacts, cfg: params.cfg, sessionEntry });
   if (!params.rawRuntime) {
     const policy = resolveAgentHarnessPolicy({ ...runtimeFacts, config: params.cfg });
-    const effectiveRuntime = resolveEffectiveAgentRuntime({
-      ...runtimeFacts,
-      cfg: params.cfg,
-      sessionEntry,
-    });
     if (!sessionEntry?.agentRuntimeOverride) {
       inheritedCliRuntime = resolveCliRuntimeExecutionProvider({
         cfg: params.cfg,
@@ -254,13 +254,16 @@ export async function prepareModelSelectionRuntime(params: {
       needsRuntimeChoice = false;
     }
   }
-  if (needsRuntimeChoice) {
+  if (needsRuntimeChoice || params.profileSelection) {
+    const keepRuntime = !needsRuntimeChoice || params.profileSelection?.accountOnly;
     const { preparePublishedModelRuntimeChoice } =
       await import("../../agents/model-runtime-choice.js");
     const choice = await preparePublishedModelRuntimeChoice({
       ...params,
       sessionEntry,
-      runtimeId: requestedRuntime,
+      runtimeId: keepRuntime ? effectiveRuntime : requestedRuntime,
+      requiredAuthProfileId: params.profileSelection ? params.profileOverride : undefined,
+      catalogResources: params.profileSelection?.catalogResources,
       preferredRuntimeId: inheritedCliRuntime,
     });
     if (choice.kind === "unavailable") {
@@ -273,23 +276,18 @@ export async function prepareModelSelectionRuntime(params: {
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;
-    runtime = {
-      kind: "set",
-      runtime: choice.runtimeId,
-      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
-      ...(runtimeSelection.kind === "set" && runtimeSelection.source
-        ? { source: runtimeSelection.source }
-        : {}),
-    };
+    if (!keepRuntime) {
+      runtime = {
+        kind: "set",
+        runtime: choice.runtimeId,
+        ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+        ...(runtimeSelection.kind === "set" && runtimeSelection.source
+          ? { source: runtimeSelection.source }
+          : {}),
+      };
+    }
   }
-  const agentRuntime =
-    runtime.kind === "set"
-      ? runtime.runtime
-      : resolveEffectiveAgentRuntime({
-          cfg: params.cfg,
-          ...runtimeFacts,
-          sessionEntry,
-        });
+  const agentRuntime = runtime.kind === "set" ? runtime.runtime : effectiveRuntime;
   let hydratedSelection: ModelCatalogEntry | undefined;
   const needsThinkingObservation =
     params.thinkingPolicyRequired !== false ||

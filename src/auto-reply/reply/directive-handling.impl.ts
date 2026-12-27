@@ -9,13 +9,14 @@ import {
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { resolveThinkingDefault } from "../../agents/model-selection.js";
+import { modelKey, resolveThinkingDefault } from "../../agents/model-selection.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
 import {
@@ -27,6 +28,7 @@ import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
 import { applyModelOverrideWithAuthProfileCompatibility } from "../../sessions/auth-profile-preservation.js";
 import {
+  applyAuthProfileOverrideToSessionEntry,
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../../sessions/model-overrides.js";
@@ -156,8 +158,35 @@ export async function handleDirectiveOnly(
     : allowedModelCatalog.length > 0
       ? allowedModelCatalog
       : undefined;
+  const accountOnly =
+    directives.hasModelDirective &&
+    !directives.rawModelDirective &&
+    directives.rawModelProfile !== undefined;
+  if (accountOnly && !directives.rawModelProfile) {
+    return rejectModelTransaction(
+      'Use one /model command with a complete account ID. Quote special characters, as in /model @"provider:work+team".',
+    );
+  }
+  if (accountOnly && (directives.modelScope !== "session" || directives.rawModelRuntime)) {
+    return rejectModelTransaction(
+      "Switch accounts for this session only with /model @<profile-id>.",
+    );
+  }
+  if (accountOnly && !model) {
+    return rejectModelTransaction("Select a model before switching accounts.");
+  }
+  if (accountOnly && hasSessionActiveAutoModelFallback(sessionEntry)) {
+    return rejectModelTransaction(
+      "This chat is using a temporary fallback. Choose both the model and account with /model <provider/model>@<profile-id> -s.",
+    );
+  }
+  const modelDirectives =
+    accountOnly && model
+      ? { ...directives, rawModelDirective: modelKey(provider, model) }
+      : directives;
   const modelInfo = await maybeHandleModelDirectiveInfo({
     ...params,
+    directives: modelDirectives,
     agentDir,
     activeAgentId,
     currentThinkLevel: currentThinkLevel ?? "off",
@@ -169,7 +198,7 @@ export async function handleDirectiveOnly(
   }
 
   const modelResolution = await resolveModelSelectionFromDirective({
-    directives,
+    directives: modelDirectives,
     cfg: params.cfg,
     agentDir,
     defaultProvider,
@@ -185,7 +214,7 @@ export async function handleDirectiveOnly(
     return rejectModelTransaction(modelResolution.errorText);
   }
   const { modelSelection: requested, profileOverride } = modelResolution;
-  const modelSelection = requested?.resetToDefault
+  const selected = requested?.resetToDefault
     ? {
         ...requested,
         ...resolveSessionChannelModelRef({
@@ -196,10 +225,17 @@ export async function handleDirectiveOnly(
         }),
       }
     : requested;
-  if (modelSelection && isModelSelectionLocked(sessionEntry)) {
+  if (selected && isModelSelectionLocked(sessionEntry)) {
     return rejectModelTransaction(MODEL_SELECTION_LOCKED_MESSAGE);
   }
 
+  if (
+    accountOnly &&
+    (!profileOverride || !selected || selected.provider !== provider || selected.model !== model)
+  ) {
+    return rejectModelTransaction("Select a model before switching accounts.");
+  }
+  const modelSelection = accountOnly ? undefined : selected;
   if (modelSelection) {
     modelSelection.isDefault = shouldClearSessionModelPin(modelSelection, sessionEntry, params);
   }
@@ -208,19 +244,21 @@ export async function handleDirectiveOnly(
   if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
     return rejectModelTransaction(NO_MODEL_CONFIGURED_MESSAGE);
   }
-  const preparedModel = modelSelection
+  await using catalogResources = profileOverride ? new AsyncDisposableStack() : undefined;
+  const preparedModel = selected
     ? await prepareModelSelectionRuntime({
         cfg: params.cfg,
         agentId: activeAgentId,
         workspaceDir: params.workspaceDir,
-        provider: modelSelection.provider,
+        provider: selected.provider,
         previousProvider: provider,
-        model: modelSelection.model,
+        model: selected.model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
         prepareNativeCatalog: (operation) => operation(),
         sessionEntry,
         profileOverride,
+        profileSelection: catalogResources && { accountOnly, catalogResources },
       })
     : undefined;
   if (preparedModel?.status === "rejected") {
@@ -490,14 +528,21 @@ export async function handleDirectiveOnly(
         allowPrivilegedPersistence,
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
-    if (!modelSelection && touchedSessionFields.includes("thinkingLevel")) {
+    if (selected) {
+      delete sessionEntry.modelFallback;
+      touchedSessionFields.push("modelFallback");
+    } else if (touchedSessionFields.includes("thinkingLevel")) {
       realignModelFallbackPreferences(sessionEntry, touchedSessionFields);
       // A concurrent model patch must not receive a marker from the old snapshot.
       touchedSessionFields.push("modelFallback");
     }
-    if (modelSelection) {
-      delete sessionEntry.modelFallback;
-      touchedSessionFields.push("modelFallback");
+    if (accountOnly && profileOverride) {
+      modelSelectionUpdated = applyAuthProfileOverrideToSessionEntry({
+        entry: sessionEntry,
+        profileOverride,
+        markLiveSwitchPending: true,
+      });
+    } else if (modelSelection) {
       if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
         delete sessionEntry.fastMode;
         if (!touchedSessionFields.includes("fastMode")) {
@@ -527,7 +572,7 @@ export async function handleDirectiveOnly(
         initialEntry: initialSessionEntry,
         sessionEntry,
         sessionStore,
-        hasModelSelection: Boolean(modelSelection),
+        hasModelSelection: Boolean(selected),
         reassertLiveModelSwitchPending:
           modelSelectionUpdated && sessionEntry.liveModelSwitchPending === true,
         touchedFields: touchedSessionFields,
@@ -548,6 +593,7 @@ export async function handleDirectiveOnly(
     }
     if (
       requested &&
+      !accountOnly &&
       params.canPersistStickyModelSelection === true &&
       params.stickyModelSelectionTarget
     ) {
@@ -583,7 +629,7 @@ export async function handleDirectiveOnly(
     }
     if (
       sessionKey?.trim() &&
-      ((modelSelection && modelSelectionUpdated) || touchedSessionFields.includes("thinkingLevel"))
+      (modelSelectionUpdated || touchedSessionFields.includes("thinkingLevel"))
     ) {
       refreshQueuedFollowupSession({
         target: resolveFollowupSessionTarget(
@@ -593,11 +639,15 @@ export async function handleDirectiveOnly(
         ),
         ...(modelSelection && modelSelectionUpdated
           ? {
-              explicitModelSelection: true,
               nextProvider: modelSelection.provider,
               nextModel: modelSelection.model,
               nextRouteResolution: "resolved",
               nextModelOverrideSource: modelSelection.isDefault ? undefined : "user",
+            }
+          : {}),
+        ...(modelSelectionUpdated
+          ? {
+              explicitModelSelection: true,
               nextAuthProfileId: sessionEntry.authProfileOverride,
               nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(sessionEntry),
             }
@@ -695,7 +745,9 @@ export async function handleDirectiveOnly(
       }
     }
   }
-  if (modelSelection) {
+  if (accountOnly) {
+    parts.push(`Auth profile set to ${profileOverride} for this session.`);
+  } else if (modelSelection) {
     parts.push(
       formatModelSelectionScopeAck({
         selection: modelSelection,

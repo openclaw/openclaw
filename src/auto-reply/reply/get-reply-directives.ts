@@ -324,7 +324,9 @@ export async function resolveReplyDirectives(params: {
   ) {
     const modelInfo =
       directives.modelDirectiveSource !== "alias" &&
-      ["", "list", "status"].includes(directives.rawModelDirective?.trim().toLowerCase() ?? "");
+      (directives.rawModelDirective
+        ? ["list", "status"].includes(normalizeLowercaseStringOrEmpty(directives.rawModelDirective))
+        : directives.rawModelProfile === undefined);
     const hasExecPolicy =
       directives.rawExecSecurity !== undefined || directives.rawExecAsk !== undefined;
     directives = {
@@ -570,7 +572,9 @@ export async function resolveReplyDirectives(params: {
       primaryModel,
       provider,
       model,
-      hasModelDirective: directives.hasModelDirective,
+      hasModelDirective:
+        directives.hasModelDirective &&
+        (!directives.rawModelProfile || Boolean(directives.rawModelDirective)),
       hasResolvedTurnModelOverride,
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,

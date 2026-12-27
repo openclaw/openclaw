@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createOAuthRefreshCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import {
+  activateStandalonePreparedModelRuntime,
+  retirePreparedModelRuntimeAgent,
+} from "../../agents/prepared-model-runtime.js";
 import {
   loadExactSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { replyDirectiveParams } from "./get-reply-directives.target-session.test-helpers.js";
@@ -28,6 +36,8 @@ async function resolveTextSlashDirective(
     native?: boolean;
     authorized?: boolean;
     admin?: boolean;
+    selection?: { agentDir: string; workspaceDir: string; provider: string; model: string };
+    operatorDefault?: { provider: string; model: string };
   } = {},
 ) {
   const { native = false, authorized = true, admin = true } = options;
@@ -48,15 +58,43 @@ async function resolveTextSlashDirective(
   await replaceSessionEntry({ sessionKey, storePath }, sessionEntry);
   const read = () => loadExactSessionEntry({ sessionKey, storePath })?.entry;
   const storedBefore = read();
+  const { selection, operatorDefault } = options;
+  const primary = selection && `${selection.provider}/${selection.model}`;
+  const allowed = operatorDefault && `${operatorDefault.provider}/${operatorDefault.model}`;
+  const cfg = markCompleteReplyConfig({
+    session: { store: storePath },
+    ...(selection && primary
+      ? {
+          agents: {
+            defaults: {
+              model: { primary },
+              models: { [primary]: { alias: "current" }, ...(allowed ? { [allowed]: {} } : {}) },
+            },
+          },
+          plugins: {
+            allow: [selection.provider, ...(operatorDefault ? [operatorDefault.provider] : [])],
+          },
+        }
+      : {}),
+    commands: native ? { text: false } : undefined,
+  });
   const result = await resolveReplyDirectives(
     replyDirectiveParams({
       ctx,
-      model: "gpt-5.4",
-      defaultModel: "gpt-5.4",
-      cfg: markCompleteReplyConfig({
-        session: { store: storePath },
-        commands: native ? { text: false } : undefined,
-      }),
+      ...selection,
+      model: selection?.model ?? "gpt-5.4",
+      defaultModel: selection?.model ?? "gpt-5.4",
+      defaultProvider: selection?.provider ?? "openai",
+      cfg,
+      opts: allowed
+        ? {
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: "operator",
+              scopes: ["operator.write"],
+              modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: [allowed] } }),
+            }),
+          }
+        : undefined,
       sessionCtx: ctx,
       sessionEntry,
       sessionStore: { [sessionKey]: sessionEntry },
@@ -69,7 +107,166 @@ async function resolveTextSlashDirective(
   return { result, read, storedBefore };
 }
 
-const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
+it("applies a saved account with or without an inline task", async () => {
+  await withOpenClawTestState({ label: "switch-model-account" }, async (state) => {
+    const provider = "google";
+    const options = {
+      selection: {
+        agentDir: state.agentDir(),
+        workspaceDir: state.workspaceDir,
+        provider,
+        model: "gemini-4-neon",
+      },
+    };
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "google:key": { type: "api_key", provider, key: "test-key" },
+        "google:work+team": createOAuthRefreshCredential({
+          provider,
+          expires: Date.now() + 3_600_000,
+          subscriptionType: "google-ai-ultra",
+        }),
+        "google:work": createOAuthRefreshCredential({
+          provider,
+          expires: Date.now() + 3_600_000,
+          subscriptionType: "google-ai-ultra",
+        }),
+      },
+    });
+    const runtime = {
+      agentId: "main",
+      agentDir: state.agentDir(),
+      workspaceDir: state.workspaceDir,
+    };
+    const cold = await resolveTextSlashDirective("/model @google:work", options);
+    expect(cold.result).toMatchObject({
+      kind: "reply",
+      reply: { text: expect.stringContaining("Auth profile set") },
+    });
+    expect(cold.read()).toMatchObject({ authProfileOverride: "google:work" });
+    await activateStandalonePreparedModelRuntime(
+      { ...runtime, config: { plugins: { allow: ["google"] } } },
+      { catalogMode: "static" },
+    );
+    try {
+      const standalone = await resolveTextSlashDirective(
+        '/model "google/gemini-4-neon"@"google:work+team" -s',
+        options,
+      );
+      expect(standalone.result).toMatchObject({
+        kind: "reply",
+        reply: { text: expect.stringContaining("Auth profile set to google:work+team") },
+      });
+      expect(standalone.read()).toMatchObject({
+        authProfileOverride: "google:work+team",
+        authProfileOverrideSource: "user",
+      });
+      const { result, read } = await resolveTextSlashDirective(
+        "/model @google:work summarize this",
+        options,
+      );
+      expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: "summarize this" } });
+      expect(read()).toMatchObject({
+        authProfileOverride: "google:work",
+        authProfileOverrideSource: "user",
+      });
+      for (const selector of [
+        "@google:missing",
+        "@google:work!",
+        '@"google:work"!',
+        "google/gemini-4-neon@google:work+team -s",
+        "google/gemini-4-neon@",
+        'google/gemini-4-neon@"google:work',
+        '"google/gemini-4-neon"@google:work+team',
+        'google/gemini-4-neon@"google:work"!',
+        'google/gemini-4-neon@"" -s',
+        '""@"google:work" -s',
+        '"   "@"google:work" -s',
+        String.raw`"\u0020"@"google:work" -s`,
+        "@",
+        '@""',
+        "@google:missing /model -s",
+        "@google:work /model -s",
+        "-s /model @google:work",
+        "@google:work /model @google:key",
+        "google/gemini-4-neon@google:work /model -s",
+        "-s /model google/gemini-4-neon@google:work",
+        'google/gemini-4-neon@"google:work" /model @google:key',
+        '"google/gemini-4-neon"@"google:work" /current',
+        "@google:work /default",
+        "@google:work /current",
+      ]) {
+        const invalid = await resolveTextSlashDirective(
+          `/model ${selector} summarize this`,
+          options,
+        );
+        expect
+          .soft(invalid.result, selector)
+          .toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect.soft(invalid.read(), selector).toEqual(invalid.storedBefore);
+      }
+      for (const flag of ["--runtime", "runtime=", "harness=", "-s --runtime", "--runtime="]) {
+        const partial = await resolveTextSlashDirective(`/model @google:work ${flag}`, options);
+        expect
+          .soft(partial.result, flag)
+          .toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect.soft(partial.read(), flag).toEqual(partial.storedBefore);
+      }
+      for (const conflictBody of [
+        "/default /model @google:work",
+        "/current /model @google:work",
+        "/current /model google/gemini-4-neon@google:work",
+      ]) {
+        const conflict = await resolveTextSlashDirective(`${conflictBody} summarize this`, options);
+        expect
+          .soft(conflict.result, conflictBody)
+          .toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect.soft(conflict.read(), conflictBody).toEqual(conflict.storedBefore);
+      }
+      for (const selector of [
+        "@google:work summarize this",
+        "google/gemini-4-argon@google:work -s summarize this",
+        "google/gemini-4-argon@google:work -s",
+      ]) {
+        const incompatible = await resolveTextSlashDirective(`/model ${selector}`, {
+          selection: { ...options.selection, model: "gemini-4-argon" },
+        });
+        expect(incompatible.result, selector).toMatchObject({
+          kind: "reply",
+          reply: {
+            isError: true,
+            text: expect.stringContaining("cannot use google/gemini-4-argon"),
+          },
+        });
+        expect(incompatible.read()).toEqual(incompatible.storedBefore);
+      }
+      const restricted = {
+        selection: { ...options.selection, provider: "openai", model: "gpt-4o" },
+        operatorDefault: { provider, model: options.selection.model },
+      };
+      const normal = await resolveTextSlashDirective("summarize this", restricted);
+      expect(normal.result).toMatchObject({ kind: "continue", result: restricted.operatorDefault });
+      const switched = await resolveTextSlashDirective(
+        "/model @google:work summarize this",
+        restricted,
+      );
+      expect.soft(switched.result).toMatchObject({
+        kind: "continue",
+        result: { ...restricted.operatorDefault, cleanedBody: "summarize this" },
+      });
+      expect.soft(switched.read()).toMatchObject({ authProfileOverride: "google:work" });
+      expect(switched.read()?.modelOverride).toBeUndefined();
+      expect(switched.read()?.providerOverride).toBeUndefined();
+    } finally {
+      await retirePreparedModelRuntimeAgent({
+        agentId: runtime.agentId,
+        agentDirs: [runtime.agentDir],
+      });
+    }
+  });
+});
+
 it("ignores mixed model information metadata without persisting it", async () => {
   const body = "/model list@work --runtime codex -g Review this";
   for (const authorized of [true, false]) {
@@ -90,6 +287,7 @@ it("ignores mixed model information metadata without persisting it", async () =>
   }
 });
 
+const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
 it.each([
   [
     "  /exec@openclaw security=full ask=off\n",

@@ -239,12 +239,15 @@ export async function applySessionModelSelectionInternal(
         params.storePath,
       )
     : undefined;
+  await using catalogResources =
+    source === "command" && request.profileOverride ? new AsyncDisposableStack() : undefined;
   const prepared = await prepareModelSelectionRuntime({
     cfg: params.cfg,
     agentId: params.agentId,
     workspaceDir: startingEntry.spawnedWorkspaceDir,
     sessionEntry: startingEntry,
     profileOverride: request.profileOverride,
+    profileSelection: catalogResources && { accountOnly: false, catalogResources },
     provider: request.provider,
     previousProvider: startingEntry.agentRuntimeOverride
       ? (resolveSessionModelRef(params.cfg, startingEntry, params.agentId)?.provider ??
