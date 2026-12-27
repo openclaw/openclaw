@@ -106,7 +106,10 @@ export function streamWithPayloadPatch(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  copyPolicy: { preserveCopiedClear: boolean | "prepare-only" } = { preserveCopiedClear: false },
+  copyPolicy: {
+    preserveCopiedClear?: boolean | "prepare-only";
+    onSettled?: (input: unknown, result: unknown) => void;
+  } = {},
 ): ReturnType<StreamFn> {
   // Existing plugins reconcile in-place edits only. A replacement patch can
   // deliberately remove the scalar when the wire format uses nested reasoning.
@@ -121,6 +124,9 @@ export function streamWithPayloadPatch(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
         (payload, result) => {
+          // Inspect the settled result once. Wrapping the hook again probes a
+          // synchronous replacement's then getter twice before the host merge.
+          copyPolicy.onSettled?.(payload, result);
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {

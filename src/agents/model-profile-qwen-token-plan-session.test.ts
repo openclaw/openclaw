@@ -218,6 +218,31 @@ it.each(["host", "plain", "opted in"] as const)(
         { preserveCopiedClear: style === "opted in" },
       );
     const { send } = captureCompletion(model, "high");
+    const measure = async (controls: Record<string, unknown>) => {
+      const stream = createOpenAICompletionsPayloadPolicyWrapper(
+        style === "host" ? transport : patchedStream,
+        [{ extra_body: { enable_thinking: true, ...controls } }],
+      );
+      let reads = 0;
+      const wire = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        const copy = { ...input, temperature: 0 };
+        // oxlint-disable-next-line unicorn/no-thenable -- Count the host’s promise checks on a synchronous hook result.
+        Object.defineProperty(copy, "then", {
+          get() {
+            copy.temperature = ++reads / 10;
+            return undefined;
+          },
+        });
+        return copy;
+      });
+      expect(wire).toHaveProperty("temperature", reads / 10);
+      return reads;
+    };
+    const withoutClear = await measure({});
+    expect(withoutClear).toBeGreaterThan(0);
+    expect(await measure({ reasoning_effort: null })).toBe(withoutClear);
+
     for (const clearFirst of [true, false]) {
       const controls = clearFirst
         ? { reasoning_effort: null, enable_thinking: true }
@@ -1832,12 +1857,19 @@ it("serializes a shared template getter after DeepSeek validates the copied swit
     source.chat_template_kwargs = { formatting: { compact: false } };
     const copy = { ...source, thinking: { type: "disabled" } };
     Object.defineProperty(args, "mode", { enumerable: true, get: () => copy.thinking.type });
+    const metadata = new WeakMap([[args, "original"]]);
+    Object.defineProperty(args, "owner", {
+      enumerable: true,
+      get() {
+        return metadata.get(this);
+      },
+    });
     return copy;
   });
   expect(sent).toMatchObject({
     ...clearEffort,
     thinking: { type: "enabled" },
-    chat_template_kwargs: { formatting: { compact: false }, mode: "enabled" },
+    chat_template_kwargs: { formatting: { compact: false }, mode: "enabled", owner: "original" },
   });
 });
 

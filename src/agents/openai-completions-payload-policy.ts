@@ -5,7 +5,6 @@ import {
   copiedPayloadOverrides,
   reasoningResponseOptions,
   streamWithPayloadPatch,
-  wrapProviderPayloadHook,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -241,8 +240,6 @@ function captureCopiedEdits(
     if (!mergedTemplate) {
       return;
     }
-    // The hook can seal a shared template after deleting configured fields.
-    // Rebuild it on a fresh receiver without running provider getters early.
     const settings = structuredClone(configured);
     if (input && retainsConfiguredKeys(configured, input)) {
       for (const [key, option] of Object.entries(configured)) {
@@ -252,13 +249,19 @@ function captureCopiedEdits(
         }
       }
     }
-    merged.chat_template_kwargs = Object.defineProperties(
-      {},
-      {
-        ...Object.getOwnPropertyDescriptors(mergedTemplate),
-        ...Object.getOwnPropertyDescriptors(settings),
-      },
-    );
+    // A live getter may look up metadata by receiver. Preserve the issued
+    // template unless only a fresh data record can restore a missing key.
+    const fields = Object.getOwnPropertyDescriptors(mergedTemplate);
+    const values = Object.getOwnPropertyDescriptors(settings);
+    const editable = Object.keys(values).every((key) => {
+      const field = Object.getOwnPropertyDescriptor(mergedTemplate, key);
+      return field ? field.configurable && "value" in field : Object.isExtensible(mergedTemplate);
+    });
+    if (editable) {
+      Object.defineProperties(mergedTemplate, values);
+    } else if (Object.values(fields).every((field) => "value" in field)) {
+      merged.chat_template_kwargs = Object.defineProperties({}, { ...fields, ...values });
+    }
   };
 }
 
@@ -318,34 +321,31 @@ function createCopiedClearPolicy(
     options: {
       ...options,
       [copiedPayloadOverrides]: state,
-      onPayload: wrapProviderPayloadHook(
-        options.onPayload,
-        (input, result) => {
-          const original = asOptionalRecord(input);
-          const local = original && controls.get(original);
-          if (original) {
-            controls.delete(original);
-          }
-          const replacement = asOptionalRecord(result);
-          if (!replacement || replacement === input) {
-            return result;
-          }
-          if (local) {
-            controls.set(replacement, local);
-          }
-          if (local && original && retainsCopiedClear(replacement)) {
-            copies.set(
-              replacement,
-              captureCopiedEdits(original, replacement, body, template, thinking),
-            );
-          } else {
-            copies.delete(replacement);
-          }
-          return replacement;
-        },
-        undefined,
-        true,
-      ),
+    },
+    onSettled(input: unknown, result: unknown) {
+      if (!state.enabled) {
+        return;
+      }
+      const original = asOptionalRecord(input);
+      const local = original && controls.get(original);
+      if (original) {
+        controls.delete(original);
+      }
+      const replacement = asOptionalRecord(result);
+      if (!replacement || replacement === input) {
+        return;
+      }
+      if (local) {
+        controls.set(replacement, local);
+      }
+      if (local && original && retainsCopiedClear(replacement)) {
+        copies.set(
+          replacement,
+          captureCopiedEdits(original, replacement, body, template, thinking),
+        );
+      } else {
+        copies.delete(replacement);
+      }
     },
   };
 }
@@ -408,6 +408,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           delete payload.store;
         }
       },
+      undefined,
+      policy,
     );
   };
   const format = asOptionalRecord(
