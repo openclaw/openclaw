@@ -236,7 +236,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           params.signal,
         );
         if (policyPath !== normalizeContainerPath(params.expectedPolicyPath)) {
-          return [];
+          if (await this.remotePathIsSymbolicLink(target.containerPath, params.signal)) {
+            return [];
+          }
+          throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
         }
       }
       pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
@@ -659,6 +662,18 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   ): Promise<boolean> {
     const result = await this.runtime.runRemoteShellScript({
       script: 'if [ -d "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
+      args: [containerPath],
+      signal,
+    });
+    return result.stdout.toString("utf8").trim() === "1";
+  }
+
+  private async remotePathIsSymbolicLink(
+    containerPath: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const result = await this.runtime.runRemoteShellScript({
+      script: 'if [ -L "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
       args: [containerPath],
       signal,
     });

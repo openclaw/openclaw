@@ -299,6 +299,35 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it("rejects a directory listing whose parent changed after authorization", async () => {
+    const fixture = await createFixture();
+    await fixture.put("realA/sub/a.txt", "A");
+    await fixture.put("realB/sub/b.txt", "B");
+    const alias = fixture.at("aliasparent");
+    await fs.symlink("realA", alias);
+    const original = fixture.runtime.runRemoteShellScript;
+    let swapped = false;
+    const runtime = {
+      ...fixture.runtime,
+      async runRemoteShellScript(command: Parameters<typeof original>[0]) {
+        const result = await original(command);
+        if (!swapped && command.script.includes('readlink -n -f -- "$cursor"')) {
+          swapped = true;
+          await fs.unlink(alias);
+          await fs.symlink("realB", alias);
+        }
+        return result;
+      },
+    };
+    const bridge = createWorkspaceBridge(fixture.workspaceDir, runtime);
+    await expect(
+      bridge.readDirectory!({
+        filePath: "aliasparent/sub",
+        expectedPolicyPath: path.join(fixture.workspaceDir, "realA/sub"),
+      }),
+    ).rejects.toThrow("changed after authorization");
+  });
+
   it.each([false, true])("resolves equal-root ownership (protected=%s)", (protectedRoot) => {
     const workspaceDir = path.resolve("mapping-workspace");
     const agentWorkspaceDir = path.resolve("mapping-agent");
