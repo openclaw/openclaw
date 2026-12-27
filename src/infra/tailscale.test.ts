@@ -53,8 +53,10 @@ describe("tailscale helpers", () => {
       "OPENCLAW_TEST_TAILSCALE_FIXTURE_COMMAND_LOG",
       "NODE_ENV",
       "PATH",
+      "TAILSCALE_BE_CLI",
       "VITEST",
     ]);
+    delete process.env.TAILSCALE_BE_CLI;
     process.env.OPENCLAW_TEST_TAILSCALE_BINARY = "tailscale";
     process.env.VITEST ??= "true";
   });
@@ -530,6 +532,27 @@ describe("tailscale helpers", () => {
       } finally {
         await completion;
         timerSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "runs the macOS app executable as a CLI when no terminal is attached",
+    async () => {
+      const fixture = fileURLToPath(
+        new URL("../../test/fixtures/tailscale-macos-app-fixture.mjs", import.meta.url),
+      );
+      process.env.OPENCLAW_TEST_TAILSCALE_BINARY = fixture;
+
+      const claim = await claimTailscaleRoute("serve", 18791, 18791, vi.fn());
+      try {
+        expect(claim.isActive()).toBe(true);
+        await expect(getTailnetHostnameAfterServe()).resolves.toBe("mac.tailnet.ts.net");
+        await expect(getTailnetHostname(undefined, fixture)).resolves.toBe("mac.tailnet.ts.net");
+        await expect(hasTailscaleFunnelRouteForPort(18789)).resolves.toBe(true);
+        await expect(readWhois("100.64.0.99")).resolves.toMatchObject({ login: "mac@example.com" });
+      } finally {
+        await claim.stop();
       }
     },
   );
