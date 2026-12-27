@@ -26,12 +26,15 @@ export type ChunkTextRangesOptions = {
 
 function findPreferredRangeEnd(text: string, start: number, end: number): number | undefined {
   const slice = text.slice(start, end);
-  if (slice.includes("\n")) {
+  const firstNewline = slice.indexOf("\n");
+  if (firstNewline >= 0) {
+    const paragraphs = /\n[\t ]*\n+/g;
+    paragraphs.lastIndex = firstNewline;
     let paragraphEnd: number | undefined;
-    for (const match of slice.matchAll(/\n[\t ]*\n+/g)) {
-      paragraphEnd = start + match.index + match[0].length;
+    while (paragraphs.test(slice)) {
+      paragraphEnd = paragraphs.lastIndex;
     }
-    return paragraphEnd ?? start + slice.lastIndexOf("\n") + 1;
+    return start + (paragraphEnd ?? slice.lastIndexOf("\n") + 1);
   }
 
   for (let index = end - 1; index > start; index -= 1) {
