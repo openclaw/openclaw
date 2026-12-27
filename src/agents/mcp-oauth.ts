@@ -275,6 +275,7 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
   rejectedAccessToken: string;
   resourceMetadataUrl?: URL;
   scope?: string;
+  earlierScope?: string;
   signal?: AbortSignal;
 }): Promise<boolean> {
   const storeKey = params.identity.storeKey;
@@ -302,7 +303,8 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
           kind: "authorizationChallenge",
           rejectedAccessToken: params.rejectedAccessToken,
           resourceMetadataUrl: params.resourceMetadataUrl?.toString(),
-          scope: scopeLimit?.join(" ") ?? normalizeOptionalString(params.scope),
+          scope:
+            scopeLimit?.join(" ") ?? normalizeOptionalString(params.scope ?? params.earlierScope),
           scopeLimit,
           requiresAuthorization: true,
         },

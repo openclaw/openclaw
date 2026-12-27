@@ -89,7 +89,8 @@ export function withMcpOAuthBearer(params: {
         insufficientScope: retryInsufficientScope,
         rejectedAccessToken,
         resourceMetadataUrl: retryChallenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
-        scope: retryChallenge.scope ?? challenge.scope,
+        scope: retryChallenge.scope,
+        earlierScope: challenge.scope,
         signal: request.signal,
       });
     }

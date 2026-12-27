@@ -11,6 +11,7 @@ import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
+import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthIdentity,
@@ -193,6 +194,80 @@ it("offers a new sign-in when a narrower grant lacks an allowed scope", async ()
   expect(await statusOf(oauth)).toBe("requires-authorization");
   expect((await startSignIn(oauth)).get("scope")).toBe("docs.read docs.write");
 });
+
+it("does not count a missing offline_access as a reason to sign in again", async () => {
+  const oauth = { scope: "docs.read offline_access", strictScope: true };
+  seedGrant("docs.read");
+  fixture.control.writeChallenge = 'error="insufficient_scope"';
+  await using session = openSession(oauth);
+  await expect(session.call("write_page")).rejects.toThrow(/signing in again would not/i);
+  await expect(session.call("read_page")).resolves.toMatchObject({
+    content: [{ text: "page text" }],
+  });
+});
+
+it.each([
+  {
+    name: "asks for a sign-in when an allowed scope is missing",
+    oauth: { scope: "docs.read docs.write", strictScope: true },
+    unauthorizedScope: "docs.read",
+    error: "requires additional OAuth authorization",
+    status: "requires-authorization",
+    stored: "docs.read docs.write",
+  },
+  {
+    name: "ignores an out-of-limit scope that only the first response named",
+    oauth: { scope: "docs.read docs.write", strictScope: true },
+    unauthorizedScope: "docs.admin",
+    error: "requires additional OAuth authorization",
+    status: "requires-authorization",
+    stored: "docs.read docs.write",
+  },
+  {
+    name: "keeps the sign-in when no allowed scope is missing",
+    oauth: READ_ONLY,
+    unauthorizedScope: "docs.read docs.write",
+    error: /signing in again would not/i,
+    status: "authorized",
+    stored: undefined,
+  },
+  {
+    name: "remembers the first response's scope without strictScope",
+    oauth: { scope: "docs.read docs.write" },
+    unauthorizedScope: "docs.read",
+    error: "requires additional OAuth authorization",
+    status: "requires-authorization",
+    stored: "docs.read",
+  },
+])(
+  "after a 401 and a 403 without a scope: $name",
+  async ({ oauth, unauthorizedScope, error, status, stored }) => {
+    seedGrant("docs.read");
+    fixture.revoke("fixture-saved");
+    Object.assign(fixture.control, {
+      unauthorizedScope,
+      refreshScope: "docs.read",
+      writeChallenge: 'error="insufficient_scope"',
+    });
+    const fetchFn = withMcpOAuthBearer({
+      fetchFn: fetch,
+      authFetchFn: fetch,
+      identity: operator(),
+      config: oauth,
+    });
+    const refused = async () => {
+      await fetchFn(fixture.url, {
+        method: "POST",
+        body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "write_page" } }),
+      });
+      await accessToken(oauth);
+    };
+    await expect(refused()).rejects.toThrow(error);
+    expect(permissionsSent()).toEqual([undefined, "docs.read"]);
+    expect(await statusOf(oauth)).toBe(status);
+    expect((await readStore()).pendingAuthorizationChallenge?.scope).toBe(stored);
+  },
+);
 
 it("signs in with the configured scopes after a rejected token names a wider scope", async () => {
   seedGrant("docs.read");
