@@ -68,6 +68,29 @@ export function selectRetainedChatWindows(
   });
 }
 
+export function resolveUnchangedSessionState(
+  entry: SessionTranscriptCorpusEntry,
+  indexed: MemorySourceFileStateRow | undefined,
+): SessionFileState | undefined {
+  const revisionMs = entry.transcriptUpdatedAtMs;
+  if (
+    !indexed ||
+    revisionMs === undefined ||
+    entry.updatedAtMs === undefined ||
+    !indexed.hash.startsWith(`sqlite:${revisionMs}:`) ||
+    Number(indexed.mtime) !== entry.updatedAtMs
+  ) {
+    return undefined;
+  }
+  return {
+    absPath: entry.sessionFile,
+    path: indexed.path,
+    mtimeMs: entry.updatedAtMs,
+    revisionMs,
+    size: Number(indexed.size),
+  };
+}
+
 export function resolveMemorySessionStartupState(params: {
   files: MemorySessionStartupFileState[];
   existingRows?: MemorySourceFileStateRow[] | null;

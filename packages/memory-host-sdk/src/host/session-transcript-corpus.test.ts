@@ -10,8 +10,14 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
-import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  readTranscriptStatsSync,
+  resetSessionEntryLifecycle,
+  upsertSessionEntryCore,
+} from "../../../../src/config/sessions/session-accessor.js";
 import * as transcriptStats from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
+import { replaceTranscriptEventsSync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
 import * as transcriptResources from "../../../../src/config/sessions/session-transcript-worker-resources.js";
@@ -161,6 +167,47 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       });
     },
   );
+
+  it("reports the revision that every transcript change advances", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const sessionId = "revision";
+      const { sessionKey } = await seedSession(storePath, sessionId);
+      const scope = { agentId: "main", sessionId, sessionKey, storePath };
+      const revision = async () => {
+        const [entry] = await listCorpus("main", {
+          includeContentRevision: false,
+          includeRetainedSqlite: true,
+        });
+        expect(entry?.transcriptUpdatedAtMs).toBe(readTranscriptStatsSync(scope).lastMutationAtMs);
+        return entry?.transcriptUpdatedAtMs ?? 0;
+      };
+      const message = (content: string) => ({ role: "user" as const, content });
+      const changes = [
+        () => appendTranscriptMessage(scope, { eventId: "first", message: message("first") }),
+        () => appendTranscriptMessage(scope, { eventId: "second", message: message("second") }),
+        () =>
+          replaceTranscriptEventsSync(scope, [
+            { type: "message", id: "first", message: message("other") },
+          ]),
+        () =>
+          resetSessionEntryLifecycle({
+            agentId: "main",
+            buildNextEntry: ({ currentEntry }) => ({ ...currentEntry, sessionId, updatedAt: 20 }),
+            resetBoundary: { context: "preserve-tail", reason: "reset", cwd: state.stateDir },
+            storePath,
+            target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+          }),
+      ];
+      let previous = 0;
+      for (const change of changes) {
+        await change();
+        const next = await revision();
+        expect(next).toBeGreaterThan(previous);
+        previous = next;
+      }
+    });
+  });
 
   it("discovers the caller's configured store without a global runtime snapshot", async () => {
     await withCorpusState(async (state) => {
