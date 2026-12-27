@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
 import { AsyncContext } from "../shared/async-context.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
+import { isLocalDiagnosticSpan, withSpanOrigin } from "./diagnostic-trace-origin.js";
 
 const TRACEPARENT_VERSION = "00";
 const DEFAULT_TRACE_FLAGS = "01";
@@ -18,6 +19,8 @@ export type DiagnosticTraceContext = {
   readonly traceId: string;
   readonly spanId?: string;
   readonly parentSpanId?: string;
+  readonly parentKind?: "local" | "http";
+  readonly httpRequest?: true;
   readonly traceFlags?: string;
   /** Marks a current span id parsed from a remote W3C traceparent. */
   readonly spanIdSource?: "remote";
@@ -71,16 +74,25 @@ export function normalizeDiagnosticTraceContext(
   if (candidate.traceFlags !== undefined && !isValidDiagnosticTraceFlags(candidate.traceFlags)) {
     return undefined;
   }
-  return {
-    traceId: candidate.traceId,
-    ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
-    ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
-    ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
-    // Preserve remote-source markers so trace stitching can distinguish a
-    // carried W3C parent from a logical local parent on the same trace id.
-    ...(candidate.parentSpanIdSource === "remote" ? { parentSpanIdSource: "remote" as const } : {}),
-    ...(candidate.spanIdSource === "remote" ? { spanIdSource: "remote" as const } : {}),
-  };
+  return withSpanOrigin(
+    {
+      traceId: candidate.traceId,
+      ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
+      ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
+      ...(candidate.parentKind === "local" || candidate.parentKind === "http"
+        ? { parentKind: candidate.parentKind }
+        : {}),
+      ...(candidate.httpRequest === true ? { httpRequest: true } : {}),
+      ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
+      // Preserve remote-source markers so trace stitching can distinguish a
+      // carried W3C parent from a logical local parent on the same trace id.
+      ...(candidate.parentSpanIdSource === "remote"
+        ? { parentSpanIdSource: "remote" as const }
+        : {}),
+      ...(candidate.spanIdSource === "remote" ? { spanIdSource: "remote" as const } : {}),
+    },
+    isLocalDiagnosticSpan(candidate),
+  );
 }
 
 function normalizeTraceField(
@@ -158,6 +170,7 @@ export function createDiagnosticTraceContext(
   const explicitSpanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId);
   let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
   let spanId = explicitSpanId ?? parsed?.spanId;
+  const localSpan = !spanId || isLocalDiagnosticSpan(input);
   const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
   traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
   spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
@@ -165,19 +178,26 @@ export function createDiagnosticTraceContext(
   const spanIdSource =
     input.spanIdSource === "remote" || (!explicitSpanId && parsed?.spanId) ? "remote" : undefined;
   const parentSpanIdSource = input.parentSpanIdSource === "remote" ? "remote" : undefined;
-  return {
-    traceId,
-    spanId,
-    ...(parentSpanId && parentSpanId !== spanId ? { parentSpanId } : {}),
-    traceFlags:
-      normalizeTraceField(input.traceFlags, isValidDiagnosticTraceFlags) ??
-      parsed?.traceFlags ??
-      DEFAULT_TRACE_FLAGS,
-    ...(spanIdSource ? { spanIdSource } : {}),
-    ...(parentSpanIdSource && parentSpanId && parentSpanId !== spanId
-      ? { parentSpanIdSource }
-      : {}),
-  };
+  return withSpanOrigin(
+    {
+      traceId,
+      spanId,
+      ...(input.httpRequest ? { httpRequest: true } : {}),
+      ...(input.parentKind && parentSpanId && parentSpanId !== spanId
+        ? { parentKind: input.parentKind }
+        : {}),
+      ...(parentSpanId && parentSpanId !== spanId ? { parentSpanId } : {}),
+      traceFlags:
+        normalizeTraceField(input.traceFlags, isValidDiagnosticTraceFlags) ??
+        parsed?.traceFlags ??
+        DEFAULT_TRACE_FLAGS,
+      ...(spanIdSource ? { spanIdSource } : {}),
+      ...(parentSpanIdSource && parentSpanId && parentSpanId !== spanId
+        ? { parentSpanIdSource }
+        : {}),
+    },
+    localSpan,
+  );
 }
 
 export function createChildDiagnosticTraceContext(
@@ -187,10 +207,20 @@ export function createChildDiagnosticTraceContext(
   const parentSpanId =
     normalizeTraceField(input.parentSpanId, isValidDiagnosticSpanId) ??
     normalizeTraceField(parent.spanId, isValidDiagnosticSpanId);
+  let parentKind = input.parentKind;
+  if (parentSpanId === parent.spanId) {
+    if (parent.httpRequest) {
+      parentKind = "http";
+    } else if (isLocalDiagnosticSpan(parent)) {
+      parentKind = "local";
+    }
+  }
   return createDiagnosticTraceContext({
     traceId: parent.traceId,
     spanId: input.spanId,
     parentSpanId,
+    httpRequest: input.httpRequest,
+    parentKind,
     traceFlags: input.traceFlags ?? parent.traceFlags,
     parentSpanIdSource: input.parentSpanIdSource ?? parent.spanIdSource,
   });
@@ -209,14 +239,19 @@ export function createDiagnosticTraceContextFromActiveScope(
 export function freezeDiagnosticTraceContext(
   context: DiagnosticTraceContext,
 ): DiagnosticTraceContext {
-  return Object.freeze({
-    traceId: context.traceId,
-    ...(context.spanId ? { spanId: context.spanId } : {}),
-    ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
-    ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
-    ...(context.spanIdSource ? { spanIdSource: context.spanIdSource } : {}),
-    ...(context.parentSpanIdSource ? { parentSpanIdSource: context.parentSpanIdSource } : {}),
-  });
+  return withSpanOrigin(
+    Object.freeze({
+      traceId: context.traceId,
+      ...(context.spanId ? { spanId: context.spanId } : {}),
+      ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
+      ...(context.parentKind ? { parentKind: context.parentKind } : {}),
+      ...(context.httpRequest ? { httpRequest: true as const } : {}),
+      ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
+      ...(context.spanIdSource ? { spanIdSource: context.spanIdSource } : {}),
+      ...(context.parentSpanIdSource ? { parentSpanIdSource: context.parentSpanIdSource } : {}),
+    }),
+    isLocalDiagnosticSpan(context),
+  );
 }
 
 export function getActiveDiagnosticTraceContext(): DiagnosticTraceContext | undefined {

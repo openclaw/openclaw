@@ -281,11 +281,21 @@ stream. A truncated body must fail the download and leave the Gateway running.
 Retire it when the unpatched release passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958) processes
-and acknowledges `CB:status` so subsequent messages keep flowing. Verify that a
-receiving socket acknowledges a status and delivers the next message. Keep the
-separate directory-only socket check in `extensions/whatsapp/src/session.test.ts`,
-which verifies that the listener is removed.
+The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
+ships in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
+Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
+socket acknowledges an empty status and delivers the next message, both live
+and after reconnecting. The directory-only check in
+`extensions/whatsapp/src/session.test.ts` verifies that the listener is removed.
+
+Before upgrading, check that the candidate connects to the
+[Crabline test server](https://github.com/openclaw/crabline/pull/410#issuecomment-7904250535).
+Crabline reported connection failures with 7.0.2 through 7.2.1. Check
+`extensions/whatsapp/src/creds-files.ts` and the account migration tests against
+the candidate’s file layout. Baileys 7.1.0 introduced
+[per-file backups](https://github.com/WhiskeySockets/Baileys/blob/v7.1.0/packages/baileys/src/Utils/use-multi-file-auth-state.ts#L143-L154).
+Version 7.2.0 added the
+[`message-secret` category](https://github.com/WhiskeySockets/Baileys/blob/v7.2.0/packages/baileys/src/Types/Auth.ts#L120).
 
 `ghostty-web@0.4.0` releases the selection manager’s document mousedown
 listener and retained target on disposal. It also adds an optional terminal

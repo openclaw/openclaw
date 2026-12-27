@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { recordInboundSession } from "../../channels/session.js";
@@ -43,7 +44,11 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { MODEL_SELECTION_LOCKED_RESET_MESSAGE } from "../../sessions/model-overrides.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
-import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import {
+  beginSessionEffect,
+  captureSessionTarget,
+} from "../../sessions/session-controller.lifecycle.js";
+import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import {
@@ -2349,6 +2354,74 @@ describe("initSessionState preserves behavior overrides across /new and /reset",
       vi.useRealTimers();
     }
   });
+
+  it.each(["same session", "other session", "other store"])(
+    "checks the pending reset against unfinished delivery in the %s",
+    async (scope) => {
+      const sessionId = "pending-during-delivery";
+      const sessionKey = `agent:main:telegram:dm:${sessionId}`;
+      const storePath = await makeStorePath("openclaw-pending-delivery-");
+      await seedSession(storePath, sessionKey, {
+        sessionId,
+        lifecycleRevision: "before-delivery",
+        updatedAt: 0,
+      });
+      const delivery = createDeferred();
+      const reserve = (storeScope: string, id: string) =>
+        createReplyOperation({
+          sessionKey,
+          sessionId: id,
+          target: captureSessionTarget({ storeScope, sessionKey, agentId: "main" }),
+          resetTriggered: false,
+        });
+      const init = (body: string) =>
+        initSessionState({
+          ctx: telegramTurn(sessionKey, body, "user-pending-delivery"),
+          cfg: { session: { store: storePath } },
+        });
+      const predecessor = reserve(
+        scope === "other store" ? await makeStorePath("openclaw-other-store-") : storePath,
+        scope === "other session" ? "older-session" : sessionId,
+      );
+      predecessor.setPhase("running");
+      predecessor.completeWithAfterClearBarrier(delivery.promise);
+      let concurrent: Awaited<ReturnType<typeof init>>;
+      let successor: ReturnType<typeof reserve> | undefined;
+      try {
+        expect(predecessor.admissionRetired).toBe(true);
+        expect(isSessionRunActiveForKey(sessionKey)).toBe(false);
+        successor = reserve(storePath, sessionId);
+        expect(successor.phase).toBe("queued");
+        concurrent = await runWithReplyOperationLifecycleAdmission(successor, () =>
+          init("second message"),
+        );
+        if (scope === "same session") {
+          expect(concurrent).toMatchObject({
+            sessionId,
+            isNewSession: false,
+            sessionEntry: { lifecycleRevision: "before-delivery", updatedAt: 0 },
+          });
+          expect(readSessionStoreFast(storePath)[sessionKey]?.updatedAt).toBe(0);
+        }
+      } finally {
+        delivery.resolve();
+        successor?.complete();
+        await Promise.all([predecessor.ownerSettlement, successor?.ownerSettlement]);
+      }
+
+      const reset = scope === "same session" ? await init("after delivery") : concurrent;
+      expect(reset).toMatchObject({
+        sessionId,
+        isNewSession: true,
+        sessionEntry: { lifecycleRevision: expect.any(String) },
+      });
+      expect(reset.sessionEntry.lifecycleRevision).not.toBe("before-delivery");
+      expect(readSessionStoreFast(storePath)[sessionKey]?.lifecycleRevision).toBe(
+        reset.sessionEntry.lifecycleRevision,
+      );
+      expect(readSessionStoreFast(storePath)[sessionKey]?.updatedAt).toBeGreaterThan(0);
+    },
+  );
 
   it.each([
     {

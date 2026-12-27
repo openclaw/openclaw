@@ -231,7 +231,8 @@ const CONTINUATION_RETRY_POLICY = {
 } as const;
 
 function installProductionDiagnostics(provider: TracerProvider) {
-  const traces = createDiagnosticsTraceRuntime(provider.getTracer("openclaw"));
+  const dispatchSpans = createRpcDispatchSpans();
+  const traces = createDiagnosticsTraceRuntime(provider.getTracer("openclaw"), { dispatchSpans });
   const recorderRuntime: DiagnosticsRecorderRuntime = {
     ...createDiagnosticsMetrics(metrics.getMeter("openclaw")),
     ...traces,
@@ -239,7 +240,6 @@ function installProductionDiagnostics(provider: TracerProvider) {
     captureContent: false,
     tracesEnabled: true,
   };
-  const dispatchSpans = createRpcDispatchSpans();
   const recorders = {
     ...createUsageRecorders(recorderRuntime),
     ...createOperationsRecorders(recorderRuntime, dispatchSpans, false),
