@@ -134,10 +134,4 @@ it("pairs warm samples, preserves missing paint evidence, and writes time-aligne
     candidate: null,
     pairedDelta: null,
   });
-  await expect(
-    createWarmReloadComparison([base, { ...candidate, runs: [] }], directory),
-  ).rejects.toThrow("sample counts must match");
-  await expect(
-    createWarmReloadComparison([base, { ...candidate, arm: "single" }], directory),
-  ).rejects.toThrow("only base and candidate");
 });

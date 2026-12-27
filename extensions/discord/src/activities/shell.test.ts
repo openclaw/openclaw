@@ -2,7 +2,6 @@ import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { DISCORD_ACTIVITY_SHELL_JS } from "./shell.js";
 
-// Mobile/web clients may not expose AbortSignal.timeout().
 const browserGlobals = { AbortController, AbortSignal: {}, Response, URL, URLSearchParams };
 
 class TestElement {

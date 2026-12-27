@@ -38,7 +38,7 @@ parser.add_argument("--interval", type=float, default=5)
 parser.add_argument("--bytes-per-hour", type=int, default=1_700_000_000)
 args = parser.parse_args()
 assert min(args.files, args.file_bytes, args.samples, args.interval) > 0
-args.root.mkdir()  # Refuse an existing fixture or an operator-owned directory.
+args.root.mkdir()
 source = args.root / "source"
 run("btrfs", "subvolume", "create", str(source))
 payload = os.urandom(args.file_bytes)
@@ -58,7 +58,7 @@ def syncfs():
 
 
 def measure(label, index, write_bytes, presync):
-    syncfs()  # Each sample starts with the same clean baseline, outside timing.
+    syncfs()
     began = time.monotonic()
     remaining = write_bytes
     for pathname in paths:
@@ -110,7 +110,6 @@ try:
     for index in range(2):
         measure("control", index, 0, False)
     for index in range(args.samples):
-        # Counterbalance pre-syncfs to identify where writeback wait moves.
         for presync in ([False, True] if index % 2 == 0 else [True, False]):
             measure("steady", index * 2 + int(presync),
                     round(args.bytes_per_hour * args.interval / 3600), presync)

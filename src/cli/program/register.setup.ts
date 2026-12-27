@@ -1,5 +1,4 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-// Setup command registration: system-agent chat for configured systems, onboarding otherwise.
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
@@ -42,7 +41,6 @@ function addSystemAgentOptions(command: Command): Command {
     .option("--json", "Output system overview or onboarding summary as JSON", false);
 }
 
-/** Register the canonical `setup` command and its hidden retired-name alias. */
 export function registerSetupCommand(program: Command): void {
   const command = program
     .command("setup")
@@ -99,9 +97,10 @@ export function registerSetupCommand(program: Command): void {
           new Set(["explainError", "json"]),
         );
         if (unsupported.length > 0) {
-          throw new Error(
-            "--explain-error cannot be combined with: " + unsupported.join(", ") + ".",
-          );
+          const { rejectOnboardingOption } = await import("../../commands/onboard-options.js");
+          const message = `--explain-error cannot be combined with: ${unsupported.join(", ")}.`;
+          rejectOnboardingOption({ json: options.json === true }, defaultRuntime, message);
+          return;
         }
         const { explainSystemAgentError } = await import("../../system-agent/error-explanation.js");
         const reply = explainSystemAgentError(options.explainError);
@@ -172,9 +171,7 @@ export function registerSetupCommand(program: Command): void {
   });
 
   addSystemAgentOptions(
-    program
-      .command("crestodian", { hidden: true }) // hidden alias
-      .description("Deprecated: use openclaw setup"),
+    program.command("crestodian", { hidden: true }).description("Deprecated: use openclaw setup"),
   ).action(async (options) => {
     const { defaultRuntime } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {

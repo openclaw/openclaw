@@ -9,18 +9,10 @@ import { formatSenderLabel, type SenderIdentity } from "./chat/sender-label.ts";
 import { takeGraphemes } from "./graphemes.ts";
 import { readAvatarGatewayContext } from "./identity-avatar-context.ts";
 
-// NOTE: this is sender-controlled metadata. It must never carry the trusted
-// gateway origin — that comes only from the app connection via
-// setAvatarGatewayOrigin().
 export type IdentityAvatarInput = SenderIdentity;
 
 const ORIGIN_PROBE = "https://origin-probe.invalid";
 
-/**
- * Trust only canonical user and agent image routes on the connected Gateway.
- * Keep revision queries for cache invalidation, drop fragments, and apply the
- * mount once: agent URLs arrive already prefixed, unlike user-profile URLs.
- */
 export function resolveTrustedAvatarUrl(
   value: string,
   gatewayOrigin: string | null,
@@ -30,7 +22,6 @@ export function resolveTrustedAvatarUrl(
     let parsed = new URL(value, ORIGIN_PROBE);
     const devGateway = configuredUiDevGateway();
     if (devGateway) {
-      // User-profile routes can omit the Gateway mount; add it before the transport prefix.
       const gatewayBasePath = new URL(devGateway.gatewayUrl).pathname.replace(/\/$/u, "");
       const userPath = canonicalizeControlUiUserAvatarPath(parsed.pathname, gatewayBasePath);
       if (userPath) {
@@ -69,7 +60,10 @@ export function resolveAvatarInitials(
   input: IdentityAvatarInput,
 ): Extract<ResolvedIdentityAvatar, { kind: "initials" }> {
   const id = input.id?.trim();
-  const label = formatSenderLabel(input) ?? "?";
+  const label =
+    input.identity?.type === "observation" && input.identity.pluginId === "reef"
+      ? input.identity.id
+      : (formatSenderLabel(input) ?? "?");
   const words = label.trim().split(/\s+/u).filter(Boolean).slice(0, 2);
   const initials = words.map((word) => takeGraphemes(word, 1)).join("");
   return {
@@ -79,31 +73,20 @@ export function resolveAvatarInitials(
   };
 }
 
-/**
- * Stable identity hue (0-359) shared by avatar initials and per-sender chat
- * bubble tints; both must derive from the same seed or a user's bubble and
- * avatar drift apart. Lightness/alpha stay theme-owned in CSS.
- */
 export function resolveIdentityHue(input: IdentityAvatarInput): number {
   return resolveAvatarInitials(input).colorSeed % 360;
 }
 
-/**
- * Resolve a Gateway user/agent avatar, else deterministic initials. Remote
- * sources (including Gravatar) remain Gateway-owned, never browser fetches.
- */
 export function resolveAvatar(input: IdentityAvatarInput): ResolvedIdentityAvatar {
   const identity = input.identity;
   if (identity && identity.type !== "profile" && identity.type !== "agent") {
     return resolveAvatarInitials(input);
   }
-  // Trusted origin comes only from the app connection, never from `input`.
   const { origin: gatewayOrigin, resourceBasePath } = readAvatarGatewayContext();
 
   const profileAvatarUrl = input.profileAvatarUrl?.trim();
   if (profileAvatarUrl) {
     const trusted = resolveTrustedAvatarUrl(profileAvatarUrl, gatewayOrigin);
-    // A trusted image route does not change a typed participant's namespace.
     if (
       trusted &&
       (!identity ||

@@ -35,7 +35,6 @@ describe("readResponseBodySnippet", () => {
     },
     {
       name: "byte-limited response",
-      // Cut a UTF-8 sequence before the character cap can hide it.
       maxBytes: 7,
       expected: "a🦞",
     },

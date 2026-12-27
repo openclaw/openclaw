@@ -178,7 +178,6 @@ export const renderModelControls = (
   overrides: Partial<ChatModelControlsProps> = {},
   container = document.createElement("div"),
 ) => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   vi.stubGlobal("matchMedia", (query: string) =>
     createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
   );

@@ -1,4 +1,3 @@
-// Cron default destination tests cover the global/agent/creator/explicit precedence matrix.
 import { describe, expect, it } from "vitest";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../config/types.cron.js";
@@ -168,14 +167,17 @@ describe("cron default failure-alert route", () => {
     ).toBeNull();
   });
 
-  it("falls back to the primary default destination when no failure route exists", () => {
-    expect(
-      resolve(
-        { delivery: globalDelivery },
-        { agentId: "ops", delivery: { mode: "announce", channel: "last" } },
-      ),
-    ).toMatchObject({ mode: "announce", channel: "telegram", to: "-100123456789", threadId: 1 });
-  });
+  it.each([undefined, { mode: "announce" }] as const)(
+    "inherits the default destination and topic for failure destination %j",
+    (failureDestination) => {
+      expect(
+        resolve(
+          { delivery: globalDelivery },
+          { agentId: "ops", delivery: { mode: "announce", channel: "last", failureDestination } },
+        ),
+      ).toMatchObject({ ...globalDelivery, mode: "announce", alternateRoute: false });
+    },
+  );
 
   it("uses the primary default for implicit announce failures", () => {
     expect(

@@ -1,5 +1,4 @@
 import type { LlmRuntime } from "@openclaw/ai";
-import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import {
@@ -13,6 +12,7 @@ import { resolveProviderTextTransforms } from "../../plugins/provider-runtime.js
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { readAccessProgramFallback } from "../access-program-fallback.js";
 import { wrapStreamFnTextTransforms } from "../plugin-text-transforms.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
@@ -29,7 +29,7 @@ import {
   resolveEmbeddedAgentBaseStreamFn,
   resolveEmbeddedAgentStream,
 } from "./stream-resolution.js";
-import { mapThinkingLevelForProvider } from "./utils.js";
+import type { ProviderThinkLevel } from "./utils.js";
 
 async function prepareCompactionSessionAgent(params: {
   session: { agent: { streamFn?: StreamFn } };
@@ -42,14 +42,13 @@ async function prepareCompactionSessionAgent(params: {
   config?: OpenClawConfig;
   provider: string;
   modelId: string;
-  thinkLevel: ThinkLevel;
+  providerThinkingLevel: ProviderThinkLevel | undefined;
   sessionAgentId: string;
   effectiveWorkspace: string;
   agentDir: string;
   runtimePlan?: AgentRuntimePlan;
   modelCallUrgency?: ModelCallUrgency;
   contextTokenBudget: number;
-  /** Compaction request facts the `before_model_request` hook context carries. */
   params: { sessionKey?: string };
   trigger?: PluginHookAgentContext["trigger"];
   resolvedMessageProvider?: string;
@@ -67,8 +66,6 @@ async function prepareCompactionSessionAgent(params: {
     transportAuthAvailable: Boolean(transportApiKey?.trim()),
     authProfileId: params.runtimePlan?.auth.forwardedAuthProfileId,
   }).streamFn;
-  // Summaries resend older history, so they pass the same final request gate as turns,
-  // at the same depth: provider/config payload wrappers applied below run first.
   params.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
     params.session.agent.streamFn,
     {
@@ -98,10 +95,7 @@ async function prepareCompactionSessionAgent(params: {
       transformSystemPrompt: false,
     });
   }
-  const providerThinkingLevel = mapThinkingLevelForProvider(
-    params.thinkLevel,
-    params.effectiveModel,
-  );
+  const { providerThinkingLevel } = params;
   const preparedRuntimeExtraParams = params.runtimePlan?.transport.resolveExtraParams({
     thinkingLevel: providerThinkingLevel,
     agentId: params.sessionAgentId,
@@ -122,6 +116,13 @@ async function prepareCompactionSessionAgent(params: {
     undefined,
     {
       modelCallUrgency: params.modelCallUrgency,
+      // Cold summaries build a separate stream. Resolve against this route so
+      // a fallback cannot reuse the previous model's cache preference.
+      cachePreference: params.runtimePlan?.transport.resolveCachePreference?.({
+        provider: params.provider,
+        modelId: params.modelId,
+        model: params.effectiveModel,
+      }),
       ...(preparedRuntimeExtraParams ? { preparedExtraParams: preparedRuntimeExtraParams } : {}),
       auth: params.runtimePlan?.auth.selectedAuthMode
         ? {
@@ -130,17 +131,19 @@ async function prepareCompactionSessionAgent(params: {
           }
         : undefined,
       nativeWebSearchPolicyContext: {
-        // Summaries have no tool loop; provider-hosted tools must not inherit
-        // the originating conversation's broader web-search authority.
         webSearchEnabled: false,
         runtimeToolAllowlist: [],
       },
     },
   );
-  return { ...extraParams, transportApiKey, streamFn: params.session.agent.streamFn };
+  return {
+    ...extraParams,
+    cyberAccessProgramFallback: readAccessProgramFallback(preparedRuntimeExtraParams),
+    transportApiKey,
+    streamFn: params.session.agent.streamFn,
+  };
 }
 
-/** Build transport state without constructing an AgentSession or transcript manager. */
 export async function prepareCompactionSessionStream(
   runtime: Pick<
     PreparedCompactionRuntime,
@@ -166,7 +169,7 @@ export async function prepareCompactionSessionStream(
   },
   settingsManager: SettingsManager,
   assertActive: () => void,
-  thinkLevel: ThinkLevel,
+  providerThinkingLevel: ProviderThinkLevel | undefined,
   providerStreamFn: StreamFn | undefined,
   existing?: { agent: { streamFn?: StreamFn } },
 ) {
@@ -189,14 +192,13 @@ export async function prepareCompactionSessionStream(
     sessionId: params.sessionId,
     resolvedApiKey: runtime.hasRuntimeAuthExchange ? undefined : runtime.apiKeyInfo?.apiKey,
     config: params.config,
-    thinkLevel,
+    providerThinkingLevel,
     modelCallUrgency:
       runtime.trigger === "manual" ? "foreground" : (params.modelCallUrgency ?? "background"),
   });
   return { session, ...transport };
 }
 
-/** Request/output progress and fallback preparation share the silence watchdog. */
 export function startCompactionDiagnosticStream(
   runtime: PreparedCompactionRuntime,
   streamFn: StreamFn,

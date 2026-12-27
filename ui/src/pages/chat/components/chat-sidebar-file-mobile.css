@@ -1,4 +1,3 @@
-/* Opt-in mobile chrome. The host chooses mobile from mergedChrome, never pane width. */
 .sidebar-file-mobile__rail {
   display: flex;
   flex: 0 0 auto;
@@ -37,7 +36,6 @@
   margin-inline-start: auto;
 }
 
-/* The existing reader/player remains inside this body; controls are its non-scrolling sibling. */
 .sidebar-file-mobile__body {
   position: relative;
   display: flex;
@@ -112,8 +110,6 @@
   white-space: nowrap;
 }
 
-/* Apply only to the actual scrollport, with edges supplied by its native overflow owner.
-   The separate opaque layer leaves the scrollbar lane unmasked. */
 .sidebar-file-mobile__scroll {
   --mobile-file-fade-top: 0px;
   --mobile-file-fade-bottom: 0px;

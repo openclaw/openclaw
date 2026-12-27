@@ -76,16 +76,12 @@ export async function startProcess(
   processes.set(processId, managed);
   const startPromise = runProcess(execServer, managed, { argv, cwd, env, source });
   managed.startPromise = startPromise;
-  // Keep original-source custody through backend settlement, independently of
-  // native item receipts or reuse of the transport's string process handle.
   void startPromise
     .catch(() => undefined)
     .then(async () => {
       await managed.child?.settled;
       await managed.inputTail;
       if (managed.terminationRequested) {
-        // Transport close can precede a failed remote termination receipt.
-        // Join the exact cleanup operation before releasing its custody.
         await managed.child?.terminate();
       }
       source?.settle();
@@ -131,7 +127,6 @@ function assertSupportedProcessSandbox(execServer: OpenClawExecServer, record: J
       "Codex managed network restrictions cannot be enforced by the sandbox backend.",
     );
   }
-  // Docker/SSH owns the outer sandbox; it cannot impose narrower Codex process-local policy.
   if (resolveFsSandboxPolicy(execServer, record)?.unrestricted === false) {
     throw new Error(
       "Codex process filesystem sandbox restrictions cannot be enforced by the backend.",
@@ -162,7 +157,6 @@ async function runProcess(
   throwIfProcessStartCancelled(managed);
   const remoteExec = prepareSandboxProcessCleanup(backend, params.env);
   const execSpec = await backend.buildExecSpec({
-    // Preserve the process identity and signal status of the requested argv.
     command: `exec ${buildRemoteCommand(params.argv)}`,
     workdir: params.cwd,
     env: remoteExec.env,
@@ -219,8 +213,6 @@ async function runProcess(
   const child = owner.process;
   child.stdout.on("data", (chunk: Buffer) => appendProcessChunk(managed, "stdout", chunk));
   child.stderr.on("data", (chunk: Buffer) => appendProcessChunk(managed, "stderr", chunk));
-  // Node can report an abort or transport error before the child exits. The
-  // backend lease and Codex terminal notifications stay owned until close.
   const onError = (error: Error) => {
     managed.failure ??= error.message;
     notifyProcessWaiters(managed);
@@ -255,8 +247,6 @@ function appendProcessChunk(
   };
   managed.chunks.push(chunk);
   managed.retainedOutputBytes += data.length;
-  // Keep enough recent output for polling clients without letting long-running
-  // processes grow the app-server bridge memory without bound.
   while (managed.retainedOutputBytes > RETAINED_PROCESS_OUTPUT_BYTES && managed.chunks.length > 1) {
     const removed = managed.chunks.shift();
     if (!removed) {
@@ -303,8 +293,6 @@ function emitProcessClosed(managed: ManagedProcess, exitCode: number | null): vo
       seq: closeSeq,
     });
   }
-  // Closed processes stay briefly readable so clients that observe close before
-  // their final poll can still drain exit/output state.
   managed.evictProcess();
   notifyProcessWaiters(managed);
 }
@@ -368,7 +356,6 @@ export async function writeProcess(
     return { status: "stdinClosed" };
   }
   const child = managed.child;
-  // Reserve invocation order before physical preparation can yield or fail.
   const write = (managed.inputTail ?? Promise.resolve()).then(async (): Promise<JsonObject> => {
     await child.prepareCurrent?.();
     child.assertCurrent();
@@ -410,7 +397,6 @@ export async function signalProcess(
   return {};
 }
 
-/** Requests process termination and reports whether it was running at call time. */
 export async function terminateProcess(
   processes: Map<string, ManagedProcess>,
   params: JsonValue | undefined,
@@ -480,8 +466,6 @@ function readProcessEnv(record: JsonObject): Record<string, string> {
       }
     }
   }
-  // Codex inherits its app-server's full environment by default. Scrub again at
-  // this last boundary so no credential can cross into any sandbox backend.
   return sanitizeEnvVars({ ...inheritedEnv, ...readEnv(record.env) }).allowed;
 }
 

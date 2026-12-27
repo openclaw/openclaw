@@ -2,7 +2,6 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const MAX_AUTHOR_DAYS = 10_000;
-// The ingress completion journal suppresses old replays; this ring deduplicates active retries.
 const RECENT_REJECTED_POSTS = 128;
 export const MAX_X_GUEST_MENTIONS_PER_AUTHOR_PER_DAY = 1_000;
 
@@ -52,7 +51,6 @@ export function openXGuestUsage(runtime: {
       const key = `${prefix}${params.authorId}`;
       let observed = await writer.observe(key);
       if (params.limit > 0) {
-        // A retried ingress claim keeps its admission across midnight while the usage row is retained.
         const previous = await Promise.all(
           [1, 2].map((days) =>
             writer.lookup(

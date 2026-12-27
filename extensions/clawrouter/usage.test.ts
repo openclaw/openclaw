@@ -164,7 +164,6 @@ describe("ClawRouter usage", () => {
       expect(await outcome).toEqual(new Error("ClawRouter usage request failed (HTTP 503)"));
       expect(cancel).toHaveBeenCalledOnce();
     } finally {
-      // Settle both native tee branches even when the release-order assertion fails.
       await capture.body?.cancel();
       await outcome;
     }
@@ -217,7 +216,6 @@ describe("ClawRouter usage", () => {
           };
         });
         const controller = new AbortController();
-        // Keep HTTP/body reads native and advance only the request deadline clock.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const outcome = fetchClawRouterUsage({
           token: "synthetic-proxy-key",

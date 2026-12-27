@@ -40,6 +40,53 @@ struct OnboardingNodeInvitationServiceTests {
         #expect(model.error == nil)
     }
 
+    private struct PendingV2: OpenClawIDNodeEnrollmentHTTP {
+        func send(_ request: URLRequest) throws -> OpenClawIDNodeEnrollmentHTTPResponse {
+            #expect(request.value(forHTTPHeaderField: "authorization") == nil)
+            if request.httpMethod == "POST" {
+                #expect(request.url?.path == "/v2/claws/test/join-requests")
+                let data = try #require(request.httpBody)
+                let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let body = try #require(json["request"] as? [String: Any])
+                let target = try #require(body["target"] as? [String: Any])
+                #expect(target["role"] as? String == "node")
+                #expect(target["accountId"] == nil)
+                return .init(status: 201, body: Data(#"{"requestId":"receipt"}"#.utf8))
+            }
+            #expect(request.url?.path == "/v2/claws/test/join-requests/receipt")
+            return .init(status: 200, body: Data("{}".utf8))
+        }
+    }
+
+    @Test func `a v2 invitation signs the commands without account credentials and never installs while pending`()
+        async throws
+    {
+        let key = String(repeating: "A", count: 43)
+        let link = "openclaw-node://claw.example.test/join#v=2&clawId=test&generation=g1&bindingDigest=\(key)" +
+            "&inviteId=be6d608a-6460-4a87-83f6-7b40a3dbc31e&secret=\(key)"
+        let service = OnboardingNodeInvitationService(
+            databaseURL: URL(fileURLWithPath: "/unused.sqlite"),
+            readInvitation: { link },
+            describeNode: {
+                try OpenClawIDNodeEnrollmentDescription(
+                    displayName: "Fixture Mac", platform: "macos", commands: ["system.run"], caps: ["system"])
+            },
+            http: PendingV2(),
+            install: { _ in Issue.record("A pending node is not approved") },
+            isConnected: { _ in false })
+        let review = try await service.perform(.pasteNodeInvitation(discoveryOrigin: "https://discovery.example.test"))
+        #expect(review == .addMac(claw: "claw.example.test", device: "Fixture Mac", capabilities: "system.run"))
+        let compare = try await service.perform(.requestNode)
+        guard case let .compareCode(_, _, code, _) = compare else {
+            Issue.record("Missing comparison code")
+            return
+        }
+        #expect(code.count == 9)
+        #expect(try await service.perform(.checkApproval) == compare)
+        service.cancel()
+        await #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) { try await service.perform(.checkApproval) }
+    }
+
     private struct Fixture: Decodable {
         struct Invite: Decodable { let link: String }
         struct Key: Decodable { let seed_hex: String }
@@ -69,7 +116,8 @@ struct OnboardingNodeInvitationServiceTests {
         let hostname = try OpenClawIDNodeEnrollmentLink(carried).hostname
         let expected = OnboardingOpenClawIDStep.addMac(claw: hostname, device: "Build node", capabilities: "")
         #expect(try await service.perform(.pasteNodeInvitation(discoveryOrigin: "")) == expected)
-        #expect(try await service.perform(.pasteNodeInvitation(discoveryOrigin: "https://override.example")) == expected)
+        #expect(try await service
+            .perform(.pasteNodeInvitation(discoveryOrigin: "https://override.example")) == expected)
         await #expect(throws: OpenClawIDNodeEnrollmentError.invalidLink) {
             try await service.perform(.pasteNodeInvitation(discoveryOrigin: "http://override.example"))
         }

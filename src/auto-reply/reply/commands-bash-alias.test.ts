@@ -1,4 +1,3 @@
-/** Tests bash command aliases and chat shortcut handling. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleBashCommand } from "./commands-bash.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";

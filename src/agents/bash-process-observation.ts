@@ -6,6 +6,8 @@ import {
   SESSION_PROCESSES_MAX_ROWS,
   type SessionProcessSummary,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
+import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import {
   cancelBackgroundExecSession,
   isBackgroundExecCancellable,
@@ -14,13 +16,18 @@ import {
 import {
   compareProcessSessionStartOrder,
   getSession,
+  hasDeliveredExit,
+  listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
   processSessionInstanceId,
   tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
-import { deriveSessionName } from "./bash-tools.shared.js";
+import { renderExecExitLabel } from "./bash-tools.exec-output.js";
+import { deriveSessionName, formatProcessListLabel } from "./bash-tools.shared.js";
+
+const MAX_ENDED_TASK_COMMANDS = 5;
 
 export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
 
@@ -33,42 +40,84 @@ function inScope(session: ProcessSession, scope: ProcessObservationScope): boole
   );
 }
 
-/** Live row metadata must not inherit the process panel's output and row limits. */
-export function countRunningBackgroundProcesses(scope: ProcessObservationScope): number {
-  return listRunningSessions().filter((session) => !session.exited && inScope(session, scope))
-    .length;
+type BackgroundProcessActivity = { count: number; waiting: boolean };
+
+function isAwaited(session: ProcessSession): boolean {
+  return session.resumesYieldedRun === true;
 }
 
-/** One synchronous presentation shares a snapshot; recreate after yielding. */
-export function prepareRunningBackgroundProcessCount() {
-  const counts = new Map<string, Map<string | undefined, number>>();
+export function readBackgroundProcessActivity(
+  scope: ProcessObservationScope,
+): BackgroundProcessActivity {
+  const sessions = listRunningSessions().filter(
+    (session) => !session.exited && inScope(session, scope),
+  );
+  return { count: sessions.length, waiting: sessions.some(isAwaited) };
+}
+
+export function prepareBackgroundProcessActivity() {
+  const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
+  const waitingScopes = new Set<string>();
   for (const session of listRunningSessions()) {
     const { scopeKey, agentId } = session;
     if (session.exited || !scopeKey || (scopeKey === "global" && agentId === undefined)) {
       continue;
     }
-    let agents = counts.get(scopeKey);
+    let agents = activity.get(scopeKey);
     if (!agents) {
-      counts.set(scopeKey, (agents = new Map()));
+      activity.set(scopeKey, (agents = new Map()));
     }
-    agents.set(agentId, (agents.get(agentId) ?? 0) + 1);
+    const current = agents.get(agentId);
+    const waiting = isAwaited(session);
+    agents.set(agentId, {
+      count: (current?.count ?? 0) + 1,
+      waiting: current?.waiting === true || waiting,
+    });
+    if (waiting) {
+      waitingScopes.add(scopeKey);
+    }
   }
-  return ({ scopeKeys, agentId }: ProcessObservationScope): number => {
+  const read = ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
     let count = 0;
+    let waiting = false;
     for (let i = 0; i < scopeKeys.length; i++) {
       const key = scopeKeys[i]!;
       if (scopeKeys.indexOf(key) !== i) {
         continue;
       }
-      const agents = counts.get(key);
-      count += (agents?.get(agentId) ?? 0) + (agents?.get(undefined) ?? 0);
+      const agents = activity.get(key);
+      const owned = agents?.get(agentId);
+      const legacy = agents?.get(undefined);
+      count += (owned?.count ?? 0) + (legacy?.count ?? 0);
+      waiting ||= owned?.waiting === true || legacy?.waiting === true;
     }
-    return count;
+    return { count, waiting };
   };
+  return Object.assign(read, {
+    candidateSessionIdsOrKeys: (): ReadonlySet<string> => waitingScopes,
+  });
 }
 
-/** Non-consuming observation: never drains poll output or acknowledges an exit notification. */
-export function readBackgroundProcesses(scope: ProcessObservationScope): {
+export function listAutomationRunScopeKeys(automationKey: string, processId?: string): string[] {
+  const keys = new Set<string>();
+  for (const { id, scopeKey } of [...listRunningSessions(), ...listFinishedSessions()]) {
+    const { baseSessionKey, runId } = parseCronRunScopeSuffix(scopeKey);
+    if (
+      scopeKey &&
+      runId &&
+      baseSessionKey === automationKey &&
+      (processId === undefined || id === processId)
+    ) {
+      keys.add(scopeKey);
+    }
+  }
+  return [...keys];
+}
+
+export function readBackgroundProcesses(
+  scope: ProcessObservationScope,
+  canStop: (scopeKey: string) => boolean = () => true,
+): {
   processes: SessionProcessSummary[];
   truncated: boolean;
 } {
@@ -85,7 +134,7 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
       processId: session.id,
       instanceId: processSessionInstanceId(session),
       name: truncateUtf16Safe(
-        deriveSessionName(session.command) || session.command,
+        session.title || deriveSessionName(session.command) || session.command,
         SESSION_PROCESS_NAME_MAX_CHARS,
       ),
       status: isConfirmedRequestedStop(session) ? "killed" : (session.terminalStatus ?? "running"),
@@ -93,7 +142,10 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
       ...(session.endedAt !== undefined ? { endedAt: session.endedAt } : {}),
       tail: output,
       truncated: session.truncated || session.totalOutputChars > output.length,
-      canStop: isBackgroundExecCancellable(session) && !session.cancellationRequested,
+      canStop:
+        isBackgroundExecCancellable(session) &&
+        (!session.cancellationRequested || session.cleanupUncertain === true) &&
+        canStop(session.scopeKey!),
       ...(session.exitCode !== undefined ? { exitCode: session.exitCode } : {}),
       ...(session.exitSignal !== undefined ? { exitSignal: session.exitSignal } : {}),
       ...(session.exitReason !== undefined ? { exitReason: session.exitReason } : {}),
@@ -107,7 +159,74 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
   return { processes, truncated: processes.length < sessions.length };
 }
 
-/** The session authority is checked by the caller; this owner checks the exact process object. */
+export function describeEndedTaskCommands(
+  matches: (session: ProcessSession) => boolean,
+  endedAt: number,
+): string | undefined {
+  const sessions = listExecSessionsForCancellation()
+    .filter(matches)
+    .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
+  const stopped = sessions.filter(
+    (session) =>
+      !session.exited ||
+      ((session.endedAt ?? 0) >= endedAt &&
+        (session.startedAt <= endedAt ||
+          session.requestCancelled ||
+          session.cancellationRequested)),
+  );
+  const results = sessions.filter(
+    (session) =>
+      !stopped.includes(session) &&
+      session.backgrounded &&
+      !session.cancellationRequested &&
+      !session.requestCancelled &&
+      !hasDeliveredExit(session),
+  );
+  const section = (
+    heading: string,
+    rows: ProcessSession[],
+    detail: (s: ProcessSession) => string,
+  ) =>
+    rows.length === 0
+      ? undefined
+      : [
+          heading,
+          ...rows
+            .slice(0, MAX_ENDED_TASK_COMMANDS)
+            .map((session) => `- ${formatProcessListLabel(session.command)} (${detail(session)})`),
+          ...(rows.length > MAX_ENDED_TASK_COMMANDS
+            ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
+            : []),
+        ].join("\n");
+  const sections = [
+    section("Command status:", stopped, (session) => {
+      const ranUntil = session.endedAt ?? Date.now();
+      return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
+        session.cleanupUncertain || session.finalizationFailed
+          ? "stop not confirmed"
+          : session.exited
+            ? isConfirmedRequestedStop(session)
+              ? "stopped"
+              : `exited, ${renderExecExitLabel(session)}`
+            : session.cancellationRequested
+              ? "stopping"
+              : "still running"
+      }`;
+    }),
+    section(
+      "Commands that exited; the worker never received the result:",
+      results.filter((session) => !session.durable?.restoredResult),
+      renderExecExitLabel,
+    ),
+    section(
+      "Commands that exited:",
+      results.filter((session) => session.durable?.restoredResult),
+      renderExecExitLabel,
+    ),
+  ].filter(Boolean);
+  return sections.length > 0 ? sections.join("\n\n") : undefined;
+}
+
 export function stopBackgroundProcess(
   scope: ProcessObservationScope,
   target: { processId: string; instanceId: string },

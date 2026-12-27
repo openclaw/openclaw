@@ -1,6 +1,5 @@
 import type { PreparedSessionSourceAssertion } from "./session-source-authority.js";
 
-/** Host checks never query SQLite; prepared sources retain their own predicate owner. */
 export type SessionEntryPatchAuthority =
   | { kind: "host"; assertCurrent(): void }
   | { kind: "source"; source: PreparedSessionSourceAssertion };

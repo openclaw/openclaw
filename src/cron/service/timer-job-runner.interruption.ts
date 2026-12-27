@@ -1,14 +1,29 @@
-// Pure interruption-outcome mapping for cron runs; kept separate so the
-// cancellation/timeout branches and their invariants are directly testable.
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import type { CronJob, CronRunErrorClassification, CronWebhookDeliveryOutcome } from "../types.js";
-import type { IsolatedAgentSetupTimeoutSignal } from "./timer-execution-timeout.js";
+import type {
+  CronExecutionSettlement,
+  IsolatedAgentSetupTimeoutSignal,
+} from "./timer-execution-timeout.js";
 import type { executeJobCore } from "./timer-execution.js";
 
 export type CronCoreRunOutcome = Awaited<ReturnType<typeof executeJobCore>> & {
+  remainingTimeoutMs?: number;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
-  executionSettlement?: Promise<unknown>;
+  executionSettlement?: Promise<CronExecutionSettlement | void>;
+  effectReported?: Promise<void>;
 };
+export function settledRestartSessionId(
+  result: CronCoreRunOutcome,
+  settled?: CronExecutionSettlement | void,
+) {
+  return result.interruptedByRestart &&
+    result.sessionKey &&
+    result.sessionKey === settled?.sessionKey &&
+    settled.sessionId
+    ? settled.sessionId
+    : result.sessionId;
+}
+
 export type CronRunProgress = {
   completedCoreResult?: CronCoreRunOutcome;
   webhookDelivery?: CronWebhookDeliveryOutcome;
@@ -72,9 +87,6 @@ export function withPrimaryWebhookInterruption(params: {
   errorClassification?: CronRunErrorClassification;
   outcome?: CronWebhookDeliveryOutcome;
 }): CronCoreRunOutcome {
-  // Mirror deliverPrimaryWebhook's unfired-trigger gate: a trigger that
-  // evaluated false never requested delivery, so an interruption must not
-  // downgrade its intentional non-outcome to a delivery failure.
   if (
     resolveCronDeliveryPlan(params.job).mode !== "webhook" ||
     params.result.triggerEval?.fired === false
@@ -85,7 +97,6 @@ export function withPrimaryWebhookInterruption(params: {
     ...params,
     outcome: params.outcome ?? { status: "not-delivered" },
   });
-  // Delivery interruption must not replace a completed core failure's classification.
   return result.status !== "error" &&
     params.outcome?.status !== "delivered" &&
     params.errorClassification

@@ -28,7 +28,6 @@ export function resolveTalkAgentConsultAuthority(
   const senderIsOwner = readGatewayRequestAdmission(client).grant.owner;
   const replyCaller = client ? resolveChatSendCallerContext(client) : undefined;
   if (replyCaller) {
-    // Talk has no task-suggestion acceptance UI, even when its hosting client does.
     replyCaller.GatewayClientCaps = replyCaller.GatewayClientCaps?.filter(
       (cap) => cap !== GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
     );
@@ -43,7 +42,6 @@ export function resolveTalkAgentConsultAuthority(
   };
 }
 
-/** Adapt the authenticated caller, not ASR text or a previous delivery route. */
 export function prepareTalkClientToolContext(params: {
   config: OpenClawConfig;
   agentId: string;

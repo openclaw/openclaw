@@ -1,4 +1,3 @@
-/** Real embedded subscriber/catalog executor shared by bridge lifecycle regressions. */
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import type { CodeModeExecutorId } from "./code-mode-executor-types.js";
@@ -28,6 +27,7 @@ export function createSubscribedCodeModeHarness(params: {
   sourceReplyDeliveryMode?: EmbeddedRunAttemptParams["sourceReplyDeliveryMode"];
   timeoutMs?: number;
   observeToolTerminal?: EmbeddedRunAttemptParams["observeToolTerminal"];
+  trajectoryRecorder?: Parameters<typeof prepareEmbeddedAttemptStream>[0]["trajectoryRecorder"];
   onToolStreamBoundary?: EmbeddedRunAttemptParams["onToolStreamBoundary"];
 }) {
   const runId = `run-code-mode-${params.name}`;
@@ -38,7 +38,6 @@ export function createSubscribedCodeModeHarness(params: {
       codeMode: {
         enabled: true,
         executor: params.executor,
-        // Lifecycle cases use product admission defaults; deadline tests opt into their own budget.
         timeoutMs: params.timeoutMs,
       },
     },
@@ -97,6 +96,7 @@ export function createSubscribedCodeModeHarness(params: {
     isReplaySafeTool: () => false,
     runAbortController,
     abortRun: () => runAbortController.abort(),
+    trajectoryRecorder: params.trajectoryRecorder,
     markExternalAbort: () => undefined,
     getRunState: () => ({
       aborted: runAbortController.signal.aborted,

@@ -43,8 +43,8 @@ import {
   type SlackReplyBlockResolution,
   type SlackReplyBlockSegment,
 } from "./reply-blocks.js";
-import { mergeSlackSendResults } from "./send-results.js";
-import type { SlackSendIdentity, SlackSendResult } from "./send.js";
+import { mergeSlackSendResults, type SlackSendResult } from "./send-results.js";
+import type { SlackSendIdentity } from "./send.js";
 import { parseSlackTarget } from "./target-parsing.js";
 import { resolveSlackThreadTsValue } from "./thread-ts.js";
 
@@ -69,9 +69,6 @@ type SlackOutboundChannelData = Record<string, unknown> & {
   renderedPresentationSegments?: SlackReplyBlockSegment[];
 };
 
-// Rendered payloads may be cloned by outbound hooks. Sign the exact private
-// delivery plan so it survives cloning without allowing a caller to alter or
-// fan out channelData segments before sendPayload validates them.
 const SLACK_RENDERED_PRESENTATION_PROVENANCE_KEY = randomBytes(32);
 
 function createSlackRenderedPresentationProvenance(resolution: SlackReplyBlockResolution): string {
@@ -94,13 +91,10 @@ function readSlackRenderedPresentation(
       return undefined;
     }
     const resolution = { authoredTextPlacement, segments };
-    // A matching signature proves this exact shape came from our typed renderer.
     return safeEqualSecret(provenance, createSlackRenderedPresentationProvenance(resolution))
       ? resolution
       : undefined;
   } catch {
-    // Private renderer metadata is untrusted until its signature verifies.
-    // Invalid caller-authored shapes must use the public fallback, not abort delivery.
     return undefined;
   }
 }
@@ -114,8 +108,6 @@ function resolveSlackSendIdentity(identity?: OutboundIdentity): SlackSendIdentit
   const username = normalizeOptionalString(identity.name);
   const iconUrl = normalizeOptionalString(identity.avatarUrl);
   const rawEmoji = normalizeOptionalString(identity.emoji);
-  // Live Slack accepts Unicode custom icons even though its docs show shortcode form.
-  // send.ts downgrades once per send when a workspace rejects the configured icon.
   const iconEmoji = !iconUrl ? rawEmoji : undefined;
   if (!username && !iconUrl && !iconEmoji) {
     return undefined;
@@ -180,8 +172,6 @@ type SlackOutboundSendParams = ChannelOutboundContext &
   >;
 
 async function prepareSlackOutboundSend(ctx: ChannelOutboundContext) {
-  // Sends require the scoped runtime snapshot, including resolved active credentials.
-  // Admission also applies to injected senders, before any platform work begins.
   const account = resolveSlackAccount({ cfg: ctx.cfg, accountId: ctx.accountId });
   const target = parseSlackTarget(ctx.to, { defaultKind: "channel" });
   assertSlackDetachedTargetAllowed(account.accountId, target?.teamId);
@@ -259,14 +249,11 @@ export const slackOutbound: ChannelOutboundAdapter = {
   },
   sendPayload: async (ctx) => {
     const send = await prepareSlackOutboundSend(ctx);
-    // Media belongs to each media unit, never to subsequent card or text sends.
     const { mediaUrl: _mediaUrl, ...commonCtx } = ctx;
     const preparedCtx = {
       ...commonCtx,
       replyToId: resolveSlackThreadTsValue(ctx),
-      // Keeping the fallback thread would resurrect an implicit reply consumed by fanout.
       threadId: null,
-      // Only text sends can reconcile an unknown send with one provider marker.
       deliveryQueueId: undefined,
     };
     const payload = {

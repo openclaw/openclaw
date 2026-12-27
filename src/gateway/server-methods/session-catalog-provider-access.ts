@@ -39,9 +39,6 @@ export function allowProcessHomeFallback(logGateway?: {
   return allowed;
 }
 
-// Catalog adapters may scan local databases or invoke external CLIs. Bound the
-// executing work and waiting callers globally. A slow provider may delay other
-// providers; the response budget still returns cached or pending results.
 const sessionCatalogListAdmission = new SessionCatalogListAdmission(
   MAX_CONCURRENT_SESSION_CATALOG_LISTS,
   MAX_QUEUED_SESSION_CATALOG_LISTS,
@@ -78,7 +75,6 @@ async function runSessionCatalogListSteps(
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     assertOwnerCurrent?.();
-    // Custody permits teardown after quiesce, never another source step.
     if (instance && (!instance.acceptingCalls || instance.owner?.revoked)) {
       throw new PluginInstanceUnavailableError(instance.pluginId);
     }
@@ -116,7 +112,6 @@ async function runSessionCatalogListSteps(
       }
     } finally {
       if (consumer) {
-        // Registered publications retain their plugin until ordinary completion.
         const retained = consumer;
         const released = Promise.allSettled(completions).then(() => retained.release());
         await registerCatalogListCompletion(released, params.waitUntil);
@@ -206,9 +201,6 @@ export function catalogRegistrationSnapshot(): CatalogRegistrationSnapshot {
       .filter(({ route }) => routeCounts.get(route.routeSegment) === 1)
       .map(({ provider, route }) => [provider, route] as const),
   );
-  // Plugin registration arrays are process-stable until the active registry seam changes. Hoisting
-  // this sort avoids rebuilding identical order every poll; registry/list identity invalidates it.
-  // A stale snapshot would route requests to retired plugin instances, so callers share this owner.
   cachedCatalogRegistrations = {
     registry,
     source,
@@ -226,8 +218,6 @@ export function createSessionCatalogRequestNodeSnapshot(): NonNullable<
   const nodes = registry ? getPluginRegistryRuntime(registry)?.nodes : undefined;
   let request: ReturnType<NonNullable<SessionCatalogListProviderParams["listNodes"]>> | undefined;
   return () => {
-    // Every provider sees the same promise so one catalog request cannot multiply the
-    // pairing-store scans performed by the Gateway node.list runtime.
     request ??=
       nodes?.list() ??
       Promise.reject(new Error("Plugin node runtime is only available inside the Gateway."));
@@ -261,8 +251,6 @@ export function resolveProviderCreateTarget(
   }
   const cached = byAgent.get(agentId);
   if (cached) {
-    // The provider contract makes create targets config-derived. A reload changes config identity;
-    // retaining the old target would advertise a model no longer allowed.
     return cached;
   }
   let resolution: ProviderCreateTargetResolution;
@@ -275,8 +263,6 @@ export function resolveProviderCreateTarget(
         ? { ok: true, target: { model, agentRuntime } }
         : { ok: false, message: `session catalog ${provider.id} cannot create sessions` };
   } catch (error) {
-    // Resolver exceptions are not config state. Retry them on the next request so a transient
-    // provider initialization failure cannot suppress session creation until config reload.
     return { ok: false, message: catalogError(error).message };
   }
   byAgent.set(agentId, resolution);

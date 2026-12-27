@@ -1,6 +1,5 @@
 import path from "node:path";
 
-/** Shells resolve symlinks before `..`; do not normalize configured startup paths. */
 export function appendShellProfilePath(
   directory: string,
   pathApi: typeof path.posix,

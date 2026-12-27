@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import type { PluginInstallArtifactConsentHandler } from "./install-types.js";
 import { writeArtifacts } from "./public-surface.test-support.js";
 import { makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";

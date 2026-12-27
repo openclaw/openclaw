@@ -70,14 +70,26 @@ describe("session activity assistant buffering", () => {
     expect(state.notes.at(-1)?.text).toBe("Run failed");
   });
 
-  it("records the normalized terminal reply as the final assistant activity fact", () => {
-    const terminalReply = { disposition: "visible", text: "Final answer from the run." };
-    note("lifecycle", {
-      phase: "end",
-      terminalReply,
-    });
+  it.each(["Still checking the result.", "Final answer from the run."])(
+    "keeps the terminal reply final when the observer flushes %s",
+    (streamed) => {
+      assistant(1_000, streamed, streamed);
+      const terminalReply = { disposition: "visible", text: "Final answer from the run." };
+      note("lifecycle", { phase: "end", terminalReply });
+      flushSessionActivityAssistantNote(state);
 
-    expect(state.notes.at(-1)?.text).toBe("Assistant: Final answer from the run.");
-    expect(state.terminalReply).toEqual(terminalReply);
+      expect(state.notes.map((entry) => entry.text)).toEqual([
+        "Run done",
+        "Assistant: Final answer from the run.",
+      ]);
+      expect(state.terminalReply).toEqual(terminalReply);
+    },
+  );
+
+  it("retains the streamed answer when the run has no terminal snapshot", () => {
+    assistant(1_000, "Streamed answer", "Streamed answer");
+    note("lifecycle", { phase: "end" });
+    flushSessionActivityAssistantNote(state);
+    expect(state.notes.at(-1)?.text).toBe("Assistant: Streamed answer");
   });
 });

@@ -1,6 +1,10 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, onSettled } from "solid-js";
-import { titleForRoute, type NavigationRouteId } from "../app-navigation.ts";
+import {
+  DEFAULT_SETTINGS_ROUTE,
+  titleForRoute,
+  type NavigationRouteId,
+} from "../app-navigation.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { nativeGatewaysCapability } from "../app/native-gateways.runtime.ts";
@@ -82,7 +86,6 @@ export type SidebarIdentityMenuParams = {
   position: { x: number; bottom: number; width: number; placement?: "right-end" };
   anchor?: HTMLElement;
   nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  canPairDevice: boolean;
   basePath: string;
   gatewayVersion: string | null;
   updateAvailable: boolean;
@@ -93,9 +96,7 @@ export type SidebarIdentityMenuParams = {
   triggerWidth: number;
   onClose: (restoreFocus?: boolean) => void;
   onNavigate: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
-  onPairMobile: () => void;
   onRetryConnect?: () => void;
-  /** Optional feature-owned extension; the ordinary menu has no feature runtime. */
   extension?: {
     identity: { name: string; detail: string | null } | null;
     entries: MenuEntry[];
@@ -104,7 +105,6 @@ export type SidebarIdentityMenuParams = {
   };
 };
 
-// The slot shares the command icon column so dots, glyphs, and labels line up.
 function renderGatewayHealth(health: NativeGatewaysSnapshot["gateways"][number]["health"]) {
   return (
     <span class="sidebar-gateway-health-slot">
@@ -214,8 +214,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
         return undefined;
       }
       const surface = menu.overlay.surface;
-      // The extension occupies the existing rows immediately after the profile.
-      // Measure those nodes without adding a wrapper to the menu's focus tree.
       const rows: Element[] = [];
       let row = menu.itemElement("command:profile")?.nextElementSibling;
       for (let i = 0; row && i < (state.entries?.length ?? 0); i++, row = row.nextElementSibling) {
@@ -234,7 +232,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
         return undefined;
       }
       const from = heightAnimation ? surface.getBoundingClientRect().height : previousHeight;
-      // Release the animated height before measuring the new intrinsic size.
       stopMotion();
       const to = surface.getBoundingClientRect().height;
       const animate = changed && surface.dataset.phase === "open" && !state.reduced;
@@ -268,9 +265,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
     { targets: () => (menu ? [menu.overlay.surface] : []) },
   );
   onSettled(() => stopMotion);
-  // Rebuilt entries reuse these nodes. Replacing the content on both sides of an
-  // open submenu makes the keyed list re-insert it, which closes its popover, and
-  // replacing the avatar would reload its image on every Gateway update.
   const separator = (id: string): MenuEntry => ({
     kind: "content",
     id,
@@ -340,11 +334,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
       },
       ...(params.extension?.entries ?? []),
       ...(gateways ? [gatewayTitle, gateways, gatewaySeparator] : []),
-      renderSidebarMenuAction("command:pair-mobile", t("devices.pairing.button"), "smartphone", {
-        className: "sidebar-pair-mobile",
-        disabled: !params.canPairDevice,
-        title: params.canPairDevice ? undefined : t("devices.pairing.adminRequired"),
-      }),
       ...(!document.documentElement.classList.contains("openclaw-native-macos")
         ? [renderSidebarMenuAction("command:apps", t("agentChip.getApps"), "layoutGrid")]
         : []),
@@ -487,16 +476,13 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
             params.onNavigate("profile", { hash: "#settings-profile-identity" });
             break;
           case `${COMMAND_VALUE_PREFIX}settings`:
-            params.onNavigate("appearance");
+            params.onNavigate(DEFAULT_SETTINGS_ROUTE);
             break;
           case `${COMMAND_VALUE_PREFIX}updates`:
             params.onNavigate("updates");
             break;
           case `${COMMAND_VALUE_PREFIX}usage`:
             params.onNavigate("usage");
-            break;
-          case `${COMMAND_VALUE_PREFIX}pair-mobile`:
-            params.onPairMobile();
             break;
           case `${COMMAND_VALUE_PREFIX}apps`:
             params.onNavigate("apps");

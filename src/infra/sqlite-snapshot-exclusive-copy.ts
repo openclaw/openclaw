@@ -9,7 +9,6 @@ import {
 } from "./sqlite-snapshot-file.js";
 import type { PublishVerifiedSqliteFileOptions } from "./sqlite-snapshot.types.js";
 
-/** Copy a pinned source to an absent target, fsync it, and remove only our own partial target. */
 export async function copyFileExclusive(
   source: FileHandle,
   sourcePath: string,
@@ -25,7 +24,6 @@ export async function copyFileExclusive(
       beforeByteCopy,
     });
     target = await fs.open(targetPath, "r+");
-    // Native receipts retain exact Windows file IDs beyond Number precision.
     const openedIdentity = await target.stat({ bigint: true });
     if (!sameFileIdentity(publication, openedIdentity)) {
       throw new Error(`SQLite snapshot target changed during publication: ${targetPath}`);

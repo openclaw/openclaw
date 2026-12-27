@@ -10,8 +10,6 @@ type Client = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 type Owner = { client: Client; hello: object; gatewayUrl: string; profileId: string };
 type PreferenceEvent = "loaded" | "changed";
 
-// This owner writes only the palette key. Ordinary defaults, migration and
-// accepted worktree-name consumption belong to DraftPreferenceState.
 const owners = new WeakMap<Client, WeakMap<object, Map<string, PaletteIdentityPreferences>>>();
 
 export function acquirePaletteIdentityPreferences(owner: Owner): PaletteIdentityPreferences {
@@ -64,7 +62,6 @@ export class PaletteIdentityPreferences {
   }
 
   private releaseIfIdle() {
-    // A remount must join an already dispatched write, not create a second queue.
     if (!this.listeners.size && !this.pendingWrites) {
       this.release();
     }
@@ -83,8 +80,6 @@ export class PaletteIdentityPreferences {
     }
     const write = async () => {
       await this.loading;
-      // The admitted intent belongs to this handshake, not its original view.
-      // A current same-owner remount can finish it; a retired owner cannot.
       if (!this.hasCurrentBinding() || this.mode !== "remote") {
         return false;
       }

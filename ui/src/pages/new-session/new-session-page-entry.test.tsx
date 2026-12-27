@@ -4,7 +4,7 @@ import { createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import {
   forgetInstantThreadPage,
   retainInstantThreadRestore,
@@ -52,10 +52,7 @@ function retainedDraft() {
   return { auth, data: restored, page, input };
 }
 
-afterEach(() => {
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 it("does not subscribe a discarded native draft to document visibility", () => {
   const subscribe = vi.spyOn(document, "addEventListener");
@@ -67,7 +64,6 @@ it("does not subscribe a discarded native draft to document visibility", () => {
   }
   mountSolid(() => {
     createRoot((dispose) => {
-      // Exercise the registered renderer without committing its branch.
       Reflect.apply(renderPage, Page, [{ data: routeData("research") }]);
       dispose();
     });
@@ -107,7 +103,6 @@ it("initializes the composer and retains it while loader data updates", async ()
   window.history.replaceState({}, "", "/new?agent=research");
   onTestFinished(() => window.history.replaceState({}, "", previousUrl));
   const initial = routeData("research");
-  // A loader refresh retains this draft; another requested agent owns a new draft.
   const resolved = routeData("research");
   const { container, setData } = mountRoute(initial);
   await waitForSolid(() => expect(pageHost(container)?.data).toBe(initial));

@@ -42,7 +42,6 @@ export function resolveLogbookConfig(raw: unknown) {
   };
 }
 
-/** Splits a "provider/model" ref; model ids may themselves contain slashes. */
 export function parseModelRef(ref: string): { provider: string; model: string } | null {
   const slash = ref.indexOf("/");
   if (slash <= 0 || slash === ref.length - 1) {

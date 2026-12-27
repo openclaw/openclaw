@@ -51,7 +51,6 @@ export async function backupSqliteCreateCommand(
       if (!isSqliteCorruptionError(error)) {
         throw error;
       }
-      // Preserve the native snapshot owner's corruption diagnostics and cleanup.
     }
     if (postgres) {
       throw new Error(

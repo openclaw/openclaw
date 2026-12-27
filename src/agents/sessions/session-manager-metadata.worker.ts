@@ -63,7 +63,6 @@ import { runWithMetadataMessageAdmission } from "./session-manager-message-admis
 import type { SessionManagerAuthorityPublication } from "./session-manager-publication.js";
 import { readSessionManagerReload } from "./session-manager-reload.kernel.js";
 
-/** Borrow the canonical actor's connection; this domain never opens or closes a database. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   nativeContext: {
@@ -123,8 +122,6 @@ export function bindSqliteWorkerBackend(
   const execute = (
     command: SqliteWorkerCommand<SessionMetadataOperations>,
   ): SessionMetadataWorkerOperations[keyof SessionMetadataWorkerOperations]["output"] => {
-    // Database execution already carries the captured host environment. Command payloads
-    // must not transport process.env or its non-cloneable Windows semantics proxy.
     const scope = { ...command.input.scope, env: getSqliteWorkerStateContext().environment };
     const resolved = resolveSqliteTranscriptScope(scope);
     const options = toDatabaseOptions(resolved);
@@ -263,10 +260,8 @@ export function bindSqliteWorkerBackend(
             readSessionManagerReload(scope, view.limits, view.admission !== undefined),
           ),
         };
-        // Detect view serialization failure while the small committed receipt is still retained.
         serialize(outcome);
       } catch (error) {
-        // This transaction already committed. Preserve its receipt across read failure.
         outcome.value.reload = {
           ok: false,
           error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),

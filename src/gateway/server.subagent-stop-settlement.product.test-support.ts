@@ -127,7 +127,6 @@ export function createSubagentModelConfig(
     provider: "synthetic",
     api: "openai-responses",
     baseUrl: options.baseUrl ?? "https://example.invalid/v1",
-    // Lifecycle scenarios carry the full coding tool surface and system prompt.
     contextWindow: 128_000,
     maxTokens: 1024,
   });
@@ -201,7 +200,11 @@ async function spawnChild(params: EmbeddedRunParams) {
       expectsCompletionMessage: false,
     }),
   );
-  return result.details as SpawnReceipt;
+  const receipt = findSubagentSpawnReceipt(result.details);
+  if (!receipt) {
+    throw new Error(`Child spawn was not accepted: ${JSON.stringify(result.details)}`);
+  }
+  return receipt;
 }
 
 export function postSubagentKill(port: number, sessionKey: string) {
@@ -228,7 +231,10 @@ export function postSubagentKill(port: number, sessionKey: string) {
 }
 
 export async function createSubagentStopFixture(label: string, modelUrl?: string) {
-  const state = await createOpenClawTestState({ label });
+  const state = await createOpenClawTestState({
+    label,
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined },
+  });
   setUserProfileRole(ensureProfileForEmail(proxyUser).id, "administrator");
   const cfg: OpenClawConfig = {
     ...createSubagentModelConfig(state.workspaceDir, { baseUrl: modelUrl || undefined }),
@@ -284,7 +290,6 @@ export async function createSubagentStopFixture(label: string, modelUrl?: string
   };
 }
 
-/** Creates a natural Gateway parent whose real spawn reaches the supplied child adapter. */
 export async function createNaturalSubagentStopHarness(params: {
   label: string;
   runEmbeddedAgent: Mock<typeof runEmbeddedAgentType>;
@@ -297,8 +302,8 @@ export async function createNaturalSubagentStopHarness(params: {
     if (run.sessionKey?.includes(":subagent:")) {
       return await params.runChild(run);
     }
-    const receipt = await spawnChild(run);
-    spawned.resolve(receipt);
+    spawned.resolve(spawnChild(run));
+    await spawned.promise;
     return completedEmbeddedRun;
   });
   let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;

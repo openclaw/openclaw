@@ -7,7 +7,6 @@ type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
 
-/** Keep SDK FIFO/backoff while settling a caller's pre-request rejection only for its event. */
 export class MatrixSendScheduler extends MatrixScheduler {
   private readonly queue = new MatrixScheduler<SendOutcome>();
 
@@ -20,7 +19,6 @@ export class MatrixSendScheduler extends MatrixScheduler {
   ): void {
     this.queue.setProcessFunction(async (event) => {
       try {
-        // Timeline requests obtain currentness from their own transaction guard.
         return {
           kind: "sent",
           result: await withoutMatrixSendCurrentness(() => processEvent(event)),
@@ -29,7 +27,6 @@ export class MatrixSendScheduler extends MatrixScheduler {
         if (!this.wasCurrentnessRejected(event)) {
           throw error;
         }
-        // The SDK otherwise rejects every queued event on one terminal failure.
         return { kind: "rejected", error };
       }
     });

@@ -22,7 +22,6 @@ const requestSchema = z.object({
   env: z.record(z.string(), z.string().optional()),
 });
 
-/** The campaign owner supplies current roots; no other Git authority is added. */
 function admittedDirectory(request: z.infer<typeof requestSchema>): string | undefined {
   const { campaignRoot, checkpointRoot, nodeRoot, cwd, argv, env } = request;
   if (
@@ -75,9 +74,6 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     process.stderr.write("QA repository checkpoint command denied before spawn\n");
     process.exitCode = 126;
   } else {
-    // This is the final Git boundary, not a permission receipt for a later spawn.
-    // The campaign supplies PATH; command-controlled Git/config/credential
-    // environment never reaches the executable. Keep the enclosing OS sandbox.
     const result = spawnSync("git", request.argv.slice(1), {
       cwd,
       env: {

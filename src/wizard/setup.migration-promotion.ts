@@ -83,7 +83,6 @@ export type SetupMigrationPromotionResume = {
   cleanup: () => Promise<void>;
 };
 
-/** Counts dangling leaf entries as present and propagates non-missing path errors. */
 export async function migrationPathEntryExists(candidate: string): Promise<boolean> {
   try {
     await fs.lstat(candidate);
@@ -281,7 +280,6 @@ async function hasPublishedPromotionComponent(components: PromotionComponent[]):
   return false;
 }
 
-/** Reconciles interrupted promotion and returns any committed finalization to resume. */
 export async function recoverSetupMigrationPromotion(params: {
   stateDir: string;
   providerId: string;
@@ -468,8 +466,6 @@ export async function assertSupportedStagedStateTree(params: {
   if (!credentials) {
     return;
   }
-  // Bootstrap's empty companion belongs to the discarded staged shared database.
-  // Client credential import is unsupported; never replace the live local owner.
   const sharedFile = readClientCredentialFileIdentity(resolveOpenClawStateSqlitePath(env));
   const stored = readClientCredentialReceipt(credentials.database);
   const expectedReceipt = emptyClientCredentialReceipt(sharedFile);

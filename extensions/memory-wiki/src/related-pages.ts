@@ -8,11 +8,8 @@ const MAX_SHARED_SOURCE_FANOUT = 24;
 export type RelatedPageIndex = {
   candidatePages: WikiPageSummary[];
   pagesById: Map<string, WikiPageSummary>;
-  /** Candidate positions (ascending) of pages listing each sourceId. */
   positionsBySourceId: Map<string, number[]>;
-  /** Total sourceId occurrences across candidates, duplicates included. */
   sourceIdOccurrences: Map<string, number>;
-  /** Candidate positions (ascending) of pages linking to each normalized target. */
   positionsByLinkTarget: Map<string, number[]>;
 };
 
@@ -61,8 +58,6 @@ function pushPosition(map: Map<string, number[]>, key: string, position: number)
   }
 }
 
-// One pass over the vault, so each page's related block costs its own sources and
-// links instead of a scan of every other page.
 export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageIndex {
   const candidatePages = allPages.filter((candidate) => candidate.kind !== "report");
   const pagesById = new Map<string, WikiPageSummary>();
@@ -78,7 +73,6 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
     for (const target of candidate.linkTargets) {
-      // Heading and block fragments still link to the page itself.
       pushPosition(
         positionsByLinkTarget,
         normalizeComparableTarget(target.split("#")[0] ?? ""),
@@ -134,7 +128,6 @@ export function selectRelatedPages(
     backlinks.length <= MAX_SHARED_SOURCE_FANOUT
       ? backlinks.slice(0, MAX_RELATED_PAGES_PER_SECTION)
       : [];
-  // A source's fanout is how many other pages list it; hubs past the cap relate nothing.
   const ownSourceIds = new Set(page.sourceIds);
   const ownOccurrences = new Map<string, number>();
   for (const sourceId of page.sourceIds) {

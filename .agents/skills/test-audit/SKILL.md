@@ -1,57 +1,24 @@
 ---
 name: test-audit
-description: "Writing/changing/reviewing/sweeping tests: reject duplicate or implementation-coupled proof; remove test-only production seams."
+description: Review OpenClaw tests for gaps, duplication and implementation coupling before consolidating or removing coverage.
 ---
 
 # Test Audit
 
-- Authoring gates every new/changed test.
-- Audits: remove low-value proof in coherent owner batches; never chase deletion counts.
-- Whole-subsystem campaign: read [CAMPAIGN.md](CAMPAIGN.md) first.
+Report findings unless authorized to edit. For [subsystem campaigns](CAMPAIGN.md), start with the campaign procedure.
 
 ## Authoring gate
 
-Before adding test, answer:
-
-1. Protected observable behavior, invariant, or independent contract?
-2. Credible regression that makes it fail?
-3. Why existing proof misses it? Each contract: one primary owner at strongest
-   boundary. Another layer needs distinct transport/lifecycle risk. Extend
-   tables/shared fixtures; consolidate repeated setup.
-4. Export, flag, wrapper, injection hook with no production caller needed?
-   Move proof to real boundary instead.
-
-- Use [boundary and cost guide](../../../docs/help/testing/writing-tests.md).
-- Regressions must fail pre-fix for intended reason, pass after repair; report
-  unavailable baseline proof.
-- One owner regression covers bug; never replay at every crossed layer.
-- Behavior-preserving refactors should not break test.
+For replacements, use [regression selection](../openclaw-testing/SKILL.md#what-to-keep). Check behavior before repairing a refactor failure. Preserve the contract, not the old implementation.
 
 ## Junk patterns
 
-- Reject self-comparisons, copied inventories, source greps,
-  implementation/call-shape assertions, duplicate contracts, test-only seams,
-  subject-generated expected values, mocks supplying asserted behavior.
-- Fixtures must not fabricate owner receipts/order or claim persistence path
-  never writes.
-- Negative controls must fail at intended guard; names must match exercised behavior.
-- Auditing candidates: use [full checklist](references/audit.md#junk-patterns).
+Check names and negative controls. Reject circular expectations, mocks that supply the answer, implementation coupling, duplicate proof and test-only seams. See [audit examples](references/audit.md#junk-patterns).
 
 ## Retention bar
 
-- Keep independent API, SDK, protocol, config, migration, storage, security,
-  platform, default, prompt-byte, generated-language, package, release,
-  architecture, observable-ordering contracts. Static/slow ≠ disposable.
-- Source inspection must survive identifier-only refactors and guard independent
-  user-facing contract.
-- Baseline failures may be bugs to repair, not tests to delete.
+Apply the [independent contract checks](references/audit.md#retention-bar) before removing coverage.
 
 ## Audit and validation
 
-- Before audit edit: read [candidate evidence and workflow](references/audit.md#candidate-evidence);
-  inspect full owners/callers/history; record remaining proof before deletion.
-- Delete obsolete production seams with tests; never optimize for deletion counts.
-- Follow [proof policy](../openclaw-testing/SKILL.md#proof-policy); preserve active
-  Vitest checkouts; run owner/sibling proof + changed checks; then autoreview.
-- Report causes, retained contracts, proof/cost, production versus test LOC,
-  follow-ups. Commit/push/land only with task authority.
+Before editing, check owners, callers and history. Follow [candidate evidence and validation](references/audit.md#candidate-evidence). Remove obsolete seams with their tests. Use the [local review route](../../../contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) before publication.

@@ -18,6 +18,7 @@ import {
   createTestControlUiSessionPrSubscriptions,
   createTestSessionPrReadSource,
 } from "../control-ui-session-pr-subscriptions.test-support.js";
+import * as oauthLifecycle from "../github-oauth-lifecycle.js";
 import { gitHubPublicApi, githubApiToken } from "../github-public-api.js";
 import { createControlUiRequestOptions } from "./control-ui-request.test-support.js";
 import { controlUiHandlers } from "./control-ui.js";
@@ -268,6 +269,60 @@ describe("controlUi.githubPreview", () => {
     }
   });
 
+  it("logs where a slow detail read waited", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+    try {
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        });
+      const profileId = `ghp_${"b".repeat(32)}`;
+      const identity = {
+        token: "slow-detail-token",
+        selection: { source: "agent-override" as const, profileId, accountId: 102 },
+        cacheScope: "slow-detail",
+        assertSelected: vi.fn(),
+        revalidate: vi.fn(() => sleep(200)),
+        start: async <T>(start: () => T): Promise<Awaited<T>> => await start(),
+      };
+      vi.spyOn(oauthLifecycle, "requestCurrentGitHubOAuthRefresh").mockImplementation(() =>
+        sleep(300),
+      );
+      vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockImplementation(async (params) => {
+        await params.refresh();
+        return identity;
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, slow: { tools: { github: { profileId } } } } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const fetchMock = mockGitHubFetch(issueFields("Slow detail", { body: "", comments: 0 }), {
+        id: 125,
+        private: false,
+        visibility: "public",
+      });
+      const info = vi.fn();
+      const { respond, send } = fixture("githubDetail");
+      const pending = send(
+        { kind: "issue", number: 88122, owner: "openclaw", repo: "openclaw", agentId: "slow" },
+        { context: { getRuntimeConfig: () => cfg, logGateway: { info } } },
+      );
+      await vi.runAllTimersAsync();
+      await pending;
+      expectReply(respond, expect.objectContaining({ title: "Slow detail" }));
+      const checks = identity.revalidate.mock.calls.length;
+      expect(checks).toBe(fetchMock.mock.calls.length + 1);
+      expect(info).toHaveBeenCalledWith("Slow GitHub detail handler", {
+        identityMs: 300,
+        oauthCheckMs: 300,
+        loadMs: checks * 200,
+        tokenReadMs: checks * 200,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { mode: "cli", method: "controlUi.githubPreview" },
     { mode: "cli", method: "controlUi.githubDetail" },
@@ -335,11 +390,9 @@ describe("controlUi.githubPreview", () => {
       expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
       expect(authorizations.every((value) => value === "Bearer detected-cli-token")).toBe(true);
     } else if (mode === "cli-rejected") {
-      // A rate-limited CLI login retries public reads anonymously, like environment tokens.
       expect(authorizations).toContain("Bearer detected-cli-token");
       expect(authorizations.at(-1)).toBeNull();
     } else {
-      // Signed-out hosts never probe gh per read; environment tokens keep their own path.
       expect(prepare).not.toHaveBeenCalled();
       expect(
         authorizations.every((value) =>
@@ -568,7 +621,6 @@ describe("controlUi.sessionPullRequests.subscribe", () => {
       await Promise.resolve();
       expectReply(respond, { subscribed: true });
       expect(broadcastToConnIds).not.toHaveBeenCalled();
-      // After the acknowledgement, the UI sends membership changes without repeating refresh.
       await send(
         { sessionKeys: ["agent:main:main"], passiveSessionKeys: ["agent:main:sidebar"] },
         {

@@ -17,7 +17,6 @@ import {
   createSlackTestAccount,
 } from "./message-handler/prepare.test-helpers.js";
 
-/** Real native receivers and message preparation, with Slack Web API lookups kept local. */
 export async function withSlackIngressIdentityTestHarness(
   { cfg, runtime, stateDir }: { cfg: OpenClawConfig; runtime: PluginRuntime; stateDir: string },
   run: (harness: {
@@ -86,6 +85,7 @@ export async function withSlackIngressIdentityTestHarness(
       contexts.push(result.ctxPayload);
       onPrepared?.();
     }
+    return !result;
   };
   registerSlackMessageEvents({ ctx, handleSlackMessage });
   ingress.attachRelayDispatch(async (inbound) => {
@@ -108,7 +108,6 @@ export async function withSlackIngressIdentityTestHarness(
       contexts,
       receiveSocket: (user) =>
         receive(async (prepared) => {
-          // The SDK emits socket events synchronously; completion belongs to preparation.
           receiver.client.emit("slack_event", { body: envelope(user), ack: async () => {} });
           await prepared;
         }),

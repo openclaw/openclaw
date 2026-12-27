@@ -81,8 +81,6 @@ function readRecordedPackageActivationHelper(record: PackageActivationRecord) {
   const anchor = resolvePackageActivationAnchor(record.descriptor.authority.installKey);
   let helper = resolvePackageActivationHelper(anchor);
   if (record.phase === "preparing") {
-    // Replacement already records the staged helper before its transfer. Expose
-    // that durable locator even when no command-print acknowledgement survived.
     const custody = inspectPackageActivationCustody(anchor, record).find(
       (entry) => entry.name === "helper",
     );
@@ -109,18 +107,12 @@ export function resolvePackageActivationRecoveryCommand(record: PackageActivatio
   );
 }
 
-/**
- * Whether this build sealed the recorded recovery helper. Its own recovery code
- * is then that helper's, so resuming the operation in process runs what the
- * printed recovery command would. Any other build leaves it to that command.
- */
 function isPackageActivationHelperBuild(record: PackageActivationRecord): boolean {
   const { bytes } = readRecordedPackageActivationHelper(record);
   let own: Buffer;
   try {
     own = fs.readFileSync(resolveRuntimeWorkerUrl(packageActivationRuntimeEntrypoint));
   } catch (error) {
-    // A source checkout has no built helper, so it sealed none.
     return ignoreMissingPath(error) ?? false;
   }
   return sealPackageActivationSqliteLibrary(own, readPackageActivationSqliteLibrary(bytes)).equals(
@@ -131,20 +123,11 @@ function isPackageActivationHelperBuild(record: PackageActivationRecord): boolea
 const REINSTALL_NEXT_STEP =
   "reinstall openclaw with your package manager (https://docs.openclaw.ai/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun), then run openclaw update, which retires the superseded operation";
 
-/**
- * Says how resuming a killed publication ends, or nothing when this update must
- * not resume it. Resuming runs the recovery the printed command runs, under a
- * fresh claim on the recorded lease store: that claim is what proves the original
- * updater gone, so the store must be the recorded one. It never replaces an
- * installed package: the untouched previous one stays and the publication aborts,
- * or none is installed and the recorded candidate is published into the gap.
- */
 export function inspectResumablePackagePublication(
   journal: Pick<PackageActivationJournal, "inspectRemount">,
   record: PackageActivationRecord,
 ): "abort" | "publish" | undefined {
   const installed = packageActivationIdentityOrAbsent(record.descriptor.authority.installKey, true);
-  // Only a publication under way displaces the package it then replaces.
   const resumable =
     installed === null
       ? record.phase === "publishing"
@@ -164,7 +147,6 @@ export function inspectResumablePackagePublication(
   return installed === null ? "publish" : "abort";
 }
 
-/** Adds what resuming a killed publication did to the settlement that closed it. */
 export function noteResumedPackagePublication<T extends { detail: string | undefined }>(
   settled: T,
   outcome: "abort" | "publish",
@@ -178,7 +160,6 @@ export function noteResumedPackagePublication<T extends { detail: string | undef
   return { ...settled, resumed, detail: settled.detail ? `${resumed} ${settled.detail}` : resumed };
 }
 
-/** A dry run's settlement: what a real update would resume, which it cannot claim to prove. */
 export function previewResumedPackagePublication(
   record: PackageActivationRecord,
   outcome: "abort" | "publish",
@@ -196,9 +177,7 @@ export function previewResumedPackagePublication(
   );
 }
 
-/** A resumption its own recovery refused: keep the reason and name a step that works. */
 export function refusePackagePublicationResume(record: PackageActivationRecord, cause: unknown) {
-  // Losing the claim is its own refusal, with its own next step.
   return cause instanceof UpdateCommandRecoveryPendingError
     ? cause
     : new Error(
@@ -207,7 +186,6 @@ export function refusePackagePublicationResume(record: PackageActivationRecord, 
       );
 }
 
-/** Without the recorded lease store, replaced or missing, nothing proves the original updater gone. */
 export function explainLostPublicationLease(error: unknown): unknown {
   return error instanceof Error &&
     "code" in error &&
@@ -296,7 +274,6 @@ export async function preparePackageActivationJournal(
       "candidate package fingerprint incomplete; activation requires the directory identity, package version and launchers; full package contents are unverified",
     );
   }
-  // Optional content verification must not consume the launcher reader's deadline.
   const reader = createPackageIntegrityReader();
   const launchers = [];
   for (const entry of params.launchers) {
@@ -318,8 +295,6 @@ export async function preparePackageActivationJournal(
   ) {
     throw new Error("Package publication recovery requires same-filesystem directories.");
   }
-  // A completed receipt may be replaced only by this new, genuinely admitted
-  // operation under its current fence. Legacy/incomplete artifacts refuse.
   assertPackageActivationLayout(anchor);
   const priorJournal = fs.lstatSync(resolvePackageActivationControl(anchor), {
     throwIfNoEntry: false,
@@ -368,7 +343,6 @@ export async function preparePackageActivationJournal(
     identity: entry.identity,
     sourceParentIdentity: packageActivationIdentity(path.dirname(entry.source), "parent"),
   }));
-  // Preflight the sealed helper before creating any blocking recovery artifact.
   const source = resolveRuntimeWorkerUrl(packageActivationRuntimeEntrypoint);
   if (!source.pathname.endsWith(".mjs")) {
     throw new Error("Package publication recovery requires its built sealed helper.");
@@ -376,9 +350,6 @@ export async function preparePackageActivationJournal(
   const helperBytes = sealPackageActivationSqliteLibrary(fs.readFileSync(source), sqliteLibrary);
   assertCurrent();
   assertRuntime();
-  // These objects remain inside the existing stage cleanup owner's prefix
-  // until the stable slot records their exact identities. A failed replacement
-  // cannot create blocking artifacts over the prior completion receipt.
   const stagedAnchor = await fsp.mkdtemp(path.join(path.dirname(stageRoot), ".activation-anchor-"));
   const anchorIdentity = packageActivationIdentity(stagedAnchor, true);
   const stagedControl = await fsp.mkdtemp(
@@ -393,8 +364,6 @@ export async function preparePackageActivationJournal(
   } finally {
     fs.closeSync(helperFd);
   }
-  // The durable journal may refer to these staged objects immediately after
-  // its CAS. Persist their contents and names before handing cleanup custody off.
   for (const directory of new Set([
     stagedAnchor,
     path.dirname(stagedHelper),
@@ -462,7 +431,6 @@ export async function preparePackageActivationJournal(
     params.options.onPrepared(`${command} status`),
   );
   const initial = journal.read();
-  // Carry in-process entry observations without expanding the durable journal.
   initial.descriptor.previous = params.previous;
   initial.descriptor.candidate = candidate;
   return { anchor, journal, command, initial };

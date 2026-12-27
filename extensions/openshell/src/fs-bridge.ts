@@ -116,8 +116,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       }
       throw error;
     }
-    // Mirror mode treats local state as canonical. Syncing may fail, but must
-    // never downgrade the exclusive local create to an overwriting write.
     await this.backend.syncLocalPathToRemote(hostPath, target.containerPath);
     return "created";
   }
@@ -278,8 +276,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private resolveTarget(params: { filePath: string; cwd?: string }): ResolvedMountPath {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const workspaceContainerRoot = this.sandbox.containerWorkdir.replace(/\\/g, "/");
-    // The caller's whitespace is part of the filesystem identity; only the
-    // invocation base goes through the trimming resolver.
     const input = params.filePath;
 
     const containerMounts = this.containerMounts();
@@ -337,8 +333,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const cwd = params.cwd ? path.resolve(params.cwd) : workspaceRoot;
     const hostPath = path.isAbsolute(input) ? path.resolve(input) : path.resolve(cwd, input);
 
-    // Resolve protected host aliases before the writable workspace that contains
-    // them; virtual mount shadows still resolve through the container table below.
     for (const mount of containerMounts) {
       if (isPathInside(mount.value.hostRoot, hostPath)) {
         const relative = path
@@ -368,7 +362,6 @@ async function removeLocalRootPath(params: {
     if (params.force === false) {
       await fsPromises.lstat(params.target.hostPath);
     }
-    // Clearing a mounted root removes its contents while retaining the mount directory.
     const targets =
       params.recursive && !relativePath
         ? (await root.list("")).map((name) =>
@@ -393,7 +386,6 @@ async function removeLocalRootPath(params: {
 
 function relativeToRoot(target: ResolvedMountPath, hostPath: string): string {
   const relativePath = path.relative(target.mountHostRoot, hostPath);
-  // Computed relative names must not trigger home expansion.
   return relativePath ? `.${path.sep}${relativePath}` : "";
 }
 

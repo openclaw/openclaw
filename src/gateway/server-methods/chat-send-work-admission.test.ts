@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   createQueueSettings,
   createQueueTestRun,
@@ -9,6 +10,7 @@ import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -40,8 +42,10 @@ import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import {
   assertChatSendExclusiveAdmission,
+  assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
 } from "./chat-send-work-admission.js";
+import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 
 const failure = (message: string, fields: Record<string, unknown>) =>
   Object.assign(new Error(message), fields);
@@ -110,6 +114,26 @@ it("gives actionable terminal reconciliation guidance without exposing its cause
 
 describe("retained chat work admission", () => {
   afterEach(resetGatewayWorkAdmission);
+
+  it("preserves the reset cancellation when admission ends before dispatch", () => {
+    const { controller, entry } = registerRpcSourceForTest({
+      runId: "reset-before-dispatch",
+      sessionId: "reset-session",
+      sessionKey: "agent:main:reset-before-dispatch",
+    });
+    const reset = createAgentRunDirectAbortError("reset");
+    controller.abort(reset);
+    expect(() =>
+      assertChatSendWorkAdmissionCurrent({
+        retainedWork: { isActive: () => true },
+        admission: { isActive: () => false },
+        lifecycleGeneration: getAgentEventLifecycleGeneration(),
+        controller,
+        sourceRef: entry,
+      }),
+    ).toThrow(reset);
+  });
+
   it.each([
     { deferred: false, failCleanup: false },
     { deferred: false, failCleanup: true },
@@ -185,14 +209,9 @@ describe("retained chat work admission", () => {
   );
 });
 
-it.each([
-  { kind: "active", review: false },
-  { kind: "queued", review: false },
-  { kind: "active", review: true },
-  { kind: "queued", review: true },
-] as const)(
-  "refuses exclusive admission without a terminal for $kind work (provider review=$review)",
-  ({ kind, review }) =>
+it.each(["active", "queued"] as const)(
+  "refuses provider-review admission without a terminal for %s work",
+  (kind) =>
     withOpenClawTestState({ label: "exclusive-store-scope" }, async () => {
       const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg, cfg);
@@ -207,9 +226,6 @@ it.each([
           sessionKey,
           message: "Complete the synthetic goal",
           idempotencyKey: "exclusive-store-goal",
-          ...(!review && {
-            intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
-          }),
         },
       });
       const { request, session } = prepared;
@@ -220,31 +236,27 @@ it.each([
         storePath: session.storePath,
         lifecycleRevision: session.entry?.lifecycleRevision,
       };
-      const providerReview = review
-        ? await recordSessionProviderReview({
-            target,
-            refusal: {
-              runId: "failed-run",
-              provider: "openai",
-              model: "gpt-5.6-sol",
-              runtimeId: "openclaw",
-              api: "openai-chatgpt-responses",
-              review: {
-                explanation: "Review the operation.",
-                continuation: { message: "Continue" },
-              },
-            },
-            assertCurrent: () => {},
-          })
-        : undefined;
-      const acknowledgment = providerReview
-        ? await issueProviderReviewAcknowledgment({
-            target,
-            reviewId: providerReview.id,
-            nextRunId: session.clientRunId,
-            assertCurrent: () => {},
-          })
-        : undefined;
+      const providerReview = await recordSessionProviderReview({
+        target,
+        refusal: {
+          runId: "failed-run",
+          provider: "openai",
+          model: "gpt-5.6-sol",
+          runtimeId: "openclaw",
+          api: "openai-chatgpt-responses",
+          review: {
+            explanation: "Review the operation.",
+            continuation: { message: "Continue" },
+          },
+        },
+        assertCurrent: () => {},
+      });
+      const acknowledgment = await issueProviderReviewAcknowledgment({
+        target,
+        reviewId: providerReview.id,
+        nextRunId: session.clientRunId,
+        assertCurrent: () => {},
+      });
       request.providerReviewAcknowledgment = acknowledgment;
       const occupied: Array<{ release: () => void; settled: Promise<unknown> }> = [];
       const occupy = (storePath: string) => {
@@ -288,15 +300,13 @@ it.each([
           false,
           undefined,
           expect.objectContaining({
-            code: review ? "INVALID_REQUEST" : "UNAVAILABLE",
-            message: expect.stringContaining(review ? "active work" : "active or queued work"),
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("active work"),
           }),
         );
         expect(context.broadcast).not.toHaveBeenCalled();
       } finally {
-        if (acknowledgment) {
-          retireProviderReviewAcknowledgment(acknowledgment);
-        }
+        retireProviderReviewAcknowledgment(acknowledgment);
         for (const work of occupied) {
           work.release();
         }

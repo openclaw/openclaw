@@ -1,4 +1,3 @@
-// Windows Doctor service-token tests cover detailed SecretRef diagnostic rendering.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 

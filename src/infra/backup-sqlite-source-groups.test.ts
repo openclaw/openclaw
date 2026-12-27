@@ -40,7 +40,6 @@ it("refuses an alias checkpoint that truncates its WAL during capture", async ()
         const reader = new DatabaseSync(ownerPath, { readOnly: true });
         try {
           reader.exec("BEGIN; PRAGMA schema_version;");
-          // Separate processes have separate WAL-index mappings for the two pathnames.
           const output = execFileSync(
             process.execPath,
             [

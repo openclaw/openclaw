@@ -63,7 +63,6 @@ it("keeps a superseded startup failure from unstarting the next turn", async () 
 
   const supersededStart = gate.startNow();
   await Promise.resolve();
-  // Final delivery cancels, then the next queued turn reopens the gate.
   gate.cancel();
   gate.reset();
   await expect(gate.startNow()).resolves.toBeUndefined();

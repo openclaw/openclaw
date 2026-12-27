@@ -45,7 +45,6 @@ describe("chat appearance preferences", () => {
     expect(terminal!.value).toBe("Iosevka");
     expect(props.onAppearanceChange).not.toHaveBeenCalled();
 
-    // Complete a lazy catalog even if another test already registered this one.
     registerEnglishCatalog(() => registerTerminalEnglish());
     flush();
     expect(terminal!.value).toBe("Iosevka");

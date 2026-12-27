@@ -1,4 +1,3 @@
-// Resolves npm commands without Windows shell lookup or a Node dependency under Bun.
 import fs from "node:fs";
 import path from "node:path";
 import { resolveBundledNpmCommand } from "../src/infra/npm-command.ts";
@@ -26,7 +25,6 @@ type NpmRunner = {
   windowsVerbatimArguments?: boolean;
 };
 
-/** Resolves bundled npm under Bun, or npm from the selected Node toolchain. */
 export function resolveNpmRunner(params: NpmRunnerParams = {}): NpmRunner {
   const execPath = params.execPath ?? process.execPath;
   const npmArgs = params.npmArgs ?? [];

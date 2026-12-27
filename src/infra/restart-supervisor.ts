@@ -1,4 +1,3 @@
-// Platform adapter for a restart already authorized by the restart owner.
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -113,9 +112,6 @@ export function restartGatewayViaSupervisor(): RestartAttempt {
     return { ok: true, method: "launchctl" };
   }
 
-  // kickstart fails when the service was previously booted out (deregistered from launchd).
-  // Fall back to bootstrap, which loads RunAtLoad agents without a follow-up kickstart.
-  // Use env HOME to match how launchd.ts resolves the plist install path.
   const home = process.env.HOME?.trim() || os.homedir();
   const plistPath = path.join(home, "Library", "LaunchAgents", `${label}.plist`);
   const bootstrapArgs = ["bootstrap", domain, plistPath];

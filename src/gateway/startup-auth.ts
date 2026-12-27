@@ -1,4 +1,3 @@
-// Merges auth overrides, resolves secret refs, validates weak secrets, and generates fallbacks.
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -23,7 +22,6 @@ import {
 const HOOKS_GATEWAY_AUTH_REUSE_WARNING =
   "Security warning: hooks.token matches active Gateway shared-secret auth. Startup continues for compatibility; rotate hooks.token or Gateway auth. Run openclaw security audit for a full report, and run openclaw doctor --fix when the reused hooks.token is persisted in config.";
 
-/** Merge sparse runtime Tailscale overrides into persisted Gateway Tailscale config. */
 export function mergeGatewayTailscaleConfig(
   base?: GatewayTailscaleConfig,
   override?: GatewayTailscaleConfig,
@@ -66,7 +64,6 @@ function warnHooksTokenReuseGatewayAuth(params: {
   params.warn(HOOKS_GATEWAY_AUTH_REUSE_WARNING);
 }
 
-/** Check every source that can satisfy token auth before startup generates one. */
 function hasGatewayTokenCandidate(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -86,17 +83,12 @@ function hasGatewayTokenCandidate(params: {
   return token.hasSecretRef || Boolean(token.value);
 }
 
-/** Ensure startup has effective Gateway auth, generating only an ephemeral token if needed. */
 export async function ensureGatewayStartupAuth(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   authOverride?: GatewayAuthConfig;
   tailscaleOverride?: GatewayTailscaleConfig;
   warn?: (message: string) => void;
-  /**
-   * Legacy startup option retained for external callers. Startup-generated auth
-   * is runtime-only; durable auth changes must go through explicit config tools.
-   */
   persist?: boolean;
   baseHash?: string;
 }): Promise<{
@@ -118,8 +110,6 @@ export async function ensureGatewayStartupAuth(params: {
     Boolean(normalizeOptionalString(params.authOverride?.token)) || tokenAlreadySubstituted;
   const hasPasswordOverride =
     Boolean(normalizeOptionalString(params.authOverride?.password)) || passwordAlreadySubstituted;
-  // Resolve only refs that can satisfy the effective mode; inactive refs stay
-  // as refs so startup does not require unrelated secret providers.
   const [resolvedTokenRefValue, resolvedPasswordRefValue] = await Promise.all([
     resolveGatewayTokenSecretRefValue({
       cfg: params.cfg,

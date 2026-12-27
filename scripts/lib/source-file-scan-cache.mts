@@ -1,4 +1,3 @@
-// Caches source file discovery and bounded-concurrency reads for guard scripts.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import pMap from "p-map";
@@ -66,10 +65,10 @@ function assertSourceFileWithinLimit(relativeFile: string, bytes: number, maxFil
   );
 }
 
-/** Maps sorted source files without retaining their contents in the scan cache. */
 export async function mapSourceFileContents<T>(
   params: SourceScanParams,
   map: (file: SourceFileContent) => T,
+  includeFile?: (relativeFile: string) => boolean,
 ) {
   const files = (
     await Promise.all(
@@ -78,6 +77,7 @@ export async function mapSourceFileContents<T>(
   )
     .flat()
     .map((filePath) => ({ filePath, relativeFile: normalizeRepoPath(params.repoRoot, filePath) }))
+    .filter(({ relativeFile }) => !includeFile || includeFile(relativeFile))
     .toSorted((left, right) => left.relativeFile.localeCompare(right.relativeFile));
 
   const readFile = params.readFile ?? fs.readFile;
@@ -102,7 +102,6 @@ export async function mapSourceFileContents<T>(
   );
 }
 
-/** Collects sorted source files and cached contents for configured scan roots. */
 export async function collectSourceFileContents(params: SourceScanParams) {
   const useCache = !params.readFile;
   const cacheKey = JSON.stringify({

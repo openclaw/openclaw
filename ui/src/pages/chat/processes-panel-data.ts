@@ -38,7 +38,6 @@ const EMPTY_PROCESSES: ProcessSnapshot = {
 type SharedObservation = { data: ProcessObservation; listeners: Set<() => void> };
 const observations = new WeakMap<ApplicationContext["sessions"], Map<string, SharedObservation>>();
 
-/** Visible presentations of the same session share its snapshot, read and timer. */
 export class ProcessesPanelData {
   private readonly entries: Map<string, SharedObservation>;
   private entry: SharedObservation | null = null;
@@ -114,7 +113,6 @@ export class ProcessesPanelData {
   }
 
   dispose(): void {
-    // A closed presentation retires independently of other shared consumers.
     this.lifetime.resolve();
     this.lifetime = Promise.withResolvers<void>();
     if (this.entry) {
@@ -129,7 +127,6 @@ export class ProcessesPanelData {
   }
 }
 
-/** Observes the process owner without draining agent output. */
 class ProcessObservation {
   rows: readonly SessionProcessSummary[] = [];
   loading = false;
@@ -152,6 +149,7 @@ class ProcessObservation {
           : null;
   }
   readonly stopping = new Set<string>();
+  private readonly acceptedStops = new Set<string>();
   private sessionId: string | null = null;
   private scope: SessionConnectionScope | null = null;
   private generation = 0;
@@ -179,7 +177,6 @@ class ProcessObservation {
     private readonly input: ProcessesPanelInput,
     private readonly changed: () => void,
   ) {
-    // Connection edges retire observation scopes synchronously, including while hidden.
     this.unsubscribe = context.gateway.subscribe(() => this.reconcile());
     this.unsubscribeEvents = context.gateway.subscribeEvents(({ event, payload }) => {
       if (!isRecord(payload)) {
@@ -274,6 +271,7 @@ class ProcessObservation {
     this.refreshAgain = false;
     this.clearTimer();
     this.loading = true;
+    const acceptedStops = new Set(this.acceptedStops);
     const pending = scope.client
       .request<SessionsProcessesListResult>("sessions.processes.list", this.target())
       .then((result) => {
@@ -292,8 +290,10 @@ class ProcessObservation {
           this.actionInstanceId = null;
         }
         for (const id of this.stopping) {
-          if (!this.rows.some((row) => row.instanceId === id && row.status === "running")) {
+          const row = this.rows.find((item) => item.instanceId === id);
+          if (row?.status !== "running" || (row.canStop && acceptedStops.has(id))) {
             this.stopping.delete(id);
+            this.acceptedStops.delete(id);
           }
         }
       })
@@ -309,6 +309,7 @@ class ProcessObservation {
           this.actionError = null;
           this.actionInstanceId = null;
           this.stopping.clear();
+          this.acceptedStops.clear();
           this.hasResult = false;
           this.truncated = false;
         }
@@ -324,8 +325,6 @@ class ProcessObservation {
         }
         this.loading = false;
         this.changed();
-        // A change during the read needs a fresh authorized snapshot, even if
-        // the old read was denied. A denial alone does not restart polling.
         if (this.refreshAgain) {
           void this.refresh();
         } else if (!accessDenied) {
@@ -383,8 +382,9 @@ class ProcessObservation {
         this.changed();
         return;
       }
-      // Join a prior snapshot before observing the stop; a stale read must not
-      // be mistaken for its acknowledgment. The owner reports actual exit later.
+      if (this.stopping.has(row.instanceId)) {
+        this.acceptedStops.add(row.instanceId);
+      }
       await this.pending;
       if (this.current(generation)) {
         await this.refresh();
@@ -403,8 +403,6 @@ class ProcessObservation {
       }
       this.changed();
       if (denied) {
-        // A denied write does not prove read access was revoked. Reconcile the
-        // current output and Stop authority without repeating the mutation.
         await this.pending;
         if (this.current(generation)) {
           await this.refresh();
@@ -439,10 +437,10 @@ class ProcessObservation {
     this.rows = [];
     this.sessionId = null;
     this.stopping.clear();
+    this.acceptedStops.clear();
     this.loading = false;
     this.hasResult = false;
     this.truncated = false;
-    // A pending reconnect must not restore cached output after access was denied.
     this.readError = this.readDenied ? this.readError : null;
     this.actionError = null;
     this.actionInstanceId = null;

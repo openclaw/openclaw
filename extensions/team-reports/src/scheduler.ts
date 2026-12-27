@@ -75,7 +75,6 @@ export class TeamReportsScheduler {
       throw new Error("Team Reports scheduler cannot be started again");
     }
     this.accepting = true;
-    // Keep manual generation and stored-report readers available without arming collection.
     if (!this.options.config.schedule.enabled) {
       return;
     }
@@ -223,8 +222,6 @@ export class TeamReportsScheduler {
     if (this.active) {
       if (!this.deferred.has(kind)) {
         this.deferred.add(kind);
-        // A retry is a duration, not a wall-clock instant: the host anchors delayMs on its
-        // elapsed clock, so a backward wall-clock correction cannot postpone the retry.
         this.schedule(`deferred:${kind}`, { delayMs: DEFERRED_RETRY_MS }, () => {
           this.deferred.delete(kind);
           return this.tick(kind);
@@ -232,7 +229,6 @@ export class TeamReportsScheduler {
       }
       return;
     }
-    // Recover yesterday in the first scheduled run, using the worker's accepted-day reuse.
     const catchUpDay = this.catchUpDay;
     this.catchUpDay = undefined;
     const runKind = catchUpDay ? "closed-day" : kind;
