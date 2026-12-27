@@ -72,7 +72,7 @@ suite.define(() => {
   );
 
   it.each([820, 1280])(
-    "keeps the Effort trigger at the Default width for shorter levels at %s px",
+    "keeps the Effort trigger one width for every level at %s px",
     async (width) => {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
@@ -85,7 +85,18 @@ suite.define(() => {
           await effort.waitFor();
           await page.evaluate(() => document.fonts.ready);
           const widths = new Map<string, number | undefined>();
-          for (const name of ["Default", "Off", "Low", "High", "Ultra"]) {
+          for (const name of [
+            "Default",
+            "Off",
+            "Minimal",
+            "Low",
+            "Medium",
+            "High",
+            "Extra high",
+            "Adaptive",
+            "Max",
+            "Ultra",
+          ]) {
             await label.evaluate((element, text) => (element.textContent = text), name);
             widths.set(name, Math.round((await effort.boundingBox())?.width ?? 0));
           }
