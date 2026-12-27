@@ -14,7 +14,9 @@ import { createModelVisibilityPolicy } from "../../agents/model-visibility-polic
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -32,12 +34,39 @@ export function resolveActiveMediaModel(
     : undefined;
 }
 
+export function resolveReplyChannelModel(
+  params: Parameters<typeof resolveSessionChannelModelOverride>[0] & {
+    agentId: string;
+    aliasIndex: ModelAliasIndex;
+    defaultProvider: string;
+    hasTurnOverride: boolean;
+  },
+) {
+  if (
+    !params.cfg.channels?.modelByChannel ||
+    params.hasTurnOverride ||
+    params.sessionEntry?.modelSelectionLocked
+  ) {
+    return null;
+  }
+  const override = resolveSessionChannelModelOverride(params);
+  return override
+    ? resolveModelRefFromString({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        raw: override.model,
+        defaultProvider: params.defaultProvider,
+        aliasIndex: params.aliasIndex,
+      })
+    : null;
+}
+
 export function resolvePreprocessingReplyModels(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey?: string;
   sessionEntry?: SessionEntry;
-  ctx: Pick<MsgContext, "CommandBody" | "ModelParentSessionKey" | "ParentSessionKey" | "media">;
+  ctx: MsgContext;
   hasInlineImages?: boolean;
   aliasIndex: ModelAliasIndex;
   defaultProvider: string;
@@ -51,7 +80,8 @@ export function resolvePreprocessingReplyModels(params: {
     params.hasInlineImages ||
     normalizeMediaFacts(ctx.media).some((fact) => resolveMediaFactKind(fact) !== "video") ||
     hasGlobalHooks("before_model_resolve") ||
-    cfg.channels?.modelByChannel ||
+    (cfg.channels?.modelByChannel && !sessionEntry && !sessionKey) ||
+    (params.turnModel && sessionEntry?.modelSelectionLocked) ||
     ctx.ModelParentSessionKey ||
     ctx.ParentSessionKey ||
     sessionEntry?.parentSessionKey ||
@@ -67,13 +97,27 @@ export function resolvePreprocessingReplyModels(params: {
   ) {
     return undefined;
   }
+  const channel = cfg.channels?.modelByChannel
+    ? resolveReplyChannelModel({
+        cfg,
+        agentId,
+        aliasIndex,
+        defaultProvider,
+        sessionEntry,
+        sessionKey,
+        ctx,
+        groupResolution: resolveGroupSessionKey(ctx) ?? undefined,
+        hasTurnOverride: Boolean(params.turnModel),
+      })
+    : null;
   const selected =
     params.turnModel ??
     (override.hasSessionModelOverride
       ? resolveSessionModelRef(cfg, sessionEntry, agentId)
-      : params.defaultModel
-        ? { provider: defaultProvider, model: params.defaultModel }
-        : undefined);
+      : (channel?.ref ??
+        (params.defaultModel
+          ? { provider: defaultProvider, model: params.defaultModel }
+          : undefined)));
   if (!selected) {
     return undefined;
   }

@@ -14,14 +14,21 @@ function resolve(options: {
   allowed?: string;
   media?: MsgContext["media"];
   images?: boolean;
+  channel?: string;
+  sessionKey?: string;
 }) {
   return resolvePreprocessingReplyModels({
     cfg: options.cfg ?? {},
     agentId: "main",
+    sessionKey: options.sessionKey,
     ...(options.entry
       ? { sessionEntry: { sessionId: "s", updatedAt: 1, ...options.entry } as SessionEntry }
       : {}),
-    ctx: { CommandBody: options.body ?? "what is this?", media: options.media },
+    ctx: {
+      Provider: options.channel,
+      CommandBody: options.body ?? "what is this?",
+      media: options.media,
+    },
     hasInlineImages: options.images,
     aliasIndex: { byAlias: new Map(), byKey: new Map() },
     defaultProvider: gemini.provider,
@@ -129,4 +136,28 @@ it("does not guess for a recovered fallback without a saved source", () => {
     modelOverrideFallbackOriginModel: "gpt-4.1",
   };
   expect(resolve({ entry })).toBeUndefined();
+});
+
+it("ignores model mappings for another channel", () => {
+  const cfg = { channels: { modelByChannel: { discord: { "*": "openai/gpt-4.1" } } } };
+  expect(resolve({ cfg, channel: "telegram", entry: {} })).toEqual([gemini]);
+});
+
+it("uses the applicable channel mapping unless the session overrides it", () => {
+  const cfg = { channels: { modelByChannel: { telegram: { "*": "google/gemini-3.5-pro" } } } };
+  const options = { cfg, channel: "telegram", entry: {} };
+  expect(resolve(options)).toEqual([{ provider: "google", model: "gemini-3.5-pro" }]);
+  expect(
+    resolve({
+      ...options,
+      entry: { providerOverride: "openai", modelOverride: "gpt-4.1", modelOverrideSource: "user" },
+    }),
+  ).toEqual([{ provider: "openai", model: "gpt-4.1" }]);
+});
+
+it("uses the mapped non-video model even on the first turn unless selection is locked", () => {
+  const cfg = { channels: { modelByChannel: { telegram: { "*": "openai/gpt-4.1" } } } };
+  const first = { cfg, channel: "telegram", sessionKey: "agent:main:main" };
+  expect(resolve(first)).toEqual([{ provider: "openai", model: "gpt-4.1" }]);
+  expect(resolve({ ...first, entry: { modelSelectionLocked: true } })).toEqual([gemini]);
 });

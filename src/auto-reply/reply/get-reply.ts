@@ -10,13 +10,11 @@ import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
-import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
@@ -68,6 +66,7 @@ import { runPreparedReply } from "./get-reply-run.js";
 import {
   resolveActiveMediaModel,
   resolvePreprocessingReplyModels,
+  resolveReplyChannelModel,
 } from "./get-reply-turn-model.js";
 import {
   prepareInternalGetReplyOptions,
@@ -613,25 +612,17 @@ async function resolveReplyFromConfig(
       }
     }
 
-    const channelModelOverride = cfg.channels?.modelByChannel
-      ? resolveSessionChannelModelOverride({
-          cfg,
-          sessionEntry,
-          sessionKey,
-          ctx: sessionCtx,
-          groupResolution,
-        })
-      : null;
-    const resolvedChannelModelOverride =
-      channelModelOverride && !hasResolvedTurnModelOverride && !sessionModelSelectionLocked
-        ? resolveModelRefFromString({
-            cfg,
-            agentId,
-            raw: channelModelOverride.model,
-            defaultProvider,
-            aliasIndex,
-          })
-        : null;
+    const resolvedChannelModelOverride = resolveReplyChannelModel({
+      cfg,
+      agentId,
+      aliasIndex,
+      defaultProvider,
+      sessionEntry,
+      sessionKey,
+      ctx: sessionCtx,
+      groupResolution,
+      hasTurnOverride: hasResolvedTurnModelOverride,
+    });
     const primaryProvider = resolvedChannelModelOverride?.ref.provider ?? defaultProvider;
     const primaryModel = resolvedChannelModelOverride?.ref.model ?? defaultModel;
     const {

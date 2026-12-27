@@ -414,3 +414,38 @@ describe("Google Fast mode", () => {
     expect(resolveFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
   });
 });
+
+it.each(["google-generative-ai", "openclaw-google-generative-ai-transport"])(
+  "retains a description without disabling native input for %s",
+  (api) => {
+    const model = {
+      provider: "google",
+      modelId: "gemini-2.5-flash",
+      api,
+      mimeType: "video/mp4",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    };
+    expect(supportsNativeVideoInput(model)).toBe(true);
+    expect(supportsNativeVideoInput({ ...model, forDescriptionSkip: true })).toBe(false);
+  },
+);
+
+it("resolves Helium catalog hints but honors an explicit GenerateContent route", () => {
+  const ctx = {
+    provider: "google",
+    modelId: "gemini-helium",
+    api: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    mimeType: "video/mp4",
+    forDescriptionSkip: true,
+  };
+  expect(supportsNativeVideoInput({ ...ctx, catalogRoute: {} })).toBe(true);
+  expect(
+    supportsNativeVideoInput({
+      ...ctx,
+      catalogRoute: {
+        providerConfig: { api: "google-generative-ai", baseUrl: ctx.baseUrl, models: [] },
+      },
+    }),
+  ).toBe(false);
+});

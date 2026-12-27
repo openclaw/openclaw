@@ -287,6 +287,12 @@ describe("automatic media selection", () => {
   );
 
   it.each([
+    {
+      name: "keeps it when GenerateContent may evict an 8 MiB clip",
+      api: "google-generative-ai",
+      size: 8,
+      calls: 1,
+    },
     { name: "skips it when the reply model receives the video", calls: 0 },
     {
       name: "keeps it when the reply model cannot receive video",
@@ -306,7 +312,7 @@ describe("automatic media selection", () => {
     catalog = [
       {
         ...catalogModel("google", model),
-        api: "google-interactions",
+        api: "api" in options ? options.api : "google-interactions",
         baseUrl:
           "baseUrl" in options
             ? options.baseUrl

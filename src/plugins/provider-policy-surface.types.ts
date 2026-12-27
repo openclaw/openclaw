@@ -94,6 +94,8 @@ export type BundledProviderPolicySurface = ProviderPolicySurface & {
     api: string;
     baseUrl?: string;
     mimeType?: string;
+    forDescriptionSkip?: boolean;
+    catalogRoute?: { providerConfig?: ModelProviderConfig };
   }) => boolean;
   projectRealtimeVoicePublicProjection?: (
     ctx: ProviderProjectRealtimeVoicePublicConfigContext,

@@ -352,6 +352,16 @@ async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boo
   return params.replyModels.every(({ provider, model }) => {
     const entry = findModelInCatalog(catalog, provider, model);
     const api = entry?.api;
+    // Conflicting catalog snapshots are not reliable enough to skip the fallback.
+    const active = params.activeModel;
+    if (
+      active?.provider === provider &&
+      active.model === model &&
+      active.api &&
+      active.api !== api
+    ) {
+      return false;
+    }
     if (!entry || api === undefined) {
       return false;
     }
@@ -364,6 +374,8 @@ async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boo
           api,
           baseUrl: entry.baseUrl,
           mimeType,
+          forDescriptionSkip: true,
+          catalogRoute: { providerConfig: params.cfg.models?.providers?.[entry.provider] },
         }) === true,
     );
   });
