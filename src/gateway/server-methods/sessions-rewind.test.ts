@@ -692,6 +692,36 @@ describe("session message-cut methods", () => {
     },
   );
 
+  it("forks a created session with the communication settings it follows", async () => {
+    const key = "agent:main:dashboard:created";
+    const created = { agentId: "main", sessionKey: key, sessionId: "created" };
+    await upsertSessionEntryCore(created, {
+      sessionId: created.sessionId,
+      updatedAt: 1,
+      communication: { send: "never" },
+      $creatorSession: {
+        sessionKey: "agent:main:dashboard:creator",
+        sessionId: "creator",
+        requesterSenderIsOwner: false,
+        spawnDepth: 1,
+        communication: { send: "always", receive: "ask" },
+      },
+    });
+    await appendTranscriptMessage(created, {
+      eventId: "created-user",
+      message: { role: "user", content: "question" },
+      parentId: null,
+    });
+    const fork = await invoke("sessions.fork", "created-user", {
+      params: { sessionKey: key, entryId: "created-user" },
+    });
+    expectReplyFields(fork, { sessionKey: expect.any(String) });
+    const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
+    const forkEntry = await readEntry(forkKey ?? "");
+    expect(forkEntry?.communication).toEqual({ send: "never", receive: "ask" });
+    expect(forkEntry?.$creatorSession).toBeUndefined();
+  });
+
   it("restores editor text and deduplicated inbound media for rewind and fork", async () => {
     await patchSessionEntryCore(sourceScope, () => ({
       sandboxMode: "off",

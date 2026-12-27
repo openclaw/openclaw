@@ -7,6 +7,7 @@ import type {
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import type { SessionCommunicationPolicy } from "../../../packages/gateway-protocol/src/session-communication.js";
 import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
@@ -195,7 +196,20 @@ export type SessionCreatorSource = {
   sessionId: string;
   requesterSenderIsOwner: boolean;
   spawnDepth: number;
+  communication?: SessionCommunicationPolicy;
 };
+
+export function inheritSessionCommunication(
+  source:
+    | {
+        communication?: SessionCommunicationPolicy;
+        $creatorSession?: SessionCreatorSource;
+      }
+    | undefined,
+): { communication?: SessionCommunicationPolicy } {
+  const communication = { ...source?.$creatorSession?.communication, ...source?.communication };
+  return Object.keys(communication).length > 0 ? { communication } : {};
+}
 
 export function resolveSessionLimitSource(
   entry: { $creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,

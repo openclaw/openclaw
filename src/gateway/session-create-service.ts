@@ -24,7 +24,10 @@ import { SessionEntryCreationNotCommittedError } from "../config/sessions/sessio
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import { buildSessionParentLink } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
-import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
+import {
+  buildSessionCreationStamp,
+  inheritSessionCommunication,
+} from "../config/sessions/session-entry-provenance.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   createInternalHookEvent,
@@ -833,7 +836,10 @@ async function createGatewaySessionInScope(
           ...(creation && createdNewEntry
             ? buildSessionCreationStamp({
                 ...creation,
-                creatorSession,
+                creatorSession: creatorSession && {
+                  ...creatorSession,
+                  ...inheritSessionCommunication(currentParentSessionEntry),
+                },
                 sandbox: creationSandbox,
                 incognito,
               })

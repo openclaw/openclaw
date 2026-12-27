@@ -751,6 +751,7 @@ it("creates an independent session as a root that keeps its creator's limits", a
 }) => {
   const marker = "PROVENANCE_SOURCE_independent_root";
   const creatorKey = "agent:main:dashboard:independent-root";
+  const communication = { send: "always", receive: "ask" };
   const opening = `${marker}_OPENING`;
   const nested = `${marker}_NESTED`;
   const prompts: string[] = [];
@@ -792,6 +793,7 @@ it("creates an independent session as a root that keeps its creator's limits", a
     key: creatorKey,
     agentId: "main",
     permissionMode: "guarded",
+    communication,
   });
   await start(creatorKey, `${marker}_CREATE`, signal);
   await expectProofIdle();
@@ -813,7 +815,12 @@ it("creates an independent session as a root that keeps its creator's limits", a
       permissionMode: "guarded",
       chatType: "direct",
     });
-    for (const field of ["spawnedBy", "parentSessionKey", "completionOwnerSessionKey"]) {
+    for (const field of [
+      "spawnedBy",
+      "parentSessionKey",
+      "completionOwnerSessionKey",
+      "communication",
+    ]) {
       expect(entry, field).not.toHaveProperty(field, expect.anything());
     }
     for (const field of ["spawnedBy", "parentSessionKey", "controlOwnerSessionKey"]) {
@@ -845,6 +852,18 @@ it("creates an independent session as a root that keeps its creator's limits", a
     $creatorSession: { sessionKey: startedKey, spawnDepth: 2 },
     permissionMode: "guarded",
   });
+  for (const source of [
+    { parentSessionKey: startedKey, fork: true },
+    { parentSessionKey: nestedResult.sessionKey },
+  ]) {
+    const { key } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
+      ...source,
+    });
+    expect(loadSessionEntry({ agentId: "main", sessionKey: key })?.communication).toEqual(
+      communication,
+    );
+  }
 
   await gateway.client.request("sessions.delete", { key: creatorKey, deleteTranscript: true });
   for (const key of [startedKey, idleKey]) {
