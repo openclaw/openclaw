@@ -2695,17 +2695,57 @@ describe("Codex app-server thread lifecycle bindings", () => {
   ])("$name a thread holding recordings when native audio is $native", async (testCase) => {
     const { sessionFile, workspaceDir } = createPaths();
     const params = createParams(sessionFile, workspaceDir);
+    params.messageChannel = "telegram";
     const audio = (native: "all" | "off") => ({ tools: { media: { audio: { native } } } });
+    params.config = audio("all");
     await writeCodexAppServerBinding(sessionFile, {
       threadId: "thread-existing",
       cwd: workspaceDir,
-      nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(audio("all")),
+      nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(params),
     });
     params.config = { ...params.config, ...audio(testCase.native) };
     const { client } = await createBoundThreadHarness("thread-new");
     const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
     expect(binding.threadId).toBe(testCase.threadId);
   });
+
+  it.each([
+    { channel: "telegram", expected: "thread-existing" },
+    { channel: "whatsapp", expected: "thread-new" },
+    { channel: undefined, expected: "thread-new" },
+  ])(
+    "isolates retained Telegram audio on shared DM route $channel",
+    async ({ channel, expected }) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      const params = createParams(sessionFile, workspaceDir);
+      params.config = {
+        tools: {
+          media: {
+            audio: {
+              native: "all",
+              scope: {
+                default: "deny",
+                rules: [{ action: "allow", match: { channel: "telegram" } }],
+              },
+            },
+          },
+        },
+      };
+      params.messageChannel = "telegram";
+      params.messageProvider = "telegram";
+      params.chatType = "direct";
+      await writeCodexAppServerBinding(sessionFile, {
+        threadId: "thread-existing",
+        cwd: workspaceDir,
+        nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(params),
+      });
+      params.messageChannel = channel;
+      params.messageProvider = channel;
+      const { client } = await createBoundThreadHarness("thread-new");
+      const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
+      expect(binding.threadId).toBe(expected);
+    },
+  );
 
   it("keeps the bound local provider when the bound model id contains a slash", async () => {
     const { sessionFile, workspaceDir } = createPaths();

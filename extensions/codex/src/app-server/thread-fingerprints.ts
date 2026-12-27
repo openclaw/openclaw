@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   resolveCodexThreadFingerprintConfig,
@@ -59,9 +59,29 @@ export function fingerprintJsonObject(value: JsonObject): string {
   return JSON.stringify(stabilizeJsonValue(value));
 }
 
-export function fingerprintNativeAudioPolicy(config: OpenClawConfig | undefined): string {
-  const audio = config?.tools?.media?.audio;
-  return JSON.stringify([audio?.native ?? "off", audio?.scope ?? null]);
+// A shared DM session can span channels with opposite admission decisions.
+// Bind retained recordings to the originating route, not just the rule set.
+// Legacy (policy-only) bindings deliberately fail the first comparison.
+export function fingerprintNativeAudioPolicy(params: AgentHarnessSessionRuntimeParamsV1): string {
+  const audio = params.config?.tools?.media?.audio;
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify([
+        audio?.native ?? "off",
+        audio?.scope ?? null,
+        params.sessionKey,
+        params.messageChannel,
+        params.messageProvider,
+        params.chatType,
+        params.agentAccountId,
+        params.currentChannelId,
+        params.chatId,
+        params.messageThreadId,
+        params.senderId,
+      ]),
+    )
+    .digest("hex");
 }
 
 export function fingerprintCodexThreadConfig(

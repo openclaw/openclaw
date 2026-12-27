@@ -612,7 +612,7 @@ export async function prepareCodexAttemptTurnRequest(
       });
       assertRecordingDestination();
       if (hasChannelAudio) {
-        const nativeAudioPolicyFingerprint = fingerprintNativeAudioPolicy(params.config);
+        const nativeAudioPolicyFingerprint = fingerprintNativeAudioPolicy(params);
         await connection.bindingStore.mutate(
           connection.bindingIdentity,
           { kind: "patch", threadId, patch: { nativeAudioPolicyFingerprint } },

@@ -338,7 +338,8 @@ export async function startOrResumeThread(
       }
       if (
         binding.nativeAudioPolicyFingerprint !== undefined &&
-        binding.nativeAudioPolicyFingerprint !== fingerprintNativeAudioPolicy(params.params.config)
+        ((!params.params.messageChannel && !params.params.messageProvider) ||
+          binding.nativeAudioPolicyFingerprint !== fingerprintNativeAudioPolicy(params.params))
       ) {
         embeddedAgentLog.debug(
           "codex app-server native audio policy changed; starting a new thread",
