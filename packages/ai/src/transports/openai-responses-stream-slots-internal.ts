@@ -1,6 +1,7 @@
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
+import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
   isResponsesProviderTool,
@@ -56,7 +57,7 @@ export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTrac
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
 export function createResponsesOutputTracker(
-  message: Pick<AssistantMessage, "content">,
+  message: Pick<AssistantMessage, "content" | "diagnostics">,
   options?: Pick<ResponsesStreamOptions, "canRetryIdentityConflict" | "onProviderToolResult">,
 ) {
   let observedSearches: Set<string> | undefined;
@@ -71,6 +72,7 @@ export function createResponsesOutputTracker(
   let currentEventType = "unknown";
   let providerToolObserved = false;
   let visibleTextEmitted = false;
+  let observedOutput = false;
   let terminalAllowsRetry = false;
   const identity = (item: ResponsesOutputIdentityItem): string | undefined => {
     if ((item.type === "reasoning" || item.type === "message") && item.id) {
@@ -123,12 +125,27 @@ export function createResponsesOutputTracker(
     return output;
   };
   return {
+    observeSnapshot() {
+      if (!observedOutput) {
+        observedOutput = true;
+        appendAssistantMessageDiagnostic(message, {
+          type: "provider_response_buffered",
+          timestamp: Date.now(),
+        });
+      }
+    },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
       return {
         push(event) {
           visibleTextEmitted ||=
             (event.type === "text_delta" && event.delta.length > 0) ||
             (event.type === "text_end" && event.content.length > 0);
+          observedOutput ||=
+            visibleTextEmitted ||
+            (event.type === "thinking_delta" && event.delta.trim().length > 0) ||
+            (event.type === "thinking_end" && event.content.trim().length > 0) ||
+            (event.type === "toolcall_delta" && event.delta.length > 0) ||
+            event.type === "toolcall_end";
           sink.push(detachPartialSnapshot(event));
         },
       };

@@ -552,7 +552,7 @@ function createRawOllamaStreamFn(
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
         );
         const payload = applyOllamaThinkingFloor(requestBody, model);
-        const buffered = isRecord(payload) && payload.stream === false;
+        let buffered = isRecord(payload) && payload.stream === false;
         const serializedBody = JSON.stringify(payload);
 
         const acquisitionDeadline = localService
@@ -761,6 +761,7 @@ function createRawOllamaStreamFn(
               throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
             }
             refreshTimeout?.();
+            buffered ||= chunk.done && !streamStarted;
             const thinkingDelta = chunk.message?.thinking || chunk.message?.reasoning;
             if (thinkingDelta && shouldEmitThinking) {
               ensureStreamStarted();

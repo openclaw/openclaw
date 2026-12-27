@@ -37,7 +37,7 @@ type ModelCallObservationState = {
   lastStreamActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
-  bufferedResponse?: boolean;
+  bufferedResponse?: { observedAtMs?: number };
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -206,11 +206,14 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       value.diagnostics.some(
         (entry: unknown) => isRecord(entry) && entry.type === "reasoning_suppressed",
       );
-    state.bufferedResponse ||=
-      Array.isArray(value.diagnostics) &&
-      value.diagnostics.some(
-        (entry: unknown) => isRecord(entry) && entry.type === "provider_response_buffered",
-      );
+    const buffered = Array.isArray(value.diagnostics)
+      ? value.diagnostics.find(
+          (entry: unknown) => isRecord(entry) && entry.type === "provider_response_buffered",
+        )
+      : undefined;
+    if (isRecord(buffered)) {
+      state.bufferedResponse ??= { observedAtMs: asNonNegativeFiniteNumber(buffered.timestamp) };
+    }
     const timing = Array.isArray(value.diagnostics)
       ? value.diagnostics.findLast(
           (entry: unknown) => isRecord(entry) && entry.type === "provider_timing",
@@ -472,9 +475,14 @@ export function createModelObserver(params: {
         : undefined;
     },
     terminalFields(startedAt: number) {
-      const upperBound =
+      const deliveryBound =
         state.timeToFirstTokenUpperBoundMs ??
         (state.bufferedResponse ? state.timeToFirstTokenMs : undefined);
+      const observedAt = state.bufferedResponse?.observedAtMs;
+      const upperBound =
+        deliveryBound !== undefined && observedAt !== undefined && observedAt >= startedAt
+          ? Math.min(deliveryBound, observedAt - startedAt)
+          : deliveryBound;
       return {
         ...(state.timeToFirstTokenMs !== undefined && !state.bufferedResponse
           ? {

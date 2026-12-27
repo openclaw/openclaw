@@ -355,21 +355,32 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
-  it.each([true, false])("classifies output using the final request stream=%s", async (stream) => {
-    const events = await streamOllamaEvents(
-      [makeOllamaResponse({ thinking: "plan", content: "answer", done_reason: "stop" })],
-      { onPayload: (payload) => ({ ...(typeof payload === "object" && payload), stream }) },
-    );
-    expect(sentBody().stream).toBe(stream);
-    expect(
-      events
-        .filter((event) => event.type === "thinking_delta" || event.type === "text_delta")
-        .map((event) => [event.delta, event.buffered]),
-    ).toEqual([
-      ["plan", stream ? undefined : true],
-      ["answer", stream ? undefined : true],
-    ]);
-  });
+  it.each([
+    { stream: true, terminalOnly: true, buffered: true },
+    { stream: false, terminalOnly: true, buffered: true },
+    { stream: false, terminalOnly: false, buffered: true },
+    { stream: true, terminalOnly: false, buffered: undefined },
+  ])(
+    "classifies Ollama output with stream=$stream and terminalOnly=$terminalOnly",
+    async ({ stream, terminalOnly, buffered }) => {
+      const output = { thinking: "plan", content: "answer" };
+      const events = await streamOllamaEvents(
+        terminalOnly
+          ? [makeOllamaResponse({ ...output, done_reason: "stop" })]
+          : [chunk(output), terminalChunk()],
+        { onPayload: (payload) => ({ ...(typeof payload === "object" && payload), stream }) },
+      );
+      expect(sentBody().stream).toBe(stream);
+      expect(
+        events
+          .filter((event) => event.type === "thinking_delta" || event.type === "text_delta")
+          .map((event) => [event.delta, event.buffered]),
+      ).toEqual([
+        ["plan", buffered],
+        ["answer", buffered],
+      ]);
+    },
+  );
 
   it("emits thinking_start, thinking_delta, and thinking_end events for thinking content", async () => {
     const thinkingChunks = [

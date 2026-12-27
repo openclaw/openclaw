@@ -912,6 +912,29 @@ describe("model diagnostic lifecycle", () => {
     expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
   });
 
+  it("uses the first snapshot time when a later suffix is delivered as a delta", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const events = await collect(async () => {
+      const producer = createAssistantMessageEventStream();
+      const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
+      now += 30;
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: "First. More." }],
+        diagnostics: [{ type: "provider_response_buffered", timestamp: now }],
+      });
+      now += 30;
+      producer.push({ type: "text_delta", contentIndex: 0, delta: " More." });
+      producer.push({ type: "done", reason: "stop", message });
+      await drain(stream);
+      await stream.result();
+    });
+    expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+    expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+    expect(events[1]).not.toHaveProperty("generationDurationMs");
+  });
+
   it.each([
     "application/json; charset=utf-8",
     "text/event-stream",

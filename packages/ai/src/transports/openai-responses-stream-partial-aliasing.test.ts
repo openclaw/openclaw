@@ -66,6 +66,72 @@ async function runResponses(
   return { output, emitted: await collected };
 }
 
+it.each(["refusal", "output_text"] as const)(
+  "keeps the first %s snapshot bound without replaying its text",
+  async (kind) => {
+    const seed = "First.";
+    const suffix = " More.";
+    const part =
+      kind === "refusal"
+        ? { type: kind, refusal: seed }
+        : { type: kind, text: seed, annotations: [] };
+    const { output, emitted } = await runResponses([
+      outputItem("added", { id: "msg_seed", type: "message", role: "assistant", content: [] }, 0),
+      {
+        type: "response.content_part.added",
+        output_index: 0,
+        content_index: 0,
+        item_id: "msg_seed",
+        part,
+      },
+      {
+        type: `response.${kind}.delta`,
+        output_index: 0,
+        content_index: 0,
+        item_id: "msg_seed",
+        delta: suffix,
+      },
+      outputItem("done", { id: "msg_seed", type: "message", role: "assistant", content: null }, 0),
+      completedResponse("resp_seed", []),
+    ]);
+    expect(
+      emitted.filter((event) => event.type === "text_delta").map((event) => event.delta),
+    ).toEqual([suffix]);
+    expect(output.content).toMatchObject([{ type: "text", text: seed + suffix }]);
+    expect(output.diagnostics).toContainEqual({
+      type: "provider_response_buffered",
+      timestamp: expect.any(Number),
+    });
+  },
+);
+
+it.each([false, true])(
+  "uses a populated item as a bound only before live output (live=%s)",
+  async (live) => {
+    const seed = wireMessage("seed", "snapshot");
+    const { output } = await runResponses([
+      ...(live
+        ? [
+            outputItem("added", { type: "reasoning", id: "prior", summary: [] }),
+            {
+              type: "response.reasoning_text.delta",
+              output_index: 0,
+              item_id: "prior",
+              delta: "plan",
+            },
+            outputItem("done", { type: "reasoning", id: "prior", summary: [] }),
+          ]
+        : []),
+      outputItem("added", seed, 1),
+      outputItem("done", seed, 1),
+      completedResponse("resp", []),
+    ]);
+    expect(
+      output.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
+    ).toBe(!live);
+  },
+);
+
 it("consumer replace/append state stays byte-exact with the wire text", async () => {
   for (const firstDelta of [WIRE_TEXT.slice(0, 9), WIRE_TEXT.slice(0, 2)]) {
     const { output, emitted } = await runResponses(

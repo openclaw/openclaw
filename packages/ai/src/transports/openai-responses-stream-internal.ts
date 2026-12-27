@@ -66,6 +66,18 @@ import { iterateModelStream, transportAbortError } from "./transport-stream-shar
 
 export type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
 
+function hasSeededText(part: unknown): boolean {
+  if (!isRecord(part)) {
+    return false;
+  }
+  const text = part.type === "refusal" ? part.refusal : part.text;
+  return typeof text === "string" && text.length > 0;
+}
+
+function hasSeededParts(parts: unknown): boolean {
+  return Array.isArray(parts) && parts.some(hasSeededText);
+}
+
 export async function processResponsesStream<TApi extends Api>(
   openaiStream: AsyncIterable<unknown>,
   output: AssistantMessage,
@@ -333,6 +345,14 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.output_item.added") {
         materializeDeferredTextSlots();
         const item = event.item;
+        if (
+          (item.type === "message" && hasSeededParts(item.content)) ||
+          (item.type === "reasoning" &&
+            (hasSeededParts(item.summary) || hasSeededParts(item.content))) ||
+          (item.type === "function_call" && item.arguments)
+        ) {
+          outputs.observeSnapshot();
+        }
         if (item.type !== "message") {
           lastTextBlock = null;
         }
@@ -370,6 +390,9 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.summary = slot.item.summary || [];
+        if (hasSeededText(event.part)) {
+          outputs.observeSnapshot();
+        }
         slot.item.summary.push(event.part);
       } else if (
         event.type === "response.reasoning_summary_text.delta" ||
@@ -407,6 +430,9 @@ export async function processResponsesStream<TApi extends Api>(
           event.part.type === AZURE_RESPONSES_TEXT_CONTENT_PART_TYPE ||
           event.part.type === "refusal"
         ) {
+          if (hasSeededText(event.part)) {
+            outputs.observeSnapshot();
+          }
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {
