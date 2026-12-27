@@ -236,10 +236,13 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
     preparedOutcome("completed", name, { name, title: name }),
   );
   const message = createAssistantMessage(blocks, { runId, activity });
-  const groups = [createToolGroup("nested", [createMessageEntry("nested-entry", message)])];
+  const pair = ["rain", "wind"].map((id) => createToolResultBlock(id, id, "Done"));
+  const result = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
+  const entries = [message, result].map((item, i) => createMessageEntry(String(i), item));
+  const groups = [createToolGroup("nested", entries)];
   const get = vi.fn((_name: string, _mode?: "cached" | "open") => undefined);
   const expanded = new Set<string>();
-  async function open(name?: string) {
+  async function open(selector: string) {
     activityRoot.render(groups, {
       ...visibleTools,
       pluginToolIcons: { get },
@@ -249,11 +252,7 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
       onToggleToolExpanded: (id) => expanded.add(id),
     });
     await settleToolBridges(summaryContainer);
-    const row = name
-      ? summaryContainer
-          .querySelector(`[aria-label="${name}"]`)
-          ?.closest<HTMLButtonElement>(".chat-tool-row")
-      : summaryContainer.querySelector<HTMLButtonElement>(".chat-activity-group__summary");
+    const row = summaryContainer.querySelector<HTMLButtonElement>(selector);
     expect(row).toBeInstanceOf(HTMLButtonElement);
     get.mockClear();
     row!.click();
@@ -262,9 +261,10 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
       .map(([tool]) => tool)
       .toSorted();
   }
-  expect(await open()).toEqual(["parent", "sibling"]);
-  expect(await open("parent")).toEqual(["child", "parent"]);
-  expect(await open("child")).toEqual(["child", "leaf"]);
+  expect(await open(".chat-activity-group__summary")).toEqual(["parent", "sibling"]);
+  expect(await open(".chat-tool-msg-summary:not(.chat-tool-row)")).toEqual(["rain", "wind"]);
+  expect(await open(".chat-tool-row:has([aria-label=parent])")).toEqual(["child", "parent"]);
+  expect(await open(".chat-tool-row:has([aria-label=child])")).toEqual(["child", "leaf"]);
 });
 
 it.each([

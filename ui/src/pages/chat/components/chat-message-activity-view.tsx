@@ -60,7 +60,7 @@ function prepareActivityGroup(
   source: {
     data: ActivityGroupData;
     cardGroups: ActivityOperationGroup[];
-    rows: ProjectedActivity[];
+    entries: ReturnType<typeof segmentActivityGroup>[number]["entries"];
     currentRunActivity: ReadonlySet<ReturnType<typeof readPreparedActivity>[number]>;
     activeGroup: boolean;
     visibleActivity: ReadonlySet<ProjectedActivity>;
@@ -289,10 +289,11 @@ function prepareActivityGroup(
     groupSummaryLabel,
     visibleActivity,
     openArtwork() {
-      openOperationArtwork(cardGroups, { options: opts, contexts: toolContexts });
-      for (const item of source.rows) {
-        if (item.name && !item.compaction && item.kind !== "status") {
-          opts.pluginToolIcons?.get(item.name);
+      for (const { operation, activity } of source.entries) {
+        if (operation) {
+          openOperationArtwork([operation.group], operation);
+        } else if (activity?.name && !activity.compaction && activity.kind !== "status") {
+          opts.pluginToolIcons?.get(activity.name);
         }
       }
     },
@@ -440,9 +441,8 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       const operations = entries.flatMap((entry) =>
         entry.operation ? [entry.operation.group] : (entry.message?.operations ?? []),
       );
-      const rows = entries.flatMap((entry) => (entry.activity ? [entry.activity] : []));
       const selected = new Set([
-        ...rows,
+        ...entries.flatMap((entry) => (entry.activity ? [entry.activity] : [])),
         ...operations.flatMap((operation) =>
           [operation.card, ...descendantCards(operation)].flatMap((card) => {
             const activity = context.state.preparedByCard.get(card);
@@ -454,7 +454,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       const prepared = prepareActivityGroup(operationCopy.label, context.options, {
         data: context.state,
         cardGroups: operations,
-        rows,
+        entries,
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),
         activeGroup: isTail && activeGroup,
         visibleActivity: selected,
