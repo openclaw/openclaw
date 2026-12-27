@@ -2,7 +2,10 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
+import type {
+  SessionEntry as TranscriptEntry,
+  SessionMessageEntry,
+} from "../../agents/sessions/session-manager-types.js";
 import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
 import type { SessionEntry } from "./types.js";
 
@@ -60,19 +63,17 @@ export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcrip
     : undefined;
 }
 
-function readCliTranscriptCheckpointId(
-  entry: TranscriptEntry,
+export function readCliTranscriptCheckpointId(
+  message: SessionMessageEntry["message"],
   sessionId: string,
 ): string | undefined {
   if (
-    entry.type !== "message" ||
-    entry.message.role !== "assistant" ||
-    (entry.message.provider !== "claude-cli" &&
-      !isTranscriptArtifactProvider(entry.message.provider))
+    message.role !== "assistant" ||
+    (message.provider !== "claude-cli" && !isTranscriptArtifactProvider(message.provider))
   ) {
     return undefined;
   }
-  const meta = readCliTranscriptRunMetadata(entry.message);
+  const meta = readCliTranscriptRunMetadata(message);
   return meta?.importedFrom === "claude-cli" &&
     meta.cliSessionId === sessionId &&
     typeof meta.externalId === "string"
@@ -85,7 +86,7 @@ export function resolveCliTranscriptEndCheckpoint(
   binding: CliSessionBinding,
 ): string | undefined {
   const last = entries.findLast((entry) => entry.type === "message");
-  return last && readCliTranscriptCheckpointId(last, binding.sessionId);
+  return last && readCliTranscriptCheckpointId(last.message, binding.sessionId);
 }
 
 export function resolveCliTranscriptResumeStart(params: {
@@ -105,7 +106,8 @@ export function resolveCliTranscriptResumeStart(params: {
       (entry) =>
         (binding.compactionAnchor?.checkpointId === checkpointId &&
           entry.id === binding.compactionAnchor.entryId) ||
-        readCliTranscriptCheckpointId(entry, binding.sessionId) === checkpointId,
+        (entry.type === "message" &&
+          readCliTranscriptCheckpointId(entry.message, binding.sessionId) === checkpointId),
     );
     if (checkpoint >= windowStart) {
       return checkpoint + 1;

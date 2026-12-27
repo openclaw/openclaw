@@ -41,6 +41,7 @@ import {
 } from "../cli-output-records.js";
 import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
 import { cliBackendLog } from "../cli-runner/log.js";
+import type { ClaudeCliForkHistory } from "../cli-runner/types.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -199,7 +200,7 @@ function toToolContentBlocks(content: unknown): ToolContentBlock[] | undefined {
 }
 
 export async function visitClaudeCliForkMessages(
-  params: { projectsDir: string; cliSessionId: string; throughCheckpointId: string },
+  params: ClaudeCliForkHistory,
   visit: Parameters<typeof visitClaudeCliSessionEntries>[2],
 ): Promise<boolean> {
   const filePath = await resolveClaudeCliSessionFilePathAsync(params);

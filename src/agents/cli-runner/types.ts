@@ -40,6 +40,12 @@ import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
+export type ClaudeCliForkHistory = {
+  projectsDir: string;
+  cliSessionId: string;
+  throughCheckpointId: string;
+};
+
 export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
@@ -249,6 +255,7 @@ export type PreparedCliRunContext = {
     "args" | "skillCommands"
   >;
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
+  claudeForkHistory?: ClaudeCliForkHistory;
   openClawHistoryPrompt?: string;
   historyImages?: ImageContent[];
   resumeContext?: string;

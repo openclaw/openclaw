@@ -1587,6 +1587,22 @@ async function prepareCliRunContextWithinReadFence(
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
     const privateContext = executionTarget.kind === "plugin";
+    const claudeForkHistory =
+      preparingFork &&
+      localClaude &&
+      cliHistoryAdmission?.replaysHistory &&
+      params.cliSessionBinding &&
+      (params.cliSessionBinding.forkNextResume || localFork) &&
+      params.cliSessionResumeAt
+        ? {
+            projectsDir: resolveClaudeCliProjectsDir(
+              undefined,
+              resolveCliChildEnv(preparedBackendFinal).env,
+            ),
+            cliSessionId: params.cliSessionBinding.sessionId,
+            throughCheckpointId: params.cliSessionResumeAt,
+          }
+        : undefined;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1603,10 +1619,7 @@ async function prepareCliRunContextWithinReadFence(
           config: runConfig,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
-          claudeForkProjectsDir:
-            preparingFork && localClaude && cliHistoryAdmission?.replaysHistory
-              ? resolveClaudeCliProjectsDir(undefined, resolveCliChildEnv(preparedBackendFinal).env)
-              : undefined,
+          claudeForkHistory,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
@@ -1933,6 +1946,7 @@ async function prepareCliRunContextWithinReadFence(
         : undefined,
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
+      claudeForkHistory,
       resumeContext: sessionPromptContext?.resumeContext,
       freshForkImageContext: sessionPromptContext?.freshForkImageContext,
       forkReplay: sessionPromptContext?.forkReplay,

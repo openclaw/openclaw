@@ -125,6 +125,7 @@ export async function runCliRecovery<TAttempt>(params: {
     const prepareForkHistory = async (signal?: AbortSignal) => {
       const { reseedMessages } = await loadCliSessionPromptContext({
         sessionManager: runParams.sessionManager,
+        claudeForkHistory: context.claudeForkHistory,
         abortSignal: signal,
         recoverForkImages: context.executionTarget.kind === "plugin",
         rawTranscriptReseedReason: resolveCliSessionAuthMismatch({

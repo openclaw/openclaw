@@ -20,6 +20,7 @@ import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-
 import { resolveToolUseId } from "../../chat/tool-content.js";
 import {
   matchCliTranscriptRun,
+  readCliTranscriptCheckpointId,
   readCliTranscriptRunMetadata,
   resolveInheritedCliForkReplay,
 } from "../../config/sessions/cli-session-binding.js";
@@ -42,6 +43,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { BoundedBuffer } from "../../shared/bounded-buffer.js";
 import { isContractToolResultBlock } from "../../shared/tool-block-contract.js";
 import {
   classifyTranscriptForModel,
@@ -62,10 +64,7 @@ import { visitClaudeCliForkMessages } from "../command/attempt-execution.helpers
 import { projectPersistedSenderContext } from "../embedded-agent-runner/run/attempt-history.js";
 import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
 import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
-import {
-  estimateToolResultTextChars,
-  getToolResultTextBudget,
-} from "../embedded-agent-runner/tool-result-text-budget.js";
+import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import { selectNativeSwitchHistory } from "../harness/context-handoff.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
@@ -87,7 +86,7 @@ import {
   resolveResetWindowStart,
   selectCliResumeEntries,
 } from "./session-history-resume.js";
-import type { CliReusableSession, RunCliAgentParams } from "./types.js";
+import type { ClaudeCliForkHistory, CliReusableSession, RunCliAgentParams } from "./types.js";
 
 const MAX_CLI_SESSION_HISTORY_BYTES = 5 * 1024 * 1024;
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
@@ -824,74 +823,70 @@ function renderCliPreservedTurns(
 }
 
 async function includeClaudeForkToolResults(
-  projectsDir: string,
-  binding: CliSessionBinding,
+  source: ClaudeCliForkHistory,
   messages: AgentMessage[],
 ) {
   const replies = new Map<string, number>();
   messages.forEach((message, index) => {
-    const meta = message.role === "assistant" ? readCliTranscriptRunMetadata(message) : undefined;
-    if (
-      meta?.importedFrom === "claude-cli" &&
-      meta.cliSessionId === binding.sessionId &&
-      typeof meta.externalId === "string"
-    ) {
-      replies.set(meta.externalId, index);
+    const id = readCliTranscriptCheckpointId(message, source.cliSessionId);
+    if (id) {
+      replies.set(id, index);
     }
   });
-  if (!binding.resumeCheckpointId || !replies.size) {
+  if (!replies.size) {
     return;
   }
+  type Result = Pick<ToolResultMessage, "toolCallId" | "toolName" | "isError" | "timestamp"> & {
+    text: string;
+  };
+  const buffer = <T extends Result>() =>
+    new BoundedBuffer<T>(
+      MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS,
+      {
+        mode: "drop-oldest",
+        fit: (result, capacity) => ({ ...result, text: sliceUtf16Safe(result.text, -capacity) }),
+      },
+      (result) => result.text.length,
+    );
+  const pending = buffer<Result>();
+  const results = buffer<Result & { index: number }>();
   let turn: unknown;
-  let pending: ToolResultMessage[] = [];
-  const results: { index: number; result: ToolResultMessage; chars: number }[] = [];
-  let chars = 0;
-  const complete = await visitClaudeCliForkMessages(
-    {
-      projectsDir,
-      cliSessionId: binding.sessionId,
-      throughCheckpointId: binding.resumeCheckpointId,
-    },
-    (message) => {
-      const meta = readCliTranscriptRunMetadata(message);
-      if (turn !== meta?.turnExternalId) {
-        turn = meta?.turnExternalId;
-        pending = [];
+  const complete = await visitClaudeCliForkMessages(source, (message) => {
+    const meta = readCliTranscriptRunMetadata(message);
+    if (turn !== meta?.turnExternalId) {
+      turn = meta?.turnExternalId;
+      pending.drain();
+    }
+    for (const block of Array.isArray(message.content) ? message.content : []) {
+      if (!isContractToolResultBlock(block)) {
+        continue;
       }
-      for (const block of Array.isArray(message.content) ? message.content : []) {
-        if (isContractToolResultBlock(block)) {
-          const text = coerceHistoryText(block.content);
-          const toolCallId = resolveToolUseId(block);
-          if (text && toolCallId) {
-            pending.push({
-              role: "toolResult",
-              toolCallId,
-              content: [{ type: "text", text }],
-              toolName: typeof block.name === "string" ? block.name : "tool",
-              isError: block.is_error === true,
-              timestamp: typeof message.timestamp === "number" ? message.timestamp : 0,
-            });
-          }
-        }
+      const text = coerceHistoryText(block.content);
+      const toolCallId = resolveToolUseId(block);
+      if (text && toolCallId) {
+        pending.push({
+          text,
+          toolCallId,
+          toolName: typeof block.name === "string" ? block.name : "tool",
+          isError: block.is_error === true,
+          timestamp: typeof message.timestamp === "number" ? message.timestamp : 0,
+        });
       }
-      const index = typeof meta?.externalId === "string" ? replies.get(meta.externalId) : undefined;
-      if (index === undefined) {
-        return;
+    }
+    const index = typeof meta?.externalId === "string" ? replies.get(meta.externalId) : undefined;
+    if (index !== undefined) {
+      for (const result of pending.drain()) {
+        results.push({ ...result, index });
       }
-      for (const result of pending) {
-        const size = getToolResultTextBudget(result) + result.toolName.length;
-        results.push({ index, result, chars: size });
-        chars += size;
-        while (chars - results[0]!.chars >= MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS) {
-          chars -= results.shift()!.chars;
-        }
-      }
-      pending = [];
-    },
-  );
+    }
+  });
   if (complete) {
-    for (const { index, result } of results.toReversed()) {
-      messages.splice(index, 0, result);
+    for (const { index, text, ...result } of results.drain().toReversed()) {
+      messages.splice(index, 0, {
+        ...result,
+        role: "toolResult",
+        content: [{ type: "text", text }],
+      });
     }
   }
 }
@@ -903,7 +898,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
-    claudeForkProjectsDir?: string;
+    claudeForkHistory?: ClaudeCliForkHistory;
     sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
@@ -1154,12 +1149,8 @@ export async function loadCliSessionPromptContext(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
-  if (params.claudeForkProjectsDir && params.cliSessionBinding?.forkNextResume) {
-    await includeClaudeForkToolResults(
-      params.claudeForkProjectsDir,
-      params.cliSessionBinding,
-      transcriptHistory,
-    );
+  if (params.claudeForkHistory) {
+    await includeClaudeForkToolResults(params.claudeForkHistory, transcriptHistory);
     assertActive?.();
   }
   const history = [...projectTranscriptForModel(transcriptHistory, currentTurn)];
