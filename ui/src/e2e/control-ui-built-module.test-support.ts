@@ -57,20 +57,34 @@ function buildPaths(buildRoot: string | undefined) {
   return { assetsDir: path.join(buildRoot, "assets"), html: path.join(buildRoot, "index.html") };
 }
 
+let sourceMaps: { assetsDir: string; entries: { file: string; sources: string[] }[] } | undefined;
+
+function readModuleSources(assetsDir: string) {
+  if (sourceMaps?.assetsDir !== assetsDir) {
+    const entries = readdirSync(assetsDir)
+      .filter((file) => file.endsWith(".js.map"))
+      .map((file) => {
+        const map: { sources: string[] } = JSON.parse(
+          readFileSync(path.join(assetsDir, file), "utf8"),
+        );
+        return { file, sources: map.sources.map((entry) => entry.replaceAll("\\", "/")) };
+      });
+    sourceMaps = { assetsDir, entries };
+  }
+  return sourceMaps.entries;
+}
+
 export function controlUiE2eBuiltModuleRequest(
   modulePath: string,
   buildRoot = inject("controlUiE2eBuildRoot"),
 ): RegExp {
   const { assetsDir } = buildPaths(buildRoot);
   const source = modulePath.replaceAll("\\", "/");
-  const maps = readdirSync(assetsDir).filter((file) => file.endsWith(".js.map"));
+  const maps = readModuleSources(assetsDir);
   const findChunks = (id: string) =>
-    maps.filter((file) => {
-      const sourceMap: { sources: string[] } = JSON.parse(
-        readFileSync(path.join(assetsDir, file), "utf8"),
-      );
-      return sourceMap.sources.some((entry) => entry.replaceAll("\\", "/").endsWith(`/${id}`));
-    });
+    maps
+      .filter(({ sources }) => sources.some((entry) => entry.endsWith(`/${id}`)))
+      .map(({ file }) => file);
   let chunks = findChunks(source);
   if (chunks.length === 0 && source.endsWith(".ts")) {
     const file = new URL(`../../../${source}`, import.meta.url);
