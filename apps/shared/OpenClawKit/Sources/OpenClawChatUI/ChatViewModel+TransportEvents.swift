@@ -157,7 +157,11 @@ extension OpenClawChatViewModel {
             } : nil
             let healthConfirmed = await self.confirmHealthAfterRecovery(session: context.session)
             var openingPage: OpenClawChatOpeningPage?
-            if requestsPage, let subscription { openingPage = { await subscription.value?() } }
+            if requestsPage {
+                if let subscription { openingPage = { await subscription.value?() } }
+            } else {
+                _ = await subscription?.value
+            }
             let history = await self.refreshHistoryOnOpen(
                 request: context, policy: HistoryRefreshPolicy(), openingPage: openingPage)
             if self.pendingTransportRecoveryID == recoveryID { self.releaseRunsHeldAcrossGap() }

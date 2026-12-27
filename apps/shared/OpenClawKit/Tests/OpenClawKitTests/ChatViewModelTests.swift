@@ -4128,6 +4128,32 @@ struct ChatViewModelTests {
         }
     }
 
+    @Test @MainActor func `catching up while a sent message is unconfirmed waits for live updates`() async throws {
+        let attach = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(userText("Written offline", at: 1))],
+            requestHistoryHook: { _ in _ = await reads.increment() },
+            setActiveSessionHook: { _ in if await gaps.current() == 1 { await attach.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(await reads.current() == 1)
+        let message = try #require(vm.messages.first)
+        vm.outboxCommandIDsByMessageID[message.id] = "sent-offline"
+        vm.outboxStatesByMessageID[message.id] = .confirming
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await attach.waitUntilBlocked()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await reads.current() == 1)
+        await attach.release()
+        await recovery?.value
+        #expect(await reads.current() == 2)
+    }
+
     @Test @MainActor func `a gap drops confirmed tool edits so another device's change shows`() async throws {
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload()],
