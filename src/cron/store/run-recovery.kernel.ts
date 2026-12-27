@@ -7,6 +7,7 @@ import { createCronExecutionId } from "../run-id.js";
 import { failureNotificationDeliveryFromJobState } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isRecurringTimeSchedule,
   recomputeJobNextRunAtMs,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -147,6 +148,21 @@ export function recoverCronJobInDatabase(
   }
   const previousEnabled = job.enabled ?? true;
   const runningAtMs = job.state.runningAtMs;
+  const resume = job.state.restartResume;
+  if (
+    resume?.phase === "pending" &&
+    receipt?.receiptId === resume.receiptId &&
+    receipt.configRevision === resolveCronJobConfigRevision(job) &&
+    receipt.deliveryNotStarted === true &&
+    isJobEnabled(job) &&
+    (resume.remainingTimeoutMs === undefined || resume.remainingTimeoutMs > 0)
+  ) {
+    job.state.queuedAtMs = receipt.startedAtMs;
+    delete job.state.runningAtMs;
+    delete job.state.runningReceiptId;
+    updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
+    return { skipStartupCatchup: true };
+  }
   if (runningAtMs === undefined) {
     if (job.state.queuedAtMs !== undefined) {
       const timed = receipt && parseCronScheduledRunId(receipt.receiptId);
@@ -165,9 +181,12 @@ export function recoverCronJobInDatabase(
         nextRunAtMs: job.state.nextRunAtMs,
       });
       delete job.state.queuedAtMs;
+      delete job.state.restartResume;
       finishReceipt("skipped", nowMs, error);
       updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
     } else if (receipt) {
+      delete job.state.restartResume;
+      updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
       return recoverUnmarkedReceipt(receipt);
     }
     return {};
@@ -185,7 +204,11 @@ export function recoverCronJobInDatabase(
     receipt?.receiptId === pendingReceiptId &&
     receipt?.startedAtMs === runningAtMs &&
     !parseCronScheduledRunId(receipt.receiptId)
-      ? resolveForcePreservedOneShotAtMs(job)
+      ? isRecurringTimeSchedule(job.schedule) &&
+        job.state.restartRetryConsumed &&
+        receipt.configRevision === resolveCronJobConfigRevision(job)
+        ? job.state.nextRunAtMs
+        : resolveForcePreservedOneShotAtMs(job)
       : undefined;
   const finalized = task.finalized;
   const primaryDelivery =
@@ -256,6 +279,7 @@ export function recoverCronJobInDatabase(
     restored && finalized ? finalized.entry.ts : nowMs,
     restored && finalized ? finalized.entry.error : STARTUP_INTERRUPTED_ERROR,
   );
+  delete job.state.restartResume;
   if (restored?.shouldDelete) {
     deleteCronJobRowInDatabase(database.db, storeKey, job.id);
     return { removed: true, skipStartupCatchup: true };

@@ -6,6 +6,10 @@ import { canonicalizeSessionEntry } from "../../src/agents/sessions/session-mana
 import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
 import type { PluginHookBeforePromptBuildEvent } from "../../src/plugins/hook-before-agent-start.types.js";
 import { createHookRunner } from "../../src/plugins/hooks.js";
+import {
+  PROJECT_MEMORY_BUDGET_MS,
+  ProjectMemoryBudget,
+} from "../../src/plugins/project-memory-budget.js";
 import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
 import { freezeJsonSnapshot } from "../../src/shared/immutable-data.js";
 import { projectModelContextMessages } from "../../src/shared/model-context-message.js";
@@ -20,6 +24,7 @@ const { values } = parseArgs({
     "projected-history": { type: "boolean", default: false },
     "frozen-history": { type: "boolean", default: false },
     "no-result": { type: "boolean", default: false },
+    "exhausted-knowledge": { type: "boolean", default: false },
     samples: { type: "string", default: "5" },
     "start-at": { type: "string", default: "0" },
     "expect-shared-history": { type: "boolean", default: false },
@@ -99,6 +104,16 @@ function fixture(size: number) {
   );
 }
 
+const exhausted = values["exhausted-knowledge"];
+const budget = new ProjectMemoryBudget();
+if (exhausted) {
+  await budget.run(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, PROJECT_MEMORY_BUDGET_MS + 10);
+      }),
+  );
+}
 const sizes = values.messages ? [Number(values.messages)] : [64, 200, 1_000];
 assert.ok(sizes.every((size) => Number.isSafeInteger(size) && size > 0));
 const cells = sizes.flatMap((size) => {
@@ -137,7 +152,7 @@ const cells = sizes.flatMap((size) => {
     let verifyHistory = false;
     for (let handlerIndex = 0; handlerIndex < handlers; handlerIndex++) {
       registry.typedHooks.push({
-        pluginId: `synthetic-${handlerIndex}`,
+        pluginId: exhausted ? "knowledge" : `synthetic-${handlerIndex}`,
         hookName: "before_prompt_build",
         source: "synthetic",
         handler: (event: PluginHookBeforePromptBuildEvent) => {
@@ -157,7 +172,7 @@ const cells = sizes.flatMap((size) => {
         },
       });
     }
-    const runner = createHookRunner(registry, { catchErrors: false });
+    const runner = createHookRunner(registry, { catchErrors: exhausted });
     const event = { prompt: "p".repeat(promptChars), messages };
     return {
       messages: size,
@@ -169,9 +184,9 @@ const cells = sizes.flatMap((size) => {
         const before = handlerCalls;
         try {
           for (let call = 0; call < count; call++) {
-            await runner.runBeforePromptBuild(event, {});
+            await runner.runBeforePromptBuild(event, {}, exhausted ? budget : undefined);
           }
-          assert.equal(handlerCalls - before, count * handlers);
+          assert.equal(handlerCalls - before, exhausted ? 0 : count * handlers);
         } finally {
           verifyHistory = false;
         }
@@ -255,6 +270,7 @@ if (values["preflight-only"]) {
     JSON.stringify({
       node: process.version,
       expectedSharedHistory: expectSharedHistory,
+      exhausted,
       unownedHistory: values["unowned-history"],
       projectedHistory: values["projected-history"],
       frozenHistory: values["frozen-history"],
@@ -308,6 +324,7 @@ try {
       await cell.run(calls);
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
       const sampledBytes = sumSampledHeapBytes(profile.head);
+      assert.ok("samples" in profile && Array.isArray(profile.samples));
       rows.push({
         mode: "allocation",
         sample,
@@ -332,6 +349,7 @@ console.log(
     samplingInterval: 8_192,
     includeCollectedObjects: true,
     expectedSharedHistory: expectSharedHistory,
+    exhausted,
     unownedHistory: values["unowned-history"],
     projectedHistory: values["projected-history"],
     frozenHistory: values["frozen-history"],

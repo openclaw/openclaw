@@ -10,10 +10,12 @@ export type ProviderDefaultThinkingPolicyContext = ProviderThinkingPolicyContext
   api?: string | null;
   baseUrl?: string | null;
   reasoning?: boolean;
+  modelProfileId?: string;
   modelProfileDefaultThinkingLevel?: NonNullable<
     NonNullable<AgentProfileV2Chat["defaults"]>["reasoning"]
   >["level"];
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   params?: Record<string, unknown>;
   compat?: {
     thinkingFormat?: string;

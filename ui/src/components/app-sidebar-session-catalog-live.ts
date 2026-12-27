@@ -1,6 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionCatalog,
+  SessionCatalogHost,
   SessionCatalogProfileRelation,
   SessionsCatalogHostEvent,
   SessionsCatalogListResult,
@@ -453,11 +454,19 @@ export async function refreshSessionCatalogsLive(params: {
           return catalog;
         }
         const previous = observed.find((entry) => entry.id === catalog.id);
+        const previousHosts = new Map<string, SessionCatalogHost>();
+        // Identity comparisons must use the first observed host for a duplicate ID.
+        for (const host of previous?.hosts ?? []) {
+          const id = host.hostId;
+          if (!previousHosts.has(id)) {
+            previousHosts.set(id, host);
+          }
+        }
         const hosts = new Map(catalog.hosts.map((host) => [host.hostId, host]));
         let changed = false;
         for (const host of latest.hosts) {
           if (
-            host === previous?.hosts.find((entry) => entry.hostId === host.hostId) ||
+            host === previousHosts.get(host.hostId) ||
             (!hosts.has(host.hostId) && !catalog.pending)
           ) {
             continue;

@@ -46,6 +46,7 @@ export type ModelDefinitionConfig = Omit<
   agentRuntime?: AgentRuntimePolicyConfig;
   compat?: ModelCompatConfig;
   mediaInput?: ModelMediaInputConfig;
+  catalogReasoningEfforts?: boolean;
 };
 
 export type ModelProviderConfig = Omit<

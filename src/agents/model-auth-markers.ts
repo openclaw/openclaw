@@ -88,7 +88,9 @@ function listKnownNonSecretApiKeyMarkers(cache: MarkerCache) {
           ),
         ].flatMap((p) => (p.origin === "bundled" ? (p.nonSecretAuthMarkers ?? []) : []))
       : listOpenClawPluginManifestMetadata().flatMap(({ origin, manifest }) =>
-          origin === "bundled" ? normalizeTrimmedStringList(manifest.nonSecretAuthMarkers) : [],
+          origin === "bundled" || origin === "source"
+            ? normalizeTrimmedStringList(manifest.nonSecretAuthMarkers)
+            : [],
         )),
   ]));
 }

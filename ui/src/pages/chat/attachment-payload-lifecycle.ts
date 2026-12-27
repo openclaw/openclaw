@@ -2,8 +2,10 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 
 export type AttachmentPayload = {
   blob?: Blob;
+  bytes?: ArrayBuffer;
   dataUrl?: string;
   previewUrl?: string;
+  imageSize?: { width: number; height: number };
   videoPoster?: {
     controller: AbortController;
     promise: Promise<string | null>;

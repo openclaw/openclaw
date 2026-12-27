@@ -269,13 +269,15 @@ function prepareLogMetaRecord(
 ): Record<string, unknown> {
   let prepared: Record<string, unknown> | undefined;
   for (const [key, value] of Object.entries(meta)) {
-    if (value instanceof Error) {
+    if (value instanceof Error || util.types.isNativeError(value)) {
       prepared ??= { ...meta };
+      const rawStack: unknown = value.stack;
+      const stack = typeof rawStack === "string" ? rawStack : undefined;
       prepared[key] = {
         name: value.name,
         message: value.message,
         errorCode: extractErrorCode(value),
-        stack: stackHeadOnly ? value.stack?.split("\n").slice(0, 6).join("\n") : value.stack,
+        stack: stackHeadOnly ? stack?.split("\n").slice(0, 6).join("\n") : stack,
       };
     }
   }

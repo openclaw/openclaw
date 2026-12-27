@@ -6,7 +6,7 @@ import {
   readImageMetadataFromHeader,
   readImageMetadataFromPrefix,
 } from "./image-header-metadata.js";
-import { sniffMimeFromBase64 } from "./sniff-mime-from-base64.js";
+import { sniffMimeDetailsFromBase64 } from "./sniff-mime-from-base64.js";
 
 export const ATTACHMENT_OFFLOAD_THRESHOLD_BYTES = 2_000_000;
 
@@ -15,11 +15,13 @@ export type AttachmentInput = {
   label: string;
   mime: string;
   imageStorage?: "inline";
+  inspectOnly?: boolean;
 };
 
 export type PreparedAttachment = {
   sizeBytes: number;
   mime: string;
+  byteMime?: string;
   buffer?: Uint8Array<ArrayBuffer>;
   width?: number;
   height?: number;
@@ -58,6 +60,14 @@ function readAttachmentImageMetadata(base64: string) {
 
 export async function prepareAttachment(input: AttachmentInput): Promise<PreparedAttachment> {
   const facts = inspectBase64(input.base64, "attachment");
+  if (input.inspectOnly) {
+    const detected = facts && (await sniffMimeDetailsFromBase64(facts));
+    return {
+      sizeBytes: facts?.decodedBytes ?? 0,
+      mime: detected?.mime ?? "application/octet-stream",
+      byteMime: detected?.sniffed,
+    };
+  }
   if (!facts) {
     throw new Error(`attachment ${input.label}: invalid base64 content`);
   }
@@ -69,13 +79,14 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
       : undefined;
   const inputMime = normalizeMimeType(input.mime);
   const hints = [inputMime, mimeTypeFromFilePath(input.label)];
-  let mime =
-    (await sniffMimeFromBase64(
-      { ...facts, buffer },
-      {
-        additionalMimeHints: [...hints.filter((hint) => !isGenericContainerMime(hint)), ...hints],
-      },
-    )) ?? "application/octet-stream";
+  const detected = await sniffMimeDetailsFromBase64(
+    { ...facts, buffer },
+    {
+      additionalMimeHints: [...hints.filter((hint) => !isGenericContainerMime(hint)), ...hints],
+    },
+  );
+  const byteMime = detected?.sniffed;
+  let mime = detected?.mime ?? "application/octet-stream";
   if (!buffer && !mime.startsWith("image/")) {
     buffer = Buffer.from(input.base64, "base64");
   }
@@ -95,5 +106,11 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
         ? readImageMetadataFromHeader(buffer)
         : readAttachmentImageMetadata(input.base64)
       : null;
-  return { sizeBytes: facts.decodedBytes, mime, buffer, ...dimensions };
+  return {
+    sizeBytes: facts.decodedBytes,
+    mime,
+    ...(byteMime ? { byteMime } : {}),
+    buffer,
+    ...dimensions,
+  };
 }

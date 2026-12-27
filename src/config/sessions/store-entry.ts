@@ -3,6 +3,7 @@ import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
+  parseAgentSessionKey,
   parseThreadSessionSuffix,
   requiresFoldedSessionKeyAliasProof,
 } from "../../sessions/session-key-utils.js";
@@ -16,6 +17,14 @@ type SessionCanonicalDeliveryEvidence = Pick<SessionEntry, "delivery" | "groupId
 
 export function normalizeStoreSessionKey(sessionKey: string): string {
   return normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
+}
+
+export function sessionStoreWriterIdentities(sessionKey: string | undefined) {
+  return sessionKey &&
+    parseAgentSessionKey(sessionKey) &&
+    normalizeStoreSessionKey(sessionKey) === sessionKey
+    ? [sessionKey]
+    : undefined;
 }
 
 export function foldedSessionKeyAliasCandidates(normalizedKey: string): string[] {

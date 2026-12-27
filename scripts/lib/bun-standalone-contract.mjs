@@ -130,10 +130,7 @@ export function parseStandaloneArguments(args) {
   const mode =
     compileFlags[0] === "--aot" ? "aot" : compileFlags[0] === "--bytecode" ? "bytecode" : "jit";
   if (mode === "aot") {
-    // Installed plugins, their workers, and dynamic imports run interpreted.
     aotCompileOptions.allowCodeFromDisk = true;
-    // Same-executable children need Bun's runner, which AOT omits unless it is retained by name.
-    // Fetched code cannot retain the parsers it needs either.
     /** @type {NonNullable<StandaloneAotCompileOptions["trim"]>["allow"]} */
     const allow = ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc"];
     if (retainJit) {
@@ -262,7 +259,6 @@ function assertStandaloneRuntimeLinks(root, entries) {
       continue;
     }
     const filename = path.join(root, name);
-    // Publication moves the staging tree, so even contained absolute links would break.
     if (path.isAbsolute(fs.readlinkSync(filename))) {
       throw new Error(
         `Invalid standalone runtime symlink ${name}: absolute target is not relocatable`,
@@ -283,7 +279,6 @@ function assertStandaloneRuntimeLinks(root, entries) {
   }
 }
 
-/** Tree SHA256 frames sorted POSIX path, kind, and content hash/link target with NULs and LF. */
 export async function describeStandaloneRuntime(root) {
   const digest = createHash("sha256");
   let sizeBytes = 0;

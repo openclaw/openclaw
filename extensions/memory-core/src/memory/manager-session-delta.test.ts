@@ -8,13 +8,10 @@ import {
 
 const { activity } = await vi.hoisted(() => import("./agent-activity.test-support.js"));
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory session delta publication", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { createConfig, getFreshManager, seedSessionTranscript } = fixture;
 
   it("yields an interrupted pass and indexes every pending session after the next quiet period", async () => {

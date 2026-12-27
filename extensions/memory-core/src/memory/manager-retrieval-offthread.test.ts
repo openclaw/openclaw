@@ -9,7 +9,7 @@ import {
 } from "./manager-index.test-support.js";
 import { observeDatabaseReads } from "./manager-read-observation.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 const benchmark = process.env.OPENCLAW_MEMORY_RETRIEVAL_BENCH === "1";
 const baseline = process.env.OPENCLAW_MEMORY_RETRIEVAL_BENCH_PHASE === "baseline";
 const now = Date.parse("2026-09-01T00:00:00Z");
@@ -62,10 +62,7 @@ function sampleStats(samples: number[]) {
   };
 }
 
-const fixture = createManagerIndexFixture({
-  getMemorySearchManager,
-  closeAllMemorySearchManagers,
-});
+const fixture = createManagerIndexFixture(memoryIndex);
 
 it("offloads ranked retrieval and session-only metadata together", async () => {
   const cfg = fixture.createConfig({

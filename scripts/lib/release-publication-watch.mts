@@ -13,8 +13,6 @@ const PUBLICATION_CHILD_WORKFLOWS = [
   ".github/workflows/openclaw-npm-release.yml",
 ] as const;
 const PUBLISH_TOOLING_TAG = /^release-publish\/([a-f0-9]{12})-[1-9][0-9]*$/u;
-// A completed job with one of these conclusions needs an operator, even when
-// continue-on-error keeps its run green (for example the Windows notify job).
 const FAILED_JOB_CONCLUSIONS = new Set([
   "failure",
   "timed_out",
@@ -38,10 +36,6 @@ function readOptions(deadlineAt: number | undefined): { timeoutMs?: number } {
   return { timeoutMs };
 }
 
-/**
- * The publish parent to observe. Retained release state supplies its tooling and
- * source identity; a bare `--run` derives tooling identity from the parent itself.
- */
 export type PublicationWatchTarget = {
   repo: string;
   parentRunId: string;
@@ -76,6 +70,8 @@ type ApprovalObservation = {
   environmentId: number;
   environment: string;
   canApprove: boolean | null;
+  fastTrackExpiresAt?: string;
+  fastTrackStatus?: "pending" | "expires soon" | "expired";
 };
 
 type JobObservation = {
@@ -181,8 +177,6 @@ function requireParentIdentity(
       `Run ${target.parentRunId} is not an OpenClaw Release Publish parent on a protected release-publish tag${target.toolingTag ? " matching retained release state" : ""}.`,
     );
   }
-  // A completed parent dispatched nothing later; this keeps a resumed parent's
-  // plugin npm run, which shares tooling and source, out of an earlier parent.
   const completedAt =
     run.status === "completed" && typeof run.updated_at === "string"
       ? Date.parse(run.updated_at)
@@ -190,8 +184,6 @@ function requireParentIdentity(
   return { toolingTag, toolingSha, dispatchedAt, completedAt };
 }
 
-// Each child's run-name records the exact parent run and attempt that dispatched
-// it; plugin npm predates that tuple and is bound by tooling and source identity.
 function isOwnedChild(
   target: PublicationWatchTarget,
   identity: ParentIdentity,
@@ -226,7 +218,6 @@ function isOwnedChild(
     match[3] === parent.id &&
     match[4] === String(parent.attempt) &&
     (target.tag === undefined || match[2] === target.tag);
-  // Bootstrap publication uses the independently admitted bootstrap ref/SHA.
   return path === BOOTSTRAP_WORKFLOW ? parentTitle : parentTitle && tooling;
 }
 
@@ -262,8 +253,6 @@ function selectOwnedChildren(
       throw new Error(`Publication child identity is ambiguous for ${path}.`);
     }
   }
-  // Plugin npm titles predate parent tuples. The publisher serializes that lane,
-  // so the newest exact source/tooling match supersedes terminal failed attempts.
   return [...pluginNpm.slice(0, 1), ...explicit];
 }
 
@@ -275,7 +264,6 @@ async function listOwnedChildren(
   deadlineAt?: number,
 ): Promise<Record<string, unknown>[]> {
   const listed: unknown[] = [];
-  // Per-workflow inventories stay bounded while unrelated dispatches run.
   for (const path of PUBLICATION_CHILD_WORKFLOWS) {
     const file = path.split("/").at(-1);
     const page = await readJson(
@@ -328,14 +316,13 @@ async function readPendingApprovals(
   });
 }
 
-async function readFailedJobs(
+async function readJobs(
   run: ReleaseRunner,
   repo: string,
   observed: RunObservation,
   deadlineAt?: number,
-): Promise<JobObservation[]> {
+): Promise<unknown[]> {
   const jobs: unknown[] = [];
-  // Matrix children such as ClawHub publish hundreds of jobs; page to the bounded total.
   for (let page = 1; page <= MAX_JOB_PAGES; page++) {
     const listed = await readJson(
       run,
@@ -361,6 +348,10 @@ async function readFailedJobs(
       throw new Error(`Job inventory for ${observed.id} exceeds ${MAX_JOB_PAGES * 100} jobs.`);
     }
   }
+  return jobs;
+}
+
+function failedPublicationJobs(observed: RunObservation, jobs: unknown[]): JobObservation[] {
   return jobs.flatMap((job) => {
     if (
       !isRecord(job) ||
@@ -385,6 +376,29 @@ async function readFailedJobs(
         ]
       : [];
   });
+}
+
+function initialApprovalExpiry(jobs: unknown[]): string | undefined {
+  const records = jobs.filter(isRecord);
+  const publisher = records.find((job) => job.name === "Publish plugins, then OpenClaw");
+  const resolution = records.find((job) => job.name === "Resolve release target");
+  if (
+    publisher?.status !== "waiting" ||
+    publisher.conclusion !== null ||
+    resolution?.conclusion !== "success" ||
+    !Array.isArray(resolution.steps)
+  ) {
+    return undefined;
+  }
+  for (const step of resolution.steps) {
+    if (isRecord(step) && step.conclusion === "success" && typeof step.name === "string") {
+      const expiry = /^Initial fast-track approval expires (\S+Z)$/u.exec(step.name)?.[1];
+      if (expiry && Number.isFinite(Date.parse(expiry))) {
+        return expiry;
+      }
+    }
+  }
+  return undefined;
 }
 
 async function observePublication(
@@ -414,9 +428,14 @@ async function observePublication(
   }
   const pendingApprovals: ApprovalObservation[] = [];
   const failedJobs: JobObservation[] = [];
+  let expiry: string | undefined;
   for (const observed of [parent, ...children]) {
     pendingApprovals.push(...(await readPendingApprovals(run, target.repo, observed, deadlineAt)));
-    failedJobs.push(...(await readFailedJobs(run, target.repo, observed, deadlineAt)));
+    const jobs = await readJobs(run, target.repo, observed, deadlineAt);
+    if (observed === parent && parent.attempt === 1) {
+      expiry = initialApprovalExpiry(jobs);
+    }
+    failedJobs.push(...failedPublicationJobs(observed, jobs));
   }
   const finalCandidates = await listOwnedChildren(run, target, identity, parent, deadlineAt);
   if (
@@ -443,6 +462,16 @@ async function observePublication(
       observed.conclusion !== null &&
       observed.conclusion !== "success",
   );
+  const now = Date.now();
+  const gate = pendingApprovals.find(
+    (approval) => approval.runId === parent.id && approval.environment === "npm-release",
+  );
+  if (gate && expiry) {
+    const remaining = Date.parse(expiry) - now;
+    gate.fastTrackExpiresAt = expiry;
+    gate.fastTrackStatus =
+      remaining <= 0 ? "expired" : remaining <= 15 * 60_000 ? "expires soon" : "pending";
+  }
   const attention = pendingApprovals.length > 0 || failedRuns.length > 0 || failedJobs.length > 0;
   const success =
     !attention &&
@@ -451,7 +480,7 @@ async function observePublication(
     children.every((child) => child.status === "completed" && child.conclusion === "success");
   return {
     contractVersion: 1,
-    observedAt: new Date().toISOString(),
+    observedAt: new Date(now).toISOString(),
     release: target.label,
     repository: target.repo,
     state: attention ? "attention" : success ? "success" : "active",
@@ -472,11 +501,21 @@ function printSnapshot(snapshot: PublicationWatchSnapshot, json: boolean): void 
     `[release-watch] ${snapshot.release}: ${snapshot.state}; parent=${snapshot.parent.status}/${snapshot.parent.conclusion ?? "none"}; children=${snapshot.children.length}; approvals=${snapshot.pendingApprovals.length}; failures=${snapshot.failedRuns.length}; failedJobs=${snapshot.failedJobs.length}`,
   );
   for (const approval of snapshot.pendingApprovals) {
+    if (approval.fastTrackExpiresAt) {
+      const advice =
+        approval.fastTrackStatus === "expired"
+          ? "do not approve; retire the stale gate, prepare a fresh packet and obtain fresh human review"
+          : "a human release manager must review before admission";
+      console.log(
+        `fast-track npm-release: ${approval.fastTrackStatus}; expires=${approval.fastTrackExpiresAt} (UTC) https://github.com/${snapshot.repository}/actions/runs/${approval.runId}; ${advice}`,
+      );
+      continue;
+    }
     console.log(
       `pending approval: run=${approval.runId} environment=${approval.environment} canApprove=${approval.canApprove ?? "unknown"} https://github.com/${snapshot.repository}/actions/runs/${approval.runId}`,
     );
   }
-  if (snapshot.pendingApprovals.length > 0) {
+  if (snapshot.pendingApprovals.some((approval) => !approval.fastTrackExpiresAt)) {
     console.log(
       "next: approve pending gates now with pnpm release:approve or the pending_deployments API; only a fast-track publish run's initial npm-release gate waits for a human release manager.",
     );
@@ -534,7 +573,6 @@ export async function watchPublication(
         throw error;
       }
       if (isRateLimited(error)) {
-        // Back off past the poll interval instead of spending the remaining quota.
         rateLimitBackoffMs = Math.min(
           MAX_RATE_LIMIT_BACKOFF_MS,
           Math.max(options.pollSeconds * 2_000, rateLimitBackoffMs * 2),

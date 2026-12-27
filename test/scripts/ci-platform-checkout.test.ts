@@ -32,8 +32,6 @@ import {
   registerWindowsCensusTests,
 } from "./ci-windows-process-census.test-support.js";
 
-// Each case owns its checkout and process trees. Overlap their real deadline
-// and drain waits while keeping subprocess pressure bounded within one worker.
 beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
@@ -49,8 +47,6 @@ function expectFiles(directory: string, files: Record<string, string>) {
   }
 }
 
-// Workflow consumers define the required files; the real Git fixture below
-// checks both index exports and sparse fetches against the owner, not a copied list.
 const harnessReferences = new Map<string, Map<string, string>>();
 const workflowDefinition = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
   jobs: Record<
@@ -92,7 +88,6 @@ for (const [jobId, job] of Object.entries(workflowDefinition.jobs)) {
         ).toBe(true);
       }
     });
-    // Preflight uses the owner's index export when workflow and target match.
     if (kind !== "preflight") {
       continue;
     }
@@ -104,18 +99,18 @@ for (const [jobId, job] of Object.entries(workflowDefinition.jobs)) {
   harnessReferences.set(kind, required);
 }
 
-// Execute both workflow policies against the same owned tree fixture. A leader's
-// exit must not authorize workspace deletion, Git reuse, or final success.
 const platformCases = [
   { scenario: "timeouts-exhausted", attempts: 3, code: 124, checkout: false },
   { scenario: "receive-reset", attempts: 3, code: 0, checkout: true },
+  { scenario: "receive-eof", attempts: 3, code: 0, checkout: true },
+  { scenario: "receive-eof-exhausted", attempts: 3, code: 128, checkout: false },
+  { scenario: "receive-index-pack", attempts: 1, code: 128, checkout: false },
   { scenario: "recovery", attempts: 4, code: 0, checkout: true },
   { scenario: "early-leader-exit", attempts: 2, code: 0, checkout: true },
   { scenario: "harness-timeout", attempts: 2, code: 124, checkout: true },
   { scenario: "git-failure", attempts: 1, code: 23, checkout: false },
   { scenario: "git-exit-124", attempts: 1, code: 124, checkout: false },
   { scenario: "pre-existing-lock", attempts: 1, code: 128, checkout: false },
-  // Windows has no POSIX signals/ps boundary; native Job cancellation proof is separate.
   ...(process.platform === "win32" ? [] : ["SIGTERM", "SIGINT", "SIGHUP"]).map((signal, index) => ({
     scenario: `cancel-${signal}`,
     attempts: 1,
@@ -165,7 +160,6 @@ it.concurrent.for([
       (root) => {
         const workspace = path.join(root, "workspace");
         if (scenario === "cancel-SIGTERM") {
-          // One slow-start proof per policy; all signals share the same readiness path.
           writeFileSync(
             path.join(root, "fixture-config.json"),
             JSON.stringify({ initDelayMs: 4_100 }),
@@ -175,21 +169,17 @@ it.concurrent.for([
           writeFileSync(path.join(workspace, ".previous-checkout"), "stale\n");
         }
         if (scenario === "recovery") {
-          // Reproduce startup beyond the old wall-clock budget without delaying other consumers.
           writeFileSync(path.join(root, "tree-start-delay-3.json"), "2100");
         }
         if (scenario === "git-exit-124") {
-          // Slow child startup must not replace Git's injected exit with a fixture timeout.
           writeFileSync(path.join(root, "tree-start-delay-1.json"), "4100");
         }
         const accelerated = renderGitTestClock(run, { realDrain: scenario.startsWith("cancel-") });
         expect(accelerated).not.toBe(run);
-        // A broken preflight must never let these negative fixture tests run real Git.
         writeFileSync(
           path.join(root, "checkout.sh"),
           setupFailure ? "printf 'unexpected workflow invocation\\n' >&2\nexit 99\n" : accelerated,
         );
-        // A slow census witness must not replace the workflow's real outcome.
         const slowWitness = [
           "timeouts-exhausted",
           "recovery",
@@ -238,7 +228,6 @@ syncFixtureBuiltinExports();
       },
       (report, result, stderr, root) => {
         const workspace = path.join(root, "workspace");
-        // Emit evidence before assertions; it remains available even for this deliberately red test.
         console.log(`${scenario}: ${JSON.stringify(report)}`);
         if (setupFailure) {
           expect(report.cleanupRemaining, "fixture cleanup left owned processes").toEqual([]);
@@ -301,6 +290,19 @@ syncFixtureBuiltinExports();
         expect(report.output.includes("refusing reuse or retry")).toBe(
           scenario === "cleanup-failure",
         );
+        if (scenario.startsWith("receive-eof")) {
+          const candidates = report.commands.filter(
+            ({ cwd, args }) => cwd === workspace && args.includes("fetch"),
+          );
+          expect(candidates).toHaveLength(scenario === "receive-eof" ? 2 : 3);
+          expect(candidates).toEqual(candidates.map(() => candidates[0]));
+          expect(report.output).toContain("fatal: early EOF");
+          expect(report.output).toContain("fatal: fetch-pack: invalid index-pack output");
+        }
+        if (scenario === "receive-index-pack") {
+          expect(report.output).toContain("fatal: fetch-pack: invalid index-pack output");
+          expect(report.output).not.toContain("fatal: early EOF");
+        }
         if (scenario.startsWith("cancel-")) {
           const alive = report.ownedProcesses.filter((entry) => entry.attempt === 1);
           expect(alive.map((entry) => entry.role).toSorted()).toEqual([
@@ -556,7 +558,6 @@ it.concurrent.for([
           mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
           writeFileSync(path.join(source, name), contents);
         }
-        // Archive export would omit or rewrite these trusted action bytes.
         writeFileSync(path.join(source, ".gitattributes"), "* -text export-ignore export-subst\n");
         if (posix) {
           chmodSync(path.join(source, executable), 0o755);
@@ -617,7 +618,6 @@ it.concurrent.for([
         let configuredGit = git;
         if (kind === "linux-node" && workflow === "same") {
           configuredGit = path.join(root, "configured-git");
-          // Bound re-entry so a leaked fixture PATH fails instead of spawning recursively.
           writeFileSync(
             configuredGit,
             '#!/bin/sh\n[ "${CI_FIXTURE_GIT_FORWARDING:-}" != 1 ] || exit 87\nexport CI_FIXTURE_GIT_FORWARDING=1\nexec git "$@"\n',
@@ -694,7 +694,6 @@ it.concurrent.for([
         }
         expect(readFileSync(path.join(workspace, action), "utf8")).toBe(candidateAction);
         if (preflight && workflow !== "same") {
-          // A different workflow revision stays with the pinned Actions checkout.
           expect(existsSync(harness)).toBe(false);
           return;
         }
@@ -766,7 +765,6 @@ it.concurrent.for([
           expect(resolved.stdout.trim()).toBe("openclaw@2026.9.2");
         }
         if (posix) {
-          // Git tracks only executable state; checkout materialization applies the process umask.
           expect(statSync(path.join(harness, executable)).mode & 0o111).not.toBe(0);
           expect(readlinkSync(path.join(harness, link))).toBe("line\nbreak.sh");
         }
@@ -871,7 +869,6 @@ if (process.argv[2] === "supervise") {
   syncFixtureBuiltinExports();
 }
 `;
-    // Use the actual outer namespace owner, including its cleanup on exit code 1.
     const { child, completion } = spawnOwnedVitestProcess({
       command: process.execPath,
       args: [
@@ -1003,7 +1000,6 @@ process.exitCode = 1;
         expect(evidence.failure).toContain("owning test cancelled the supervised run");
         expect(existsSync(path.join(evidence.root, "report.json"))).toBe(false);
       } else if (fault === "cancel") {
-        // The detached shell group died, so the live supervisor ran its own cleanup.
         expect(evidence.pids).toHaveLength(3);
         expect(evidence.failure).toContain("owning test cancelled the supervised run");
         expect(
@@ -1014,7 +1010,6 @@ process.exitCode = 1;
         expect(readFileSync(path.join(evidence.root, "report.json"), "utf8")).toBe("null");
       }
     } finally {
-      // Completion already joined the outer group; the fixture joined its detached owners.
       expect(evidence.pids.every((pid) => !isProcessAlive(pid))).toBe(true);
       rmSync(evidence.root, { recursive: true, force: true });
     }

@@ -83,6 +83,7 @@ export function toProjectedSessionSharingTarget(
 
 export type SessionRowSelectionPreparationOptions = {
   metadataOnly?: boolean;
+  prepareArchivedFacts?: boolean;
   includeCatalog?: boolean;
   scope?: { agentId?: string; configuredAgentsOnly?: boolean };
   keys?: ReadonlyMap<string, ReadonlySet<string>>;
@@ -141,6 +142,8 @@ export type SessionRowReadView = {
     record: records.MaterializedRow,
     options?: records.SnapshotOptions,
   ): ReturnType<typeof records.present>;
+  readSidebarMoveAncestors?(): ReadonlySet<string>;
+  readSidebarChildren?(key: string): records.EntryRow[] | undefined;
   selectEntries(query: { key: string }): records.EntryRow[];
   readonly physicalPaths: (locator: string, agentId?: string) => readonly string[];
   readonly state: Readonly<{
@@ -307,6 +310,16 @@ export function readPreparedSessionRows<T>(
     present(record, options) {
       assertActive();
       return owner.present(record, options);
+    },
+    readSidebarMoveAncestors() {
+      assertActive();
+      return privateRows.size
+        ? new Set<string>()
+        : (owner.readSidebarMoveAncestors?.() ?? new Set<string>());
+    },
+    readSidebarChildren(key) {
+      assertActive();
+      return privateRows.size ? undefined : owner.readSidebarChildren?.(key);
     },
     selectEntries(query) {
       assertActive();

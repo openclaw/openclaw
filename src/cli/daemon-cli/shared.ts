@@ -45,6 +45,7 @@ export function createDaemonInstallActionContext(
 export function resolveDaemonInstallBlockMessage(
   service: "gateway" | "node",
   env: NodeJS.ProcessEnv = process.env,
+  checkDeadline?: () => void,
 ): string | undefined {
   if (resolveIsNixMode(env)) {
     return "Nix mode detected; service install is disabled.";
@@ -55,7 +56,9 @@ export function resolveDaemonInstallBlockMessage(
   const mutationError = resolveGatewayServiceMutationError(
     "install or rewrite the gateway service",
     env,
+    checkDeadline,
   );
+  checkDeadline?.();
   if (mutationError) {
     return `Gateway install blocked: ${String(mutationError)}`;
   }
@@ -98,12 +101,17 @@ export function formatDaemonServiceInstallCommand(env: NodeJS.ProcessEnv, port?:
 export function resolveDaemonServiceInstallGuidance(
   targetRole?: "target" | "diagnostic-only",
   env: NodeJS.ProcessEnv = process.env,
-  service?: { stopped?: boolean; port?: number; command?: GatewayServiceCommandConfig | null },
+  service?: {
+    stopped?: boolean;
+    port?: number;
+    command?: GatewayServiceCommandConfig | null;
+    checkDeadline?: () => void;
+  },
 ): string | undefined {
   if (targetRole === "diagnostic-only") {
     return undefined;
   }
-  const block = resolveDaemonInstallBlockMessage("gateway", env);
+  const block = resolveDaemonInstallBlockMessage("gateway", env, service?.checkDeadline);
   if (block) {
     return block;
   }
@@ -123,6 +131,7 @@ export function formatGatewayServiceInstallationDrift(
     port?: number;
     command?: GatewayServiceCommandConfig | null;
     nextStep?: string;
+    checkDeadline?: () => void;
   },
 ): string {
   const { serviceRoot, serviceVersion, activeRoot, activeVersion } = drift;

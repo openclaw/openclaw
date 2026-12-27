@@ -4,6 +4,7 @@ import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
 import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createGardenKeeperDesign } from "./avatar-design.test-support.js";
@@ -211,16 +212,12 @@ it(
       expect(responses).toHaveLength(1);
 
       const revokedBeforeDispatch = await pair("revoked-before-dispatch", ["operator.admin"]);
-      const routeEntered = createDeferred();
-      const releaseRoute = createDeferred();
-      routeGate.pause = async () => {
-        routeEntered.resolve();
-        await releaseRoute.promise;
-      };
+      const routeEnteredGate = createEnteredGate();
+      routeGate.pause = routeEnteredGate.wait;
       const beforeSettled = observe(generate(revokedBeforeDispatch.connection.client));
-      await withinTest(routeEntered.promise, signal);
+      await withinTest(routeEnteredGate.entered, signal);
       await revoke(revokedBeforeDispatch);
-      releaseRoute.resolve();
+      routeEnteredGate.release();
       expect(await withinTest(beforeSettled, signal)).toHaveProperty("error");
       expect(responses).toHaveLength(1);
 

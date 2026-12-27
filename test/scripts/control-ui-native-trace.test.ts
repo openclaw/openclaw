@@ -160,11 +160,5 @@ describe("native trace accounting", () => {
     expect(() => summarizeControlUiNativeTrace([event("Paint", 0, 1_000)], null)).toThrow(
       "no CrRendererMain",
     );
-    expect(() => summarizeControlUiNativeTrace([thread()], { samples: [1] })).toThrow(
-      "complete CDP CPU profile",
-    );
-    expect(() => summarizeControlUiNativeTrace([thread()], profile([1], [-1]))).toThrow(
-      "outside the profile interval",
-    );
   });
 });

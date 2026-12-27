@@ -91,6 +91,7 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         enabled: true,
         maxVideos,
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         ...imageToVideoCapabilities,
       },
       videoToVideo: {

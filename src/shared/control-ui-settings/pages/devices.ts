@@ -18,6 +18,7 @@ export const DEVICES_SETTINGS = defineSettingsPage({
     },
     "devices.execApprovals.agents.*": { label: "Agent policy" },
     "devices.execApprovals.allowlist.*": { label: "Allowed command patterns" },
+    "gateway.nodes.ssh.*": { label: "SSH machine" },
     "tools.exec.node": { label: "Default binding" },
     "devices.agentBinding.*": { label: "Binding" },
   },

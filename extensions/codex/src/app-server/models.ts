@@ -4,12 +4,16 @@ import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerAuthRequirement } from "./auth-types.js";
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { assertCodexModelListResponse } from "./protocol-validators.js";
 import type { CodexModel } from "./protocol.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+
+export const CODEX_MODEL_CACHE_TTL_MS = 300_000;
 
 const loadSharedClient = createLazyRuntimeModule(() => import("./shared-client.js"));
 const loadRequest = createLazyRuntimeModule(() => import("./request.js"));
@@ -62,8 +66,169 @@ export async function listCodexAppServerModels(
   );
 }
 
+export type CodexModelListing = { listedAt: number; order: number };
+type ListingScope = { account?: string };
+type AudioListing = CodexModelListing & { excludesAudio: boolean; scope?: ListingScope };
+export type CodexAudioInputs = Map<string, AudioListing>;
+
+const listings = defineCodexBuildState("openclaw.codexModelListings", () => ({
+  order: 0,
+  scopes: new WeakMap<AbortSignal, ListingScope>(),
+  threads: new WeakMap<CodexAppServerClient, { revision: number; inputs: CodexAudioInputs }>(),
+}))();
+
+export function startCodexModelListing(): CodexModelListing {
+  return { listedAt: performance.now(), order: ++listings.order };
+}
+
+export function newerCodexModelListing(candidate: CodexModelListing, previous: CodexModelListing) {
+  return candidate.listedAt === previous.listedAt
+    ? candidate.order > previous.order
+    : candidate.listedAt > previous.listedAt;
+}
+
+export function startCodexThreadModelScope(startup: AbortSignal, turn: AbortSignal) {
+  const scope: ListingScope = {};
+  listings.scopes.set(startup, scope);
+  listings.scopes.set(turn, scope);
+}
+
+function threadAudioInput(client: CodexAppServerClient, model: string) {
+  const snapshot = listings.threads.get(client);
+  if (
+    !snapshot ||
+    snapshot.revision !== client.getModelCatalogRevision() ||
+    client.getCloseError()
+  ) {
+    return undefined;
+  }
+  const input = snapshot.inputs.get(model);
+  return input && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS ? input : undefined;
+}
+
+export async function resolveCodexRecordingModel(params: {
+  client: CodexAppServerClient;
+  model: string;
+  account: string;
+  signal: AbortSignal;
+  request: CodexAppServerScopedRequest;
+  published?: CodexAudioInputs;
+}) {
+  const { client, model, account, signal } = params;
+  const scope = listings.scopes.get(signal);
+  if (scope) {
+    scope.account = account;
+  } else {
+    listings.scopes.set(signal, { account });
+  }
+  const input = threadAudioInput(client, model);
+  const published = params.published?.get(model);
+  if (
+    input &&
+    input.scope?.account !== account &&
+    (!published || newerCodexModelListing(input, published))
+  ) {
+    await listCodexThreadModels(client, params.request, signal);
+  }
+  const current = threadAudioInput(client, model);
+  return {
+    id: model,
+    account,
+    observed: current?.scope?.account === account ? current : undefined,
+  };
+}
+
+export function codexModelExcludesAudio(
+  client: CodexAppServerClient,
+  selection: string | Awaited<ReturnType<typeof resolveCodexRecordingModel>>,
+  ...catalogs: (
+    | (CodexModelListing & {
+        models: readonly CodexAppServerModel[];
+        audioInputs?: CodexAudioInputs;
+      })
+    | undefined
+  )[]
+): boolean {
+  const model = typeof selection === "string" ? selection : selection.id;
+  let input = threadAudioInput(client, model);
+  if (typeof selection !== "string" && input?.scope?.account !== selection.account) {
+    input = selection.observed;
+  }
+  for (const catalog of catalogs) {
+    if (!catalog) {
+      continue;
+    }
+    const next = (catalog.audioInputs ?? mergeCodexAudioInputs(catalog, catalog.models)).get(model);
+    if (next && (!input || newerCodexModelListing(next, input))) {
+      input = next;
+    }
+  }
+  return Boolean(
+    input?.excludesAudio && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS,
+  );
+}
+
+export async function listCodexThreadModels(
+  client: CodexAppServerClient,
+  request: CodexAppServerScopedRequest,
+  signal?: AbortSignal,
+) {
+  const revision = client.getModelCatalogRevision?.();
+  const listing = startCodexModelListing();
+  const result = await listAllCodexAppServerModels({ includeHidden: true, request });
+  if (
+    revision === undefined ||
+    client.getModelCatalogRevision() !== revision ||
+    client.getCloseError()
+  ) {
+    return result;
+  }
+  const previous = listings.threads.get(client);
+  const inputs = mergeCodexAudioInputs(
+    { ...listing, scope: signal && listings.scopes.get(signal) },
+    result.models,
+    previous?.revision === revision ? previous.inputs : undefined,
+  );
+  listings.threads.set(client, { revision, inputs });
+  return result;
+}
+
+export function mergeCodexAudioInputs(
+  listing: CodexModelListing & { scope?: ListingScope },
+  models: readonly CodexAppServerModel[],
+  inputs: CodexAudioInputs = new Map(),
+): CodexAudioInputs {
+  const now = performance.now();
+  for (const [key, entry] of inputs) {
+    if (now - entry.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
+      inputs.delete(key);
+    }
+  }
+  const names = new Set(models.map((row) => row.model));
+  for (const row of models) {
+    for (const key of names.has(row.id) ? [row.model] : [row.model, row.id]) {
+      const current = inputs.get(key);
+      if (
+        !current ||
+        newerCodexModelListing(listing, current) ||
+        (current.order === listing.order && !current.excludesAudio)
+      ) {
+        inputs.set(key, {
+          listedAt: listing.listedAt,
+          order: listing.order,
+          scope: listing.scope,
+          excludesAudio: !row.inputModalities.includes("audio"),
+        });
+      }
+    }
+  }
+  return inputs;
+}
+
 export async function listAllCodexAppServerModels(
-  options: CodexAppServerListModelsOptions & { maxPages?: number } = {},
+  options: CodexAppServerListModelsOptions & {
+    maxPages?: number;
+  } = {},
 ): Promise<CodexAppServerModelListResult> {
   const maxPages = floorPositiveFiniteNumber(options.maxPages) ?? 20;
   return await withCodexAppServerModelRequest(options, async (request) => {
@@ -77,10 +242,10 @@ export async function listAllCodexAppServerModels(
       models.push(...result.models);
       nextCursor = result.nextCursor;
       if (!nextCursor) {
-        return { models };
+        break;
       }
     }
-    return { models, nextCursor, truncated: true };
+    return nextCursor ? { models, nextCursor, truncated: true } : { models };
   });
 }
 
@@ -166,9 +331,9 @@ function readCodexModel(value: CodexModel): CodexAppServerModel {
       : {}),
     isDefault: value.isDefault,
     inputModalities: value.inputModalities ?? ["text", "image"],
-    serviceTiers: normalizeUniqueTrimmedStringList(
-      (value.serviceTiers ?? []).map((tier) => tier.id),
-    ),
+    ...(value.serviceTiers && {
+      serviceTiers: normalizeUniqueTrimmedStringList(value.serviceTiers.map((tier) => tier.id)),
+    }),
     supportedReasoningEfforts: normalizeUniqueTrimmedStringList(
       value.supportedReasoningEfforts.map((entry) => entry.reasoningEffort),
     ),

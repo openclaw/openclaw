@@ -1,59 +1,12 @@
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
-import {
-  detachActiveEmbeddedRun,
-  attachActiveEmbeddedRun,
-  type EmbeddedAgentQueueHandle,
-} from "../../agents/embedded-agent-runner/runs.js";
-import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
-import {
-  createAgentRunRestartAbortError,
-  createAgentRunSupersededAbortError,
-  createSessionPlacementSettlementClosedAbortError,
-} from "../../agents/run-termination.js";
-import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import { withSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
-import {
-  getAgentEventLifecycleGeneration,
-  isAgentEventLifecycleGenerationCurrent,
-} from "../../infra/agent-events.js";
-import { logWarn } from "../../logger.js";
-import {
-  closeDiagnosticEmbeddedRunOwner,
-  createDiagnosticEmbeddedRunOwner,
-  markDiagnosticOwnedToolActivity,
-  markDiagnosticRunProgress,
-} from "../../logging/diagnostic-run-activity.js";
-import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
-import {
-  registerReplyOperationSuccessorBarrier,
-  stopReplyOperationForRestart,
-  type ReplyOperation,
-} from "../../sessions/session-controller.js";
-import {
-  assertSessionControllerOperation,
-  isCurrentSessionControllerOperation,
-  activeSessionOperations,
-} from "../../sessions/session-controller.state.js";
+import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { activeSessionOperations } from "../../sessions/session-controller.state.js";
 import type { SessionWatchdogWait } from "../../sessions/session-controller.watchdog.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
-import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import { sameWorkerSessionTurnClaim } from "./placement-record.js";
-import type { WorkerSessionPlacementStore, WorkerSessionTurnClaim } from "./placement-store.js";
+import type { WorkerSessionTurnClaim } from "./placement-store.js";
 import { assertWorkerTurnLiveEventInputAdmitted } from "./placement-turn-claim-events.js";
-import { boundedWorkerError } from "./worker-error.js";
-
-export type ActiveWorkerTurn = {
-  claim: WorkerSessionTurnClaim;
-  sessionKey: string;
-  operation: ReplyOperation;
-  beginExecution: () => void;
-  signal: AbortSignal;
-  settled: Promise<void>;
-  isReplyDelivered: () => boolean;
-  recoverTerminal?: (assertCurrent?: () => void) => Promise<string | undefined>;
-  dispose: () => void;
-};
+import type { WorkerTurnSteering } from "./worker-turn-steering.js";
 
 export type WorkerTurnLiveEventOwner = {
   beginApprovalWait: (
@@ -67,6 +20,7 @@ export type WorkerTurnLiveEventOwner = {
 
 type WorkerRunOwner = WorkerTurnLiveEventOwner & {
   claim: WorkerSessionTurnClaim;
+  steering: WorkerTurnSteering;
 };
 
 const activeOwners = new WeakMap<ReplyOperation, WorkerRunOwner>();
@@ -100,268 +54,22 @@ export function prepareWorkerTurnAdmittedLiveEvent(
   }
 }
 
-export async function prepareWorkerTurnReplyDelivery(
-  previous: ActiveWorkerTurn | undefined,
-  turn: Pick<SessionPlacementTurnParams, "runId" | "abortSignal">,
-) {
-  if (previous?.isReplyDelivered() && previous.claim.runId !== turn.runId) {
-    await raceNodeWorkerOperation(previous.settled, turn.abortSignal);
-  }
-  const reply = createDeferredCore<EmbeddedAgentRunResult>();
-  let delivered = false;
-  return {
-    isDelivered: () => delivered,
-    deliver(this: void, result: EmbeddedAgentRunResult) {
-      delivered = true;
-      reply.resolve(result);
-    },
-    wait(this: void, execution: Promise<EmbeddedAgentRunResult>) {
-      void execution.catch((error: unknown) => {
-        if (delivered) {
-          logWarn(`Cloud worker background settlement failed: ${boundedWorkerError(error)}`);
-        }
-      });
-      return Promise.race([reply.promise, execution]);
-    },
-  };
-}
-
-export async function createWorkerTurnRunOwner(params: {
-  placements: WorkerSessionPlacementStore;
-  claim: WorkerSessionTurnClaim;
-  turn: SessionPlacementTurnParams;
-  sessionKey: string;
-  isReplyDelivered: () => boolean;
-  assertCurrent?: () => void;
-}): Promise<ActiveWorkerTurn> {
-  const { claim: requestedClaim, turn, sessionKey } = params;
-  const operation = turn.replyOperation;
-  if (!operation) {
-    throw new Error("Worker turn requires its admitted reply operation");
-  }
-  const lifecycleGeneration = turn.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
-  const claimAuthority = await params.placements.prepareTurnClaimAuthority(requestedClaim);
-  const claim = claimAuthority.claim;
-  let cleanup = () => claimAuthority.release();
-  try {
-    const assertCurrent = () => {
-      params.assertCurrent?.();
-      turn.abortSignal?.throwIfAborted();
-      if (
-        !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
-        !claimAuthority.isCurrent()
-      ) {
-        throw new Error("Worker turn ended while preparing its run owner. Start a new turn.");
-      }
-    };
-    assertCurrent();
-    const controller = new AbortController();
-    const signal = AbortSignal.any([
-      operation.abortSignal,
-      ...(turn.abortSignal ? [turn.abortSignal] : []),
-      controller.signal,
-    ]);
-    let closed = false;
-    const startedAtMs = Date.now();
-    let executionDeadlineAtMs: number | undefined;
-    const diagnosticOwner = createDiagnosticEmbeddedRunOwner({
-      sessionId: claim.sessionId,
-      sessionKey,
-      runId: claim.runId,
-      watchdogAttempt: operation.watchdog.attachAttempt({
-        assertCurrent: () => {
-          if (closed || signal.aborted || !claimAuthority.isCurrent()) {
-            throw new Error("Worker attempt retired");
-          }
-          assertSessionControllerOperation(operation);
-        },
-      }),
-    });
-    const beginExecution = () => {
-      assertCurrent();
-      if (executionDeadlineAtMs === undefined) {
-        executionDeadlineAtMs = Date.now() + turn.timeoutMs;
-        diagnosticOwner.watchdogAttempt?.setExecutionDeadline(executionDeadlineAtMs);
-      }
-    };
-    const cancel = (reason?: "user_abort" | "restart" | "superseded") => {
-      controller.abort(
-        reason === "restart"
-          ? createAgentRunRestartAbortError()
-          : reason === "superseded"
-            ? createAgentRunSupersededAbortError()
-            : undefined,
-      );
-    };
-    const restartSignal = getGatewayRestartDrainSignal();
-    const onRestart = () => {
-      stopReplyOperationForRestart(operation);
-    };
-    const isCurrent = () =>
-      activeOwners.get(operation) === owner &&
-      isCurrentSessionControllerOperation(operation) &&
-      isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-      claimAuthority.isCurrent();
-    const owner: WorkerRunOwner = {
-      claim,
-      beginApprovalWait: (deadlineAtMs, isPending) =>
-        diagnosticOwner.watchdogAttempt?.beginWait({
-          kind: "approval",
-          deadlineAtMs,
-          isCurrent: () => !closed && !signal.aborted && isCurrent() && isPending(),
-        }),
-      isCancelled: () => signal.aborted && isCurrent(),
-      isCancelledFinishing: (request) =>
-        owner.isCancelled() &&
-        request.runId === claim.runId &&
-        request.runEpoch === claim.owner.ownerEpoch &&
-        request.event.kind === "lifecycle" &&
-        request.event.payload.phase === "finishing" &&
-        request.event.payload.aborted === true,
-      record: (event) => {
-        if (signal.aborted || !isCurrent()) {
-          return;
-        }
-        if (event.kind === "tool" && event.payload.phase !== "update") {
-          markDiagnosticOwnedToolActivity(diagnosticOwner, {
-            toolName: event.payload.name,
-            toolCallId: event.payload.toolCallId,
-            phase: event.payload.phase === "start" ? "start" : "end",
-            deadlineAtMs: executionDeadlineAtMs,
-          });
-        } else {
-          diagnosticOwner.watchdogAttempt?.progress(
-            event.kind === "assistant" ? "semantic" : "transport",
-            `worker:${event.kind}`,
-          );
-          markDiagnosticRunProgress({
-            sessionId: claim.sessionId,
-            sessionKey,
-            runId: claim.runId,
-            reason: `worker:${event.kind}`,
-          });
-        }
-      },
-    };
-    const queueMessage = async () => {
-      throw new Error("Cloud worker turns do not support message injection");
-    };
-    const handle = {
-      kind: "embedded",
-      runId: claim.runId,
-      startedAtMs,
-      diagnosticOwner,
-      closeDiagnostics: () => {
-        if (closed) {
-          return;
-        }
-        restartSignal.removeEventListener("abort", onRestart);
-        closed = true;
-        claimAuthority.release();
-        closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
-        if (activeOwners.get(operation) === owner) {
-          activeOwners.delete(operation);
-        }
-      },
-      queueMessage,
-      messageInjection: { isAvailable: () => false, queueMessage },
-      isStreaming: () => false,
-      isStopped: () => closed || signal.aborted,
-      isAborted: () => signal.aborted,
-      isAbortable: () => !closed && !signal.aborted,
-      isCompacting: () => false,
-      cancel,
-      abort: cancel,
-    } satisfies EmbeddedAgentQueueHandle;
-    const completion = createDeferredCore();
-    let attachment: ReturnType<typeof attachActiveEmbeddedRun>;
-    const settle = async () => {
-      cancel();
-      await completion.promise;
-    };
-    let disposed = false;
-    cleanup = () => {
-      if (disposed) {
-        return;
-      }
-      disposed = true;
-      operation.detachBackend(handle);
-      try {
-        detachActiveEmbeddedRun(
-          claim.sessionId,
-          handle,
-          sessionKey,
-          turn.sessionFile,
-          undefined,
-          attachment,
-        );
-      } finally {
-        try {
-          handle.closeDiagnostics();
-        } finally {
-          completion.resolve();
-        }
-      }
-    };
-    if (restartSignal.aborted) {
-      onRestart();
-    } else {
-      restartSignal.addEventListener("abort", onRestart, { once: true });
-    }
-    signal.throwIfAborted();
-    assertCurrent();
-    withSessionPlacementForcedTerminalSettlement(
-      settle,
-      () => {
-        params.assertCurrent?.();
-        if (
-          !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
-          !claimAuthority.isCurrent()
-        ) {
-          throw createSessionPlacementSettlementClosedAbortError();
-        }
-        signal.throwIfAborted();
-      },
-      () => {
-        attachment = attachActiveEmbeddedRun(
-          claim.sessionId,
-          handle,
-          sessionKey,
-          turn.sessionFile,
-          turn.agentId,
-          operation,
-          lifecycleGeneration,
-        );
-      },
-    );
-    registerReplyOperationSuccessorBarrier({
-      operation,
-      sessionId: claim.sessionId,
-      sessionKeys: [sessionKey],
-      start: settle,
-    });
-    assertCurrent();
-    signal.throwIfAborted();
-    activeOwners.set(operation, owner);
-    return {
-      claim,
-      sessionKey,
-      operation,
-      signal,
-      beginExecution,
-      settled: completion.promise,
-      isReplyDelivered: params.isReplyDelivered,
-      dispose: cleanup,
-    };
-  } catch (error) {
-    cleanup();
-    throw error;
-  }
-}
-
 export function captureWorkerTurnLiveEventOwner(
   identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
 ): WorkerTurnLiveEventOwner | undefined {
+  return captureWorkerRunOwner(identity);
+}
+
+/** Steering for the admitted worker turn; absent once its run owner closes. */
+export function captureWorkerTurnSteering(
+  identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
+): WorkerTurnSteering | undefined {
+  return captureWorkerRunOwner(identity)?.steering;
+}
+
+function captureWorkerRunOwner(
+  identity: Pick<WorkerConnectionIdentity, "sessionId" | "turnClaim">,
+): WorkerRunOwner | undefined {
   const claim = identity.turnClaim;
   if (!claim || claim.owner.kind !== "worker" || identity.sessionId !== claim.sessionId) {
     return undefined;

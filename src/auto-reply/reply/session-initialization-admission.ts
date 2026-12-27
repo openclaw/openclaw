@@ -38,6 +38,7 @@ export type InitSessionStateParams = {
   ctx: FinalizedRuntimeMsgContext;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: InternalGetReplyOptions["recordedSessionActivity"];
+  pinnedMainDmRouteSessionKey?: string;
   inputOwnedByRecorder?: boolean;
   pinExpectedExistingSession?: boolean;
   newlyCreatedSessionId?: string;
@@ -46,6 +47,7 @@ export type InitSessionStateParams = {
   signal?: AbortSignal;
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onSessionCreated?: InternalGetReplyOptions["onSessionCreated"];
+  adoptConcurrentSessionCreation?: InternalGetReplyOptions["adoptConcurrentSessionCreation"];
 };
 
 export type InitSessionStateAttemptContext = {
@@ -196,6 +198,7 @@ export async function prepareReplySessionInitialization(
     {
       reader,
       includeColdMetadata: true,
+      readerSnapshotFields: [],
       assertCurrent,
     },
   );
@@ -235,6 +238,7 @@ export function resolveReplySessionInitializationOptions(
     providerReviewAcknowledgment: opts?.providerReviewAcknowledgment,
     replyOperation: opts?.replyOperation,
     recordedSessionActivity: opts?.recordedSessionActivity,
+    pinnedMainDmRouteSessionKey: opts?.pinnedMainDmRouteSessionKey,
     inputOwnedByRecorder: opts?.userTurnTranscriptRecorder !== undefined,
     ...(opts?.expectedExistingSessionId
       ? { expectedExistingSessionId: opts.expectedExistingSessionId }
@@ -244,6 +248,9 @@ export function resolveReplySessionInitializationOptions(
     bindSessionCreation:
       opts?.internalEventExecution?.bindSessionCreation ?? opts?.bindSessionCreation,
     onSessionCreated: opts?.onSessionCreated,
+    adoptConcurrentSessionCreation: opts?.internalEventExecution?.bindSessionCreation
+      ? undefined
+      : opts?.adoptConcurrentSessionCreation,
     requestedSessionId: opts?.requestedSessionId,
     resumeRequestedSession: opts?.resumeRequestedSession,
     signal: opts?.abortSignal,

@@ -12,12 +12,16 @@ import {
   matchesSessionTranscriptAddress,
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
+import {
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsFor,
+} from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
-  type OperatorStartedWorkSelector,
   type SessionWriteStartFacts,
 } from "../infra/exec-request-context.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { GatewayAccessGrantTerminationResult } from "../plugins/gateway-access-policy.types.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -41,44 +45,117 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
-import { accessLossStopText } from "./operator-refusal.js";
+import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
+import { accessLossStopText, AUTOMATION_ROLE_LOWERED_TEXT } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
-import { stopWorkerProcessesStartedBy } from "./worker-environments/stop-requester-processes.js";
+import {
+  stopWorkerProcessesStartedBy,
+  type AccessLossSelector,
+  type RunningWorkerProcess,
+} from "./worker-environments/stop-requester-processes.js";
+
+const log = createSubsystemLogger("gateway/chat-abort");
+
+export type OperatorStopResult = GatewayAccessGrantTerminationResult & {
+  runningProcesses?: RunningWorkerProcess[];
+};
 
 type AccessLossStopReason = "access-removed" | "access-reduced";
 
 type StoppedConversation = { chat: ChatRef; pin: TranscriptPin & { sessionId: string } };
 
-export async function stopWorkStartedBy(
+type ScheduledWorkSelector = {
+  stateIdentityKey: string;
+  storeKey: string;
+  scheduledJobs: readonly { id: string }[];
+  reason: string;
+};
+
+type OperatorStopParams = AccessLossSelector & {
+  session?: ChatRef & { sessionId: string };
+  stopReason: AccessLossStopReason;
+  lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
+  lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
+};
+
+export function stopWorkStartedBy(selector: ScheduledWorkSelector): { stopRequested: number };
+export function stopWorkStartedBy(
   context: GatewayRequestContext,
-  params: OperatorStartedWorkSelector & {
-    session?: ChatRef & { sessionId: string };
-    stopReason: AccessLossStopReason;
-    lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
-    lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
-  },
-): Promise<GatewayAccessGrantTerminationResult> {
+  params: OperatorStopParams,
+): Promise<OperatorStopResult>;
+export function stopWorkStartedBy(
+  ...args: [ScheduledWorkSelector] | [GatewayRequestContext, OperatorStopParams]
+) {
+  if (args.length === 1) {
+    const [selector] = args;
+    let stopRequested = 0;
+    for (const { id } of selector.scheduledJobs) {
+      if (requestActiveCronJobCancellation(id, selector.reason, selector)) {
+        stopRequested++;
+      }
+    }
+    return { stopRequested };
+  }
+  return stopOperatorWork(...args);
+}
+
+export async function stopAutomationsFor(profileId: string): Promise<void> {
+  const runIds = requestActiveCronJobCancellationsFor(profileId, AUTOMATION_ROLE_LOWERED_TEXT);
+  const commands = captureExecRequestCancellation(
+    {},
+    ({ runId }) => runId !== undefined && runIds.has(runId),
+    { includeIndependentServices: true },
+  );
+  commands.cancel(undefined, createChatAbortSignalReason("access-reduced", "authority-revoked"));
+  await commands.settle().catch((error: unknown) => {
+    log.warn(
+      `Could not confirm that automation commands stopped after a role change: ${formatErrorMessage(error)}`,
+    );
+  });
+}
+
+async function stopOperatorWork(
+  context: GatewayRequestContext,
+  params: OperatorStopParams,
+): Promise<OperatorStopResult> {
   const { session: selectedSession } = params;
   const startedBy = (
     identity: { sessionKey?: string; agentId?: string; sessionId?: string; storePath?: string },
     initiator?: AdmittedRunOperatorAuthority,
   ) =>
-    matchesOperatorStartedWork(params, initiator) &&
+    ("openclawIdLineage" in params
+      ? Boolean(
+          initiator?.openclawIdPrincipal?.authority &&
+          sameScheduleLineage(params.openclawIdLineage, initiator.openclawIdPrincipal.authority),
+        )
+      : matchesOperatorStartedWork(params, initiator)) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
-  const runs = registered.filter(
+  const owned = registered.filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
+  const canWait = (entry: RpcSourceRef) =>
+    isEnqueuedRpcSource(entry) || entry.input.injection !== undefined;
+  const runs = owned.filter(([, entry]) => !canWait(entry));
+  for (const [, entry] of owned) {
+    if (canWait(entry)) {
+      if (entry.input.injection) {
+        entry.input.injection.withdrawal.abort();
+      } else {
+        entry.input.steer = undefined;
+        entry.input.steerNow = undefined;
+      }
+    }
+  }
   const direct = [
     ...new Set(
       captureSessionControllerStopCandidates({
@@ -97,7 +174,7 @@ export async function stopWorkStartedBy(
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
-  commands.cancel();
+  commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
     [
@@ -118,7 +195,7 @@ export async function stopWorkStartedBy(
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
   const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown): { unconfirmed: boolean; workerIds: string[] } => {
+    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
       settlementFailures.push(error);
       context.logGateway.warn(
         `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
@@ -126,7 +203,7 @@ export async function stopWorkStartedBy(
       return { unconfirmed: true, workerIds: [] };
     },
   );
-  const { workerIds } = workerResult;
+  const { workerIds, runningProcesses } = workerResult;
   const bySession = new Map<
     string,
     {
@@ -238,7 +315,11 @@ export async function stopWorkStartedBy(
     }
   }
   return settlementFailures.length || workerResult.unconfirmed
-    ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
+    ? {
+        status: "unconfirmed",
+        ...(workerIds.length ? { workerIds } : {}),
+        ...(runningProcesses ? { runningProcesses } : {}),
+      }
     : { status: "stopped" };
 }
 

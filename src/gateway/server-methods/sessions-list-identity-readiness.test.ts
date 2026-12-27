@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import { expect, it, vi } from "vitest";
 import * as identityFiles from "../../agents/identity-file.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -39,7 +38,6 @@ it("searches configured assistant names without waiting for workspace presentati
     let pending: ReturnType<typeof listSessions> | undefined;
     try {
       await projection.ensureMaterialized();
-      const started = performance.now();
       pending = listSessions({
         context,
         client,
@@ -49,11 +47,6 @@ it("searches configured assistant names without waiting for workspace presentati
         pending.then(() => "response" as const),
         entered.promise.then(() => "workspace-read" as const),
       ]);
-      console.info("session search identity boundary", {
-        winner,
-        elapsedMs: performance.now() - started,
-        workspaceReadHeld: winner === "workspace-read",
-      });
       expect(winner).toBe("response");
       expect((await pending).sessions.map((row) => row.key)).toEqual([key]);
     } finally {

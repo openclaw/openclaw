@@ -1,8 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { featurePrincipal } from "./access.js";
+import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
+import { attachWorkspaceFile } from "./attachment-file.js";
 import { contract } from "./contract.js";
 import { createKnowledgeService } from "./service.js";
 import { parsePolicy } from "./stores-config.js";
@@ -128,6 +132,87 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(await f.titles(other)).toStrictEqual([]);
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
 });
+
+it.each(["read", "read-write"] as const)(
+  "keeps an admitted import in its conversation after a %s grant",
+  async (grant) => {
+    const f = await fixture();
+    await f.save(f.owner, "Owner plan");
+    const stores = new Stores(
+      f.api,
+      parsePolicy({ operatorRead: true, writesEnabled: true }),
+      () => {},
+    );
+    afterTest(() => stores.stop());
+    const context = f.chat(GROUP);
+    const workspace = tempDirs.make("knowledge-grant-import-");
+    context.tool.workspaceDir = workspace;
+    const bytes = Buffer.alloc(ATTACHMENT_CHUNK_BYTES + 7, 65);
+    await writeFile(path.join(workspace, "source.txt"), bytes);
+    const opened = await stores.open(
+      featurePrincipal(context, true, true, "main", stores.grantFor),
+      { provision: false },
+    );
+    if (opened.kind !== "ready") {
+      throw new Error("expected a ready store");
+    }
+    const original = opened.access.scope;
+    let changed = false;
+    const receipt = await opened.runtime.enqueue(opened.access.assertCurrent, () =>
+      attachWorkspaceFile(
+        {
+          requestId: randomUUID(),
+          filePath: "source.txt",
+          filename: "source.txt",
+          attribution: "Synthetic source",
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+        context,
+        opened.access.assertCurrent,
+        async (chunk) => {
+          const result = await opened.runtime.client.call("attach", opened.access, chunk);
+          if (!changed) {
+            changed = true;
+            await stores.registry.call("grant", GROUP, grant, stores.grants().revision);
+          }
+          return result;
+        },
+      ),
+    );
+    expect(receipt.state).toBe("complete");
+    expect(opened.access.scope).toEqual(original);
+    expect(original).toEqual({
+      visibility: "conversation",
+      sessionId: context.tool.memoryAudience.sessionId,
+    });
+    expect(
+      await readFile(
+        path.join(
+          opened.runtime.client.config.root,
+          "conversations",
+          context.tool.memoryAudience.sessionId,
+          receipt.evidence!.path,
+        ),
+      ),
+    ).toEqual(bytes);
+    const fresh = await stores.open(
+      featurePrincipal(context, true, false, "main", stores.grantFor),
+      { provision: false },
+    );
+    expect(fresh.kind === "ready" && fresh.access.scope).toEqual({ visibility: "private" });
+    const audience = context.tool.memoryAudience;
+    context.tool.memoryAudience = { ...audience, sessionId: randomUUID() };
+    expect(() => opened.access.assertCurrent()).toThrow(/authority is required/);
+    context.tool.memoryAudience = audience;
+    if (grant === "read") {
+      await expect(
+        stores.open(featurePrincipal(context, true, true, "main", stores.grantFor), {
+          provision: false,
+        }),
+      ).rejects.toThrow(/read-only/);
+    }
+  },
+);
 
 it("refuses the first Memory import check when Knowledge writes are disabled", async () => {
   const f = await fixture({ policy: { writesEnabled: false } });

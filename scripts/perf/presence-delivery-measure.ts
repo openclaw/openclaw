@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
@@ -10,7 +9,7 @@ import { parseArgs } from "node:util";
 import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import { listSystemPresence, upsertPresence } from "../../src/infra/system-presence.js";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -106,9 +105,7 @@ const diagnostics = stopDiagnostics();
 let allocatedBytes: number | undefined;
 if (values.allocations) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 console.log(

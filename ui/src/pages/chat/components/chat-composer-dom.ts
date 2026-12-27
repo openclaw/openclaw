@@ -467,7 +467,7 @@ export function observeTextareaOverflow(
     observer: null,
     adjustmentFrame: null,
     overflowFrame: null,
-    height: el.clientHeight,
+    height: 0,
     nativeInputPending: false,
     hasScrollbarGutter: false,
     scrollbarWidth: null,
@@ -475,27 +475,33 @@ export function observeTextareaOverflow(
     getTranscriptElement,
     getContext,
   };
-  let width = el.getBoundingClientRect().width;
-  state.observer = new ResizeObserver(() => {
+  let width: number | undefined;
+  const observer = new ResizeObserver((entries) => {
     state.cappedValue = undefined;
-    const nextWidth = el.getBoundingClientRect().width;
-    if (nextWidth !== width) {
+    if (readComposerEditor(el)) {
+      updateTextareaOverflow(el, false);
+      return;
+    }
+    const nextWidth =
+      entries.find((entry) => entry.target === el)?.borderBoxSize[0]?.inlineSize ?? width;
+    if (width !== undefined && nextWidth !== width) {
       width = nextWidth;
-      if (composerTextareaResizeObservers.get(el) === state && state.adjustmentFrame === null) {
+      if (state.adjustmentFrame === null) {
         state.adjustmentFrame = requestAnimationFrame(() => {
           state.adjustmentFrame = null;
-          if (composerTextareaResizeObservers.get(el) === state) {
+          if (!readComposerEditor(el)) {
             adjustTextareaHeight(el);
           }
         });
       }
       return;
     }
+    width = nextWidth;
     updateTextareaOverflow(el, false);
   });
+  state.observer = observer;
   composerTextareaResizeObservers.set(el, state);
-  state.observer?.observe(composerInputElement(el));
-  updateTextareaOverflow(el);
+  observer.observe(composerInputElement(el));
 }
 
 type TextareaEvent = Event & { currentTarget: HTMLTextAreaElement };

@@ -4,7 +4,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import type { SqliteSchemaIssue } from "../infra/sqlite-schema-contract.js";
 import {
   createNewerSqliteSchemaVersionError,
@@ -97,7 +96,6 @@ export async function preflightOpenClawStateDatabasePath(
         ).message,
       });
     }
-    assertSqliteIntegrity(database, resolvedPath);
     ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
     if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
       return result("migration-required", { requiresWrite: true });

@@ -1,5 +1,8 @@
 import { type ThinkingConfig, ThinkingLevel } from "@google/genai";
-import { isGemini4LiveModel, isGoogleLiveTranslateModel } from "./realtime-voice-metadata.js";
+import {
+  isGoogleLiveThinkingModel,
+  isGoogleLiveTranslateModel,
+} from "./realtime-voice-metadata.js";
 import { resolveGoogleGemini3ThinkingLevel } from "./thinking-api.js";
 
 export type GoogleLiveThinkingSettings = {
@@ -25,12 +28,12 @@ function isGemini38LiveExtendedThinkingModel(model: string): boolean {
   return modelId.startsWith("gemini-3.8-live") && modelId.includes("extended-thinking");
 }
 
-export function usesGemini4BackgroundReasoning(
+export function usesGoogleLiveBackgroundReasoning(
   model: string,
   config: GoogleLiveThinkingSettings,
 ): boolean {
   return (
-    isGemini4LiveModel(model) &&
+    isGoogleLiveThinkingModel(model) &&
     config.thinkingLevel !== undefined &&
     config.thinkingLevel !== "minimal"
   );
@@ -45,13 +48,15 @@ export function isResponseDone(
   return (
     interrupted ||
     (!isGemini38LiveExtendedThinkingModel(model) &&
-      !usesGemini4BackgroundReasoning(model, config)) ||
+      !usesGoogleLiveBackgroundReasoning(model, config)) ||
     interactionStatus === "IDLE"
   );
 }
 
 export function emitsCompleteInputTranscripts(model: string): boolean {
-  return isGemini31LiveModel(model) || isGemini38LiveModel(model) || isGemini4LiveModel(model);
+  return (
+    isGemini31LiveModel(model) || isGemini38LiveModel(model) || isGoogleLiveThinkingModel(model)
+  );
 }
 
 export function endsTurnOnAudioStreamEnd(model: string): boolean {
@@ -69,7 +74,7 @@ export function modelSupportsToolResultContinuation(
   return (
     supportsAsyncFunctionCalling(model) &&
     !isGemini38LiveExtendedThinkingModel(model) &&
-    !usesGemini4BackgroundReasoning(model, config)
+    !usesGoogleLiveBackgroundReasoning(model, config)
   );
 }
 
@@ -122,7 +127,7 @@ export function buildThinkingConfig(
   config: GoogleLiveThinkingSettings,
   model: string,
 ): ThinkingConfig | undefined {
-  if (isGemini4LiveModel(model)) {
+  if (isGoogleLiveThinkingModel(model)) {
     const levels = {
       minimal: ThinkingLevel.MINIMAL,
       low: ThinkingLevel.LOW,

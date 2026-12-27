@@ -25,7 +25,7 @@ export function createSessionModelSources(
   cfg: OpenClawConfig,
   diagnostics: string[],
   preparedAgentIds: ReadonlySet<string> | undefined,
-  readQualifiedParent: GatewaySessionLineageReader,
+  readQualifiedParent: GatewaySessionLineageReader | undefined,
   isExcludedOwner: (agentId: string, storePath: string) => boolean,
 ) {
   const physicalStores = new Map<
@@ -95,13 +95,13 @@ export function createSessionModelSources(
                   !preparedAgentIds.has(owner) &&
                   !logicalEntries.has(parentIdentity)
                 ) {
-                  logicalEntries.set(parentIdentity, readQualifiedParent.readStored(owner, key));
+                  logicalEntries.set(parentIdentity, readQualifiedParent?.readStored(owner, key));
                 }
                 return logicalEntries.get(parentIdentity);
               },
               readAlias(owner, key) {
                 return parsed && preparedAgentIds && !preparedAgentIds.has(owner)
-                  ? readQualifiedParent.readAlias(parentKey, logicalAgentId)
+                  ? readQualifiedParent?.readAlias(parentKey, logicalAgentId)
                   : logicalEntries.get(logicalKey(owner, key));
               },
             });

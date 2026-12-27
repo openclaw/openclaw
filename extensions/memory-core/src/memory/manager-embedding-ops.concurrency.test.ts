@@ -11,13 +11,12 @@ function getIndexConcurrency(
   syncProviderGeneration?: IndexGeneration,
   batch = { enabled: false, concurrency: 8 },
 ): number {
-  const manager = Object.assign(Object.create(MemoryManagerEmbeddingOps.prototype), {
+  return MemoryManagerEmbeddingOps.prototype["getIndexConcurrency"].call({
     batch,
     provider: { id: "openai-compatible" },
     providerRuntime: { id: "openai-compatible", inlineIndexConcurrency },
     syncProviderGeneration,
-  }) as { getIndexConcurrency: () => number };
-  return manager.getIndexConcurrency();
+  });
 }
 
 it.each([1, 3])("uses provider-declared index concurrency %s", (declared) => {

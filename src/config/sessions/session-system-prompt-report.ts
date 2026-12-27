@@ -6,6 +6,22 @@ export type SessionSystemPromptReport = {
   provider?: string;
   model?: string;
   workspaceDir?: string;
+  modelProfile?:
+    | { status: "native-deferred" }
+    | {
+        status: "resolved";
+        profileId: string;
+        selectionSource: string;
+        ancestry: readonly { profileId: string }[];
+        origins: Array<{
+          field: string;
+          profileId: string;
+          kind: "base" | "profile";
+          inherited: boolean;
+        }>;
+        diagnostics: readonly { profileId: string; reason: string }[];
+        truncated: boolean;
+      };
   bootstrapMaxChars?: number;
   bootstrapTotalMaxChars?: number;
   bootstrapTruncation?: {
@@ -44,9 +60,10 @@ export type SessionSystemPromptReport = {
       };
       missing: boolean;
       rawChars: number;
+      profileBudget?: { maxChars: number; remainingChars: number };
     } & (
       | {
-          injectionStatus?: "verified";
+          injectionStatus?: "verified" | "overridden";
           injectedChars: number;
           truncated: boolean;
         }

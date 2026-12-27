@@ -12,9 +12,18 @@ type ImagePayload = ImageSource & {
 const sourceImages = new WeakMap<ImageSource, ImagePayload>();
 const inputImages = new WeakMap<object, { url: string; payload: ImagePayload }>();
 const sanitizedFrozenInputs = new WeakSet<object>();
+const responsesInputOrigins = new WeakMap<object, WeakRef<object>>();
 
 export function isSanitizedFrozenResponsesInput(value: object): boolean {
   return sanitizedFrozenInputs.has(value);
+}
+
+export function setResponsesInputOrigin(copy: object, origin: object): void {
+  responsesInputOrigins.set(copy, new WeakRef(origin));
+}
+
+export function readResponsesInputOrigin(copy: object): object | undefined {
+  return responsesInputOrigins.get(copy)?.deref();
 }
 
 export function buildResponsesInputImage(source: ImageSource): ResponseInputImage {
@@ -103,5 +112,20 @@ export function sanitizeResponsesImageInput(
   input: unknown[],
   immutableData?: AiTransportHost["immutableData"],
 ): unknown[] {
-  return input.map((value) => sanitizeValue(value, immutableData));
+  return input.map((value) => {
+    const sanitized = sanitizeValue(value, immutableData);
+    if (
+      sanitized !== value &&
+      sanitized &&
+      typeof sanitized === "object" &&
+      value &&
+      typeof value === "object"
+    ) {
+      const origin = responsesInputOrigins.get(value);
+      if (origin) {
+        responsesInputOrigins.set(sanitized, origin);
+      }
+    }
+    return sanitized;
+  });
 }

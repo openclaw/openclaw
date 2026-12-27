@@ -10,6 +10,10 @@ export type LogsFollowConnection = {
   closed?: Promise<unknown>;
 };
 
+export function parseLogsTimeoutMs(timeout: unknown): number {
+  return parseTimeoutMsWithFallback(timeout, 30_000, { invalidType: "error" });
+}
+
 export async function requestLogsTail(
   opts: LogsTailCall[1],
   params: LogsTailCall[2],
@@ -19,7 +23,7 @@ export async function requestLogsTail(
   if (!follow) {
     return await callGatewayFromCliWithTransport("logs.tail", opts, params, extra);
   }
-  const timeoutMs = parseTimeoutMsWithFallback(opts.timeout ?? undefined, 30_000);
+  const timeoutMs = parseLogsTimeoutMs(opts.timeout);
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = extra.signal ? AbortSignal.any([extra.signal, deadline]) : deadline;
   try {

@@ -49,6 +49,7 @@ export const FIRST_USE_STATE_TABLES = [
   "operator_approval_standing_grants",
   "operator_approval_standing_grant_generations",
   "web_push_approval_deliveries",
+  "web_push_subscription_openclaw_id_grants",
   "execution_decision_facts",
   "execution_owner_lifecycle_bindings",
   "outbound_message_execution_bindings",

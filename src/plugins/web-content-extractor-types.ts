@@ -4,6 +4,7 @@ export type WebContentExtractionRequest = {
   html: string;
   url: string;
   extractMode: WebContentExtractMode;
+  signal?: AbortSignal;
 };
 
 export type WebContentExtractionResult = {

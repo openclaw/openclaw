@@ -86,6 +86,7 @@ function projectSessionTranscriptCorpusEntries(
     agentId: normalizedAgentId,
     env,
     hydrateSkillPromptRefs: false,
+    includeParticipants: false,
     projection: "list",
     readConsistency: "latest",
     storePath: databasePath,

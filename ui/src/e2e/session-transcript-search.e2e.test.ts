@@ -20,6 +20,7 @@ const timestamp = Date.parse("2026-07-12T14:30:00.000Z");
 const searchScope = {
   agentId: "main",
   excludeDock: true,
+  excludeSubagents: true,
   includeGlobal: true,
   includeUnknown: false,
   configuredAgentsOnly: true,

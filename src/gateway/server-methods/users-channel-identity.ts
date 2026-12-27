@@ -21,6 +21,7 @@ import {
 } from "../../state/user-channel-identity-operations.js";
 import { cancelChannelLinkCode, issueChannelLinkCode } from "../channel-link-codes.js";
 import { readChannelNotificationUnreachableReason } from "../channel-notification-reachability.js";
+import { resolveLinkedRoleDmAccess } from "../channel-operator-authority.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -57,30 +58,43 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
         const links = await listCanonicalUserChannelIdentities(action.owner);
         action.assertCurrent();
         if (params.action === "status") {
+          const linksByChannel = new Map<string, Map<string, typeof links>>();
+          for (const link of links) {
+            const { channelId, accountId } = link.identity;
+            if (params.channelId && params.channelId !== channelId) {
+              continue;
+            }
+            let byAccount = linksByChannel.get(channelId);
+            if (!byAccount) {
+              byAccount = new Map();
+              linksByChannel.set(channelId, byAccount);
+            }
+            const group = byAccount.get(accountId);
+            if (group) {
+              group.push(link);
+            } else {
+              byAccount.set(accountId, [link]);
+            }
+          }
           const channelIds = params.channelId
             ? [params.channelId]
             : [
                 ...new Set([
                   ...resolveChannelConfigActivationFacts(context.getRuntimeConfig()),
-                  ...links.map((link) => link.identity.channelId),
+                  ...linksByChannel.keys(),
                 ]),
               ];
           const accounts = await Promise.all(
             channelIds.map(async (channelId) => {
               const channelPlugin = resolveChannelPlugin(channelId);
+              const byAccount = linksByChannel.get(channelId);
               const ids = new Set([
                 ...(channelPlugin?.config.listAccountIds(context.getRuntimeConfig()) ?? []),
-                ...links
-                  .filter((link) => link.identity.channelId === channelId)
-                  .map((link) => link.identity.accountId),
+                ...(byAccount?.keys() ?? []),
               ]);
               return await Promise.all(
                 [...ids].map(async (accountId) => {
-                  const linked = links.filter(
-                    (link) =>
-                      link.identity.channelId === channelId &&
-                      link.identity.accountId === accountId,
-                  );
+                  const linked = byAccount?.get(accountId) ?? [];
                   const unreachable = linked.flatMap(({ identity }) => {
                     const reason = readChannelNotificationUnreachableReason(
                       context.getRuntimeConfig(),
@@ -99,6 +113,12 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
                       ),
                     ),
                     senderIds: linked.map((link) => link.identity.senderId),
+                    roleDmAccess: linked[0]
+                      ? await resolveLinkedRoleDmAccess(
+                          context.getRuntimeConfig(),
+                          linked[0].identity,
+                        )
+                      : undefined,
                     unreachable: unreachable.length > 0 ? unreachable : undefined,
                   };
                 }),

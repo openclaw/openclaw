@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import { clearLiveCatalogCacheForTests } from "../plugin-sdk/provider-catalog-shared.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { OpenClawPluginDefinition, ProviderPlugin } from "../plugins/types.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -27,24 +28,31 @@ const modelFor = (id: string, name = id) => modelDefinition(id, { ...modelDefaul
 async function catalogPlan(
   cfg: OpenClawConfig,
   agentDir: string,
-  authStore: AuthProfileStore = { version: 1, profiles: {} },
-  discoveryAuthConfig = cfg,
+  options: {
+    authStore?: AuthProfileStore;
+    discoveryAuthConfig?: OpenClawConfig;
+    previous?: string;
+  } = {},
 ) {
   const plan = await planModelsJsonForTest({
     cfg,
-    discoveryAuthConfig,
+    discoveryAuthConfig: options.discoveryAuthConfig ?? cfg,
+    pluginCatalogs: options.previous ? [{ pluginId: "ollama", contents: options.previous }] : [],
     agentDir,
     env: {},
     pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
       plugins: [{ id: "ollama", providers: discovery.providers.map(({ id }) => id) }],
     }),
-    authStore,
+    authStore: options.authStore ?? { version: 1, profiles: {} },
   });
-  const raw = plan.pluginCatalogWrites?.["plugins/ollama/catalog.json"];
-  const catalog = JSON.parse(expectDefined(raw, "Ollama writable plugin catalog")) as {
+  const contents = expectDefined(
+    plan.pluginCatalogWrites?.["plugins/ollama/catalog.json"],
+    "Ollama writable plugin catalog",
+  );
+  const catalog = JSON.parse(contents) as {
     providers: { ollama: ModelProviderConfig };
   };
-  return { plan, catalog: catalog.providers.ollama };
+  return { plan, contents, catalog: catalog.providers.ollama };
 }
 
 const it = baseIt.extend<{ agentDir: string }>({
@@ -124,7 +132,7 @@ it.for([
       );
     });
     vi.stubGlobal("fetch", withFetchPreconnect(fetchMock));
-    const { plan, catalog } = await catalogPlan(cfg, agentDir, authStore, discoveryAuthConfig);
+    const { plan, catalog } = await catalogPlan(cfg, agentDir, { authStore, discoveryAuthConfig });
     if (runtimeKey !== NON_ENV_SECRETREF_MARKER) {
       expect(JSON.stringify(plan)).not.toContain(runtimeKey);
     }
@@ -145,6 +153,7 @@ it("lists chat models pulled after setup, keeps setup model settings, and keeps 
 }) => {
   const setupModel = {
     ...modelFor("qwen2.5:0.5b"),
+    params: { keep_alive: "15m" },
     compat: { supportsTools: false },
   };
   const cfg = providerConfig("ollama", {
@@ -167,20 +176,37 @@ it("lists chat models pulled after setup, keeps setup model settings, and keeps 
       capabilities: (typeof init?.body === "string" ? init.body : "").includes("nomic-embed")
         ? ["embedding"]
         : ["completion", "tools"],
-      model_info: { "general.context_length": 8192 },
+      model_info: { "general.context_length": 65_536 },
     });
   });
   vi.stubGlobal("fetch", withFetchPreconnect(fetchMock));
-  const listedModels = async () => {
-    const { catalog } = await catalogPlan(cfg, agentDir);
-    return catalog.models.map(({ id, compat }) => ({ id, compat }));
-  };
-
-  expect(await listedModels()).toEqual([
+  const { catalog, contents } = await catalogPlan(cfg, agentDir);
+  expect(catalog.models[0]).toMatchObject({ contextWindow: 8192, contextTokens: 8192 });
+  expect(catalog.models.map(({ id, compat }) => ({ id, compat }))).toEqual([
     { id: setupModel.id, compat: { supportsTools: false } },
     { id: "qwen3:0.6b", compat: expect.objectContaining({ supportsTools: true }) },
   ]);
+  const refreshOther = async (contextTokens?: number) => {
+    const edited = providerConfig("ollama", {
+      ...cfg.models.providers.ollama,
+      models: [{ ...setupModel, contextWindow: undefined, contextTokens }],
+    });
+    const { value } = await captureProviderCatalogExpiries(
+      () => catalogPlan(edited, agentDir, { previous: contents }),
+      { refresh: true, providerIds: ["other"] },
+    );
+    return value.catalog.models[0];
+  };
+  expect(await refreshOther()).toMatchObject({
+    id: setupModel.id,
+    contextWindow: 65_536,
+    contextTokens: 32_768,
+    params: { keep_alive: "15m" },
+  });
+  expect(await refreshOther(8192)).toMatchObject({ contextWindow: 65_536, contextTokens: 8192 });
+
   installed = undefined;
-  expect(await listedModels()).toEqual([{ id: setupModel.id, compat: { supportsTools: false } }]);
+  const failed = await catalogPlan(cfg, agentDir);
+  expect(failed.catalog.models).toMatchObject([{ id: setupModel.id, compat: setupModel.compat }]);
   expect(tagsRequests).toBe(2);
 });

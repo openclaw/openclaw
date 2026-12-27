@@ -27,7 +27,7 @@ export function createCommandTerminationController(params: {
   cancelController: AbortController;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
-  processTree?: { mode: "graceful" } | { mode: "force" };
+  processTree?: { mode: "graceful" } | { mode: "force" } | { mode: "attached" };
   killGraceMs: number;
   killSignal?: NodeJS.Signals | number;
   isChildExited: () => boolean;
@@ -107,6 +107,29 @@ export function createCommandTerminationController(params: {
     if (params.processTree && typeof childPid === "number") {
       if (process.platform === "win32") {
         startWindowsTermination(childPid, params.processTree.mode !== "force");
+        return true;
+      }
+      if (params.processTree.mode === "attached") {
+        if (processTreeSettlement) {
+          return true;
+        }
+        const tree = directChildAlive
+          ? terminateProcessTree(childPid, { detached: false, graceMs: params.killGraceMs })
+          : undefined;
+        if (!tree) {
+          return false;
+        }
+        const graceEnd = performance.now() + params.killGraceMs;
+        processTreeSettlement = (async () => {
+          while (!tree.exited()) {
+            if (performance.now() >= graceEnd + COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS) {
+              cleanup = "uncertain";
+              return;
+            }
+            await sleep(25);
+          }
+          cleanup = performance.now() < graceEnd ? "cooperative" : "forced";
+        })();
         return true;
       }
       const force =

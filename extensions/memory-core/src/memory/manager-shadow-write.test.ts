@@ -18,13 +18,10 @@ import { MemorySourceIndexKernel } from "./manager-source-index-kernel.js";
 const snapshot = (db: DatabaseSync) =>
   db.prepare("SELECT path, text FROM memory_index_chunks ORDER BY path").all();
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("private session source staging", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   afterEach(() => vi.restoreAllMocks());
 
   async function setup() {

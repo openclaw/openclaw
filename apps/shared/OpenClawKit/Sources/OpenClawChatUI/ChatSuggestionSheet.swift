@@ -2,8 +2,8 @@
 import SwiftUI
 
 /// The owner decides a suggestion: send it now or queue it, take it into the composer to edit, or
-/// dismiss it. Close (top left) leaves it waiting; Edit sits top right; Send now and Queue float at the
-/// bottom, with Dismiss in their menu, so closing and dismissing never look alike.
+/// dismiss it. Every decision floats at the bottom: Dismiss and Edit as round buttons on the left,
+/// Queue and Send now on the right. Swiping the sheet down leaves the suggestion waiting.
 @available(iOS 26.0, *)
 struct ChatSuggestionSheet: View {
     let viewModel: OpenClawChatViewModel
@@ -43,9 +43,7 @@ struct ChatSuggestionSheet: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                OpenClawSheetCloseItem(identifier: "chat-suggestion-sheet-close") { self.dismiss() }
                 ToolbarItem(placement: .principal) { self.header }
-                if let suggestion { self.editItem(suggestion) }
             }
         }
         .tint(.primary)
@@ -83,44 +81,28 @@ struct ChatSuggestionSheet: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    /// Edit takes the text into your composer; it lives with the sheet's toolbar, not with the decision.
-    private func editItem(_ suggestion: OpenClawSessionSuggestion) -> some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Button { self.resolve(suggestion, "edit") } label: {
-                Image(systemName: "pencil")
-                    .accessibilityLabel(Text("Edit in composer"))
-            }
-            .disabled(self.isResolving(suggestion))
-            .accessibilityIdentifier("chat-suggestion-edit")
-        }
-    }
-
-    /// One decision at the bottom: Send now, with Queue beside it. Dismissing the suggestion waits in
-    /// the menu, as Delete does on an automation.
+    /// Dismiss and Edit on the left, Queue and Send now on the right; Send now is the prominent one.
+    /// When the titles don't fit on one line, as at accessibility text sizes, Queue and Send now take
+    /// a full-width row each under Dismiss and Edit, in the same order.
     private func actions(_ suggestion: OpenClawSessionSuggestion) -> some View {
         GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Button { self.resolve(suggestion, "queue") } label: {
-                    self.label("Queue", resolution: "queue")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    self.dismissButton(suggestion)
+                    self.editButton(suggestion)
+                    Spacer(minLength: 0)
+                    self.queueButton(suggestion, fills: false)
+                    self.sendButton(suggestion, fills: false)
                 }
-                .openClawFloatingAction()
-                .accessibilityIdentifier("chat-suggestion-queue")
-                Button { self.resolve(suggestion, "send") } label: {
-                    self.label("Send now", resolution: "send")
-                }
-                .openClawFloatingAction(prominent: true)
-                .accessibilityIdentifier("chat-suggestion-send")
-                Menu {
-                    Button(role: .destructive) { self.resolve(suggestion, "dismiss") } label: {
-                        Label { Text("Dismiss suggestion") } icon: { Image(systemName: "minus.circle") }
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        self.dismissButton(suggestion)
+                        self.editButton(suggestion)
+                        Spacer(minLength: 0)
                     }
-                    .accessibilityIdentifier("chat-suggestion-dismiss")
-                } label: {
-                    OpenClawFloatingActionSymbol(systemName: "ellipsis")
+                    self.queueButton(suggestion, fills: true)
+                    self.sendButton(suggestion, fills: true)
                 }
-                .accessibilityLabel(Text("More"))
-                .accessibilityIdentifier("chat-suggestion-more")
-                .openClawFloatingAction(.circle)
             }
             .disabled(self.isResolving(suggestion))
         }
@@ -128,12 +110,53 @@ struct ChatSuggestionSheet: View {
         .padding(.bottom, 6)
     }
 
+    private func dismissButton(_ suggestion: OpenClawSessionSuggestion) -> some View {
+        Button { self.resolve(suggestion, "dismiss") } label: {
+            self.symbol("xmark", resolution: "dismiss")
+        }
+        .accessibilityLabel(Text("Dismiss suggestion"))
+        .accessibilityIdentifier("chat-suggestion-dismiss")
+        .openClawFloatingAction(.circle)
+    }
+
+    private func editButton(_ suggestion: OpenClawSessionSuggestion) -> some View {
+        Button { self.resolve(suggestion, "edit") } label: {
+            self.symbol("pencil", resolution: "edit")
+        }
+        .accessibilityLabel(Text("Edit in composer"))
+        .accessibilityIdentifier("chat-suggestion-edit")
+        .openClawFloatingAction(.circle)
+    }
+
+    private func queueButton(_ suggestion: OpenClawSessionSuggestion, fills: Bool) -> some View {
+        Button { self.resolve(suggestion, "queue") } label: {
+            self.label("Queue", resolution: "queue")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .openClawFloatingAction()
+        .accessibilityIdentifier("chat-suggestion-queue")
+    }
+
+    private func sendButton(_ suggestion: OpenClawSessionSuggestion, fills: Bool) -> some View {
+        Button { self.resolve(suggestion, "send") } label: {
+            self.label("Send now", resolution: "send")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .openClawFloatingAction(prominent: true)
+        .accessibilityIdentifier("chat-suggestion-send")
+    }
+
     /// The tapped action keeps its width and shows a spinner in place of its title while it waits.
     private func label(_ title: LocalizedStringKey, resolution: String) -> some View {
         Text(title)
             .opacity(self.pending == resolution ? 0 : 1)
             .overlay { if self.pending == resolution { ProgressView() } }
-            .frame(maxWidth: .infinity)
+    }
+
+    private func symbol(_ systemName: String, resolution: String) -> some View {
+        OpenClawFloatingActionSymbol(systemName: systemName)
+            .opacity(self.pending == resolution ? 0 : 1)
+            .overlay { if self.pending == resolution { ProgressView() } }
     }
 
     private func isResolving(_ suggestion: OpenClawSessionSuggestion) -> Bool {

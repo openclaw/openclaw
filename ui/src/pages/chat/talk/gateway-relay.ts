@@ -328,7 +328,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     const closesRelay = event.type === "close";
     try {
       const lifecycleType = event.talkEvent?.type;
-      if (lifecycleType === "session.ready" || lifecycleType === "session.closed") {
+      if (lifecycleType === "session.ready") {
         this.ctx.callbacks.onTalkEvent?.({ type: lifecycleType });
       }
       switch (event.type) {
@@ -347,7 +347,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
             }
             this.activeOutputTurnId = turnId;
             this.cancelRequestedForPlayback = false;
-            this.playPcm16(event.audioBase64);
+            this.playPcm16(event.audioBase64, event.outputAudioTargetMs);
           }
           return;
         case "clear":
@@ -402,11 +402,20 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           this.ctx.callbacks.onStatus?.("error", this.lastRelayError);
           return;
         case "close":
-          this.abortConsults();
-          this.ctx.callbacks.onStatus?.(
-            event.reason === "error" ? "error" : "idle",
-            event.reason === "error" ? (this.lastRelayError ?? "Realtime relay closed") : undefined,
-          );
+          this.stopLocal();
+          try {
+            this.ctx.callbacks.onStatus?.(
+              event.reason === "error" ? "error" : "idle",
+              event.reason === "error"
+                ? (this.lastRelayError ?? "Realtime relay closed")
+                : undefined,
+            );
+          } finally {
+            this.ctx.callbacks.onTalkEvent?.({
+              type: "session.closed",
+              ...(event.reason === "error" ? {} : { outcome: "completed" }),
+            });
+          }
         default:
       }
     } catch (error) {
@@ -421,8 +430,8 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     }
   }
 
-  private playPcm16(base64: string): void {
-    const result = this.outputQueue.play(base64);
+  private playPcm16(base64: string, outputAudioTargetMs?: number): void {
+    const result = this.outputQueue.play(base64, outputAudioTargetMs);
     if (result === "overflow") {
       this.playbackOverflowed = true;
       this.cancelOutput("playback-overflow", false);
@@ -437,12 +446,13 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     }
   }
 
-  private scheduleMarkAck(markName: string): void {
-    const delayMs = this.outputQueue.playbackDelayMs;
+  private scheduleMarkAck(markName: string, boundary = this.outputQueue.playbackBoundary): void {
+    // A mark acknowledges preceding audio. Subsequent frames can arrive indefinitely.
+    const delayMs = this.outputQueue.remainingDelayMs(boundary);
     if (delayMs > 0) {
       const timer = window.setTimeout(() => {
         this.markAckTimers.delete(timer);
-        this.scheduleMarkAck(markName);
+        this.scheduleMarkAck(markName, boundary);
       }, delayMs);
       this.markAckTimers.add(timer);
       return;
@@ -571,7 +581,12 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     if (this.pendingOutputCancellations > 0) {
       return;
     }
-    const playbackDelayMs = this.outputQueue.playbackDelayMs;
+    if (pending.timer !== undefined) {
+      window.clearTimeout(pending.timer);
+      pending.timer = undefined;
+    }
+    pending.playbackBoundary ??= this.outputQueue.playbackBoundary;
+    const playbackDelayMs = this.outputQueue.remainingDelayMs(pending.playbackBoundary);
     if (playbackDelayMs > 0) {
       pending.timer = window.setTimeout(() => {
         pending.timer = undefined;
@@ -593,6 +608,8 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
 
   private pauseDelayedToolResults(): void {
     for (const pending of this.delayedToolResults) {
+      // Cancellation replaces the output turn; capture the new turn after the last ack.
+      pending.playbackBoundary = undefined;
       if (pending.timer !== undefined) {
         window.clearTimeout(pending.timer);
         pending.timer = undefined;

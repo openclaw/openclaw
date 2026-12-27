@@ -32,10 +32,10 @@
   align-items: center;
   column-gap: 4px;
   min-height: 56px;
-}
 
-.chat-created-automations__row + .chat-created-automations__row {
-  border-block-start: 1px solid var(--border);
+  & + .chat-created-automations__row {
+    border-block-start: 1px solid var(--border);
+  }
 }
 
 .chat-created-automations--single {

@@ -9,6 +9,8 @@ import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createPluginIdScopeSet, normalizePluginIdScope } from "./plugin-scope.js";
 import type { PluginRegistry } from "./registry-types.js";
 
+export type WebProviderOrigin = PluginManifestRecord["origin"] | "bundled-or-official";
+
 type WebProviderContract = "webSearchProviders" | "webFetchProviders";
 type WebProviderConfigKey = "webSearch" | "webFetch";
 
@@ -61,8 +63,7 @@ export function resolveManifestDeclaredWebProviderCandidates(params: {
   workspaceDir?: string;
   env?: PluginLoadOptions["env"];
   onlyPluginIds?: readonly string[];
-  origin?: PluginManifestRecord["origin"];
-  sandboxed?: boolean;
+  origin?: WebProviderOrigin;
   manifestRecords?: readonly PluginManifestRecord[];
 }): WebProviderCandidateResolution {
   const scopedPluginIds = normalizePluginIdScope(params.onlyPluginIds);
@@ -79,10 +80,9 @@ export function resolveManifestDeclaredWebProviderCandidates(params: {
   const ids = manifestRecords
     .filter(
       (plugin) =>
-        (!params.origin || plugin.origin === params.origin) &&
-        (!params.sandboxed ||
-          plugin.origin === "bundled" ||
-          plugin.trustedOfficialInstall === true) &&
+        (params.origin === "bundled-or-official"
+          ? plugin.origin === "bundled" || plugin.trustedOfficialInstall === true
+          : !params.origin || plugin.origin === params.origin) &&
         (!onlyPluginIdSet || onlyPluginIdSet.has(plugin.id)) &&
         pluginManifestDeclaresProviderConfig(plugin, params.configKey, params.contract),
     )
@@ -91,7 +91,7 @@ export function resolveManifestDeclaredWebProviderCandidates(params: {
   if (ids.length > 0) {
     return { pluginIds: ids, manifestRecords };
   }
-  if (params.origin || params.sandboxed || scopedPluginIds !== undefined) {
+  if (params.origin || scopedPluginIds !== undefined) {
     return { pluginIds: [], manifestRecords };
   }
   return { pluginIds: undefined, manifestRecords };
@@ -143,7 +143,10 @@ export function resolveBundledWebProviderResolutionConfig(params: {
     env: params.env,
     workspaceDir: params.workspaceDir,
     applyAutoEnable: true,
-    ...(manifestRecords ? { manifestRegistry: getManifestRecordsRegistry(manifestRecords) } : {}),
+    manifestRegistry:
+      manifestRecords && manifestRecords !== currentSnapshot?.plugins
+        ? getManifestRecordsRegistry(manifestRecords)
+        : currentSnapshot?.manifestRegistry,
     ...(currentSnapshot?.discovery ? { discovery: currentSnapshot.discovery } : {}),
     resolveBundledPluginIds: () => {
       manifestRecords ??= loadInstalledWebProviderManifestRecords(params);

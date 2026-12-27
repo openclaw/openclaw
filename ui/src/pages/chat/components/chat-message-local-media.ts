@@ -75,3 +75,28 @@ export function applyResourceBasePath(
     return source;
   }
 }
+
+export function buildManagedOutgoingImageVariantUrl(
+  source: string,
+  variant: "full" | "thumbnail",
+  resourceBasePath?: string,
+  previewWidth: ChatImageRenditionWidth = 960,
+): string {
+  try {
+    const parsed = new URL(source, window.location.origin);
+    parsed.pathname = parsed.pathname.replace(/\/(?:full|thumbnail)$/u, `/${variant}`);
+    if (variant === "thumbnail") {
+      parsed.searchParams.set("v", CHAT_IMAGE_RENDITION_VERSION);
+      parsed.searchParams.set("width", String(previewWidth));
+    }
+    if (/^https?:\/\//iu.test(source)) {
+      return parsed.href;
+    }
+    return applyResourceBasePath(
+      `${parsed.pathname}${parsed.search}${parsed.hash}`,
+      resourceBasePath,
+    );
+  } catch {
+    return source.replace(/\/(?:full|thumbnail)(?=$|[?#])/u, `/${variant}`);
+  }
+}

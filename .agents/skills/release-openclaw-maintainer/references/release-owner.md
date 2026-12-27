@@ -37,7 +37,7 @@ the operator already delegated version selection. Ask only for unresolved
 consequential choices, and continue inventory or other read-only preparation.
 
 Do not reset an existing release branch, reuse a consumed version, or replace a
-final tag. A handoff adopts the existing base and candidate. New cuts follow
+published tag. A handoff adopts the existing base and candidate. New cuts follow
 [preparation](preparation.md); re-cuts retain the skill's explicit approval rule.
 
 ## Resolve authority
@@ -74,6 +74,25 @@ and present the exact version, candidate/Release SHA, qualifying run, selected
 surfaces, included/not-selected changes, and remaining risks. Approval is the final
 human step for that prepared result, not a reason to stop early. A request to
 prepare only ends with this reviewable handoff, not a claim of publication.
+
+## Isolate diagnostic edits
+
+Before editing to test a hypothesis, use a detached worktree, not the shipping
+branch. From the candidate checkout, set `candidate_sha` to the recorded full
+Release SHA and `probe_dir` to a new absolute path outside that checkout:
+
+```bash
+test "$(git rev-parse --verify HEAD)" = "${candidate_sha:?}" &&
+  git worktree add --detach "${probe_dir:?}" "$candidate_sha"
+```
+
+Stop on failure. Run probes only in `probe_dir`; keep temporary instrumentation
+and notes out of signed commits, release refs and ledger destinations. Probe
+results are not qualification evidence. If a fix is needed, recheck the current
+candidate and admit only the reviewed repair through the normal intake and
+qualification rules below. Never promote the probe tree. If a probe already
+advanced a release ref, stop and report the old and new SHAs. Rollback needs explicit
+authorization for that ref and exact transition, and a lease on the observed tip.
 
 ## Prepare and admit backports
 
@@ -115,7 +134,7 @@ Make intake explicit:
   and still dispatch a normal `validation_purpose=publish` request with the
   intended publication selection. If that C becomes the frozen candidate, the
   green run is its publication evidence; otherwise later candidates reuse what
-  the evidence rules allow. Follow the [evidence reuse rules](../../../../docs/reference/full-release-validation/evidence.md)
+  the evidence rules allow. Follow the [evidence reuse rules](../../../../contributing/reference/full-release-validation/evidence.md)
   for eligible prior work.
 - **Frozen/validating:** new opportunities normally queue for the next release;
   only confirmed blockers enter under the shared release boundaries. An explicit
@@ -125,8 +144,8 @@ Make intake explicit:
   a flake or publisher retry does not satisfy it.
 - **Qualified/publishing:** preserve the candidate and exact artifacts. A new
   product change returns to preparation and qualification before publication;
-  after a final tag or published version, it needs a new version. Never smuggle
-  changes into a publisher retry.
+  after publication, it needs a new version. Never smuggle changes into a
+  publisher retry.
 
 A manager notification alone does not reopen intake. Acknowledge the disposition
 and reason so the manager can route the fix without polling or duplicate work.
@@ -155,7 +174,8 @@ non-blocking update with a recommended reversible default while independent
 work continues. If the question remains unanswered, send one notification;
 do not re-arm a watcher that has no new transition or work.
 
-Apply the existing blocker/flake policy: diagnose first, repair the owner,
+Apply the existing blocker/flake policy: diagnose first in an
+[isolated worktree](#isolate-diagnostic-edits) if edits are needed, repair the owner,
 retry the affected surface within its budget, and retain successful exact-input
 evidence where allowed. P-only, credential, or infrastructure recovery does not
 change C/Q. A qualification-only repair may preserve C and newly admit an
@@ -173,7 +193,7 @@ authority, skip checks, or claim that dispatch completed the release.
 Once qualified and authorized, use the owning publication/recovery reference.
 Verify the signed final tag before publication. Recover partial publication by
 reconciling actual registry, workflow, and artifact state before retrying. Never
-replace final tags or rebuild immutable published versions.
+replace published release tags or rebuild immutable published versions.
 
 Track every selected surface independently in the handoff table. A successful
 parent does not prove detached ClawHub or native-app completion. Preserve the

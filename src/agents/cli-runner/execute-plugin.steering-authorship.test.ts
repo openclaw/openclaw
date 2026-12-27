@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { writeJsonFile } from "../../../test/helpers/temp-repo.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -24,6 +23,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { STEERING_CLI as CLI } from "./execute-plugin.steering.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
@@ -153,7 +153,7 @@ it.for(["opener", "other participant"] as const)(
         undefined,
         opener,
       );
-      const ready = createDeferred();
+      const ready = createTestCheckpoint();
       const results = async (
         file: string,
       ): Promise<Record<"factory" | "guarded" | "ordinary", mcp.McpToolResultPayload>> =>
@@ -191,11 +191,7 @@ it.for(["opener", "other participant"] as const)(
         });
         operation.setPhase("running");
         running = executePreparedCliRun(prepared);
-        await awaitGateBeforeSettlement(
-          ready.promise,
-          running,
-          "Claude did not process the opener",
-        );
+        await ready.waitBefore(running, "Claude did not process the opener");
         const opening = await results("opener.json");
         mcp.expectMcpResultText(opening.factory, "direct owner", false);
         mcp.expectMcpResultText(opening.guarded, "guard accepted", false);

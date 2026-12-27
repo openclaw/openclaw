@@ -1,7 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
-import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  throwAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import {
@@ -12,6 +15,7 @@ import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/
 import { logVerbose } from "../../globals.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
+import { createExactToolMatcher } from "../../shared/tool-grant.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   isExplicitCommandTurnContext,
@@ -21,6 +25,7 @@ import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { capturePendingConversationTurnReply } from "./conversation-turn-capture.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import type { PluginBindingTranscriptOwner } from "./dispatch-from-config.events.js";
 import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defaults.js";
@@ -31,6 +36,7 @@ import { claimInboundDedupe } from "./inbound-dedupe.js";
 import { emitMessageReceivedHooks as emitSharedMessageReceivedHooks } from "./message-received-hooks.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
 import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 import {
@@ -206,15 +212,18 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     config: cfg,
     sessionKey: acpDispatchSessionKey,
   });
-  const messageToolAvailable = await withPreparedSessionCapabilityRead(() =>
-    resolveReplyMessageToolAvailability({
-      cfg,
-      sessionAgentId,
-      sessionKey: acpDispatchSessionKey,
-      groupPolicy,
-      prefersMessageToolDelivery,
-    }),
-  );
+  const grant = params.replyOptions?.exactToolGrant;
+  const messageToolAvailable =
+    (!grant || createExactToolMatcher(grant)("message")) &&
+    (await withPreparedSessionCapabilityRead(() =>
+      resolveReplyMessageToolAvailability({
+        cfg,
+        sessionAgentId,
+        sessionKey: acpDispatchSessionKey,
+        groupPolicy,
+        prefersMessageToolDelivery,
+      }),
+    ));
   const sessionStableMessageToolAvailable =
     effectiveVisibleReplies === "message_tool"
       ? await withPreparedSessionCapabilityRead(() =>
@@ -376,6 +385,10 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   };
   const releaseInboundDedupeIfClaimed = () => inboundDedupeClaim.release?.();
   if (lifecycle && inboundDedupeClaim.status === "claimed") {
+    const lane = readReplyInputLane(lifecycle);
+    if (lane) {
+      lane.releaseDedupe = inboundDedupeClaim.release;
+    }
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();
@@ -442,13 +455,22 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
-    throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
+    const reason = state.getDispatchAbortSignal()?.reason;
+    if (operation) {
+      throwAgentRunRestartAbortReason(reason);
+    } else {
+      throwIfDispatchInterrupted(reason);
+    }
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
-    if (agentRunOutcome) {
+    if (
+      agentRunOutcome ||
+      (isAgentRunResetAbortReason(reason) &&
+        state.turnLedger.resolveTerminalDelivery() === "missing")
+    ) {
       recordAgentRunTerminalOutcome(
         result,
         combineAgentRunTerminalOutcomes(

@@ -9,13 +9,67 @@ import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.te
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import { projectSessionMemberPermissions } from "./sessions-sharing-permissions.js";
 import { createSharingState, seedSharingSession } from "./sessions-sharing-state.test-support.js";
 import {
   callSessionSharingHandler,
   identifiedClient,
   sessionSharingTestContext,
 } from "./sessions-sharing.test-support.js";
+
+it("indexes the first bounded grant per profile in one pass", () =>
+  createSharingState(() => setRuntimeConfigSnapshot({}))(async () => {
+    const profiles = Array.from({ length: 12 }, (_, index) => {
+      const { id } = ensureProfileForEmail(`bounded-${index}@example.test`);
+      return { id, label: id, hasAvatar: false, updatedAt: 1 };
+    });
+    let reads = 0;
+    const members = profiles.map(({ id }) => ({
+      get identityId() {
+        reads++;
+        return id;
+      },
+      addedAt: 1,
+      access: "suggest" as const,
+    }));
+    const sessionKey = "agent:main:bounded-index";
+    const permissions = projectSessionMemberPermissions({
+      cfg: {
+        gateway: gatewayWithRole("guest", {
+          scopes: ["operator.read", "operator.write"],
+          agents: "*",
+          sessions: { others: "invited", maxInvitedAccess: "send" },
+        }),
+      },
+      client: identifiedClient("owner"),
+      target: {
+        agentId: "main",
+        canonicalKey: sessionKey,
+        storeKey: sessionKey,
+        storeKeys: [sessionKey],
+        storePath: "unused",
+        entry: { sessionId: sessionKey, updatedAt: 1, visibility: "draft" },
+      },
+      profiles,
+      identities: profiles.map(({ id }) => ({
+        type: "human",
+        id,
+        identity: { type: "profile", id },
+      })),
+      members: [...members, { identityId: profiles[0]!.id, addedAt: 2, access: "send" }],
+    });
+    expect(reads).toBeLessThanOrEqual(members.length * 2);
+    expect(permissions).toEqual(
+      profiles.map(({ id }) => ({
+        identityId: id,
+        invitation: "member",
+        level: "suggest",
+        options: ["read", "suggest", "send"],
+      })),
+    );
+  }));
 
 it("manages bounded invitation levels without granting send members session management", () =>
   createSharingState(() => setRuntimeConfigSnapshot({}))(async () => {

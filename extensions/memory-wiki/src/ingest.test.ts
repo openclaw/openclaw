@@ -10,11 +10,10 @@ const { createTempDir, createVault } = createMemoryWikiTestHarness();
 async function sourceFixture(filename = "meeting-notes.txt", content = "hello from source\n") {
   const rootDir = await createTempDir("memory-wiki-ingest-");
   const inputPath = path.join(rootDir, filename);
-  const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+  const { config, read } = await createVault({ rootDir: path.join(rootDir, "vault") });
   await fs.writeFile(inputPath, content, "utf8");
   const ingest = () =>
     ingestMemoryWikiSource({ config, inputPath, nowMs: Date.UTC(2026, 3, 5, 12) });
-  const read = (file: string) => fs.readFile(path.join(config.vault.path, file), "utf8");
   return { config, inputPath, ingest, read };
 }
 

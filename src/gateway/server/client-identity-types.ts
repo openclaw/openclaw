@@ -54,4 +54,5 @@ export type GatewayWsBrowserOrigin = {
   isLocalClient?: boolean;
   remoteControlUiIngress?: RemoteControlUiIngressContext;
   openclawIdTunnel?: boolean;
+  managedTailscaleServe?: boolean;
 };

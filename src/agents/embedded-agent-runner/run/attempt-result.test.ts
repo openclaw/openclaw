@@ -10,11 +10,14 @@ import {
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
+import { makeAttempt, makeNormalizationInput } from "./attempt-normalization.test-support.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
 import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
@@ -34,6 +37,7 @@ type ResultInput = {
   currentAttemptCompletedAssistant?: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   hasSuccessfulModelResponse?: boolean;
   messagesSnapshot?: EmbeddedRunAttemptResult["messagesSnapshot"];
+  answerSegments?: ReturnType<typeof createSubscriptionMock>["answerSegments"];
   latestMcpAppChannelView?: EmbeddedRunAttemptResult["latestMcpAppChannelView"];
   toolMetas?: EmbeddedRunAttemptResult["toolMetas"];
   replyOptional?: boolean;
@@ -71,7 +75,7 @@ function createResultFixture(params: ResultInput = {}) {
   };
   const subscription = {
     ...createSubscriptionMock(),
-    answerSegments: undefined,
+    answerSegments: params.answerSegments,
     assistantTexts: [...(params?.assistantTexts ?? [])],
     didSendViaMessagingTool: () => params?.didSendViaMessagingTool ?? false,
     getLatestMcpAppChannelView: () => params?.latestMcpAppChannelView,
@@ -164,6 +168,19 @@ describe("attempt result projection", () => {
     };
     expect(completeFixture(fixture).cyberAccessProgram).toBe("daybreak_blue");
   });
+
+  it.each(["fast", "standard", undefined] as const)(
+    "reports only the transport's Ultrafast fallback %s",
+    (ultrafastFallback) => {
+      const fixture = createResultFixture();
+      Object.assign(fixture.input.attempt, { fastMode: "ultrafast" });
+      Object.assign(fixture.input.prepared.sessionRuntime.transport, {
+        effectiveExtraParams: { fastMode: false },
+        ultrafastFallback,
+      });
+      expect(completeFixture(fixture).ultrafastFallback).toBe(ultrafastFallback);
+    },
+  );
 
   it.each<[string[], string, number?]>([
     [["First part.", "Second part."], "First part.\nSecond part."],
@@ -410,6 +427,28 @@ describe("attempt result projection", () => {
     expect(result.preparedTerminalReply?.text).toBe(example);
   });
 
+  it.each([false, true])(
+    "keeps history out of llm_output (completion received: %s)",
+    (completed) => {
+      const previous = textAssistant("older reply", { stopReason: "aborted" });
+      const current = completed ? textAssistant("new reply") : undefined;
+      const fixture = createResultFixture({
+        messagesSnapshot: [previous],
+        currentAttemptCompletedAssistant: current,
+        terminal: completed
+          ? { kind: "ok" }
+          : { kind: "failed", source: "precheck", error: new Error("precheck") },
+      });
+      fixture.settled.lastAssistant = previous;
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      expect(completeFixture(fixture).lastAssistant).toBe(previous);
+      expect(output).toHaveBeenCalledOnce();
+      expect(output.mock.calls[0]?.[0].lastAssistant).toBe(current);
+    },
+  );
+
   it("keeps the settled result snapshot when an output hook replaces live state", () => {
     const assistant = makeAssistantMessageFixture({ content: [{ type: "text", text: "settled" }] });
     const fixture = createResultFixture({
@@ -485,6 +524,34 @@ describe("attempt result projection", () => {
 
   it.each([
     { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
+    { name: "same-run steer", retries: 0, activeCount: 0, steer: "run-1", outputs: 0 },
+    {
+      name: "same-run steer after a composed answer",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      outputs: 0,
+    },
+    {
+      name: "a composed answer on the retry before another tool starts",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      noNewTools: true,
+      outputs: 0,
+    },
+    {
+      name: "the latest input has an answer",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      latestAnswered: true,
+      outputs: 1,
+    },
+    { name: "another run's steer", retries: 0, activeCount: 0, steer: "run-2", outputs: 1 },
     {
       name: "retry cap exhausted",
       retries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
@@ -494,7 +561,13 @@ describe("attempt result projection", () => {
     { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
   ])(
     "defers llm_output only when supersession recovery will continue ($name)",
-    ({ retries, activeCount, outputs }) => {
+    ({ retries, activeCount, steer, composed, noNewTools, latestAnswered, outputs }) => {
+      const followUp = {
+        role: "user" as const,
+        content: "Include the totals.",
+        timestamp: 3,
+        __openclaw: { steerTargetRunId: steer },
+      };
       const toolAssistant = makeAssistantMessageFixture({
         stopReason: "toolUse",
         content: [{ type: "toolCall", id: "call_1", name: "write", arguments: {} }],
@@ -505,9 +578,21 @@ describe("attempt result projection", () => {
         errorCode: new PreparedModelRuntimePublicationSupersededError().code,
         errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
       });
+      const earlier = textAssistant("The note was saved.");
       const fixture = createResultFixture({
         hasSuccessfulModelResponse: true,
         currentAttemptCompletedAssistant: supersededAssistant,
+        answerSegments: composed
+          ? [
+              {
+                textEnd: 1,
+                messageEnd: 2,
+                finalMessageStart: 2,
+                lastAssistant: earlier,
+                sourceReplyDeliveryState: "missing",
+              },
+            ]
+          : undefined,
         messagesSnapshot: [
           { role: "user", content: "finish work", timestamp: 1 } as never,
           toolAssistant,
@@ -519,16 +604,21 @@ describe("attempt result projection", () => {
             isError: false,
             timestamp: 2,
           } as never,
+          ...(composed ? [earlier] : []),
+          ...(steer ? [followUp] : []),
           supersededAssistant,
         ],
-        toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
+        toolMetas: noNewTools
+          ? []
+          : [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
       });
-      vi.spyOn(
-        fixture.input.preparedStreamRuntime.stream.subscription,
-        "getItemLifecycle",
-      ).mockReturnValue({
-        startedCount: 1,
-        completedCount: 1 - activeCount,
+      const subscription = fixture.input.preparedStreamRuntime.stream.subscription;
+      if (latestAnswered) {
+        vi.spyOn(subscription, "getSourceReplyDeliveryState").mockReturnValue("delivered");
+      }
+      vi.spyOn(subscription, "getItemLifecycle").mockReturnValue({
+        startedCount: noNewTools ? 0 : 1,
+        completedCount: noNewTools ? 0 : 1 - activeCount,
         activeCount,
       });
       vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
@@ -661,6 +751,57 @@ describe("attempt result projection", () => {
     } else {
       expect(result.settledTurnFinalizationContext).toBeUndefined();
     }
+  });
+
+  it("adopts only public harness profile facts for the terminal response", async () => {
+    const report = buildSystemPromptReport({
+      source: "run",
+      generatedAt: 1,
+      systemPrompt: "system",
+      bootstrapMaxChars: 100,
+      injectedWorkspaceFiles: [],
+      skillsPrompt: "",
+      tools: [],
+    });
+    const modelProfile = {
+      status: "resolved" as const,
+      profileId: "openclaw/base",
+      selectionSource: "baseline",
+      ancestry: [{ profileId: "openclaw/base", packIdentity: "private" }],
+      origins: [],
+      diagnostics: [{ profileId: "private/profile", reason: "private reason" }],
+      truncated: false,
+    };
+    const text = "done";
+    const raw = makeAttempt({
+      lastAssistant: textAssistant(text),
+      assistantTexts: [text],
+      systemPromptReport: { ...report, modelProfile },
+    });
+    const normalized = await normalizeEmbeddedRunAttempt(makeNormalizationInput(raw));
+    if (normalized.action !== "proceed") {
+      throw new Error("expected a terminal attempt");
+    }
+    const terminal = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({ attempt: normalized.attempt, payloadsWithToolMedia: [{ text }] }),
+    );
+    expectComplete(terminal);
+    expect(terminal.result.meta.systemPromptReport).toEqual({
+      ...report,
+      modelProfile: {
+        ...modelProfile,
+        ancestry: [{ profileId: "openclaw/base" }],
+        diagnostics: [{ profileId: "[redacted]", reason: "[redacted]" }],
+      },
+    });
+    expect(raw.systemPromptReport?.modelProfile).toBe(modelProfile);
+    expect(modelProfile.ancestry[0]?.packIdentity).toBe("private");
+
+    const adopt = (systemPromptReport: typeof report) =>
+      normalizeEmbeddedRunAttemptResult(makeAttempt({ systemPromptReport })).systemPromptReport;
+    expect(adopt(report)).toStrictEqual(report);
+    const estimate = { ...report, source: "estimate" as const };
+    expect(adopt({ ...estimate, modelProfile })).toStrictEqual(estimate);
   });
 
   it("defaults missing replay metadata to replay-unsafe", () => {
@@ -864,7 +1005,7 @@ describe("trailing source progress at runtime settlement", () => {
     expect(result.sourceReplyDeliveryState).toBe("missing");
     expect(result.messagingToolSentTargets).toMatchObject([{ sourceReplyFinal: false }]);
     expect(result.messagingToolSentTexts).toEqual(["Started the run, I will report back."]);
-    expect(finalizerInstruction).toContain("Do not call tools in this step.");
+    expect(finalizerInstruction).toContain("Answer from the results already recorded.");
     expect(finalizerInstruction).toContain("answer exactly NO_REPLY");
   });
 

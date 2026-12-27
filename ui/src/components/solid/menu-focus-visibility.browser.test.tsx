@@ -1,12 +1,13 @@
 import { cleanup } from "@solidjs/testing-library";
 import { afterEach, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
+import { cdp, server, userEvent } from "vitest/browser";
 import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { item, mountMenu, phase, surface, trigger } from "../../test-helpers/solid-menu.tsx";
 import { keyFocus, keyPhase } from "./menu-contract.test-support.tsx";
 
 afterEach(cleanup);
 
+const chromium = server.browser === "chromium";
 const rows = (view: ReturnType<typeof mountMenu>) => view.handle.itemElements();
 const ringed = (element: Element | null) => element?.matches(":focus-visible");
 
@@ -43,6 +44,9 @@ it("shows the ring on the current row when a key leaves focus in place", async (
   const view = mountMenu();
   await userEvent.click(trigger());
   await phase(surface(), "open");
+  if (chromium) {
+    await cdp().send("HeapProfiler.collectGarbage");
+  }
   await keyFocus("{Home}", rows(view)[0]!);
   expect(ringed(rows(view)[0]!)).toBe(true);
   expect(view.handle.overlay.open).toBe(true);
@@ -99,4 +103,21 @@ it("paints a programmatic ring only after keyboard input", async () => {
   focusProgrammatically(button);
   expect(ringed(button)).toBe(true);
   button.remove();
+});
+
+it.runIf(chromium)("releases a removed pointer-focused control before refocus", async () => {
+  await userEvent.click(document.body);
+  function focusAndRemove() {
+    const button = document.body.appendChild(document.createElement("button"));
+    focusProgrammatically(button);
+    expect(button.matches(":focus")).toBe(true);
+    button.remove();
+    return new WeakRef(button);
+  }
+  const removed = focusAndRemove();
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  await cdp().send("HeapProfiler.collectGarbage");
+  expect(removed.deref()).toBeUndefined();
 });

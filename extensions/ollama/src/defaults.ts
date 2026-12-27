@@ -18,12 +18,6 @@ export const OLLAMA_CLOUD_PROVIDER_ID = "ollama-cloud";
 export const OLLAMA_GLM52_CLOUD_MODEL_ID = "glm-5.2";
 export const OLLAMA_CLOUD_DEFAULT_MODELS = [
   {
-    id: "minimax-m2.7",
-    contextWindow: 196_608,
-    maxTokens: 131_072,
-    capabilities: ["completion", "thinking", "tools"],
-  },
-  {
     id: "minimax-m3",
     contextWindow: 524_288,
     maxTokens: 131_072,
@@ -43,6 +37,15 @@ export const OLLAMA_CLOUD_DEFAULT_MODELS = [
   },
 ] as const;
 
+export const OLLAMA_CLOUD_RETIRED_MODELS = [
+  {
+    id: "minimax-m2.7",
+    contextWindow: 196_608,
+    maxTokens: 131_072,
+    capabilities: ["completion", "thinking", "tools"],
+  },
+] as const;
+
 export function normalizeOllamaCloudModelId(modelId: string): string {
   return modelId
     .trim()
@@ -52,7 +55,9 @@ export function normalizeOllamaCloudModelId(modelId: string): string {
 
 export function resolveOllamaCloudDefaultModel(modelId: string) {
   const normalized = normalizeOllamaCloudModelId(modelId);
-  return OLLAMA_CLOUD_DEFAULT_MODELS.find((model) => model.id === normalized);
+  return [...OLLAMA_CLOUD_DEFAULT_MODELS, ...OLLAMA_CLOUD_RETIRED_MODELS].find(
+    (model) => model.id === normalized,
+  );
 }
 
 export function resolveOllamaOutputBudget(params: {

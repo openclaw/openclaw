@@ -118,7 +118,11 @@ suite.define(() => {
 
         const sent = chatRequests.length;
         await chat("Second message");
-        await page.getByText("Couldn’t finish this reply").waitFor({ timeout: 60_000 });
+        const failure = page.locator("[data-run-failure]");
+        await failure.getByText("Sign-in failed", { exact: true }).waitFor({ timeout: 60_000 });
+        expect(
+          await failure.getByRole("button", { name: "Open Models", exact: true }).isVisible(),
+        ).toBe(true);
         expect(chatRequests.slice(sent)).toEqual([]);
         expect(chatRequests.every((request) => request.hasAuth)).toBe(true);
       },

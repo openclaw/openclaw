@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { gzipSync } from "node:zlib";
+import { constants, zstdCompressSync } from "node:zlib";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
@@ -12,8 +12,12 @@ import {
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   collectPackageDistInventory,
 } from "../../src/infra/package-dist-inventory.ts";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./bundled-development-files.mjs";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
+  BUNDLED_REPAIR_HEADER_BYTES,
+  BUNDLED_REPAIR_MAX_BYTES,
+  LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
@@ -92,8 +96,6 @@ async function writePackageDistInventoryFile(
   return inventory;
 }
 
-// Packers place transitive dependencies differently (npm nests them, pnpm hoists them), so
-// only each bundled package's own files have the same tarball path everywhere.
 async function writeBundledContentInventory(packageRoot: string): Promise<void> {
   const inventoryPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
   let manifest: unknown;
@@ -104,13 +106,12 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       throw error;
     }
   }
-  const files: { path: string; sha256: string; base64: string; mode: number }[] = [];
+  const files: { path: string; sha256: string; bytes: Buffer; mode: number }[] = [];
   const repairPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
   for (const name of listBundleDependencies(manifest)) {
     const relativeRoot = `node_modules/${name}`;
     let packageDir: string;
     try {
-      // pnpm's isolated linker links the package from its store.
       packageDir = await fs.realpath(path.join(packageRoot, relativeRoot));
     } catch (error) {
       if (hasErrnoCode(error, "ENOENT")) {
@@ -122,25 +123,30 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       skipDirectory: (entry) => entry.dirent.name === "node_modules",
     });
     for (const { relativePath, dirent } of entries) {
-      if (dirent.isFile()) {
+      if (dirent.isFile() && !BUNDLED_DEVELOPMENT_FILE_PATTERN.test(relativePath)) {
         const source = path.join(packageDir, relativePath);
         const [bytes, stat] = await Promise.all([fs.readFile(source), fs.stat(source)]);
         files.push({
           path: `${relativeRoot}/${normalizeRelativePath(relativePath)}`,
           sha256: createHash("sha256").update(bytes).digest("hex"),
-          base64: bytes.toString("base64"),
+          bytes,
           mode: stat.mode & 0o777,
         });
       }
     }
   }
+  await fs.rm(path.join(packageRoot, LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH), {
+    force: true,
+  });
   if (files.length === 0) {
     await fs.rm(inventoryPath, { force: true });
     await fs.rm(repairPath, { force: true });
     return;
   }
   await fs.mkdir(path.dirname(inventoryPath), { recursive: true });
-  const orderedFiles = files.toSorted((left, right) => left.path.localeCompare(right.path));
+  const orderedFiles = files.toSorted((left, right) =>
+    left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+  );
   await writeJson(
     inventoryPath,
     orderedFiles.map(({ path: filePath, sha256 }) => ({ path: filePath, sha256 })),
@@ -149,15 +155,31 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       trailingNewline: true,
     },
   );
-  const repair = Object.fromEntries(
-    orderedFiles.map(({ path: filePath, base64, mode }) => [filePath, { base64, mode }]),
+  const repair = Buffer.concat(
+    orderedFiles.flatMap(({ bytes, mode }) => {
+      const header = Buffer.alloc(BUNDLED_REPAIR_HEADER_BYTES);
+      header.writeUInt32LE(bytes.length);
+      header.writeUInt16LE(mode, 4);
+      return [header, bytes];
+    }),
   );
-  await fs.writeFile(repairPath, gzipSync(JSON.stringify(repair)));
+  if (repair.length > BUNDLED_REPAIR_MAX_BYTES) {
+    throw new Error("Bundled repair payload exceeds the updater's decompression limit");
+  }
+  await fs.writeFile(
+    repairPath,
+    zstdCompressSync(repair, {
+      params: {
+        [constants.ZSTD_c_compressionLevel]: 19,
+        [constants.ZSTD_c_windowLog]: 25,
+        [constants.ZSTD_c_checksumFlag]: 1,
+      },
+    }),
+  );
 }
 
 export async function writePackageDistInventory(packageRoot: string): Promise<string[]> {
   await assertNoLegacyPluginDependencyStagingDebris(packageRoot);
-  // Written first so both dist inventories cover it.
   await writeBundledContentInventory(packageRoot);
   return writePackageDistInventoryFile(packageRoot, await collectPackageDistInventory(packageRoot));
 }

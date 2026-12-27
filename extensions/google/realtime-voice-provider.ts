@@ -52,6 +52,11 @@ import { z } from "zod";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
+import { GOOGLE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
+import {
+  createGoogleDuplexBrowserSession,
+  GoogleLiveDuplexBridge,
+} from "./realtime-voice-duplex.js";
 import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
@@ -60,7 +65,8 @@ import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.
 import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
-  isGemini4LiveModel,
+  isGoogleLiveDuplexModel,
+  isGoogleLiveThinkingModel,
   isGoogleLiveTranslateModel,
   withGoogleLiveCapabilities,
 } from "./realtime-voice-metadata.js";
@@ -74,11 +80,10 @@ import {
   modelSupportsToolResultContinuation,
   supportsAsyncFunctionCalling,
   supportsClientContentInterrupt,
-  usesGemini4BackgroundReasoning,
+  usesGoogleLiveBackgroundReasoning,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
 
-const GOOGLE_REALTIME_DEFAULT_VOICE = "Kore";
 const GOOGLE_REALTIME_DEFAULT_API_VERSION = "v1beta";
 const DEFAULT_AUDIO_STREAM_END_SILENCE_MS = 500;
 const GOOGLE_REALTIME_BROWSER_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -299,7 +304,8 @@ function buildGoogleLiveConnectConfig(
   model: string,
 ): LiveConnectConfig {
   const translating = isGoogleLiveTranslateModel(model);
-  const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+  const voice =
+    config.voice ?? (translating ? undefined : GOOGLE_REALTIME_CONVERSATION_DEFAULTS.voice);
   const audioConfig = {
     responseModalities: [Modality.AUDIO],
     inputAudioTranscription: {},
@@ -321,7 +327,7 @@ function buildGoogleLiveConnectConfig(
     };
   }
   const proactivity =
-    isGemini4LiveModel(model) && config.proactiveVideo === true
+    isGoogleLiveThinkingModel(model) && config.proactiveVideo === true
       ? { proactiveAudio: true, proactiveVideo: true }
       : undefined;
   if (proactivity && config.turnCoverage === "only-activity") {
@@ -332,7 +338,7 @@ function buildGoogleLiveConnectConfig(
   const functionDeclarations = buildFunctionDeclarations(
     config.tools,
     supportsAsyncFunctionCalling(model),
-    usesGemini4BackgroundReasoning(model, config),
+    usesGoogleLiveBackgroundReasoning(model, config),
   );
   const realtimeInputConfig = buildRealtimeInputConfig(
     proactivity
@@ -350,7 +356,7 @@ function buildGoogleLiveConnectConfig(
     ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
     ...(realtimeInputConfig ? { realtimeInputConfig } : {}),
     ...(!isGemini31LiveModel(model) &&
-    !isGemini4LiveModel(model) &&
+    !isGoogleLiveThinkingModel(model) &&
     config.enableAffectiveDialog !== undefined
       ? { enableAffectiveDialog: config.enableAffectiveDialog }
       : {}),
@@ -497,7 +503,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       apiKey: this.config.apiKey,
       httpOptions: {
         apiVersion:
-          isGemini4LiveModel(this.model) || isGoogleLiveTranslateModel(this.model)
+          isGoogleLiveThinkingModel(this.model) || isGoogleLiveTranslateModel(this.model)
             ? GOOGLE_REALTIME_DEFAULT_API_VERSION
             : (this.config.apiVersion ?? GOOGLE_REALTIME_DEFAULT_API_VERSION),
       },
@@ -1175,12 +1181,20 @@ async function createGoogleRealtimeBrowserSession(
     throw new Error("Google Gemini API key missing");
   }
   const model = req.model ?? config.model ?? GOOGLE_REALTIME_DEFAULT_MODEL;
+  if (isGoogleLiveDuplexModel(model)) {
+    return await createGoogleDuplexBrowserSession(apiKey, {
+      instructions: req.instructions,
+      tools: req.tools,
+      voice: req.voice ?? config.voice,
+      thinkingLevel: config.thinkingLevel,
+    });
+  }
   const voice =
     req.voice ??
     config.voice ??
-    (isGoogleLiveTranslateModel(model) ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+    (isGoogleLiveTranslateModel(model) ? undefined : GOOGLE_REALTIME_CONVERSATION_DEFAULTS.voice);
   const apiVersion =
-    isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
+    isGoogleLiveThinkingModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
   const liveConfig = buildGoogleLiveConnectConfig(
     { ...config, apiKey, voice, instructions: req.instructions, tools: req.tools },
     model,
@@ -1229,7 +1243,7 @@ async function createGoogleRealtimeBrowserSession(
         model: model.startsWith("models/") ? model : `models/${model}`,
         generationConfig: {
           responseModalities: [Modality.AUDIO],
-          ...(isGemini4LiveModel(model) && liveConfig.thinkingConfig
+          ...(isGoogleLiveThinkingModel(model) && liveConfig.thinkingConfig
             ? { thinkingConfig: liveConfig.thinkingConfig }
             : {}),
         },
@@ -1261,6 +1275,9 @@ export function buildGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin 
       const apiKey = config.apiKey || resolveGoogleEnvApiKey();
       if (!apiKey) {
         throw new Error("Google Gemini API key missing");
+      }
+      if (isGoogleLiveDuplexModel(config.model ?? "")) {
+        return new GoogleLiveDuplexBridge({ ...req, ...config, apiKey });
       }
       return new GoogleRealtimeVoiceBridge({
         ...req,

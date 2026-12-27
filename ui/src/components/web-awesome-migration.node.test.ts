@@ -58,7 +58,7 @@ describe("shared control ownership", () => {
       "pages/chat/components/chat-composer-menu.ts",
       "pages/chat/components/chat-model-account-control.ts",
       "pages/chat/components/chat-model-picker-options.ts",
-      "pages/chat/components/chat-model-picker-panel.ts",
+      "pages/chat/components/chat-model-picker.ts",
       "pages/new-session/checkout-picker-content.ts",
       "pages/new-session/place-browser.ts",
     ]);

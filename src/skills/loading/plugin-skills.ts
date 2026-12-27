@@ -113,19 +113,42 @@ export function capturePluginSkillContributions(params: {
 export function capturePluginAgentSkillsDirs(params: {
   config?: OpenClawConfig;
   metadataSnapshot: PluginMetadataSnapshot;
-}): string[] {
+}): { dirName: string; pluginId?: string; otherOwnerDirNames?: string[] }[] {
   const contributions = iteratePluginRootContributions({
     metadataSnapshot: params.metadataSnapshot,
     config: params.config ?? {},
     contribution: "agentSkillsDir",
   });
-  return [...new Set([...contributions].flatMap(({ roots }) => roots))];
+  const activeDirs = new Set([...contributions].flatMap(({ roots }) => roots));
+  const owners = new Map<string, string | undefined>();
+  for (const record of params.metadataSnapshot.manifestRegistry.plugins) {
+    const dirName = record.agentSkillsDir;
+    if (!dirName) {
+      continue;
+    }
+    if (!owners.has(dirName)) {
+      owners.set(dirName, record.id);
+    } else if (owners.get(dirName) !== record.id) {
+      owners.set(dirName, undefined);
+    }
+  }
+  const otherOwnerDirNames = [...owners.keys()].filter((dirName) => !activeDirs.has(dirName));
+  return [...activeDirs].map((dirName) => {
+    const entry: ReturnType<typeof capturePluginAgentSkillsDirs>[number] = {
+      dirName,
+      pluginId: owners.get(dirName),
+    };
+    if (entry.pluginId === "skill-workshop" && otherOwnerDirNames.length) {
+      entry.otherOwnerDirNames = otherOwnerDirNames;
+    }
+    return entry;
+  });
 }
 
 export function resolvePluginAgentSkillsDirs(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
-}): string[] {
+}): ReturnType<typeof capturePluginAgentSkillsDirs> {
   const workspaceDir = (params.workspaceDir ?? "").trim();
   if (!workspaceDir || params.config?.plugins?.enabled === false) {
     return [];

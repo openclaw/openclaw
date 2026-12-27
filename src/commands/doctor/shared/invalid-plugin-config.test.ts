@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { LegacyConfigIssue, OpenClawConfig } from "../../../config/types.js";
 import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 
 const validationMocks = vi.hoisted(() => ({
   validateConfigObjectWithPlugins: vi.fn(),
-  findDoctorLegacyConfigIssues: vi.fn((): Array<{ path: string; message: string }> => []),
+  findDoctorLegacyConfigIssues: vi.fn((): LegacyConfigIssue[] => []),
 }));
 
 vi.mock("../../../config/validation.js", () => ({
@@ -50,6 +50,24 @@ describe("doctor invalid plugin config repair", () => {
         migrationOwner === "pending" ? cfg.plugins?.entries?.pending : { enabled: false },
       );
       expect(result.changes).toHaveLength(migrationOwner === "pending" ? 0 : 1);
+    },
+  );
+
+  it.each([false, true])(
+    "ignores advisory findings when checking for a pending repair (%s)",
+    async (pending) => {
+      invalidConfig("plugins.entries.example.config.mode", "invalid config: unknown mode");
+      const path = "plugins.entries.example.config";
+      validationMocks.findDoctorLegacyConfigIssues.mockReturnValue([
+        { path, message: "Review the selected settings", reviewOnly: true },
+        ...(pending ? [{ path: `${path}.root`, message: "Run doctor --fix" }] : []),
+      ]);
+      const entry = { enabled: true, config: { mode: "invalid", root: "/legacy/documents" } };
+      const cfg = { plugins: { entries: { example: structuredClone(entry) } } };
+      const { config, changes } = await maybeRepairInvalidPluginConfig(cfg);
+      expect(config.plugins?.entries?.example).toEqual(pending ? entry : { enabled: false });
+      expect(changes).toHaveLength(pending ? 0 : 1);
+      expect(cfg.plugins.entries.example).toEqual(entry);
     },
   );
 

@@ -19,6 +19,7 @@ import {
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { settlePendingPackageActivation } from "../../infra/package-update-activation.js";
+import { withUpdateStateCorruptionContext } from "../../infra/state-repair-message.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import {
   readControlPlaneUpdateSentinelMeta,
@@ -84,6 +85,8 @@ import { defaultRuntime } from "../../runtime.js";
 import { readConfigMachineStateRowInDatabase } from "../../state/config-machine-state-row.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
+import { readNodeOnlyPendingTrial } from "../../update/installation-identity.js";
+import { readTrial, resolvePrefix, type Trial } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
@@ -165,7 +168,7 @@ export async function resolveUpdateCommandAdmissionEnv(params: {
         invocationCwd: params.invocationCwd,
       });
       if (resolveGatewayNativeServiceIdentityConflict(env)) {
-        assertGatewayServiceManagementAllowedForUpdate(env);
+        assertGatewayServiceManagementAllowedForUpdate(env, inspected);
       }
     }
   }
@@ -177,6 +180,7 @@ export async function admitUpdateCommandRun(params: {
   root: string;
   env: NodeJS.ProcessEnv;
   installKind?: "git" | "package" | "unknown";
+  nodeOnlyTrial?: Trial;
   serviceRoot?: string;
   expectedForeground?: true;
   initialization?: UpdateInitializationAdmission;
@@ -193,11 +197,7 @@ export async function admitUpdateCommandRun(params: {
     serviceRoot: params.serviceRoot,
     dryRun: params.opts.dryRun,
   });
-  await assertOpenClawStateWriteAllowedAtPath({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    env,
-    recoverOrphanedSidecars: false,
-  });
+  await assertUpdateStateWritable(env);
   const meta = await readControlPlaneUpdateSentinelMeta(env);
   await resolveForegroundUpdateAdmission({
     root: params.root,
@@ -212,6 +212,18 @@ export async function admitUpdateCommandRun(params: {
     params.opts.dryRun === true || env[POST_CORE_UPDATE_ENV] === "1"
       ? undefined
       : await verifyRecordedDataAtRiskBeforeUpdate(env, parseUpdateTimeoutMs(params.opts.timeout));
+  const supersedes = !env[UPDATE_RUN_ID_ENV]?.trim() && env[POST_CORE_UPDATE_ENV] !== "1";
+  const receipt =
+    supersedes && params.opts.dryRun === true && params.installKind !== "git"
+      ? await readTrial(resolvePrefix(env)).catch(() => false as const)
+      : undefined;
+  const nodeOnlyTrial = receipt
+    ? await readNodeOnlyPendingTrial(params.root, env, receipt)
+    : params.nodeOnlyTrial;
+  const keepsTrialRun =
+    receipt === false ||
+    (nodeOnlyTrial !== undefined &&
+      getUpdateRun(nodeOnlyTrial.runId, { env })?.status === "running");
   params.assertCurrent?.();
   const reportResult = params.opts.dryRun !== true && (await readUpdateResultPolicy(env));
   assertUpdatePackageActivationAdmission(params.root, {
@@ -231,8 +243,7 @@ export async function admitUpdateCommandRun(params: {
       preview: params.opts.dryRun === true,
       reportResult,
       origin: { driver, admission: { owner: "installed" } },
-      supersedeStaleIdentityless:
-        !env[UPDATE_RUN_ID_ENV]?.trim() && env[POST_CORE_UPDATE_ENV] !== "1",
+      supersedeStaleIdentityless: supersedes && !keepsTrialRun,
       target: {
         channel: params.opts.channel,
         tag: params.opts.tag,
@@ -248,6 +259,7 @@ export async function admitUpdateCommandRun(params: {
   const record = adoptUpdateRun(created.runId, ledgerOptions);
   const run: NonNullable<UpdateCommandOptions["run"]> = {
     runId: record.runId,
+    nodeOnlyTrial: params.nodeOnlyTrial,
     originalRecoveryCapture:
       params.initialization?.originalRecoveryCapture ?? params.opts.run?.originalRecoveryCapture,
     defaultStepTimeoutMs: record.trigger === "campaign" ? AUTO_UPDATE_STEP_TIMEOUT_MS : undefined,
@@ -378,7 +390,7 @@ export function createUpdateRunProgress(
 export function completeUpdateCommandRun(
   input: UpdateRunResult,
   run: UpdateCommandOptions["run"],
-  completion: { rolledBack?: boolean; downtimeMs?: number } = {},
+  completion: { rolledBack?: boolean; downtimeMs?: number; refusedPreview?: boolean } = {},
 ): UpdateRunResult {
   const result = normalizeUpdateFailureResult(normalizeControlPlaneUpdateResult(input));
   if (!run) {
@@ -454,12 +466,12 @@ export function completeUpdateCommandRun(
           ? "rolled-back"
           : result.status === "ok"
             ? "succeeded"
-            : result.status === "error"
+            : result.status === "error" && !completion.refusedPreview
               ? "failed"
               : "skipped",
         diagnostics: result,
         before: result.before,
-        reason: result.reason,
+        reason: completion.refusedPreview ? "dry-run" : result.reason,
         after: result.after,
         downtimeMs: completion.downtimeMs,
       },
@@ -484,6 +496,13 @@ export function completeUpdateCommandRun(
     }
   }
   return { ...result, runId: run.runId };
+}
+
+function assertUpdateStateWritable(env: NodeJS.ProcessEnv): Promise<void> {
+  const databasePath = resolveOpenClawStateSqlitePath(env);
+  return withUpdateStateCorruptionContext(databasePath, () =>
+    assertOpenClawStateWriteAllowedAtPath({ databasePath, env, recoverOrphanedSidecars: false }),
+  );
 }
 
 export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
@@ -543,8 +562,16 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
       "Immutable installations require the native immutable openclaw update entry point.",
     );
   }
-  if (opts.sha !== undefined && installKind !== "git") {
-    throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
+  if (opts.sha !== undefined) {
+    if (installKind !== "git") {
+      throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
+    }
+    const { resolveTargetKind } = await import("../../update/target.js");
+    if (resolveTargetKind(installKind, requestedChannel ?? undefined) === "package") {
+      throw new Error(
+        `--sha cannot be used with --channel ${requestedChannel} because it switches to a package install.`,
+      );
+    }
   }
   if (!postCoreUpdateResume && opts.dryRun !== true && isGatewayExternallySupervised()) {
     throw new Error(formatExternalSupervisorUpdateRequired());
@@ -623,10 +650,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   }
   opts.run?.executorFence?.assertCurrent();
   if (opts.dryRun !== true) {
-    await assertOpenClawStateWriteAllowedAtPath({
-      databasePath: resolveOpenClawStateSqlitePath(process.env),
-      recoverOrphanedSidecars: false,
-    });
+    await assertUpdateStateWritable(process.env);
   }
   opts.run?.executorFence?.assertCurrent();
   const handoffRoot = controlPlaneUpdateSentinelMeta?.root;

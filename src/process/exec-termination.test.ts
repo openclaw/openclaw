@@ -35,7 +35,7 @@ afterEach(() => {
 
 function terminationOwner(
   child: ChildProcess,
-  overrides: Partial<Parameters<typeof createCommandTerminationController>[0]> = {},
+  overrides: Partial<Parameters<typeof createCommandTerminationController>[0]>,
 ) {
   return createCommandTerminationController({
     child,

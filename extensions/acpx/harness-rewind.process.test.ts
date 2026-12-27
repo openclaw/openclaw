@@ -55,7 +55,6 @@ async function withAcpxHarnessFixture(
   await withOpenClawTestState({ label, applyEnv: true }, async (state) => {
     const peerDir = path.join(state.root, "peer");
     await fs.mkdir(peerDir, { recursive: true });
-    const agentCommand = `${process.execPath} ${ownerAgentScript} ${peerDir} --model-controls`;
     const pluginConfig = {
       cwd: state.workspaceDir,
       permissionMode: "deny-all" as const,
@@ -64,7 +63,7 @@ async function withAcpxHarnessFixture(
       openClawToolsMcpBridge: false,
       timeoutSeconds: 15,
       agents: {
-        pi: { command: agentCommand },
+        pi: { command: process.execPath, args: [ownerAgentScript, peerDir, "--model-controls"] },
       },
     };
     const appConfig = {
@@ -137,6 +136,7 @@ async function withAcpxHarnessFixture(
         hasPersisted: () => persisted,
         isBlocked: () => false,
         getAdmissionReceipt: () => (entryId ? { entryId } : undefined),
+        resolveMessage: async () => undefined,
         persistApproved: async () => {
           const appended = await appendSessionTranscriptMessageByIdentityStrict({
             agentId: scope.agentId,

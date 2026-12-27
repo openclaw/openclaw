@@ -26,17 +26,8 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setup = app.textFields["Enter setup code"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 5))
-        setup.tap()
-        setup.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].wait(for: \.isHittable, toEqual: true, timeout: 60))
         app.terminate()
         try await self.setPartial(true, fixture: fixture)
         app.launchArguments.removeAll { $0 == "--openclaw-reset-onboarding" }
@@ -55,9 +46,24 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
         let retained = app.buttons["SessionDashboard.Session.agent:main:navigation-1"]
         let laterPage = app.buttons["SessionDashboard.Session.agent:main:navigation-204"]
         XCTAssertTrue(retained.exists, "Rows from the loaded page stay listed beside the notice")
-        XCTAssertFalse(laterPage.exists)
         self.capture("partial-roster", in: app)
+        let loadedTail = app.buttons["SessionDashboard.Session.agent:main:navigation-199"]
+        for _ in 0..<40 where !loadedTail.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(loadedTail.isHittable, "The complete retained page is still reachable")
+        app.swipeUp()
+        XCTAssertTrue(loadedTail.isHittable)
+        for index in 200...204 {
+            XCTAssertFalse(
+                app.buttons["SessionDashboard.Session.agent:main:navigation-\(index)"].exists,
+                "Every row from the rejected page must be absent at the loaded tail")
+        }
+        self.capture("partial-roster-tail", in: app)
         let retry = app.buttons["Sessions.PartialLoad.Refresh"]
+        for _ in 0..<40 where !retry.isHittable {
+            app.swipeDown()
+        }
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         XCTAssertTrue(retry.isHittable)
         XCTAssertEqual(retry.label, "Try again")
@@ -67,20 +73,28 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
 
         try await self.setPartial(false, fixture: fixture)
         retry.tap()
-        XCTAssertTrue(laterPage.waitForExistence(timeout: 15), "Try again loads the rest of the roster")
-        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 15))
         XCTAssertFalse(retry.exists)
-        XCTAssertTrue(retained.exists)
-        self.capture("complete-roster", in: app)
+        XCTAssertTrue(retained.exists, "Recovery retains the first page")
+        for _ in 0..<40 where !laterPage.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(laterPage.isHittable, "Try again reaches the end of the roster")
+        for index in 200...204 {
+            XCTAssertTrue(
+                app.buttons["SessionDashboard.Session.agent:main:navigation-\(index)"].exists,
+                "Try again restores every row from the rejected page")
+        }
+        self.capture("complete-roster-tail", in: app)
 
         let trace = XCTAttachment(
             string: """
             launch arguments: \(app.launchArguments.joined(separator: " "))
             fixture: \(fixture.absoluteString)
-            retained rows visible while final page failing: Synthetic session 1; Synthetic session 204 absent
+            retained rows seen while partial: Synthetic sessions 1 and 199; sessions 200–204 absent at the loaded tail
             notice: Couldn’t load some sessions. Try again.
             in-screen Try again: \(retryIdentity)
-            after recovery: Synthetic session 204 listed, notice gone
+            after recovery: Synthetic sessions 200–204 listed, notice gone
             """)
         trace.name = "sessions-partial-roster-trace"
         trace.lifetime = .keepAlways

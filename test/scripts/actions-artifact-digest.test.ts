@@ -126,7 +126,6 @@ describe("exact artifact streaming digest verification", () => {
   });
 
   it("hashes the observed 402006833-byte image size without raising buffered ZIP limits", async () => {
-    // Reuse one 64 KiB synthetic block: no test or production whole-image allocation.
     const params = fixture(402006833);
     const result = await verifyExactActionsArtifactDigest(params);
     expect(result).toEqual({
@@ -180,7 +179,6 @@ describe("exact artifact streaming digest verification", () => {
     ).rejects.toThrow("immutable publication tuple");
     params.metadata.expired = false;
 
-    // A self-consistent carrier digest is not the selected publication digest.
     const changed = Buffer.alloc(4, 8);
     payload.entries[0][1].data = changed.toString("base64");
     payload.entries[0][1].sha256 = createHash("sha256").update(changed).digest("hex");

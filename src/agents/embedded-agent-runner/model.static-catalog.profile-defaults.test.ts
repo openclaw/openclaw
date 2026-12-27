@@ -11,6 +11,7 @@ import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plug
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { hasProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { providerConfig } from "../model-catalog-fixtures.test-support.js";
 import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
 import {
   buildThinkingCatalog,
@@ -139,28 +140,22 @@ describe("cold bundled profile defaults", () => {
     (level) => {
       const { env } = fixture();
       useProcessEnvironment(env);
-      const cfg: OpenClawConfig = {
-        models: {
-          providers: {
-            fixture: {
-              api: "openai-completions",
-              baseUrl: "https://models.example/v1",
-              models: [
-                {
-                  id: "model",
-                  name: "Authored model",
-                  reasoning: true,
-                  input: ["text"],
-                  contextWindow: 32_768,
-                  maxTokens: 8192,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                  compat: { defaultThinkingLevel: level },
-                },
-              ],
-            },
+      const cfg: OpenClawConfig = providerConfig("fixture", {
+        api: "openai-completions",
+        baseUrl: "https://models.example/v1",
+        models: [
+          {
+            id: "model",
+            name: "Authored model",
+            reasoning: true,
+            input: ["text"],
+            contextWindow: 32_768,
+            maxTokens: 8192,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            compat: { defaultThinkingLevel: level },
           },
-        },
-      };
+        ],
+      });
       const catalog = buildThinkingCatalog({ cfg, provider: "fixture", model: "model" });
       expect(hasProfileDefaultOrigin(catalog[0]?.compat)).toBe(false);
       expect(resolveThinkingDefaultCore({ cfg, provider: "fixture", model: "model" })).toBe(level);

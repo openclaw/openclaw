@@ -9,6 +9,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const messageBody = ".chat-session-activity__message";
@@ -338,9 +339,12 @@ suite.define(() => {
             ],
           );
           await thread.getByText("Later transcript paragraph 36.", { exact: true }).waitFor();
-          await thread.hover();
-          await page.mouse.wheel(0, -3000);
+          await thread.evaluate((element) => {
+            element.scrollTop = 0;
+          });
           const group = page.locator(".chat-group--inter-session");
+          const user = thread.locator(".chat-group.user:not(.chat-group--inter-session)");
+          await user.waitFor();
           const source = group.locator(".chat-group-messages > .chat-reply-attribution");
           const link = source.locator("a[data-session-key]");
           await link.getByText(label, { exact: true }).waitFor();
@@ -373,12 +377,11 @@ suite.define(() => {
             expect(collapsed.avatarWidth).toBeGreaterThan(0);
           }
           expect(collapsed.avatarRight).toBeLessThan(collapsed.bubbleLeft);
-          const columns = await page.evaluate(() =>
-            [".chat-group--inter-session", ".chat-group.user:not(.chat-group--inter-session)"].map(
-              (selector) =>
-                getComputedStyle(document.querySelector(selector)!).getPropertyValue(
-                  "--chat-message-column-max",
-                ),
+          const columns = await Promise.all(
+            [group, user].map((locator) =>
+              locator.evaluate((element) =>
+                getComputedStyle(element).getPropertyValue("--chat-message-column-max"),
+              ),
             ),
           );
           expect(columns[0]).toBe(columns[1]);
@@ -532,6 +535,7 @@ suite.define(() => {
           });
           expect(await first.locator(".chat-reply-attribution, .chat-bubble").count()).toBe(0);
           await toggle.scrollIntoViewIfNeeded();
+          await twoFrames(page);
           await toggle.press("Space");
           await first.getByText(/End of receipt 1$/).waitFor({ state: "detached" });
           expect(await first.locator(".chat-message-disclosure__original").count()).toBe(0);
@@ -627,6 +631,8 @@ suite.define(() => {
           );
           expect(searchGap).toBeGreaterThanOrEqual(-1);
           await pane.getByRole("button", { name: "Close search", exact: true }).click();
+          await link.scrollIntoViewIfNeeded();
+          await twoFrames(page);
           await link.click();
           await page.waitForURL((url) => url.pathname.includes("activity-source"));
         },

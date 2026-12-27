@@ -15,7 +15,6 @@ describe("resolveWorkspaceTemplateSearchDirs", () => {
   it("falls back to checkout docs when package-root templates are missing", async () => {
     const { resolveWorkspaceTemplateSearchDirs } = await loadWorkspaceTemplateResolvers();
     const root = tempDirs.make("openclaw-templates-");
-    await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
 
     const distDir = path.join(root, "dist");
     await fs.mkdir(distDir, { recursive: true });
@@ -30,7 +29,6 @@ describe("resolveWorkspaceTemplateSearchDirs", () => {
   it("returns only existing documentation template directories", async () => {
     const { resolveWorkspaceTemplateSearchDirs } = await loadWorkspaceTemplateResolvers();
     const root = tempDirs.make("openclaw-templates-");
-    await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
 
     const docsTemplatesDir = path.join(root, "docs", "reference", "templates");
     await fs.mkdir(docsTemplatesDir, { recursive: true });

@@ -1,4 +1,3 @@
-// Vitest infra config wires the infra test shard.
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 import { infraTestOwner } from "./vitest.test-shards.mjs";
 

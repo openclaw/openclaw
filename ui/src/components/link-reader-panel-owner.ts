@@ -185,8 +185,8 @@ export function createLinkReaderPanel(
     if (!props.embedded) {
       dockLayout.setSuppressed(props.suppressed);
       dockLayout.restoreOpenState();
-      dockLayout.syncReservation();
     }
+    dockLayout.syncReservation();
     if (
       props.embedded &&
       panelPresented() &&

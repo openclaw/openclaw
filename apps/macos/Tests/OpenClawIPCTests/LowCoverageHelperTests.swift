@@ -58,6 +58,28 @@ struct LowCoverageHelperTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 
+    @Test func `shell executor runs an absolute path that contains an equals sign`() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-shell-equals-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("channel=stable")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let tool = directory.appendingPathComponent("report")
+        try "#!/bin/sh\nprintf 'report:%s' \"$*\"\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        let marker = root.appendingPathComponent("marker")
+
+        let result = await ShellExecutor.runDetailed(
+            command: [tool.path, "/usr/bin/touch", marker.path],
+            cwd: nil,
+            env: nil,
+            timeout: 5)
+
+        #expect(result.success == true)
+        #expect(result.stdout == "report:/usr/bin/touch \(marker.path)")
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
     @Test func `shell executor times out`() async {
         for _ in 0..<10 {
             let result = await ShellExecutor.runDetailed(

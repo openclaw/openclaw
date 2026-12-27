@@ -1,5 +1,6 @@
 import type { Message } from "grammy/types";
 import { describe, expect, it } from "vitest";
+import { resolveTelegramMessageThreadSpec, withResolvedTelegramForumFlag } from "./bot/helpers.js";
 import { adoptTelegramDmTopicUpdate, createTelegramDmTopicAdoptState } from "./dm-topic-adopt.js";
 
 const user = { id: 1001, is_bot: false, first_name: "User" };
@@ -29,100 +30,92 @@ function rootMessage(overrides: Partial<Message> = {}): Message {
   } as Message;
 }
 
+function adoption() {
+  const state = createTelegramDmTopicAdoptState();
+  const deliver = (message: Message) => adoptTelegramDmTopicUpdate({ message }, state);
+  return { state, deliver };
+}
+
 describe("adoptTelegramDmTopicUpdate", () => {
+  it("keeps the adopted topic on normalized message copies but not in serialized JSON", () => {
+    const { deliver } = adoption();
+    deliver(topicCreated());
+    const message = rootMessage();
+    expect(deliver(message)).toBe(500);
+    const normalized = withResolvedTelegramForumFlag(message, false);
+    expect(normalized).not.toBe(message);
+    expect(resolveTelegramMessageThreadSpec(normalized)).toEqual({ id: 500, scope: "dm" });
+    expect(JSON.stringify(message)).toBe(JSON.stringify(rootMessage()));
+    expect(resolveTelegramMessageThreadSpec(structuredClone(message))).toEqual({ scope: "dm" });
+  });
+
   it("does not adopt when the first message arrives inside the topic", () => {
-    const state = createTelegramDmTopicAdoptState();
-    adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
+    const { state, deliver } = adoption();
+    deliver(topicCreated());
     expect(
-      adoptTelegramDmTopicUpdate(
-        { message: rootMessage({ message_thread_id: 500, is_topic_message: true }) },
-        state,
-      ),
+      deliver(rootMessage({ message_thread_id: 500, is_topic_message: true })),
     ).toBeUndefined();
-    adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
+    deliver(topicCreated());
     expect(state.pending.size).toBe(0);
-    expect(
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ message_id: 502 }) }, state),
-    ).toBeUndefined();
+    expect(deliver(rootMessage({ message_id: 502 }))).toBeUndefined();
   });
 
   it("adopts within the window and ignores later root messages", () => {
-    const state = createTelegramDmTopicAdoptState();
-    adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
-    expect(
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ date: 1_760_000_000 + 4 }) }, state),
-    ).toBeUndefined();
-    expect(
-      adoptTelegramDmTopicUpdate(
-        { message: rootMessage({ message_id: 502, date: 1_760_000_000 + 3 }) },
-        state,
-      ),
-    ).toBe(500);
+    const { deliver } = adoption();
+    deliver(topicCreated());
+    expect(deliver(rootMessage({ date: 1_760_000_000 + 4 }))).toBeUndefined();
+    expect(deliver(rootMessage({ message_id: 502, date: 1_760_000_000 + 3 }))).toBe(500);
   });
 
   it("ignores messages older than the topic creation", () => {
-    const state = createTelegramDmTopicAdoptState();
-    adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
-    expect(
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ message_id: 499 }) }, state),
-    ).toBeUndefined();
-    expect(
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ date: 1_760_000_000 - 1 }) }, state),
-    ).toBeUndefined();
+    const { deliver } = adoption();
+    deliver(topicCreated());
+    expect(deliver(rootMessage({ message_id: 499 }))).toBeUndefined();
+    expect(deliver(rootMessage({ date: 1_760_000_000 - 1 }))).toBeUndefined();
   });
 
   it("ignores topics created by the bot or another user", () => {
-    const state = createTelegramDmTopicAdoptState();
-    adoptTelegramDmTopicUpdate(
-      { message: topicCreated({ from: { id: 42, is_bot: true, first_name: "Bot" } }) },
-      state,
-    );
-    expect(adoptTelegramDmTopicUpdate({ message: rootMessage() }, state)).toBeUndefined();
+    const { deliver } = adoption();
+    deliver(topicCreated({ from: { id: 42, is_bot: true, first_name: "Bot" } }));
+    expect(deliver(rootMessage())).toBeUndefined();
 
-    adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
+    deliver(topicCreated());
     expect(
-      adoptTelegramDmTopicUpdate(
-        { message: rootMessage({ from: { id: 2002, is_bot: false, first_name: "Other" } }) },
-        state,
-      ),
+      deliver(rootMessage({ from: { id: 2002, is_bot: false, first_name: "Other" } })),
     ).toBeUndefined();
   });
 
   it("leaves group chats alone", () => {
-    const state = createTelegramDmTopicAdoptState();
+    const { state, deliver } = adoption();
     const groupChat = {
       id: -100123,
       type: "supergroup" as const,
       title: "Group",
       is_forum: true as const,
     };
-    adoptTelegramDmTopicUpdate({ message: topicCreated({ chat: groupChat }) }, state);
-    expect(
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ chat: groupChat }) }, state),
-    ).toBeUndefined();
+    deliver(topicCreated({ chat: groupChat }));
+    expect(deliver(rootMessage({ chat: groupChat }))).toBeUndefined();
     expect(state.pending.size).toBe(0);
   });
 
   it("does not rearm the window when the consumed service message is resolved again", () => {
-    const state = createTelegramDmTopicAdoptState();
+    const { state, deliver } = adoption();
     const created = topicCreated();
-    adoptTelegramDmTopicUpdate({ message: created }, state);
-    expect(adoptTelegramDmTopicUpdate({ message: rootMessage() }, state)).toBe(500);
-    adoptTelegramDmTopicUpdate({ message: created }, state);
-    adoptTelegramDmTopicUpdate({ message: topicCreated() }, state);
+    deliver(created);
+    expect(deliver(rootMessage())).toBe(500);
+    deliver(created);
+    deliver(topicCreated());
     expect(state.pending.size).toBe(0);
-    expect(
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ message_id: 502 }) }, state),
-    ).toBeUndefined();
+    expect(deliver(rootMessage({ message_id: 502 }))).toBeUndefined();
   });
 
   it("bounds the pending and consumed caches", () => {
-    const state = createTelegramDmTopicAdoptState();
+    const { state, deliver } = adoption();
     for (let i = 0; i < 600; i += 1) {
       const chat = { id: 10_000 + i, type: "private" as const, first_name: "U" };
       const from = { id: 10_000 + i, is_bot: false, first_name: "U" };
-      adoptTelegramDmTopicUpdate({ message: topicCreated({ chat, from }) }, state);
-      adoptTelegramDmTopicUpdate({ message: rootMessage({ chat, from }) }, state);
+      deliver(topicCreated({ chat, from }));
+      deliver(rootMessage({ chat, from }));
     }
     expect(state.pending.size).toBe(0);
     expect(state.consumed.size).toBeLessThanOrEqual(512);

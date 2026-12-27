@@ -5,6 +5,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
@@ -141,7 +142,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       {
         id: "openclaw",
         source: "agent",
-        cloudPlacementExecutionMode: "worker-turn",
+        cloudPlacementExecutionMode: "remote-exec",
         devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
       },
       { available: () => freeSlots, deviceFolders: true },
@@ -163,6 +164,37 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
+  it("keeps device-folder attachments in the draft and names the next step", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    const image = {
+      id: "shot",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,aQ==",
+    };
+    flow.attachmentDraft.replace([image]);
+    expectGate(
+      flow,
+      "folder",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
+    );
+    expect(flow.attachmentDraft.attachments).toEqual([image]);
+    flow.attachmentDraft.replace([]);
+    expect(flow.submitBlock()).toBeUndefined();
+  });
+
   it.each(["retry", "choose-workspace"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {
@@ -176,6 +208,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       let projects = discovery.promise;
       const { place, flow, context } = withMessage({
         methods: projectMethods,
+        scopes: adminScopes,
         request: (method) =>
           method === "projects.list"
             ? projects
@@ -457,9 +490,7 @@ describe("DraftSubmissionFlow submit gates", () => {
             : undefined;
       if (missingScope) {
         discovery.reject(
-          new GatewayRequestError({
-            code: "FORBIDDEN",
-            message: `missing scope: ${missingScope}`,
+          gatewayRequestError("FORBIDDEN", `missing scope: ${missingScope}`, {
             details: { code: "MISSING_SCOPE", missingScope, requiredScopes: [missingScope] },
           }),
         );
@@ -542,9 +573,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       fixture.context.gateway.snapshot.hello!.auth!.scopes = ["operator.read", "operator.write"];
       discovery.reject(
         result === "forbidden"
-          ? new GatewayRequestError({
-              code: "FORBIDDEN",
-              message: "missing scope: operator.admin",
+          ? gatewayRequestError("FORBIDDEN", "missing scope: operator.admin", {
               details: {
                 code: "MISSING_SCOPE",
                 missingScope: "operator.admin",

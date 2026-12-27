@@ -26,7 +26,7 @@ function splitLeadingTimestampEnvelope(text: string): {
   return { envelope, body: text.slice(envelope.length) };
 }
 
-function readFirstUserText(content: unknown): string | undefined {
+export function readFirstUserText(content: unknown): string | undefined {
   if (typeof content === "string") {
     return content;
   }
@@ -48,15 +48,15 @@ export function contentMatchesTimestampOverride(
   return text !== undefined && (text === override.text || text === override.alternateText);
 }
 
-export function resolveUserTranscriptMessages(
+export function resolveUserTranscriptContexts(
   messages: AgentMessage[],
   contexts: readonly UserTranscriptContext[] | undefined,
   override: CurrentUserTimestampMatch | undefined,
-): Map<number, AgentMessage> | undefined {
+): Map<number, UserTranscriptContext> | undefined {
   if (!contexts?.length) {
     return undefined;
   }
-  const resolved = new Map<number, AgentMessage>();
+  const resolved = new Map<number, UserTranscriptContext>();
   const unusedContexts = new Set(contexts);
   const byRuntimeMessage = groupRecords(unusedContexts, (context) => context.runtimeMessage);
   for (let index = 0; index < messages.length; index++) {
@@ -68,7 +68,7 @@ export function resolveUserTranscriptMessages(
     if (!context) {
       continue;
     }
-    resolved.set(index, context.transcriptMessage);
+    resolved.set(index, context);
     unusedContexts.delete(context);
     if (unusedContexts.size === 0) {
       return resolved;
@@ -108,7 +108,7 @@ export function resolveUserTranscriptMessages(
     if (!context) {
       continue;
     }
-    resolved.set(index, context.transcriptMessage);
+    resolved.set(index, context);
     unusedContexts.delete(context);
   }
   return resolved;

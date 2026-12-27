@@ -11,7 +11,14 @@ export type ModelServingContextLimit = {
   observedAt?: number;
 };
 
-export type ProviderServingContextLimits = ReadonlyMap<string, readonly ModelServingContextLimit[]>;
+export type ProviderModelObservations = {
+  servingLimits: ModelServingContextLimit[];
+  sizes?: {
+    api: string;
+    baseUrl: string;
+    byId: ReadonlyMap<string, number | undefined>;
+  };
+};
 
 type RuntimeServingContextLimit = ModelServingContextLimit & { observedAt: number };
 const OVERFLOW_OBSERVATION_TTL_MS = 5 * 60_000;
@@ -94,12 +101,32 @@ export function effectiveModelServingContextWindow(
     : Math.min(serving, model.contextTokens ?? Infinity, model.contextWindow ?? Infinity);
 }
 
-export function applyModelServingContextLimit(
+export function applyModelObservations(
   model: Model,
-  limits: ProviderServingContextLimits,
+  observations: ReadonlyMap<string, ProviderModelObservations>,
 ): Model & ModelWithServingContextLimit {
-  const servingContextLimit = limits
-    .get(model.provider)
-    ?.find((limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model));
-  return servingContextLimit ? { ...model, servingContextLimit } : model;
+  const observed = observations.get(model.provider);
+  if (!observed) {
+    return model;
+  }
+  const servingContextLimit = observed.servingLimits.find(
+    (limit) => limit.id === model.id && modelTransportRoutesPhysicallyMatch(limit, model),
+  );
+  const { sizes } = observed;
+  const parameterCount =
+    model.parameterCount === undefined &&
+    sizes &&
+    model.api === sizes.api &&
+    model.baseUrl?.trim() &&
+    modelTransportRoutesPhysicallyMatch(sizes, model)
+      ? sizes.byId.get(model.id)
+      : undefined;
+  if (!servingContextLimit && parameterCount === undefined) {
+    return model;
+  }
+  return {
+    ...model,
+    ...(servingContextLimit ? { servingContextLimit } : {}),
+    ...(parameterCount !== undefined ? { parameterCount } : {}),
+  };
 }

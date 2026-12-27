@@ -6,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
@@ -36,10 +37,7 @@ process.env = {
   OPENCLAW_STATE_DIR: root,
 };
 writeFileSync(path.join(root, "config.json"), JSON.stringify({ plugins: { enabled: false } }));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -54,6 +52,10 @@ const { appendTranscriptEventsInTransaction } =
   await import("../../src/config/sessions/session-accessor.sqlite-transcript-store.js");
 const { hydrateSessionActorState } =
   await import("../../src/config/sessions/session-actor-hydration.worker.js");
+const { readCurrentProjectionSnapshot } =
+  await import("../../src/config/sessions/session-accessor.sqlite-projection-read.js");
+const { readVisibleTranscriptStats } =
+  await import("../../src/config/sessions/session-accessor.sqlite-reset-window.js");
 const options = { agentId: "main", env: process.env };
 const inspector = new Session();
 try {
@@ -93,7 +95,17 @@ try {
     },
   };
   const version = { epoch: "synthetic", sequence: 0 };
+  const coldStart = performance.now();
+  const cold = hydrateSessionActorState(database, target, version, "synthetic");
+  const coldHydrationMs = performance.now() - coldStart;
+  const accounting = readCurrentProjectionSnapshot(
+    database,
+    { ...scope, path: database.path },
+    readVisibleTranscriptStats,
+  );
+  assert.equal(accounting.kind, "value");
   const previous = hydrateSessionActorState(database, target, version, "synthetic");
+  assert.deepEqual(previous.transcript.contextStats, accounting.value);
   const hydrate = () =>
     hydrateSessionActorState(
       database,
@@ -136,6 +148,8 @@ try {
     iterations,
     historyEvents: events.length,
     historyBytes: previous.transcript.contextStats.sizeBytes,
+    coldHydrationMs,
+    coldHasTotals: Boolean(cold.transcript.contextStats),
     transcriptDigest: createHash("sha256")
       .update(JSON.stringify(previous.transcript.navigation))
       .digest("hex"),

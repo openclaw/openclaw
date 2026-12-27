@@ -103,10 +103,11 @@ export function resolveExplicitModelWithRegistry(params: {
   const inlineModel = inlineMatch?.api ? inlineMatch : undefined;
   const registryModel = params.preparedCatalogModel ?? modelRegistry.find(provider, modelId);
   const staticCatalogModel = inlineModel ? params.getStaticCatalogModel?.() : undefined;
-  const catalogModel =
+  const inlineRegistryModel =
     inlineModel && registryModel && modelTransportRoutesMatch(registryModel, inlineModel)
       ? registryModel
-      : staticCatalogModel;
+      : undefined;
+  const catalogModel = inlineRegistryModel ?? staticCatalogModel;
   const discoveredModel = inlineModel
     ? {
         ...mergeCatalogInlineModel(catalogModel, inlineModel as Model),
@@ -126,7 +127,8 @@ export function resolveExplicitModelWithRegistry(params: {
     providerConfig,
     providerMetadataOwners,
     preferDiscoveredTransport: Boolean(inlineModel),
-    staticCatalogModel: catalogModel,
+    inlineRegistryModel,
+    staticCatalogModel,
   });
   if (!model) {
     return undefined;
@@ -284,6 +286,12 @@ export async function resolveRuntimePreferredSuppressedModel(
   return resolvePluginDynamicModelWithRegistry({ ...params, runtimeHooks });
 }
 
+export function isCatalogDerivedRuntimeRow(
+  model: { catalogReasoningEfforts?: boolean } | undefined,
+): boolean {
+  return model?.catalogReasoningEfforts === true;
+}
+
 export function shouldCompareProviderRuntimeResolvedModel(params: {
   provider: string;
   modelId: string;
@@ -373,7 +381,8 @@ export async function resolveModelWithPreparedRegistry(
   }
   if (
     explicitModel?.kind === "resolved" &&
-    !shouldCompareProviderRuntimeResolvedModel({ ...params, runtimeHooks })
+    !shouldCompareProviderRuntimeResolvedModel({ ...params, runtimeHooks }) &&
+    !isCatalogDerivedRuntimeRow(explicitModel.model)
   ) {
     return explicitModel.model;
   }

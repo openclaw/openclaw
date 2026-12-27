@@ -141,11 +141,8 @@ it.each(["runtime open", "doctor repair"] as const)(
         }
         openState(options);
       });
-      const integrityChecks = queries.filter((sql) => /^PRAGMA integrity_check\s*;?$/iu.test(sql));
-      expect(integrityChecks).toHaveLength(entry === "runtime open" ? 1 : 0);
-      if (entry === "doctor repair") {
-        expect(queries).toContain("PRAGMA quick_check;");
-      }
+      // Neither path requested a check, so neither scans the live file.
+      expect(queries.filter((sql) => /^PRAGMA (integrity|quick)_check/iu.test(sql))).toEqual([]);
     } finally {
       migration.restore();
     }

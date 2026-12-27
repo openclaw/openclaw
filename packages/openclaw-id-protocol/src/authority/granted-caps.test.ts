@@ -106,7 +106,6 @@ describe("granted owner-device capabilities", () => {
     const body = snapshotBody(state, 1, WORLD_NOW);
     const signed = await signStatement("MembershipSnapshot", body, world.gateway.signer);
     const parsed = parseStatement(structuredClone(signed), "MembershipSnapshot");
-    expect(parsed.ok).toBe(true);
     const listed = parsed.ok ? parsed.statement.body.owner_devices : [];
     expect(listed.find((device) => device.device_pub === limited.pub)?.caps).toEqual([
       "approve_device",

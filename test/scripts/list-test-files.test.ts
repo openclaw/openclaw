@@ -71,7 +71,6 @@ it("keeps large tracked test inventories instead of scanning generated files", (
     execFileSync("git", args, { cwd, encoding: "utf8", input });
   git(["init", "--quiet"]);
   const blob = git(["hash-object", "-w", "--stdin"], "").trim();
-  // Index-only entries cross the subprocess buffer boundary without creating thousands of files.
   const tracked = Array.from(
     { length: 6_000 },
     (_, index) => `src/${String(index).padStart(4, "0")}-${"a".repeat(210)}.test.ts`,

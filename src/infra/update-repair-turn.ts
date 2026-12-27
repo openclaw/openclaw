@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import type { runUpdateRepairTurn } from "./update-repair-agent.runtime.js";
-import type { UpdateRepairTarget } from "./update-repair-protocol.js";
+import type { UpdateRepairTarget, UpdateRepairTurnRunner } from "./update-repair-protocol.js";
 
 const resultLineSchema = z.object({
   status: z.enum(["fixed", "partial", "not-fixed"]),
@@ -48,5 +49,51 @@ export async function runLocalUpdateRepairTurn(params: Parameters<typeof runUpda
       params.target,
     ),
     timedOut: outcome.envelope.status === "timeout",
+  };
+}
+
+export function createLocalUpdateRepairTurn(target: UpdateRepairTarget): UpdateRepairTurnRunner {
+  return async (params) => {
+    const deadline = monotonicDeadlineAfter(params.wallClockMs);
+    const runtime = await import("./update-repair-agent.runtime.js");
+    params.isCurrent();
+    const selected = await runtime.withUpdateRepairEnvironment(target, () =>
+      runtime.prepareUpdateRepairInference(
+        params.signal,
+        Math.max(1, remainingMonotonicMs(deadline)),
+      ),
+    );
+    params.isCurrent();
+    if (!selected.ok) {
+      return { status: "unavailable", reason: repairSummary(selected.reason, target) };
+    }
+    const { route, modelFallbacks } = selected;
+    const timeoutMs = Math.min(params.timeoutMs, Math.floor(remainingMonotonicMs(deadline)));
+    if (timeoutMs <= 0) {
+      throw new Error("wall-clock-budget");
+    }
+    params.onRoute({ model: route.model, provider: route.provider });
+    const controller = new AbortController();
+    const signal = AbortSignal.any([params.signal, controller.signal]);
+    const timer = setTimeout(() => controller.abort(new Error("per-turn-budget")), timeoutMs);
+    try {
+      const outcome = await runLocalUpdateRepairTurn({
+        ...params,
+        target,
+        route,
+        modelFallbacks,
+        timeoutMs,
+        signal,
+        isCurrent: () => {
+          signal.throwIfAborted();
+          return params.isCurrent();
+        },
+      });
+      return outcome.status === "completed"
+        ? { ...outcome, timedOut: outcome.timedOut || controller.signal.aborted }
+        : outcome;
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }

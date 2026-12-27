@@ -1,4 +1,3 @@
-// Output Root Guard tests cover the shared build output-root symlink guard.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

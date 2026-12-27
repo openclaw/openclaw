@@ -13,6 +13,7 @@ import {
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "../../plugins/runtime-state.js";
+import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { listProfilesForProvider } from "../auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { isAuthModeAllowedForModel } from "../model-auth-policy.js";
@@ -65,6 +66,7 @@ function hasAvailableCapabilityPlugin(
 }
 
 function hasConfiguredCapabilityProviderSignal(params: {
+  snapshot: CapabilityMetadataSnapshot;
   plugin: PluginManifestRecord;
   key: CapabilityContractKey;
   providerId: string;
@@ -105,6 +107,7 @@ function hasConfiguredCapabilityProviderSignal(params: {
             cfg: params.config,
             provider: signal.provider,
             store: params.authStore,
+            authAliasLookupParams: { metadataSnapshot: params.snapshot },
           })
         : undefined;
     if (binding?.kind === "profile-incompatible") {
@@ -114,7 +117,15 @@ function hasConfiguredCapabilityProviderSignal(params: {
       binding?.kind === "profile"
         ? [binding.profileId]
         : params.authStore
-          ? listProfilesForProvider(params.authStore, signal.provider)
+          ? capability
+            ? resolveAuthProfileOrder({
+                cfg: params.config,
+                store: params.authStore,
+                provider: signal.provider,
+                authAliasLookupParams: { metadataSnapshot: params.snapshot },
+                readinessMode: "read-only",
+              })
+            : listProfilesForProvider(params.authStore, signal.provider)
           : [];
     if (
       profileIds.some((profileId) => {

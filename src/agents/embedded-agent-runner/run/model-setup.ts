@@ -22,10 +22,7 @@ import {
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { resolveSessionAgentIdsStrict } from "../../agent-scope.js";
-import {
-  createNativeModelOwnedRuntimeModel,
-  resolveNativeOwnedRuntimeModel,
-} from "../../defaults.js";
+import { createNativeModelOwnedRuntimeModel } from "../../defaults.js";
 import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
@@ -45,6 +42,7 @@ import {
 } from "../../model-catalog-view.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
 import type { ModelRef } from "../../model-selection.js";
+import { resolveNativeOwnedRuntimeModel } from "../../native-owned-model.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -348,11 +346,8 @@ export async function resolveEmbeddedRunModelSetup(params: {
           agentHarnessId: runParams.agentHarnessId,
           agentHarnessRuntimeOverride: runParams.agentHarnessRuntimeOverride,
         });
-  const nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-    agentHarness,
-    runParams,
-  );
-  if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
+  const nativePermissions = await assertAgentHarnessExecutionEnvironment(agentHarness, runParams);
+  if (agentHarness.executionEnvironment === "host-only" && !nativePermissions.consented) {
     const toolPolicies = await prepareAgentHarnessNativeToolPolicies(
       { ...runParams, provider, modelId },
       agentHarness,

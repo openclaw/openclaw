@@ -6,24 +6,12 @@ import type {
   SessionMaintenanceLiveProtection,
 } from "../config/sessions/session-accessor.sqlite-lifecycle-types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { captureSqliteNativeRuntimeAdmission } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { repairDoctorSqliteIndexCorruption } from "../infra/sqlite-index-recovery.js";
-import { SqliteIntegrityError, type SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
 import { refreshSqlitePlannerStatistics } from "../infra/sqlite-planner-statistics.js";
 import type { SqliteWalPeriodicRequest } from "../infra/sqlite-wal-write-admission.js";
-import {
-  deferSqliteWorkerCommitReceipt,
-  requestSqliteWorkerOperationAdmission,
-} from "../infra/sqlite-worker-operation-admission.js";
+import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
-import { readActiveOpenClawAgentDatabaseLeasesInDatabase } from "./openclaw-agent-db-lease-inspection.js";
-import { mayShareAgentDatabaseFile } from "./openclaw-agent-db-lease-provenance.js";
-import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import { runOpenClawAgentWriteTransaction } from "./openclaw-agent-db.js";
-import { AGENT_FTS_SCHEMAS } from "./openclaw-agent-fts-schema.js";
-import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 
 type PreparationInput = Omit<
   Extract<SessionMaintenanceMetadataCommand, { kind: "maintenance-plan" }>,
@@ -171,58 +159,6 @@ export function createAgentDatabaseMaintenanceOwner(context: {
           ),
         ) ?? { reclaimedPages: 0 }
       );
-    },
-    repairStartupIntegrity(
-      receipt: OpenClawAgentDatabaseWorkerLeaseReceipt,
-      check: SqliteIntegrityCheck,
-      error: unknown,
-      assertCurrent: () => void,
-    ): boolean {
-      if (
-        !(error instanceof SqliteIntegrityError) ||
-        !error.findings ||
-        check.databaseLabel !== receipt.path
-      ) {
-        return false;
-      }
-      requestSqliteWorkerOperationAdmission({
-        stage: "prepare",
-        facts: { kind: "agent-startup-fts" },
-      });
-      const state = { env: context.databaseOptions.env, path: receipt.sharedStatePath };
-      const changes = runOpenClawStateWriteTransaction((database) => {
-        assertCurrent();
-        const owners = readActiveOpenClawAgentDatabaseLeasesInDatabase(database.db).filter(
-          (owner) => mayShareAgentDatabaseFile(owner.path, receipt.path),
-        );
-        if (owners.length !== 1 || owners[0]?.lease_id !== receipt.leaseId) {
-          throw new Error("Startup FTS repair requires an exclusive live agent database lease");
-        }
-        return repairDoctorSqliteIndexCorruption(check.database, check.databaseLabel, {
-          label: `agent ${context.databaseOptions.agentId}`,
-          ftsSchemas: AGENT_FTS_SCHEMAS,
-          ftsOnly: true,
-          assertCurrent,
-          describeRepair(indexes) {
-            const db = getNodeSqliteKysely<Record<string, Record<string, never>>>(
-              check.database,
-            ).withSchema("main");
-            const counts = indexes.map((name) => {
-              const row = executeSqliteQueryTakeFirstSync(
-                check.database,
-                db.selectFrom(name).select((eb) => eb.fn.countAll<number | bigint>().as("n")),
-              );
-              return `${name}=${String(row?.n)}`;
-            });
-            return `Rebuilt stale SQLite FTS indexes (agent ${context.databaseOptions.agentId}): ${counts.join(", ")}; SQLite ${captureSqliteNativeRuntimeAdmission()?.version}. No table rows were removed.`;
-          },
-        });
-      }, state);
-      requestSqliteWorkerOperationAdmission({
-        stage: "prepare",
-        facts: { kind: "agent-startup-fts", message: changes.join(" ") },
-      });
-      return true;
     },
     prepare() {
       return Promise.all([

@@ -38,7 +38,7 @@ const configured = (id: string) => ({
 const group = expectDefined(wizard.groupAccess, "group access setup");
 type Finalize = Parameters<NonNullable<typeof wizard.finalize>>[0];
 
-function answers(values: string[], confirmations: boolean[] = [], fallback?: boolean) {
+function answers(values: string[], confirmations: boolean[], fallback?: boolean) {
   text.mockReset();
   confirm.mockReset();
   if (fallback !== undefined) {
@@ -71,7 +71,7 @@ function sensitive(index: number) {
 }
 async function checkAccess(
   overrides: Partial<TwitchAccountConfig>,
-  message: Partial<TwitchChatMessage> = {},
+  message: Partial<TwitchChatMessage>,
   accountId = "secondary",
 ) {
   const result = await checkTwitchMessageThroughMonitor({

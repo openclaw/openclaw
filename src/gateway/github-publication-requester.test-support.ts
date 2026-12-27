@@ -40,6 +40,7 @@ import { readGitHubPublicationRequest } from "./github-publication-store.worker.
 import {
   BRANCH,
   NEW_HEAD,
+  commandResult,
   createRealPublicationWorkspace,
   createTestGitHubPublicationCoordinator,
   overrideCommands,
@@ -89,6 +90,17 @@ export const publicationPullRequest = (
   baseRef: "main",
   ...overrides,
 });
+
+export function publicationContributors(headRefOid: string, accountIds: number[]) {
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const commit = {
+    id: "commit-node",
+    authors: { nodes: accountIds.map((databaseId) => ({ user: { databaseId } })), pageInfo },
+    committer: { user: { databaseId: 42 } },
+  };
+  const pullRequest = { headRefOid, commits: { nodes: [{ commit }], pageInfo } };
+  return commandResult(JSON.stringify({ data: { repository: { pullRequest } } }));
+}
 
 export function createPublicationRepositories(fork = false) {
   const baseRepo = {

@@ -83,12 +83,14 @@ export function createActivityTestRuntime(
 
 export function createRegisteredActivityFixture(
   cfg = createActivityTestConfig(),
-  vendorAssetPath = "/synthetic-missing-discord-activity-sdk.mjs",
+  paths?: Pick<OpenClawPluginApi, "runtimeSource" | "resolvePath">,
   runtimeConfig = cfg,
 ) {
   const routes: Array<Parameters<OpenClawPluginApi["registerHttpRoute"]>[0]> = [];
   const presenters: Array<Parameters<OpenClawPluginApi["registerWidgetPresenter"]>[0]> = [];
-  const resolvePath = vi.fn(() => vendorAssetPath);
+  const resolvePath = vi.fn(
+    paths?.resolvePath ?? (() => "/synthetic-missing-discord-activity-sdk.mjs"),
+  );
   registerDiscordActivities(
     createTestPluginApi({
       config: cfg,
@@ -98,6 +100,7 @@ export function createRegisteredActivityFixture(
         },
         config: { current: () => runtimeConfig },
       }),
+      runtimeSource: paths?.runtimeSource,
       resolvePath,
       registerHttpRoute: (route) => void routes.push(route),
       registerWidgetPresenter: (presenter) => void presenters.push(presenter),

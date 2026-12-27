@@ -104,7 +104,6 @@ function importedCompileCalls(ast) {
     }
   };
   visit(ast, root);
-  // Resolve after collecting declarations, including bindings that shadow before initialization.
   return calls
     .filter(({ node, scope }) => {
       let owner = scope;
@@ -158,7 +157,6 @@ function staticProgramCalls(contents, parse) {
   const calls = [];
   for (const node of importedCompileCalls(ast)) {
     const argument = node.arguments[0];
-    // The return contract identifies a program across duplicated worker bundles.
     const signature =
       argument?.type === "TemplateLiteral" &&
       argument.expressions.every((expression) => expression.type === "Identifier")
@@ -206,7 +204,6 @@ function receiverCaptureSource(contents, parse) {
     throw new Error("Workspace rsync receiver programs must precede the entrypoint");
   }
   const callee = contents.slice(calls[0].node.callee.start, calls[0].node.callee.end);
-  // Import only the bundled library prefix: the final region validates argv and starts rsync.
   return (
     prefix +
     receiverPrograms
@@ -297,7 +294,6 @@ function rewriteComputedSelfGetters(source, parse) {
           member.value.body.body[0].type === "ReturnStatement" &&
           member.value.body.body[0].argument?.type === "ThisExpression",
       );
-      // A leading block keeps the getters installed before static fields read them.
       for (const { start, end, key } of getters) {
         edits.push([start, end, ""]);
         edits.push([
@@ -322,7 +318,6 @@ function rewriteComputedSelfGetters(source, parse) {
   return contents;
 }
 
-/** Capture only fixed source programs, then emit their functions into the compiled graph. */
 export async function createStandaloneCodegenAdapter({
   runtimeRoot,
   outputRoot,
@@ -452,12 +447,10 @@ fs.writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify([...records.value
   return { programs, ...transform };
 }
 
-/** Emit captured fixed functions; only the experimental AOT runtime needs intrinsic guards. */
 export function createStandaloneCodegenTransform({ programs, parse, aot = false, programModule }) {
   const functions = new Map(
     programs.map(({ signature, code, params }) => {
       const expression = `(function(${params.join(", ")}) {\n${code}\n})`;
-      // The same parser used by the main build checks the generated lexical function.
       parse(expression, { ecmaVersion: "latest", sourceType: "module" });
       return [signature, expression];
     }),
@@ -478,8 +471,6 @@ export function createStandaloneCodegenTransform({ programs, parse, aot = false,
   const residuals = [];
   return {
     residuals,
-    // Captured bodies are JavaScript programs, not unannotated TypeScript.
-    // Factories retain compileFunction's fresh-function identity on every call.
     moduleSource: [...functions]
       .map(
         ([signature, expression]) =>

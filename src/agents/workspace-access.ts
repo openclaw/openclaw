@@ -5,7 +5,13 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import type { MemoryWorkspaceFiles } from "../../packages/memory-host-sdk/src/host/workspace-files.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readPersistedMediaFacts, type MediaFact } from "../media/media-facts.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import {
+  isWorkspaceMediaCandidate,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../media/media-facts.js";
+import { resourceWorkspaceKey } from "../memory/memory-artifact-identity.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { WorkspaceSkillLifecycle } from "../skills/lifecycle/workspace-types.js";
 import type {
@@ -24,7 +30,14 @@ type WorkspaceAttachmentTurn = {
   requirePreparation?: boolean;
 };
 
+export type AgentWorkspaceMemoryResourceV1 = {
+  version: 1;
+  id: string;
+  hostRoot?: string | null;
+};
+
 export type AgentWorkspaceAccess = {
+  memoryResource?: AgentWorkspaceMemoryResourceV1;
   memoryFiles?: MemoryWorkspaceFiles;
   installSkillDependencies?: WorkspaceSkillLifecycle["installSkillDependencies"];
   loadSkills?: (request: WorkspaceSkillSourceRequest) => Promise<WorkspaceSkillSources>;
@@ -59,8 +72,20 @@ export type AgentWorkspaceAccess = {
   ) => Promise<string | undefined>;
 };
 
-type WorkspaceBinding = { access?: AgentWorkspaceAccess; active: boolean };
+type WorkspaceBinding = {
+  access?: AgentWorkspaceAccess;
+  active: boolean;
+  memoryResource?: AgentWorkspaceMemoryResourceV1;
+};
 const bindings = new Map<string, WorkspaceBinding>();
+const memoryResources = new Map<
+  string,
+  {
+    resource: AgentWorkspaceMemoryResourceV1;
+    legacyWorkspaceKeys: Set<string>;
+    hostRoots: Map<string, string>;
+  }
+>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -85,11 +110,89 @@ export function isWorkspaceAccessUnavailableError(error: unknown): boolean {
   );
 }
 
-export function declareAgentWorkspaceAccess(workspaceDir: string): void {
-  const key = path.resolve(workspaceDir);
-  if (!bindings.has(key)) {
-    bindings.set(key, { active: false });
+function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryResourceV1) {
+  const id = resource?.id ?? JSON.stringify(["workspace-access", key]);
+  if (
+    (resource && resource.version !== 1) ||
+    typeof id !== "string" ||
+    !id.trim() ||
+    id.length > 4096 ||
+    id.includes("\0")
+  ) {
+    throw new Error("Invalid workspace memory resource identity");
   }
+  if (
+    resource?.hostRoot !== undefined &&
+    resource.hostRoot !== null &&
+    (typeof resource.hostRoot !== "string" ||
+      !path.isAbsolute(resource.hostRoot) ||
+      resource.hostRoot.includes("\0"))
+  ) {
+    throw new Error("Invalid workspace memory host root");
+  }
+  const normalized: AgentWorkspaceMemoryResourceV1 = Object.freeze({
+    version: 1 as const,
+    id,
+    ...(resource?.hostRoot === null
+      ? { hostRoot: null }
+      : typeof resource?.hostRoot === "string"
+        ? { hostRoot: resolveIdentityPathViaExistingAncestorSync(resource.hostRoot) }
+        : {}),
+  });
+  const retained = memoryResources.get(id);
+  const current = normalized.hostRoot === undefined && retained ? retained.resource : normalized;
+  const legacyWorkspaceKeys = retained?.legacyWorkspaceKeys ?? new Set<string>();
+  const hostRoots = retained?.hostRoots ?? new Map<string, string>();
+  legacyWorkspaceKeys.add(resourceWorkspaceKey(key, null));
+  if (typeof normalized.hostRoot === "string") {
+    const workspaceKey = resourceWorkspaceKey(normalized.hostRoot, null);
+    legacyWorkspaceKeys.add(workspaceKey);
+    hostRoots.set(workspaceKey, normalized.hostRoot);
+  }
+  memoryResources.set(id, { resource: current, legacyWorkspaceKeys, hostRoots });
+  return current;
+}
+
+export function declareAgentWorkspaceAccess(
+  workspaceDir: string,
+  resource: AgentWorkspaceMemoryResourceV1,
+): void;
+export function declareAgentWorkspaceAccess(workspaceDir: string): void;
+export function declareAgentWorkspaceAccess(
+  workspaceDir: string,
+  resource?: AgentWorkspaceMemoryResourceV1 | number | string,
+  collection?: unknown,
+): void {
+  const key = path.resolve(workspaceDir);
+  if (!bindings.get(key)?.active) {
+    const descriptor =
+      collection === undefined && typeof resource === "object" && resource !== null
+        ? resource
+        : undefined;
+    bindings.set(key, { active: false, memoryResource: memoryResourceIdentity(key, descriptor) });
+  }
+}
+
+export function getAgentWorkspaceMemoryResource(
+  workspaceDir: string,
+): AgentWorkspaceMemoryResourceV1 | undefined {
+  const resource = bindings.get(path.resolve(workspaceDir))?.memoryResource;
+  return resource && (memoryResources.get(resource.id)?.resource ?? resource);
+}
+
+export function getAgentWorkspaceMemoryResources(): ReadonlyArray<
+  AgentWorkspaceMemoryResourceV1 & {
+    legacyWorkspaceKeys: readonly string[];
+    hostRoots: readonly (readonly [workspaceKey: string, root: string])[];
+  }
+> {
+  return [...memoryResources.values()].map(({ resource, legacyWorkspaceKeys, hostRoots }) => ({
+    version: resource.version,
+    id: resource.id,
+    hostRoot: resource.hostRoot,
+    legacyWorkspaceKeys: [...legacyWorkspaceKeys],
+    hostRoots: [...hostRoots],
+  }));
 }
 
 export function registerAgentWorkspaceAccess(
@@ -100,7 +203,11 @@ export function registerAgentWorkspaceAccess(
   if (bindings.get(key)?.active) {
     throw new Error(`Workspace access is already registered: ${key}`);
   }
-  const binding: WorkspaceBinding = { active: true };
+  const memoryResource = memoryResourceIdentity(
+    key,
+    access.memoryResource ?? getAgentWorkspaceMemoryResource(key),
+  );
+  const binding: WorkspaceBinding = { active: true, memoryResource };
   const lifetime = new AbortController();
   const assertCurrent = () => assertBindingCurrent(key, binding);
   const guardCall =
@@ -131,7 +238,7 @@ export function registerAgentWorkspaceAccess(
   if (readDirectory) {
     bridge.readDirectory = guardCall(readDirectory);
   }
-  const boundAccess: AgentWorkspaceAccess = { bridge: Object.freeze(bridge) };
+  const boundAccess: AgentWorkspaceAccess = { memoryResource, bridge: Object.freeze(bridge) };
   const outboundMedia = access.outboundMedia;
   if (outboundMedia) {
     const readFile = outboundMedia.readFile.bind(outboundMedia);
@@ -161,9 +268,9 @@ export function registerAgentWorkspaceAccess(
               mkdir: guardMemoryCall(maintenance.mkdir.bind(maintenance)),
               rename: guardMemoryCall(maintenance.rename.bind(maintenance)),
               resolveWritePath: guardMemoryCall(maintenance.resolveWritePath.bind(maintenance)),
-              async commitContent(params) {
+              async commitContent(params, assertOwner) {
                 assertMemoryCurrent();
-                await maintenance.commitContent(params);
+                await maintenance.commitContent(params, assertOwner);
                 try {
                   assertMemoryCurrent();
                 } catch (cause) {
@@ -176,11 +283,7 @@ export function registerAgentWorkspaceAccess(
                   );
                 }
               },
-              resolveDreamsPath: guardMemoryCall(maintenance.resolveDreamsPath.bind(maintenance)),
               readDreams: guardMemoryCall(maintenance.readDreams.bind(maintenance)),
-              writeDreams: guardMemoryCall(maintenance.writeDreams.bind(maintenance)),
-              replaceReport: guardMemoryCall(maintenance.replaceReport.bind(maintenance)),
-              appendCorpus: guardMemoryCall(maintenance.appendCorpus.bind(maintenance)),
             }),
           }
         : {}),
@@ -435,7 +538,11 @@ export async function prepareAgentWorkspaceAttachments(params: {
   const recorder = params.turn.userTurnTranscriptRecorder;
   const message = (await recorder?.resolveMessage()) ?? recorder?.message;
   assertFactsCurrent();
-  const facts = (message ? readPersistedMediaFacts(message) : undefined) ?? params.turn.media ?? [];
+  const sourceMedia =
+    (message ? readPersistedMediaFacts(message) : undefined) ?? params.turn.media ?? [];
+  const facts = sourceMedia.every(isWorkspaceMediaCandidate)
+    ? sourceMedia
+    : sourceMedia.filter(isWorkspaceMediaCandidate);
   const attachments = facts.filter((fact) => fact.path?.trim() || fact.url?.trim());
   if (!attachments.length) {
     return undefined;

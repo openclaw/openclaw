@@ -23,6 +23,7 @@ import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { createBlockReplyContentKey, type BlockReplyPipeline } from "./block-reply-pipeline.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
 import { normalizeReplyPayloadDirectives, type DirectBlockDelivery } from "./reply-delivery.js";
 import { shouldRetryReplyDispatch } from "./reply-dispatch-outcome.js";
 import { applyReplyThreading, resolveReplyThreadingPayloads } from "./reply-payloads-base.js";
@@ -81,6 +82,7 @@ function sanitizeFinalReplyText(
 export async function buildReplyPayloads(params: {
   config?: OpenClawConfig;
   payloads: ReplyPayload[];
+  providerNotice?: ProviderNoticeOptions;
   conversationContext?: string;
   silentExpected?: boolean;
   blockStreamingEnabled: boolean;
@@ -161,6 +163,7 @@ export async function buildReplyPayloads(params: {
     }).map(async (payload) => {
       const parsed = normalizeReplyPayloadDirectives({
         payload,
+        providerNotice: params.providerNotice,
         currentMessageId: params.currentMessageId,
         parseMode: "always",
         extractMarkdownImages: params.extractMarkdownImages,
@@ -195,11 +198,16 @@ export async function buildReplyPayloads(params: {
   const shouldCheckMessagingToolDedupe =
     messagingToolSentTexts.length > 0 ||
     (params.messagingToolSentMediaUrls?.length ?? 0) > 0 ||
-    messagingToolSentTargets.length > 0;
+    messagingToolSentTargets.length > 0 ||
+    threadedPayloads.some((payload) => {
+      const metadata = getReplyPayloadMetadata(payload);
+      return metadata?.precedingInputSends || metadata?.carriedMediaSends?.length;
+    });
   let dedupedPayloads = threadedPayloads;
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
     const originatingTo = params.originatingTo;
+    const unchangedSent = await dedupeRuntime.omitRewrittenSentMedia(params, threadedPayloads);
     dedupedPayloads = [];
     for (const payload of threadedPayloads) {
       if (getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror) {
@@ -211,11 +219,10 @@ export async function buildReplyPayloads(params: {
           payload,
           config: params.config,
           messageProvider,
-          messagingToolSentTargets,
+          ...unchangedSent,
           originatingTo,
           originatingThreadId: params.originatingThreadId,
           accountId,
-          sentMediaUrls: params.messagingToolSentMediaUrls,
           sentTexts: messagingToolSentTexts,
           onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
           normalizeSentMediaUrls: (sentMediaUrls) =>

@@ -1,8 +1,8 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
@@ -41,7 +41,16 @@ async function runModelsListCommand(
 ) {
   ensureFlagCompatibility(opts);
   signal?.throwIfAborted();
+  const rawAgent = opts.agent?.trim();
+  if (opts.agent !== undefined && !rawAgent) {
+    const message = "--agent must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   const rawProvider = opts.provider?.trim();
+  if (opts.provider !== undefined && !rawProvider) {
+    const message = "--provider must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   if (rawProvider && /\s/u.test(rawProvider)) {
     const message = `Invalid provider filter "${sanitizeTerminalText(rawProvider)}". Use a provider id such as "moonshot", not a display label.`;
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
@@ -49,18 +58,35 @@ async function runModelsListCommand(
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const params: ModelsListParams = {
-    ...(opts.agent?.trim() ? { agentId: opts.agent.trim() } : {}),
+    ...(rawAgent ? { agentId: rawAgent } : {}),
     view: opts.all || provider ? "all" : "default",
     ...(provider ? { provider } : {}),
     includeDetails: true,
     ...(opts.refresh ? { refresh: true } : {}),
   };
+  let refreshUnfinished = false;
   let result = await readSelectedGatewayModelCatalog(
     cfg,
     params,
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
-  );
+  ).catch(async (error: unknown) => {
+    if (!opts.refresh) {
+      throw error;
+    }
+    const { refresh: _refresh, ...savedParams } = params;
+    const saved = await readSelectedGatewayModelCatalog(
+      cfg,
+      { ...savedParams, preparedOnly: true },
+      undefined,
+      signal,
+    ).catch(() => undefined);
+    if (!saved) {
+      throw error;
+    }
+    refreshUnfinished = true;
+    return saved;
+  });
   let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
@@ -120,6 +146,7 @@ async function runModelsListCommand(
             agentDir,
             config: localConfig,
             readOnly: opts.refresh !== true,
+            ...(opts.refresh && provider ? { providerDiscoveryProviderIds: [provider] } : {}),
             ...(opts.refresh ? { refreshFullCatalog: true, persistOfflineRefresh: true } : {}),
           },
           async (snapshot) => {
@@ -174,6 +201,12 @@ async function runModelsListCommand(
   for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
   }
+  if (opts.refresh && (refreshUnfinished || result.pendingProviders?.length)) {
+    const names = sanitizeTerminalText(result.pendingProviders?.join(", ") ?? "");
+    runtime.error(
+      `Model discovery did not finish${names ? ` for ${names}` : ""}. This list may be incomplete. Run openclaw models list again in a moment.`,
+    );
+  }
   if (result.refreshFailed) {
     runtime.error(
       "Model discovery could not refresh all providers. Showing the available published model list.",
@@ -182,7 +215,7 @@ async function runModelsListCommand(
   const rows = result.models
     .filter((model) => !opts.local || model.local === true)
     .map((model): ModelRow => ({
-      key: modelKey(model.provider, model.id),
+      key: buildModelCatalogRef(model.provider, model.id),
       name: model.name,
       input: model.input?.join("+") || "-",
       contextWindow: model.contextWindow ?? null,

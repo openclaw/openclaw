@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import type { TextContent } from "@openclaw/llm-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
@@ -28,6 +30,7 @@ import {
   setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
+import { isReadAudioBlock, settleReadAudioMarker } from "./read-audio.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import {
   captureToolOutputSelection,
@@ -35,6 +38,7 @@ import {
   type ToolOutputSelection,
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
+import { readGatewaySubagentNotice } from "./subagents/registry/subagent-pending-notice.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -203,6 +207,9 @@ export class ToolSearchRuntime {
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
+  codeModeToolCallStarted = false;
+  hasCodeModeOutput = false;
+  gatewaySubagentNotice?: string;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly recalledMemory = new Set<string>();
@@ -317,15 +324,26 @@ export class ToolSearchRuntime {
     await this.callEntry(id, input, options, "direct", "exact-id");
 
   callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) =>
-    this.projectValue((await this.callEntry(id, input, options, "value")).result);
+    this.projectValue(await this.callEntry(id, input, options, "value"));
 
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
-    this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
+    this.projectValue(await this.callEntry(id, input, options, "value", "exact-id"));
 
-  private readonly toolResultText = new Map<string, string | null>();
+  private readonly toolResultText = new Map<
+    string,
+    { text: string; header: string | undefined } | null
+  >();
   private toolResultTextBytes = 0;
 
-  private projectValue(result: AgentToolResult<unknown>) {
+  private projectValue({
+    tool,
+    result,
+    input,
+  }: {
+    tool: { name: string };
+    result: AgentToolResult<unknown>;
+    input?: unknown;
+  }) {
     const value = projectToolResultValue(result);
     const json = JSON.stringify(value);
     if (typeof json !== "string") {
@@ -343,7 +361,14 @@ export class ToolSearchRuntime {
         : null;
     const key = fingerprintToolValue(json);
     const known = this.toolResultText.get(key);
-    const next = known === undefined || known === own ? own : null;
+    const header = own === null ? "" : describeToolValue(tool.name, input, value);
+    const next =
+      own === null || (known !== undefined && known?.text !== own)
+        ? null
+        : {
+            text: own,
+            header: known === undefined || known.header === header ? header : undefined,
+          };
     if (next !== null && known === undefined) {
       this.toolResultTextBytes += bytes;
     }
@@ -354,11 +379,34 @@ export class ToolSearchRuntime {
   ownToolText(json: string): string | undefined {
     const own = this.toolResultText.get(fingerprintToolValue(json));
     if (own !== undefined || this.toolResultText.size === 0) {
-      return own ?? undefined;
+      return own?.text;
     }
     const root = parseJsonContainer(json);
     if (root === undefined) {
       return undefined;
+    }
+    if (Array.isArray(root) && root.length > 0) {
+      const budget = Buffer.byteLength(json);
+      const blocks: string[] = [];
+      let bytes = 0;
+      for (const value of root) {
+        const block =
+          typeof value === "object" && value !== null
+            ? this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)))
+            : undefined;
+        if (!block) {
+          break;
+        }
+        const text = `${[`[${blocks.length + 1}]`, block.header].filter(Boolean).join(" ")}\n${block.text}`;
+        bytes += Buffer.byteLength(text) + (blocks.length > 0 ? 2 : 0);
+        if (bytes > budget) {
+          break;
+        }
+        blocks.push(text);
+      }
+      if (blocks.length === root.length) {
+        return blocks.join("\n\n");
+      }
     }
     let replaced = false;
     const render = (value: unknown): string => {
@@ -368,7 +416,7 @@ export class ToolSearchRuntime {
       const text =
         value === root
           ? undefined
-          : this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)));
+          : this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)))?.text;
       if (text) {
         replaced = true;
         return parseJsonContainer(text) === undefined ? JSON.stringify(text) : text;
@@ -549,6 +597,7 @@ export class ToolSearchRuntime {
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
     let excludeNetworkContent = false;
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
+    let pendingRecording: TextContent | undefined;
     let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
       frameDelivery ??= readComputerFrameDelivery(rawResult);
@@ -558,11 +607,15 @@ export class ToolSearchRuntime {
       } else if (source === "untrusted-memory") {
         this.recalledMemory.add(parentToolCallId);
       }
+      const last = rawResult.content?.[rawResult.content.length - 1];
+      if (last?.type === "text" && isReadAudioBlock(last)) {
+        pendingRecording = last;
+      }
       let candidate = rawResult;
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
       excludeNetworkContent ||= Boolean(refusal);
-      if (refusal?.kind === "blocked") {
+      if (refusal) {
         if (entry.source === "mcp") {
           const operation = entry.mcp?.operation ?? "tool";
           if (operation === "tool") {
@@ -611,6 +664,19 @@ export class ToolSearchRuntime {
       if (callerOutputSelection && callerOutputSelection.value !== executedOutputSelection?.value) {
         await assertCatalogOutputMatchesSchema(entry, snapshot, callerOutputSelection);
       }
+      if (pendingRecording) {
+        const block = snapshot.content?.at(-1);
+        settleReadAudioMarker(
+          pendingRecording,
+          candidate.content?.at(-1) === pendingRecording &&
+            block?.type === "text" &&
+            !("isError" in snapshot && snapshot.isError === true) &&
+            !isToolResultError(snapshot)
+            ? block
+            : undefined,
+        );
+        pendingRecording = undefined;
+      }
       acceptedSnapshot = snapshot;
       return snapshot;
     };
@@ -643,8 +709,9 @@ export class ToolSearchRuntime {
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
-        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
-          executeTool(invocation),
+        runWithToolResultDelivery(
+          delivery === "value" || options.mcpNamespaceGuest ? "value" : "direct",
+          () => executeTool(invocation),
         );
       if (entry.tool.resultContentSource !== "network") {
         return await execute();
@@ -689,6 +756,21 @@ export class ToolSearchRuntime {
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
       if (
+        this.ctx.subagentResultSource === "gateway" &&
+        isRecord(acceptedResult.details) &&
+        (entry.id === "openclaw:core:sessions_spawn" ||
+          (entry.id === "openclaw:core:subagents" && acceptedResult.details.action === "list"))
+      ) {
+        const notice = readGatewaySubagentNotice(acceptedResult.details);
+        if (
+          notice !== undefined ||
+          (acceptedResult.details.status !== "error" &&
+            acceptedResult.details.status !== "forbidden")
+        ) {
+          this.gatewaySubagentNotice = notice;
+        }
+      }
+      if (
         result === acceptedResult &&
         completedCatalogReadResults.get(invocation) === acceptedResult &&
         isAgentToolReplaySafe(entry.tool)
@@ -705,11 +787,12 @@ export class ToolSearchRuntime {
       if (delivery === "value") {
         let images: AgentToolResult<unknown>["content"] | undefined;
         for (const block of acceptedResult.content) {
-          if (block.type === "image") {
+          if (block.type === "image" || (block.type === "text" && isReadAudioBlock(block))) {
             (images ??= []).push(block);
           }
         }
         if (images) {
+          this.hasCodeModeOutput = true;
           this.valueDeliveryImages.push({ images, bindFrame: frameDelivery });
         }
       } else {
@@ -718,11 +801,15 @@ export class ToolSearchRuntime {
       return {
         tool: compactToolSearchCatalogEntry(entry),
         result: acceptedResult,
+        ...(delivery === "value" ? { input: executedInput ?? normalizedInput } : {}),
         ...(delivery === "dispatch" && pluginMeta?.sideEffecting
           ? { sideEffectPluginId: pluginMeta.pluginId }
           : {}),
       };
     } finally {
+      if (pendingRecording) {
+        settleReadAudioMarker(pendingRecording);
+      }
       finalizeToolTerminalPresentation({
         toolCallId,
         runId: this.ctx.runId,
@@ -750,9 +837,13 @@ export function formatToolSearchControlResult<T>(
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
   const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
   const result: AgentToolResult<T> = {
-    content: options.modelContent?.map((block) =>
-      block.type === "text" ? { ...block, text: render(block.text) } : block,
-    ) ?? [
+    content: options.modelContent?.map((block) => {
+      if (block.type !== "text") {
+        return block;
+      }
+      const text = render(block.text);
+      return text === block.text ? block : { ...block, text };
+    }) ?? [
       {
         type: "text",
         text: render(
@@ -807,6 +898,25 @@ function parseJsonContainer(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+const TOOL_VALUE_LABEL_MAX_CHARS = 120;
+
+function describeToolValue(name: string, input: unknown, value: unknown): string {
+  const args = asOptionalRecord(input);
+  const label = (
+    readStringValue(args?.title)?.trim() || readStringValue(args?.command)?.trim()
+  )?.split(/[\r\n]/u, 1)[0];
+  const facts = asOptionalRecord(value);
+  const meta = [
+    typeof facts?.exitCode === "number" ? `exit ${facts.exitCode}` : undefined,
+    typeof facts?.durationMs === "number" ? `${(facts.durationMs / 1000).toFixed(1)}s` : undefined,
+  ].filter(Boolean);
+  const shown =
+    label && label.length > TOOL_VALUE_LABEL_MAX_CHARS
+      ? `${truncateUtf16Safe(label, TOOL_VALUE_LABEL_MAX_CHARS)}…`
+      : label;
+  return `${name}${shown ? `: ${shown}` : ""}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`;
 }
 
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {

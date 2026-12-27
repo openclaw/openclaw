@@ -36,6 +36,7 @@ import {
   upsertAcpSessionMetaForControl,
 } from "../runtime/session-meta.js";
 import type { AcpTurnApprovalBinder } from "../turn-approvals.js";
+import type { AcpTurnToolLoopbackBinder } from "../turn-tool-loopback.js";
 
 export type AcpSessionTarget = { agentId: string; sessionKey: string };
 
@@ -90,6 +91,7 @@ export type AcpRunTurnInput = {
   signal?: AbortSignal;
   onElicitation?: AcpElicitationHandler;
   approvals?: AcpTurnApprovalBinder;
+  toolLoopback?: AcpTurnToolLoopbackBinder;
   onBeforePrompt?: () => Promise<void> | void;
   onLifecycle?: (event: AcpTurnLifecycleEvent) => Promise<void> | void;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;

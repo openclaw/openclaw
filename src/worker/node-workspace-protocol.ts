@@ -130,7 +130,7 @@ export type NodeWorkerWorkspaceExecResult = SpawnResult & {
 };
 
 export const DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED =
-  "Attachments are not supported in sessions that use an existing device folder. Send the message without attachments.";
+  "Sessions that use an existing device folder accept only images, and only with a model that reads images. Remove other files, or choose a model with image input.";
 
 export function assertNodeWorkspaceDeviceFolderCommand(input: NodeWorkerWorkspaceExecInput): void {
   if (

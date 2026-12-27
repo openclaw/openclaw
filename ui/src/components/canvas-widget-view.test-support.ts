@@ -85,9 +85,7 @@ export function mount(
     snapshot: {
       client: widgetClient,
       phase: "connected",
-      ...(operatorScopes
-        ? { hello: gatewayHelloForMethods(["canvas.document.view"], operatorScopes) }
-        : {}),
+      hello: gatewayHelloForMethods(["canvas.document.view", "wake"], operatorScopes),
     } as WidgetGatewaySnapshot,
     connection: { gatewayUrl: "ws://gateway.example:8443" },
     connectionRevision: 0,

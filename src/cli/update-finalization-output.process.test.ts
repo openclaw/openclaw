@@ -52,6 +52,7 @@ const scenarios = [
   "json",
   "inherited-json",
   "doctor-error",
+  "doctor-hang",
   "doctor-warning",
   "plugin-error",
   "human",
@@ -269,7 +270,7 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
         check(output).toMatchObject({ status: "failed", stuckPhase: "doctor" });
         for (const marker of ["STEP completed fixture-schema", "STEP active fixture-validation"]) {
           check(JSON.stringify(output.doctorOutput)).toContain(marker);
-          check(result.stderr).toContain(marker);
+          check(result.stderr.split(marker)).toHaveLength(2);
           check(readRun()).toMatchObject({
             status: "failed",
             steps: containingStep({

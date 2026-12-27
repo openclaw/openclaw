@@ -96,6 +96,8 @@ it.each([
     "sessions.list",
     ["operator.sessions.read"],
   ],
+  ["a cron owner uses write", ["operator.write"], "cron.run", ["operator.write"]],
+  ["an admin can run another owner's job", ["operator.admin"], "cron.run", ["operator.admin"]],
   ["a read grant keeps operator.read", ["operator.read"], "sessions.list", ["operator.read"]],
   [
     "a method without a session scope keeps its upgrade",
@@ -111,52 +113,20 @@ it.each([
   expect(state.clientOptions?.scopes).toEqual(expected);
 });
 
-it("an admin read after a device-token admission follows the stored grant", async () => {
-  const request = {
-    method: "device.pair.list",
-    scopes: ["operator.pairing", "operator.admin"] as const,
-    deviceTokenSession: true,
-  };
-  const grant = (token: string, scopes: string[]): DeviceAuthEntry => ({
-    token,
-    role: "operator",
-    scopes,
-    updatedAtMs: 1,
-  });
-  state.grant = grant("device-token", ["operator.admin"]);
-
-  await callGatewayCli({ ...request, scopes: [...request.scopes] });
-
-  expect(state.clientOptions?.scopes).toEqual(["operator.pairing", "operator.admin"]);
-  expect(state.clientOptions?.token).toBe("device-token");
-  await callGatewayCli({ ...request, scopes: [...request.scopes], token: "device-token" });
-  expect(state.requestedScopes).toHaveLength(2);
-  expect(state.clientOptions?.scopes).toEqual(["operator.pairing", "operator.admin"]);
-  expect(state.clientOptions?.token).toBe("device-token");
-  state.clientOptions = null;
-  await expect(
-    callGatewayCli({ ...request, scopes: [...request.scopes], token: "another-token" }),
-  ).rejects.toThrow("stored device grant does not cover the requested scopes");
-  expect(state.clientOptions).toBeNull();
-  state.grant = grant("device-token", ["operator.pairing", "operator.read"]);
-
-  await expect(callGatewayCli({ ...request, scopes: [...request.scopes] })).rejects.toThrow(
-    "stored device grant does not cover the requested scopes",
-  );
-  expect(state.clientOptions).toBeNull();
-  state.grant = null;
-
-  await expect(
-    callGatewayCli({ ...request, scopes: [...request.scopes], token: "explicit" }),
-  ).rejects.toThrow("stored device grant does not cover the requested scopes");
-  expect(state.clientOptions).toBeNull();
-  state.grant = grant("", ["operator.admin"]);
-
-  await expect(callGatewayCli({ ...request, scopes: [...request.scopes] })).rejects.toMatchObject({
-    name: "GatewayCredentialsRequiredError",
-  });
-  expect(state.clientOptions).toBeNull();
-});
+it.each(["cron.run", "cron.update", "cron.remove"])(
+  "preserves shared admin access for %s",
+  async (method) => {
+    state.grant = null;
+    await callGatewayCli({ method, token: "shared-token" });
+    await callGatewayCli({ method, password: "shared-password" });
+    await callGatewayCli({ method, token: "shared-token", scopes: ["operator.write"] });
+    expect(state.requestedScopes).toEqual([
+      ["operator.admin"],
+      ["operator.admin"],
+      ["operator.write"],
+    ]);
+  },
+);
 
 function scopeUpgradeRefusal(approvedScopes: string[]) {
   return Object.assign(new Error("scope upgrade pending approval"), {
@@ -192,5 +162,32 @@ it("does not retry when the approved grant cannot serve the method", async () =>
   state.connectErrors = [scopeUpgradeRefusal(["operator.sessions.write"])];
 
   await expect(callGatewayCli({ method: "status" })).rejects.toThrow("scope upgrade pending");
+  expect(state.requestedScopes).toEqual([["operator.read"]]);
+});
+
+it.each([
+  ["a stored read grant", ["operator.read"], undefined, "operator.read"],
+  ["a stored admin grant", ["operator.admin"], undefined, "operator.read"],
+  ["a stored session-only grant", ["operator.sessions.read"], undefined, "operator.sessions.read"],
+  ["a passed token beside a read grant", ["operator.read"], "passed", "operator.sessions.read"],
+])("requests presence once with %s", async (_name, scopes, token, expected) => {
+  state.grant = { token: "device-token", role: "operator", scopes, updatedAtMs: 1 };
+
+  await callGatewayCli({ method: "system-presence", token });
+
+  expect(state.requestedScopes).toEqual([[expected]]);
+  expect(state.clientOptions?.preparedDeviceAuth).toEqual(token ? undefined : state.grant);
+});
+
+it("requests full presence when a local shared sign-in sends no device", async () => {
+  state.grant = null;
+
+  await callGatewayCli({
+    method: "system-presence",
+    url: "ws://127.0.0.1:18789",
+    token: "shared-token",
+  });
+
+  expect(state.clientOptions?.deviceIdentity).toBeNull();
   expect(state.requestedScopes).toEqual([["operator.read"]]);
 });

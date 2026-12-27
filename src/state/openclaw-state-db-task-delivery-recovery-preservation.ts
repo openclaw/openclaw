@@ -12,6 +12,7 @@ import {
   assertSqliteIntegrity,
   SqliteRepairableForeignKeyError,
 } from "../infra/sqlite-integrity.js";
+import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export type PreservedOrphanTaskDelivery = { count: number; payloadSha256: string };
@@ -82,15 +83,18 @@ export function assertOrphanTaskDeliveryRecoveryShape(database: DatabaseSync): v
       match: "NONE",
     },
   ];
-  const triggers = database
-    .prepare(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'task_delivery_state'",
-    )
-    .get();
+  // No canonical trigger or table targets task_delivery_state; deleting orphans must not fire
+  // unknown triggers or cascade into (or orphan) a dependent table's rows.
+  const foreign = readSqliteSchemaObjects(database).some(
+    (object) =>
+      (object.type === "trigger" && object.tbl_name === "task_delivery_state") ||
+      (object.type === "table" &&
+        /\bREFERENCES\s+["'`[]?task_delivery_state\b/iu.test(String(object.sql))),
+  );
   if (
     JSON.stringify(columns) !== JSON.stringify(expected) ||
     JSON.stringify(foreignKeys) !== JSON.stringify(canonicalForeignKey) ||
-    triggers
+    foreign
   ) {
     throw new Error(
       "Orphan task delivery recovery refused an unrecognized table, foreign key, or trigger.",
@@ -135,6 +139,7 @@ export function applyOrphanTaskDeliveryRecovery(
   pathname: string,
   expected: PreservedOrphanTaskDelivery,
   recoveryDirectory: string,
+  fullCheck: boolean,
 ): string[] {
   if (!database.isTransaction) {
     throw new Error("Orphan task delivery recovery requires the Doctor write transaction.");
@@ -150,7 +155,9 @@ export function applyOrphanTaskDeliveryRecovery(
   if (Number(removed.changes) !== expected.count) {
     throw new Error("Orphan task delivery recovery removed an unexpected number of rows.");
   }
-  assertSqliteIntegrity(database, pathname);
+  if (fullCheck) {
+    assertSqliteIntegrity(database, pathname);
+  }
   return [
     `Preserved and recovered ${expected.count} orphan task delivery rows; backup and row export: ${recoveryDirectory}`,
   ];

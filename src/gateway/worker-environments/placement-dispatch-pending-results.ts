@@ -400,6 +400,18 @@ export async function recoverPendingWorkspaceResults(
               await environments.stopTunnel(active.environmentId, active.activeOwnerEpoch);
               assertPreservedEnvironment();
             }
+            if (
+              reclaimResult &&
+              !stagedResultRef &&
+              pending.workspaceAcceptedAtMs === null &&
+              deps.runnerAvailability.read(active)?.status === "offline"
+            ) {
+              throw new WorkerTunnelOwnerDisconnectedError(
+                getRuntimeConfig().cloudWorkers?.requiredProfile
+                  ? "The device is disconnected. Reconnect it to save this chat's files."
+                  : "The device is disconnected. Reconnect it to save this chat's files, or choose Continue on Gateway.",
+              );
+            }
             const teardownRequired =
               !preserveEnvironment &&
               (!sameGatewayInstance ||

@@ -579,7 +579,7 @@ describe("runGatewayLoop", () => {
         await expect(exited).resolves.toBe(1);
         expect(completeBoot).toHaveBeenCalledWith({
           outcome: "forced_stop",
-          reason: "gateway.restart_startup_request_timeout",
+          reason: "restart (SIGUSR2: update.run); gateway.restart_startup_request_timeout",
         });
         expect(close).toHaveBeenCalledExactlyOnceWith({
           retainSharedState: true,
@@ -655,7 +655,7 @@ describe("runGatewayLoop", () => {
             expect(await settled).toEqual([{ status: "rejected", reason: cleanupFailure }]);
             expect(completeBoot).toHaveBeenCalledExactlyOnceWith({
               outcome: "forced_stop",
-              reason: "gateway.stop_close_failed",
+              reason: "stop (SIGINT); gateway.stop_close_failed",
             });
           } else {
             await expect(exited).resolves.toBe(0);

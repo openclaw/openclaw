@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
@@ -41,10 +43,7 @@ beforeEach(() => {
   vi.stubGlobal("sessionStorage", createStorageMock());
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function deliveredAttachmentUrls(message: unknown): unknown[] {
   const content = requireRecord(message, "delivered user turn").content as Array<
@@ -231,8 +230,8 @@ describe("chat attachment terminal retirement", () => {
     let stopVisible = () => {};
     let stopInactive = () => {};
     const hydration = createDeferred();
-    const pendingReads: Array<ReturnType<typeof outboxPayloadStore.readOutboxPayload>> = [];
-    const completedReads: Array<ReturnType<typeof outboxPayloadStore.readOutboxPayload>> = [];
+    const pendingReads: Array<ReturnType<typeof payloadRead.readOutboxPayload>> = [];
+    const completedReads: Array<ReturnType<typeof payloadRead.readOutboxPayload>> = [];
     const pendingRetirements: Promise<DeliveredTurnRetirement>[] = [];
     try {
       await handleSendChat(source);
@@ -284,18 +283,16 @@ describe("chat attachment terminal retirement", () => {
           sessionId: "cached-session",
         },
       );
-      const readPayload = outboxPayloadStore.readOutboxPayload;
-      const read = vi
-        .spyOn(outboxPayloadStore, "readOutboxPayload")
-        .mockImplementation((...args) => {
-          const completed = handoff === "consumed-after-read" ? readPayload(...args) : null;
-          if (completed) {
-            completedReads.push(completed);
-          }
-          const pending = hydration.promise.then(() => completed ?? readPayload(...args));
-          pendingReads.push(pending);
-          return pending;
-        });
+      const readPayload = payloadRead.readOutboxPayload;
+      const read = vi.spyOn(payloadRead, "readOutboxPayload").mockImplementation((...args) => {
+        const completed = handoff === "consumed-after-read" ? readPayload(...args) : null;
+        if (completed) {
+          completedReads.push(completed);
+        }
+        const pending = hydration.promise.then(() => completed ?? readPayload(...args));
+        pendingReads.push(pending);
+        return pending;
+      });
       if (handoff !== "live") {
         stopVisible = chatOutboxOwner(visible).subscribe(visible);
         expect(visible.chatQueue[0]?.attachments?.map(getChatAttachmentDataUrl)).toEqual([
@@ -348,6 +345,7 @@ describe("chat attachment terminal retirement", () => {
       } else {
         await waitForFast(() => expect(read).toHaveBeenCalled());
         expect(listStoredChatOutboxes(visible)[0]?.queue[0]?.id).toBe(item.id);
+        await vi.dynamicImportSettled();
         expect(cleanup).not.toHaveBeenCalled();
       }
       const credential =
@@ -371,7 +369,7 @@ describe("chat attachment terminal retirement", () => {
             ],
             item.agentId,
           ),
-        ).toBe(true);
+        ).toBe("committed");
       }
       if (handoff === "new-run") {
         adoptStartedChatRun(visible, "newer-run", Date.now());
@@ -395,6 +393,7 @@ describe("chat attachment terminal retirement", () => {
       }
       hydration.resolve();
       await Promise.all(pendingRetirements);
+      await vi.dynamicImportSettled();
       credential?.mockRestore();
       if (consumesDuringHydration) {
         expect(visible.chatRunId).toBeNull();
@@ -440,6 +439,7 @@ describe("chat attachment terminal retirement", () => {
       await loadChatHistory(visible);
 
       expect(listStoredChatOutboxes(visible)).toStrictEqual([]);
+      await vi.dynamicImportSettled();
       expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     } finally {

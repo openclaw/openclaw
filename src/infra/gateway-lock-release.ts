@@ -11,12 +11,12 @@ export async function drainGatewayLockResources(
   maintenance: Pick<OpenClawDatabaseMaintenanceScope, "close"> | undefined,
   role: GatewayLockRole,
 ): Promise<void> {
-  await lease?.release();
-  if (role === "gateway") {
-    await joinOpenClawStateDatabaseBorrowers();
+  if (role !== "gateway") {
+    await lease?.release();
+    await maintenance?.close();
+    return;
   }
+  await joinOpenClawStateDatabaseBorrowers();
   await maintenance?.close();
-  if (role === "gateway") {
-    await releaseOpenClawStateDatabaseCustody();
-  }
+  await releaseOpenClawStateDatabaseCustody(lease?.release);
 }

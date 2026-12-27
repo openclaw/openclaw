@@ -6,10 +6,15 @@ import {
   applyResolvedCommandOutputMode,
   withConsoleLogsRoutedToStderrForJson,
 } from "../../json-output-mode.js";
-import type { runWithLocalStateOwner } from "../../local-state-owner.js";
+import type { OwnerRequest, runWithLocalStateOwner } from "../../local-state-owner.js";
 
 const messageCommandMock = vi.fn(
-  async (_options: Record<string, unknown>): Promise<unknown> => undefined,
+  async (
+    _options: Record<string, unknown>,
+    _deps?: unknown,
+    _runtime?: unknown,
+    _owner?: { requestOwner?: OwnerRequest },
+  ): Promise<unknown> => undefined,
 );
 // mock-isolation: Parser fixtures capture dispatch without executing channel sends.
 vi.mock("../../../commands/message.js", () => ({ messageCommand: messageCommandMock }));
@@ -37,9 +42,13 @@ vi.mock("../../local-state-owner.js", () => ({ runWithLocalStateOwner: stateOwne
 vi.mock("../../../config/gateway-dispatch-config.js", () => ({
   readGatewayDispatchConfig: readGatewayDispatchConfigMock,
 }));
+const readCommandConfigSnapshot = vi.fn(async () => ({ snapshot: { config: {} } }));
+const requestGateway = vi.fn();
+// mock-isolation: Exercise explicit Gateway selection without opening a connection.
+vi.mock("../../../infra/outbound/message.js", () => ({ callMessageGateway: requestGateway }));
 // mock-isolation: Parser fixtures do not load operator config or publish plugin metadata.
 vi.mock("../../command-config-snapshot.js", () => ({
-  readCommandConfigSnapshot: async () => ({ snapshot: { config: {} } }),
+  readCommandConfigSnapshot,
 }));
 
 // mock-isolation: Terminal styling and verbose state must not affect parser output assertions.
@@ -56,8 +65,10 @@ const resolveMessageChannelSelectionMock = vi.fn(async ({ channel }: { channel: 
   channel,
   plugin: getChannelPluginMock(channel),
 }));
+class NoConfiguredMessageChannelError extends Error {}
 // mock-isolation: Parser fixtures select only synthetic channel registrations.
 vi.mock("../../../infra/outbound/channel-selection.js", () => ({
+  NoConfiguredMessageChannelError,
   resolveMessageChannelSelection: resolveMessageChannelSelectionMock,
 }));
 // mock-isolation: Message helper fixtures use empty config without reading operator state.
@@ -291,6 +302,143 @@ describe("message actions through the CLI parser", () => {
       expect.anything(),
     );
   });
+
+  it("restores CLI account selection after re-enabling a delegated channel", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    const opts = { channel: "telegram", account: "secondary" };
+    for (const enabled of [false, true]) {
+      readCommandConfigSnapshot.mockResolvedValueOnce({
+        snapshot: { config: { gateway: { mode: "remote" }, channels: { telegram: { enabled } } } },
+      });
+      await runSendAction(opts);
+    }
+    const args = expect.objectContaining({ accountId: "secondary", channel: "telegram" });
+    expect(messageCommandMock).toHaveBeenNthCalledWith(
+      1,
+      args,
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ requestOwner: expect.any(Function) }),
+    );
+    expect(messageCommandMock).toHaveBeenNthCalledWith(
+      2,
+      args,
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["invalid", undefined, false],
+    ["18789", undefined, true],
+    ["invalid", "wss://gateway.example", true],
+  ] as const)(
+    "checks the selected Gateway before delegating a disabled send (port=%s, url=%s)",
+    async (port, url, delegated) => {
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", port);
+      vi.stubEnv("OPENCLAW_GATEWAY_URL", url);
+      try {
+        readCommandConfigSnapshot.mockResolvedValueOnce({
+          snapshot: { config: { channels: { telegram: { enabled: false } } } },
+        });
+        await runSendAction({ channel: "telegram" });
+        if (delegated) {
+          expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.objectContaining({ requestOwner: expect.any(Function) }),
+          );
+        } else {
+          expect(errorMock).toHaveBeenCalledWith(
+            expect.stringContaining("Channel telegram is disabled"),
+          );
+          expect(messageCommandMock).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each(["gateway", "local"] as const)(
+    "checks the disabled channel at the %s send owner",
+    async (mode) => {
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+      readCommandConfigSnapshot.mockResolvedValueOnce({
+        snapshot: {
+          config: { gateway: { mode: "remote" }, channels: { telegram: { enabled: false } } },
+        },
+      });
+      mockChannelExecutionModes({ telegram: mode });
+      if (mode === "gateway") {
+        messageCommandMock.mockImplementationOnce(async (opts, _deps, _runtime, owner) =>
+          owner?.requestOwner?.("message.action", opts),
+        );
+      }
+      await runSendAction({ channel: "telegram" });
+      expect(stateOwnerMock).not.toHaveBeenCalled();
+      expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+      if (mode === "gateway") {
+        expect(requestGateway).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            method: "message.action",
+            params: expect.objectContaining({ channel: "telegram", action: "send" }),
+          }),
+        );
+      } else {
+        expect(messageCommandMock).not.toHaveBeenCalled();
+        expect(requestGateway).not.toHaveBeenCalled();
+        expect(errorMock).toHaveBeenCalledWith(
+          expect.stringContaining("Channel telegram is disabled"),
+        );
+      }
+    },
+  );
+
+  it.each(["single", "multiple", "mixed"] as const)(
+    "leaves omitted channel selection to the Gateway only for delegated adapters (%s)",
+    async (scenario) => {
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+      mockChannelExecutionModes({
+        telegram: "gateway",
+        discord: scenario === "mixed" ? "local" : "gateway",
+      });
+      readCommandConfigSnapshot.mockResolvedValueOnce({
+        snapshot: {
+          config: {
+            gateway: { mode: "remote" },
+            channels: {
+              telegram: { enabled: false },
+              ...(scenario === "single" ? {} : { discord: { enabled: false } }),
+            },
+          },
+        },
+      });
+      resolveMessageChannelSelectionMock.mockRejectedValueOnce(
+        new NoConfiguredMessageChannelError("No local channel"),
+      );
+      await runSendAction({ channel: undefined });
+      expect(stateOwnerMock).not.toHaveBeenCalled();
+      expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+      if (scenario === "mixed") {
+        expect(messageCommandMock).not.toHaveBeenCalled();
+        expect(errorMock).toHaveBeenCalledWith("No local channel");
+        return;
+      }
+      expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+        expect.not.objectContaining({ channel: expect.any(String) }),
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          requestOwner: expect.any(Function),
+          allowedChannels: scenario === "single" ? ["telegram"] : ["telegram", "discord"],
+        }),
+      );
+    },
+  );
 
   it("uses the send arguments to classify explicit Gateway delegation", async () => {
     readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });

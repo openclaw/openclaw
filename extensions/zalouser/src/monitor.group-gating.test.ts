@@ -488,7 +488,7 @@ describe("zalouser monitor group mention gating", () => {
       vi.mocked(sendMessageZalouser).mockImplementationOnce(async (_threadId, _text, options) => {
         const result = {
           messageId: "accepted-1",
-          receipt: createZalouserSendReceipt({ messageId: "accepted-1", threadId: "u-1" }),
+          receipt: createZalouserSendReceipt({ messageId: "accepted-1", conversationId: "u-1" }),
         };
         await options?.onDeliveryResult?.(result);
         if (!testCase.successfulSends) {

@@ -42,7 +42,7 @@ const registrationDefaults = {
 };
 const directAuthConfig = { teamId: "team", keyId: "key", privateKey: "private-key" };
 
-function apnsRegistration(nodeId = "ios-device-1") {
+function apnsRegistration(nodeId: string) {
   return { nodeId, transport: "direct", token: "apns-token", ...registrationDefaults };
 }
 

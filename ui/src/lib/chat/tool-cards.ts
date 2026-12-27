@@ -26,9 +26,8 @@ import { readBrowserTabTarget } from "../../components/browser/browser-target.ts
 import type { ToolCard, ToolCardOutcome, ToolOutputMetadata } from "./chat-types.ts";
 import { getMessageDerivations } from "./message-derivations.ts";
 import { isToolResultMessage } from "./message-normalizer.ts";
-import { readLiveDiffStat } from "./tool-call-diff.ts";
 import { readPreparedActivity } from "./tool-call-grouping.ts";
-import { readLiveToolOutput } from "./tool-live-output.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "./tool-live-output.ts";
 
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
@@ -203,11 +202,14 @@ export function resolveToolCardOutcome(
 
 export function isRoutineWidgetReceipt(card: ToolCard): boolean {
   const call = unwrapToolCallForDisplay(card);
+  const name = call.name.trim().toLowerCase();
+  const args = asNullableRecord(call.args);
   return (
-    call.name.trim().toLowerCase() === "show_widget" &&
-    (card.preview?.surface === "assistant_message" ||
-      (card.outputText === undefined &&
-        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    ((name === "browser" && args?.action === "requestLogin") ||
+      (name === "show_widget" &&
+        (card.preview?.surface === "assistant_message" ||
+          (card.outputText === undefined &&
+            asNullableRecord(args?.presentation)?.target !== "node_panel")))) &&
     !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
     !isToolCardError(card) &&
     card.activity?.status !== "failed" &&
@@ -546,7 +548,7 @@ export function extractToolBlockCardsCached(
   if (cached) {
     return cached;
   }
-  const cards = extractToolCards({ ...message, content: [block] });
+  const cards = extractToolCards({ ...message, activity: undefined, content: [block] });
   if (!byBlock) {
     byBlock = new WeakMap();
     toolCardsByBlock.set(message, byBlock);

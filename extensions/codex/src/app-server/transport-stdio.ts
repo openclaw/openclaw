@@ -1,6 +1,9 @@
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
-import { resolveLaunchableNodePath } from "openclaw/plugin-sdk/process-runtime";
+import {
+  resolveLaunchableNodePath,
+  trySpawnDetachedBrokerStdio,
+} from "openclaw/plugin-sdk/process-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
@@ -9,7 +12,11 @@ import {
 import { appendCodexGitConfigParameters } from "./config-utils.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { normalizeCodexAppServerArgs } from "./launch-args.js";
-import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
+import {
+  isManagedCodexScript,
+  needsHostNode,
+  resolveManagedCodexNativeCommand,
+} from "./managed-binary.js";
 import { observeManagedCodexLauncherFailure } from "./managed-launcher-failure.js";
 import { getCodexAppServerSpawnFailure, recordCodexAppServerSpawnFailure } from "./spawn-error.js";
 import { spawnCodexStdio, type CodexStdioChild } from "./stdio-worker.js";
@@ -23,6 +30,7 @@ const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
   "LD_LIBRARY_PATH",
   "LD_PRELOAD",
 ]);
+let reportedMissingBroker = false;
 
 export function resolveCodexAppServerSpawnInvocation(
   options: CodexAppServerStartOptions,
@@ -43,11 +51,16 @@ export function resolveCodexAppServerSpawnInvocation(
   if (
     options.commandSource === "resolved-managed" &&
     resolved.resolution === "direct" &&
-    [".cjs", ".js", ".mjs"].includes(path.extname(resolved.command).toLowerCase())
+    isManagedCodexScript(resolved.command)
   ) {
+    if (!options.managedNodePath && needsHostNode(resolved.command)) {
+      throw new Error(
+        `OpenClaw couldn’t find a supported Node.js runtime for ${resolved.command}. Install Node.js or a native Codex binary.`,
+      );
+    }
     return {
       ...resolved,
-      command: resolveLaunchableNodePath(),
+      command: options.managedNodePath ?? resolveLaunchableNodePath(),
       argv: [resolved.command, ...resolved.argv],
       resolution: "node-entrypoint",
     };
@@ -56,7 +69,10 @@ export function resolveCodexAppServerSpawnInvocation(
 }
 
 export function resolveCodexAppServerSpawnEnv(
-  options: Pick<CodexAppServerStartOptions, "env" | "clearEnv" | "managedGitConfigParameters">,
+  options: Pick<
+    CodexAppServerStartOptions,
+    "env" | "clearEnv" | "managedGitConfigParameters" | "managedNodePath"
+  >,
   baseEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
@@ -79,6 +95,9 @@ export function resolveCodexAppServerSpawnEnv(
     if (keysToClear.has(normalizeKey(key)) || runtimeInjection) {
       delete env[key];
     }
+  }
+  if (options.managedNodePath) {
+    delete env.BUN_BE_BUN;
   }
   if (options.managedGitConfigParameters !== undefined) {
     env.GIT_CONFIG_PARAMETERS = options.managedGitConfigParameters;
@@ -131,7 +150,9 @@ export async function createStdioTransport(
   }
   const register = await prepareCodexAppServerProcessRegistration();
   await assertCurrent?.();
+  const reason = options.launchReason ?? "direct";
   embeddedAgentLog.debug("Codex app-server spawn", {
+    reason,
     command: invocation.command,
     launcher: options.command,
     ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -141,22 +162,48 @@ export async function createStdioTransport(
   });
   let child: CodexStdioChild & Pick<CodexAppServerTransport, "startupFailure">;
   try {
-    child = spawnCodexStdio(
-      invocation.command,
-      invocation.argv,
-      {
-        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-        env,
-        detached: process.platform !== "win32" && !isHostedGateway,
-        shell: invocation.shell,
-        windowsHide: invocation.windowsHide,
-      },
-      assertCurrent,
-    );
+    const spawnOptions = {
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      env,
+    };
+    const brokerEligible = process.platform === "linux" && !isHostedGateway;
+    const brokerChild = brokerEligible
+      ? await trySpawnDetachedBrokerStdio(
+          invocation.command,
+          invocation.argv,
+          spawnOptions,
+          assertCurrent,
+        )
+      : undefined;
+    if (brokerEligible && !brokerChild && !reportedMissingBroker) {
+      reportedMissingBroker = true;
+      embeddedAgentLog.warn("Codex app-server spawn broker unavailable; using the stdio worker.");
+    }
+    child =
+      brokerChild ??
+      spawnCodexStdio(
+        invocation.command,
+        invocation.argv,
+        {
+          ...spawnOptions,
+          detached: process.platform !== "win32" && !isHostedGateway,
+          shell: invocation.shell,
+          windowsHide: invocation.windowsHide,
+        },
+        assertCurrent,
+      );
   } catch (error) {
     throw recordCodexAppServerSpawnFailure(error, invocation.command, launchKey);
   }
   try {
+    const admission = options.boundedTurnAdmission;
+    if (admission) {
+      child.once("spawn", () => {
+        embeddedAgentLog.info(
+          `Codex bounded app-server started purpose=${reason} admission=${admission}`,
+        );
+      });
+    }
     if (nativeCommand && invocation.resolution === "node-entrypoint") {
       observeManagedCodexLauncherFailure(child, nativeCommand);
     }

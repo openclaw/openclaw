@@ -4,7 +4,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
-import { createApplicationGateway } from "../test-helpers/application-context.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { AgentCreateDialog } from "./agent-create-dialog.tsx";
@@ -70,8 +69,7 @@ vi.mock("../pages/agents/avatar-picker.tsx", async (importOriginal) => ({
 afterEach(() => document.body.replaceChildren());
 
 function mountDialog() {
-  const { gateway } = createApplicationGateway();
-  const context = { gateway, agents: { state: { agentsList: null } } } as ApplicationContext;
+  const context = { agents: { state: { agentsList: null } } } as ApplicationContext;
   const onCancel = vi.fn();
   const onCreate = vi.fn();
   const view = mountSolid(AgentCreateDialog, { context, onCancel, onCreate });

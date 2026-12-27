@@ -2,11 +2,7 @@
 import { installSpawnBoundaryFixture } from "../spawn/subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
@@ -30,6 +26,7 @@ import {
   requestRpcSourceCancellation,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import { collectFailure } from "../spawn/subagent-spawn.fixtures.test-support.js";
@@ -108,7 +105,7 @@ describe("native subagent cancellation", () => {
       const releaseTerminal = createDeferred();
       const terminalReady = createDeferred<unknown>();
       const targetWait = createDeferred<{ completion: Promise<unknown> }>();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const releaseCancellation = createDeferred();
       const waitCleanup = new AbortController();
       const waitFacade = await runtime.createAgentTurnFacade({
@@ -235,14 +232,13 @@ describe("native subagent cancellation", () => {
         pending = tool.execute("native-cancel", { action: "cancel", runId: targetRunId });
         pendingSettled = Promise.allSettled([pending]);
         await wait(
-          awaitGateBeforeSettlement(
-            entered.promise,
+          entered.waitBefore(
             pending,
             `Native cancellation settled before the ${transition} interruption signal`,
           ),
         );
         if (transition === "already interrupted") {
-          const claimed = createDeferred();
+          const claimed = createTestCheckpoint();
           const inspectClaim = () => {
             if (subagentRuns.get(targetRunId)?.killIntent) {
               claimed.resolve();
@@ -252,11 +248,7 @@ describe("native subagent cancellation", () => {
           try {
             inspectClaim();
             await wait(
-              awaitGateBeforeSettlement(
-                claimed.promise,
-                pending,
-                "Cancellation returned before admission interruption",
-              ),
+              claimed.waitBefore(pending, "Cancellation returned before admission interruption"),
             );
           } finally {
             stopObservingClaim();

@@ -5,19 +5,22 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { runWithAgentToolSourceExecutionScope } from "../../agents/agent-tool-source-execution-guard.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import type { SessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
-import { resolveAcpToolTerminalOutcome } from "../tool-status.js";
+import { createAcpToolTracker } from "../tool-status.js";
 import { normalizeAcpErrorCode } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
+
+const RUNNING_COMMAND = [{ kind: "exec", phase: "running", deadlineSource: "none" }] as const;
 
 type AcpTurnOutputEvent = Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>;
 
 export function createAcpTurnProgressReporter(
-  watchdog: Pick<SessionControllerWatchdog, "progress"> | undefined,
+  watchdog: Pick<SessionControllerWatchdogAttempt, "progress" | "beginTool"> | undefined,
   signal: AbortSignal,
 ): (event: AcpTurnOutputEvent) => void {
-  const completedTools = new Set<string>();
+  const runningTools = new Map<string, () => void>();
+  const tools = createAcpToolTracker();
   return (event) => {
     if (!watchdog || signal.aborted) {
       return;
@@ -28,14 +31,22 @@ export function createAcpTurnProgressReporter(
       }
       return;
     }
-    const toolCallId = event.toolCallId?.trim();
-    if (
-      toolCallId &&
-      resolveAcpToolTerminalOutcome(event.status) &&
-      !completedTools.has(toolCallId)
-    ) {
-      completedTools.add(toolCallId);
+    const tool = tools.observe(event);
+    if (tool?.ended) {
+      runningTools.get(tool.id)?.();
+      runningTools.delete(tool.id);
       watchdog.progress("semantic", "acp:tool_completed");
+    } else if (tool && event.status === "in_progress" && !runningTools.has(tool.id)) {
+      runningTools.set(
+        tool.id,
+        watchdog.beginTool({
+          toolCallId: tool.id,
+          toolName: `acp:${event.kind ?? "tool"}`,
+          get awaiting() {
+            return tool.commandRunning ? RUNNING_COMMAND : undefined;
+          },
+        }),
+      );
     }
   };
 }

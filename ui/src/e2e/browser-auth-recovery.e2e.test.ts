@@ -188,10 +188,6 @@ suite.define(() => {
           const draft = "Keep this unsent draft while I sign in.";
           await composer.fill(draft);
           if (serviceWorkers === "allow") {
-            await page.evaluate(async () => {
-              await navigator.serviceWorker.register("/sw.js?v=sign-in-proof");
-              await navigator.serviceWorker.ready;
-            });
             await page.waitForFunction(
               () => navigator.serviceWorker.controller?.state === "activated",
             );

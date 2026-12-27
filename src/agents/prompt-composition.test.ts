@@ -4,9 +4,6 @@ import { createPromptCompositionScenarios } from "../../test/helpers/agents/prom
 type ScenarioFixture = Awaited<ReturnType<typeof createPromptCompositionScenarios>>;
 
 function countOccurrences(text: string, needle: string): number {
-  if (!needle) {
-    return 0;
-  }
   return text.split(needle).length - 1;
 }
 

@@ -24,6 +24,7 @@ import { engineStringPosition } from "../infra/database-engine/scalar.js";
 import { executeSqliteQueryTakeFirstSync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { projectTranscriptSession } from "./read.js";
+import { TranscriptLibraryError } from "./store-errors.js";
 import { transcriptParticipants, transcriptSpeakerRosterRows } from "./store-speakers.js";
 import {
   meetingTranscriptDb,
@@ -34,20 +35,7 @@ import {
 import type { TranscriptReadEntry, TranscriptReadNotes } from "./store-types.js";
 import type { TranscriptSessionDescriptor, TranscriptsSummary } from "./types.js";
 
-export class TranscriptLibraryError extends Error {
-  constructor(
-    readonly type:
-      | "transcript_invalid_cursor"
-      | "transcript_invalid_filter"
-      | "transcript_session_not_found"
-      | "transcript_result_too_large"
-      | "transcript_export_too_large",
-    message: string,
-    readonly maxBytes?: number,
-  ) {
-    super(message);
-  }
-}
+export { TranscriptLibraryError };
 
 export function cursorScope(values: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");

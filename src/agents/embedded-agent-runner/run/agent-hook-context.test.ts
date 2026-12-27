@@ -60,3 +60,23 @@ it("reports the turn taint that memory provenance reads", () => {
   });
   expect(buildEmbeddedAgentHookContext(run, "main", undefined).turnTainted).toBe(true);
 });
+
+it("keeps cancelled hook settlement read-only without consulting retired authority", () => {
+  const controller = new AbortController();
+  const run = {
+    runId: "run",
+    sessionId: "session",
+    workspaceDir: "/w",
+    permissionMode: "full" as const,
+    abortSignal: controller.signal,
+  };
+  expect(buildEmbeddedAgentHookContext(run, "main", undefined).readOnly).toBe(false);
+  controller.abort();
+  const retired = {
+    ...run,
+    get admittedRunContext(): never {
+      throw new Error("retired operator authority");
+    },
+  };
+  expect(buildEmbeddedAgentHookContext(retired, "main", undefined).readOnly).toBe(true);
+});

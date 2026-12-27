@@ -1,7 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { GatewayCronExitWatcherHandoff, GatewayCronState } from "./server-cron-contract.js";
 import type {
@@ -129,11 +129,9 @@ describe("cron reload loading", { concurrent: false }, () => {
     "rejects cron publication after $action during $phase (plugins: $plugins)",
     async ({ phase, action, plugins }) => {
       using fixture = await createFixture();
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const gate = createEnteredGate();
       const hold = async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       };
       const handoff = (): GatewayCronExitWatcherHandoff => ({
         current: vi.fn(),
@@ -184,13 +182,13 @@ describe("cron reload loading", { concurrent: false }, () => {
       );
       await using _ = {
         [Symbol.asyncDispose]: async () => {
-          release.resolve();
+          gate.release();
           await settled;
           replacement?.stopRestartRetries();
         },
       };
       expect(
-        await Promise.race([entered.promise.then(() => "entered"), settled.then(() => "settled")]),
+        await Promise.race([gate.entered.then(() => "entered"), settled.then(() => "settled")]),
       ).toBe("entered");
       if (action === "stop") {
         fixture.handlers.stopRestartRetries();
@@ -199,7 +197,7 @@ describe("cron reload loading", { concurrent: false }, () => {
       } else {
         current = false;
       }
-      release.resolve();
+      gate.release();
       expect(await settled).toMatchObject({
         name:
           action === "supersede"

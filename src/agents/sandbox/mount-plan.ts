@@ -1,6 +1,7 @@
 import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
@@ -71,11 +72,17 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   params.assertCurrent?.();
   const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
+  const deadline = AbortSignal.timeout(5_000);
   const { stdout } = await execContainer(
     params.engine,
     ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
-    { signal: AbortSignal.timeout(5_000) },
-  );
+    { signal: deadline },
+  ).catch((error: unknown) => {
+    if (deadline.aborted && isAbortError(error)) {
+      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
+    }
+    throw error;
+  });
   const entries = new Map<string, ContainerMountInfo>();
   for (const line of stdout.split("\n")) {
     if (!line) {

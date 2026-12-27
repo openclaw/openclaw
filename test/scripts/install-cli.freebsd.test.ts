@@ -36,7 +36,6 @@ function fixture(preserveRuntime = false) {
 }
 
 function run(body: string, env: NodeJS.ProcessEnv = {}) {
-  // Sourcing cannot use the installer's system-Bash re-exec guard on macOS.
   return spawnSync(
     process.platform === "darwin" ? "/bin/bash" : "bash",
     ["--noprofile", "--norc", "-c", `source ${scriptPath}\n${body}`],

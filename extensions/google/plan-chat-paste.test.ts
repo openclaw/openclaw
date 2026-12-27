@@ -32,18 +32,21 @@ describe("Google sign-in address in chat", () => {
     }
   });
 
-  it("completes the matching sign-in on private message arrival and redacts only its stored address", async () => {
+  it.each([
+    { sessionKey: "agent:main:telegram:direct:123", allowMainSessionWrite: true },
+    { sessionKey: "agent:main:main:thread:123:456", allowMainSessionWrite: false },
+  ])("redacts and consumes a private reply in $sessionKey", async (session) => {
     const { write, dispatch } = hooks();
+    const { sessionKey, allowMainSessionWrite } = session;
     const state = "private_google_state_123";
     const stop = new AbortController();
     const code = waitForGooglePlanChatPaste({
       state,
       signInUrl,
-      allowMainSessionWrite: true,
+      allowMainSessionWrite,
       signal: stop.signal,
       timeoutMs: 1000,
     });
-    const sessionKey = "agent:main:telegram:direct:123";
     try {
       const stored = write(
         {

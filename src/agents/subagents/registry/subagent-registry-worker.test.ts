@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import {
@@ -14,6 +15,7 @@ import {
   weakControl,
 } from "../../../gateway/session-collection.test-support.js";
 import { GatewayScheduler } from "../../../infra/gateway-scheduler.js";
+import { openNodeSqliteDatabase } from "../../../infra/node-sqlite.js";
 import * as snapshotSource from "../../../infra/sqlite-snapshot-source.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
@@ -25,6 +27,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-context-binding.js";
 import * as gatewayAdmission from "../../../process/gateway-work-admission.js";
+import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import * as sessionStateNotices from "../../../sessions/session-state-notices.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { clearOpenClawDatabaseQuarantine } from "../../../state/openclaw-quarantine-store.js";
@@ -33,14 +36,27 @@ import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { collectForRetentionCheck } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
-import { bindImmutableSubagentRun, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  bindImmutableSubagentRun,
+  getSubagentChildSessionCandidates,
+  getSubagentRunsForRequesterSession,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
   getSubagentRegistryPublicationRevision,
@@ -69,6 +85,7 @@ import {
 } from "./subagent-registry-worker.test-support.js";
 import * as codec from "./subagent-registry.store.codec.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
+import { subagentRegistryOperations } from "./subagent-registry.store.worker.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
@@ -101,20 +118,18 @@ function interceptChunks(
     );
 }
 
-it("streams bounded restore batches in one read and retains one snapshot", async () => {
-  const entries = [3, 1, 2].map((createdAt, index) =>
-    entry(`paged-${index}`, {
-      createdAt,
-      task: "synthetic retained task ".repeat(24_000),
-    }),
-  );
-  seed(...entries);
+it("restores shuffled durable rows in canonical order across bounded snapshot batches", async () => {
+  const last = entry("paged-0", { createdAt: 3, task: "synthetic retained task ".repeat(24_000) });
+  const first = entry("paged-1", { createdAt: 2, task: last.task });
+  const second = entry("paged-2", { createdAt: 2, task: last.task });
+  seed(second, last, first);
+  const expected = [first, second, last].map((row) => stored(row.runId));
   const payloadBytes: number[] = [];
   const observe = interceptChunks((value, forward) => {
     payloadBytes.push(Buffer.byteLength(JSON.stringify(value)));
     forward();
     if (payloadBytes.length === 1) {
-      seed({ ...entries[2]!, model: "foreign metadata" }, entry("added-after-snapshot"));
+      seed({ ...second, model: "foreign metadata" }, entry("added-after-snapshot"));
     }
   });
   try {
@@ -122,9 +137,13 @@ it("streams bounded restore batches in one read and retains one snapshot", async
     expect(observe).toHaveBeenCalledOnce();
     expect(payloadBytes.length).toBeGreaterThan(1);
     expect(Math.max(...payloadBytes)).toBeLessThanOrEqual(1024 * 1024);
-    expect([...subagentRuns.keys()]).toEqual(["paged-1", "paged-2", "paged-0"]);
-    expect(subagentRuns.get("paged-2")).toMatchObject({ task: entries[2]!.task });
-    expect(subagentRuns.get("paged-2")?.model).toBeUndefined();
+    expect([...subagentRuns.values()]).toEqual(expected);
+    expect([...getSubagentRunsForRequesterSession(first.requesterSessionKey)]).toEqual(expected);
+    for (const row of [first, second, last]) {
+      expect(getSubagentChildSessionCandidates(row.childSessionKey)).toEqual([
+        subagentRuns.get(row.runId),
+      ]);
+    }
   } finally {
     observe.mockRestore();
   }
@@ -531,6 +550,45 @@ it("serializes opposite multi-row orders without a lock-order deadlock", async (
   ]);
 });
 
+it("finishes committed Stop cleanup before reporting a failed durable wake write", async () => {
+  const child = entry("wake-write-failure", {
+    childAgentId: "main",
+    execution: { status: "running", startedAt: 1, suppressSessionEffects: true },
+  });
+  await register(child);
+  const service = createProcessSessionFixture({ id: "wake-write-failure", backgrounded: true });
+  service.agentId = child.childAgentId;
+  service.sessionKey = child.childSessionKey;
+  service.independentService = true;
+  const failure = new Error("wake write failed");
+  service.durable = {
+    observe: async () => {},
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: async () => {},
+    drain: async () => {},
+    setWakeRetired: async () => {
+      throw failure;
+    },
+  };
+  addSession(service);
+  try {
+    await markProcessAwaitedByYield(service, child.runId);
+    const options = createSubagentManagerTestOptions(subagentRuns, async () => {
+      throw new Error("unexpected Gateway call");
+    });
+    const cleanup = vi.spyOn(options, "completeCleanupBookkeeping");
+    const manager = createSubagentRunManager(options);
+    await expect(manager.markSubagentRunTerminated({ runId: child.runId })).rejects.toBe(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(stored(child.runId)?.suppressAnnounceReason).toBe("killed");
+    expect(service.durable.cancel).not.toHaveBeenCalled();
+  } finally {
+    markExited(service, 0, null, "completed");
+    deleteSession(service.id);
+  }
+});
+
 it("settles a plugin-origin requester cohort and killed-child cleanup during shutdown drain", async () => {
   const host = new LegacyPluginSdkResourceHost();
   const scheduler = new GatewayScheduler();
@@ -679,6 +737,92 @@ it("installs captured raw postimages and runtime custody before notifying every 
   }
 });
 
+it("leaves the native writer free while initial registry admission waits", async () => {
+  await register(entry("admission-lock"));
+  using writer = probe.writerLock(openOpenClawStateDatabase().path);
+  const admission = probe.admission(operationAdmission, (request, grant, admit) => {
+    writer.observe(request.stage);
+    admit(request, grant);
+  });
+  try {
+    await change("admission-lock", { label: "admitted mutation" });
+    expect(writer.observed).toEqual(["transaction:free", "commit:held"]);
+    expect(stored("admission-lock")?.label).toBe("admitted mutation");
+  } finally {
+    admission.mockRestore();
+  }
+});
+
+it.each(["accepted", "revoked"] as const)(
+  "takes the first grant once before a busy registry BEGIN when the commit is %s",
+  (result) => {
+    seed(entry("pending"));
+    const database = openOpenClawStateDatabase();
+    const busy = Object.assign(new Error("writer busy"), { errcode: 5 });
+    const timeouts: (number | undefined)[] = [];
+    const stages: string[] = [];
+    vi.spyOn(operationAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
+      ({ stage }) => {
+        stages.push(stage);
+        if (stage === "commit" && result === "revoked") {
+          throw busy;
+        }
+      },
+    );
+    const { port1, port2 } = new MessageChannel();
+    const persist = () =>
+      subagentRegistryOperations["subagents.persistChanges"](
+        { writeId: "attempt", values: [], deleteRunIds: ["pending"] },
+        {
+          open: () => database,
+          stateOptions: () => ({ env: fixture.state.env, path: database.path }),
+          writeAdmitted: () => {
+            throw new Error("Registry writes use their own admission");
+          },
+          write: (operation, options) => {
+            expect(stages).toEqual(["transaction"]);
+            timeouts.push(options?.busyTimeoutMs);
+            const attempt = () =>
+              operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+                runOpenClawStateWriteTransaction(
+                  operation,
+                  { database },
+                  {
+                    ...options,
+                    busyTimeoutMs: options?.busyTimeoutMs ?? 0,
+                  },
+                ),
+              );
+            if (timeouts.length > 1) {
+              return attempt();
+            }
+            using blocker = openNodeSqliteDatabase(database.path);
+            blocker.exec("BEGIN IMMEDIATE");
+            try {
+              return attempt();
+            } finally {
+              blocker.exec("ROLLBACK");
+            }
+          },
+        },
+      );
+    try {
+      if (result === "revoked") {
+        expect(persist).toThrow(busy);
+        expect(stored("pending")).toBeDefined();
+      } else {
+        persist();
+        expect(stored("pending")).toBeUndefined();
+      }
+      expect(timeouts).toEqual([undefined, 250]);
+      expect(stages).toEqual(["transaction", "commit"]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  },
+);
+
 it.each(["transaction", "commit"] as const)(
   "revalidates live caller authority at native %s admission",
   async (stage) => {
@@ -739,6 +883,48 @@ it("keeps an acknowledged row and notifies readers when its custody callback fai
     stop();
   }
 });
+
+it.each(["projection", "persistence"] as const)(
+  "dispatches a committed collector event when a %s observer fails",
+  async (phase) => {
+    await register(
+      entry("collector-observer", {
+        collect: true,
+        swarmRequesterSessionKey: "global",
+        requesterAgentId: "ops",
+        groupId: "collector-group",
+        execution: { status: "queued" },
+      }),
+    );
+    const observed = vi.fn();
+    const stopEvents = onSessionLifecycleEvent(observed);
+    let failed = false;
+    const stopObserver = subscribeSubagentRunChanges(phase, () => {
+      if (!failed) {
+        failed = true;
+        throw new Error("collector observer failed");
+      }
+    });
+    try {
+      await change("collector-observer", {
+        execution: { status: "running", startedAt: 2 },
+      });
+      expect(stored("collector-observer")?.execution.status).toBe("running");
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        sessionKey: "global",
+        agentId: "ops",
+        reason: "swarm",
+        scope: "runtime",
+      });
+      await restore();
+      await change("collector-observer", { label: "same lifecycle" });
+      expect(observed).toHaveBeenCalledOnce();
+    } finally {
+      stopObserver();
+      stopEvents();
+    }
+  },
+);
 
 it.each(["before ACK", "inside failing callback"] as const)(
   "keeps an old-source commit from notifying a replacement database (%s)",

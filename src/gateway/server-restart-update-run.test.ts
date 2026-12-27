@@ -18,12 +18,13 @@ import {
   getUpdateRunWithReconciliationAsync,
   reconcileAbandonedUpdateRunsAsync,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import { loadPluginCohortRecovery } from "../infra/update-run-recovery-store.js";
 import { beginUpdatePluginCohort } from "../plugins/update-cohort-recovery.js";
 import * as exec from "../process/exec.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import { finalizeRestartUpdateRun } from "./server-restart-update-run.js";
@@ -68,13 +69,12 @@ function prepareManagedRestore(
   });
 }
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
+  await closeStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
   runtimeBuildId = null;
   directories.cleanup();
-  clearRuntimeConfigSnapshot();
 });
 
 describe("update restart verification ownership", () => {
@@ -308,6 +308,27 @@ describe("update restart verification ownership", () => {
     });
     const observed = await finalizeRestartUpdateRun(payload);
     expect(observed?.verification.versionMatch).toBe(false);
+  });
+
+  it("measures downtime from the old Gateway's restart fence", async () => {
+    prepareRestartState("update-restart-downtime-");
+    const version = resolveRuntimeServiceVersion();
+    const run = createUpdateRun({ trigger: "api", target: { version } });
+    recordUpdateRunPhase(run.runId, "restarting", { after: { version } });
+    const fenceAtMs = Date.now() - 4_000;
+    recordUpdateRunStep(run.runId, {
+      step: "waiting-for-active-work",
+      status: "completed",
+      endedAtMs: fenceAtMs,
+    });
+    const payload = buildUpdateRestartSentinelPayload({
+      result: { status: "ok", mode: "npm", after: { version }, steps: [], durationMs: 1 },
+      meta: { runId: run.runId },
+    });
+    const finished = await finalizeRestartUpdateRun(payload);
+    expect(finished).toMatchObject({ status: "succeeded" });
+    expect(finished?.downtimeMs).toBeGreaterThanOrEqual(4_000);
+    expect(finished?.downtimeMs).toBeLessThan(60_000);
   });
 
   it("fails an expired unmanaged pending restart", async () => {

@@ -5,6 +5,7 @@ export type SessionStateDeleteSnapshot = {
   lastSeq: number | null;
   sessionKey: string | null;
   sessionUpdatedAt: number | null;
+  trajectoryLogRevision?: string;
   trajectoryLastSeq: number | null;
   transcriptUpdatedAt: number | null;
 };

@@ -14,6 +14,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import * as processUrls from "./runtime-process-url.js";
 import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
+import { readSqliteIntegrityFileIdentityAsync } from "./sqlite-file-generation.js";
 import { installSqliteFtsTokenizerMismatch } from "./sqlite-index-corruption.test-support.js";
 import { runSqliteIntegrityOperationInWorker } from "./sqlite-integrity-operation.js";
 import { SqliteIntegrityWorkerInterruptedError } from "./sqlite-integrity-worker-error.js";
@@ -138,6 +139,25 @@ describe("SQLite integrity child", () => {
       { priority: "background" },
     );
     expect(priorities).toEqual([constants.priority.PRIORITY_LOW]);
+  });
+
+  it("does not fork when background verification is cancelled during budget lookup", async () => {
+    const { source } = fixture("cancel-budget", "CREATE TABLE records(value INTEGER)");
+    const preparedIdentity = await readSqliteIntegrityFileIdentityAsync(source);
+    const controller = new AbortController();
+    vi.mocked(fork).mockClear();
+    const check = assertSqliteIntegrityInWorker(
+      source,
+      250,
+      controller.signal,
+      undefined,
+      undefined,
+      undefined,
+      { priority: "background", preparedIdentity },
+    );
+    controller.abort(new Error("cancelled during budget lookup"));
+    await expect(check).rejects.toBe(controller.signal.reason);
+    expect(fork).not.toHaveBeenCalled();
   });
 
   it.each(["payload", "schema_meta"])(
@@ -332,9 +352,11 @@ describe("SQLite integrity child", () => {
       expect(fs.statSync(source).size).toBeLessThan(32 * 1024);
       expect(fs.statSync(`${source}-wal`).size).toBeGreaterThan(32 * 1024 * 1024);
       vi.mocked(fork).mockClear();
+      const stat = vi.spyOn(fs, "statSync");
 
       await expect(inspect(source)).resolves.toBeUndefined();
 
+      expect(stat.mock.calls.filter(([file]) => String(file).startsWith(source))).toEqual([]);
       expect(fork).toHaveBeenCalledExactlyOnceWith(
         expect.any(URL),
         [],
@@ -391,7 +413,7 @@ describe("SQLite integrity child", () => {
         return child;
       });
       if (reuse) {
-        vi.spyOn(inspectionBudget, "readSqliteInspectionBudget").mockReturnValue({
+        vi.spyOn(inspectionBudget, "readSqliteInspectionBudgetAsync").mockResolvedValue({
           timeoutMs: 2_000,
           size: "15 B",
         });

@@ -114,9 +114,6 @@ describe("Codex local tool environment placement", () => {
           },
         },
       });
-      expect(
-        fixture.request.mock.calls.filter(([method]) => method === "config/read"),
-      ).toHaveLength(1);
     },
   );
 

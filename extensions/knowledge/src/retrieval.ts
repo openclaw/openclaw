@@ -9,8 +9,13 @@ import {
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { parseKeywordQuery } from "./keyword-query.js";
 import { observeLifecycleGuards } from "./lifecycle.js";
-import { SEARCH_HIGHLIGHT_MAX_BYTES } from "./limits.js";
+import {
+  COMPACT_SNIPPET_CHARS,
+  COMPACT_SNIPPET_LEAD_IN,
+  SEARCH_HIGHLIGHT_MAX_BYTES,
+} from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
@@ -21,12 +26,14 @@ import {
   LookupInput,
   type SearchOutput,
   type LookupOutput,
+  type WorkerSearchHit,
 } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
 import type { StorageTables } from "./storage-tables.js";
 import { temporalPredicate } from "./temporal-query.js";
 import { activeNow } from "./temporal.js";
+import { snippetBounds } from "./text-window.js";
 
 type Snapshot = ScanResult;
 type Hit = SearchOutput["hits"][number];
@@ -108,6 +115,60 @@ const coverage = (data: Snapshot) => ({
     ? "Some authorized source material has validation issues. Invalid, ambiguous, withdrawn and dependent records are excluded; inspect Activity & issues. Results do not establish a complete vault inventory."
     : "Current eligible scoped records only. Ranked search is not exhaustive vault listing.",
 });
+function passageMatchOffset(
+  source: string,
+  marked: string,
+  marker: string,
+  terms: ReadonlySet<string>,
+) {
+  const first = marked.indexOf(marker);
+  let best = first;
+  let bestCoverage = 1;
+  let markupLength = 0;
+  const lastMatch = new Map<string, number>();
+  const openingWords = new Set<string>();
+  const span = COMPACT_SNIPPET_CHARS - COMPACT_SNIPPET_LEAD_IN;
+  const openingEnd = Math.max(first + span, snippetBounds(source, 0, COMPACT_SNIPPET_CHARS).end);
+  for (let open = first; open !== -1;) {
+    const textStart = open + marker.length;
+    const close = marked.indexOf(marker, textStart);
+    if (close === -1) {
+      return first;
+    }
+    const start = open - markupLength;
+    const end = start + close - textStart;
+    const term = end - start <= span ? normalize(marked.slice(textStart, close)) : "";
+    if (end <= openingEnd) {
+      openingWords.add(term);
+      bestCoverage = openingWords.size;
+      if (bestCoverage === terms.size) {
+        return first;
+      }
+    }
+    if (terms.has(term)) {
+      lastMatch.delete(term);
+      lastMatch.set(term, start);
+      let anchor = start;
+      for (const [word, at] of lastMatch) {
+        if (end - at <= span) {
+          anchor = at;
+          break;
+        }
+        lastMatch.delete(word);
+      }
+      if (lastMatch.size > bestCoverage) {
+        bestCoverage = lastMatch.size;
+        best = anchor;
+        if (bestCoverage === terms.size) {
+          break;
+        }
+      }
+    }
+    markupLength += 2 * marker.length;
+    open = marked.indexOf(marker, close + marker.length);
+  }
+  return best;
+}
 function hit(
   r: LoadedRecord,
   field: Hit["snippet"]["field"],
@@ -117,17 +178,7 @@ function hit(
 ): Hit {
   const value =
     field === "body" ? r.body : field === "title" ? r.title : (r.metadata.aliases ?? []).join("\n");
-  let start = Math.max(0, at - 100),
-    end = Math.min(value.length, start + 480);
-  if (start && /[\uDC00-\uDFFF]/.test(value[start] ?? "")) {
-    start--;
-  }
-  if (end < value.length && /[\uDC00-\uDFFF]/.test(value[end] ?? "")) {
-    end--;
-  }
-  if (end - start > 480) {
-    end--;
-  }
+  const { start, end } = snippetBounds(value, Math.max(0, at - 100), 480);
   const bodyStart = r.raw.length - r.body.length;
   const line = (offset: number) => r.raw.slice(0, bodyStart + offset).split("\n").length;
   const { metadata, body: _body, raw: _raw, hash, ...record } = r;
@@ -233,8 +284,8 @@ export function keywordExpression(input: SearchInput, mode = input.mode): string
   if (!Check(SearchInput, input)) {
     throw new Error("Invalid keyword search input.");
   }
-  let tokens: string[] = input.query.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
-  if (!tokens.length || tokens.length > 64) {
+  let tokens = parseKeywordQuery(input.query);
+  if (!tokens) {
     throw new Error("Keyword search requires 1–64 word tokens. Use exact lookup for a name or ID.");
   }
   if (input.mode === undefined) {
@@ -242,7 +293,7 @@ export function keywordExpression(input: SearchInput, mode = input.mode): string
     if (!content.length) {
       return '""';
     }
-    if (mode === "any") {
+    if (mode === "any" || mode === "all") {
       tokens = content;
     }
   }
@@ -388,6 +439,10 @@ function reconcileKeywordIndex(
   return { table: tables[0].table, historyTable: tables[1].table, snapshot, indexedAt };
 }
 
+function completeMatchOrder(corpus: string, allTerms?: string): string {
+  return allTerms ? `rowid IN (SELECT rowid FROM ${corpus} WHERE ${corpus} MATCH ?) DESC,` : "";
+}
+
 function followReplacements(
   db: DatabaseSync,
   corpus: string,
@@ -395,10 +450,13 @@ function followReplacements(
   history: Map<string, LoadedRecord>,
   targets: Map<string, LoadedRecord>,
   direct: () => Set<string>,
+  allTerms?: string,
 ) {
   const matched = db
-    .prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY bm25(${corpus},0,8,6,1),id`)
-    .all(expression)
+    .prepare(
+      `SELECT id FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY ${completeMatchOrder(corpus, allTerms)}bm25(${corpus},0,8,6,1),id`,
+    )
+    .all(expression, ...(allTerms ? [allTerms] : []))
     .map((row) => String(row.id));
   if (!matched.length) {
     return [];
@@ -436,13 +494,59 @@ export function verifyKeywordIndex(
   }
 }
 
-function temporaryCorpus(db: DatabaseSync, name: string, records: LoadedRecord[]) {
+const TEMP_CORPUS_CACHE_MAX = 4;
+const tempCorpusCaches = new WeakMap<DatabaseSync, Map<string, string>>();
+
+function tempTableExists(db: DatabaseSync, name: string): boolean {
+  try {
+    db.prepare(`SELECT 1 FROM temp.${name} LIMIT 0`).get();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cachedTemporaryCorpus(
+  db: DatabaseSync,
+  cache: Map<string, string>,
+  kind: "records" | "history",
+  binding: string,
+  snapshot: string,
+  records: LoadedRecord[],
+): string {
+  const key = digest(
+    JSON.stringify([kind, binding, snapshot, records.map((r) => [r.id, r.revision, r.hash])]),
+  );
+  const cached = cache.get(key);
+  if (cached) {
+    if (tempTableExists(db, cached)) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    cache.delete(key);
+  }
+  const prefix = kind === "records" ? "keyword_query_v2_" : "keyword_history_query_v2_";
+  const name = `${prefix}${key.slice(0, 24)}`;
   db.exec(`DROP TABLE IF EXISTS temp.${name}`);
   db.exec(`CREATE VIRTUAL TABLE temp.${name} USING fts5(${FTS_COLUMNS})`);
   const insert = db.prepare(`INSERT INTO temp.${name}(id,title,aliases,body) VALUES (?,?,?,?)`);
   for (const r of records) {
     insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body);
   }
+  cache.set(key, name);
+  while (cache.size > TEMP_CORPUS_CACHE_MAX) {
+    const oldest = cache.entries().next().value;
+    if (!oldest) {
+      break;
+    }
+    const [oldestKey, oldestName] = oldest;
+    cache.delete(oldestKey);
+    if (oldestName !== name) {
+      db.exec(`DROP TABLE IF EXISTS temp.${oldestName}`);
+    }
+  }
+  return name;
 }
 
 export function keywordSearch(
@@ -452,6 +556,8 @@ export function keywordSearch(
   binding: string,
   generation: string,
   withdrawn = new Set<string>(),
+  minScore?: number,
+  includeMatchOffset = false,
 ): SearchOutput {
   const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
@@ -478,35 +584,42 @@ export function keywordSearch(
       binding,
       generation,
     );
-    return runSqliteDeferredTransactionSync(
+    const existingCache = tempCorpusCaches.get(db);
+    let stagedCache: Map<string, string> | undefined;
+    const tempCache = () => (stagedCache ??= new Map(existingCache));
+    const output = runSqliteDeferredTransactionSync(
       db,
       (): SearchOutput => {
-        const corpus = selected.length === records.length ? table : "keyword_query_v1",
+        const corpus =
+            selected.length === records.length
+              ? table
+              : cachedTemporaryCorpus(db, tempCache(), "records", binding, snapshot, selected),
           historyCorpus =
-            !current || ranked.length === history.length
+            !current || ranked.length === 0 || ranked.length === history.length
               ? historyTable
-              : "keyword_history_query_v1";
-        if (corpus !== table) {
-          temporaryCorpus(db, corpus, selected);
-        }
-        if (historyCorpus !== historyTable) {
-          temporaryCorpus(db, historyCorpus, ranked);
-        }
-        let marker: string;
-        do {
-          marker = randomUUID();
-        } while (
+              : cachedTemporaryCorpus(db, tempCache(), "history", binding, snapshot, ranked);
+        let marker = "\u001f";
+        while (
           selected.some((r) =>
             [r.title, r.body, ...(r.metadata.aliases ?? [])].some((v) => v.includes(marker)),
           )
+        ) {
+          marker = marker === "\u001f" ? "\u001e" : randomUUID();
+        }
+        const passageTerms = new Set(
+          marker.length === 1 && input.mode !== "phrase"
+            ? (parseKeywordQuery(input.query) ?? []).map(normalize)
+            : [],
         );
         const fieldExpression = keywordExpression(
           input,
           input.mode === "phrase" ? "phrase" : "any",
         );
-        const count = db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`);
+        const matched = `FROM ${corpus} WHERE ${corpus} MATCH ?`;
+        const count = db.prepare(`SELECT count(*) AS n ${matched}`);
         let expression = strictExpression;
         let total = Number(count.get(expression)!.n);
+        let preferAllTerms: string | undefined;
         if (
           input.mode === undefined &&
           total === 0 &&
@@ -521,14 +634,36 @@ export function keywordSearch(
           expression = fieldExpression;
           base.queryMode = "any";
           total = Number(count.get(expression)!.n);
+          const allTerms = keywordExpression(input, "all");
+          if (allTerms !== strictExpression && allTerms !== expression) {
+            preferAllTerms = allTerms;
+          }
+        }
+        // Public scores negate SQLite's BM25. Filter before slicing so a lower-scoring
+        // complete match cannot hide an eligible partial match on the next page.
+        const score = `bm25(${corpus},0,8,6,1)`;
+        const eligibleRows = minScore === undefined ? matched : `${matched} AND ${score} <= ?`;
+        const bindings = minScore === undefined ? [expression] : [expression, -minScore];
+        if (minScore !== undefined) {
+          total = Number(db.prepare(`SELECT count(*) AS n ${eligibleRows}`).get(...bindings)!.n);
         }
         const rows = db
-          .prepare(`SELECT id,bm25(${corpus},0,8,6,1) AS score,
+          .prepare(`SELECT id,${score} AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
-      CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,'') END AS body
-      FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY score,id LIMIT ? OFFSET ?`)
-          .all(marker, marker, marker, expression, limit, offset);
+      CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,?) END AS body
+      ${eligibleRows}
+      ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}score,id LIMIT ? OFFSET ?`)
+          .all(
+            marker,
+            marker,
+            marker,
+            passageTerms.size > 1 ? marker : "",
+            ...bindings,
+            ...(preferAllTerms ? [preferAllTerms] : []),
+            limit,
+            offset,
+          );
         const byId = new Map(selected.map((r) => [r.id, r]));
         const columnMatch = db.prepare(
           `SELECT 1 FROM ${corpus} WHERE id=? AND ${corpus} MATCH ? LIMIT 1`,
@@ -547,27 +682,44 @@ export function keywordSearch(
             String(row[field]).includes(marker),
           );
           const field = fields.includes("body") ? "body" : (fields[0] ?? "title");
-          return hit(
-            byId.get(String(row.id))!,
-            field,
-            Math.max(0, String(row[field]).indexOf(marker)),
-            fields,
-            -Number(row.score),
-          );
+          const record = byId.get(String(row.id))!;
+          const marked = String(row[field]);
+          const passage = field === "body" && record.body.length > 480 && passageTerms.size > 1;
+          const at = passage
+            ? passageMatchOffset(record.body, marked, marker, passageTerms)
+            : Math.max(0, marked.indexOf(marker));
+          const result: WorkerSearchHit = hit(record, field, at, fields, -Number(row.score));
+          if (
+            includeMatchOffset &&
+            passage &&
+            result.snippet.start === 0 &&
+            at > COMPACT_SNIPPET_LEAD_IN
+          ) {
+            result.compactMatchOffset = at;
+            if (
+              result.snippet.text.includes("<!--") &&
+              record.body.includes("-->", result.snippet.end - 2)
+            ) {
+              result.compactCommentContinues = true;
+            }
+          }
+          return result;
         });
-        const followed = ranked.length
-          ? followReplacements(
-              db,
-              historyCorpus,
-              expression,
-              new Map(ranked.map((r) => [r.id, r])),
-              targets,
-              () => {
-                const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
-                return new Set(ids.all(expression).map((r) => String(r.id)));
-              },
-            )
-          : [];
+        const followed =
+          ranked.length && minScore === undefined
+            ? followReplacements(
+                db,
+                historyCorpus,
+                expression,
+                new Map(ranked.map((r) => [r.id, r])),
+                targets,
+                () => {
+                  const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
+                  return new Set(ids.all(expression).map((r) => String(r.id)));
+                },
+                preferAllTerms,
+              )
+            : [];
         const from = Math.max(0, offset - total);
         for (const { record, via } of followed.slice(from, from + limit - hits.length)) {
           const result = hit(record, "body", 0, ["superseded"], null);
@@ -580,11 +732,6 @@ export function keywordSearch(
             hash: via.hash,
           };
           hits.push(result);
-        }
-        for (const temporary of [corpus, historyCorpus]) {
-          if (temporary !== table && temporary !== historyTable) {
-            db.exec(`DROP TABLE temp.${temporary}`);
-          }
         }
         const combined = total + followed.length;
         return {
@@ -599,12 +746,16 @@ export function keywordSearch(
             lag: false,
             snapshot,
             message:
-              "Indexed from the current reconciled scope. Higher BM25 scores rank first; compare scores only within this query and snapshot.",
+              "Indexed from the current reconciled scope. Relaxed searches prefer matches on all non-stopwords, then rank by BM25. Compare scores only within this query and snapshot.",
           },
         };
       },
       { operationLabel: "knowledge.keyword.search" },
     );
+    if (stagedCache) {
+      tempCorpusCaches.set(db, stagedCache);
+    }
+    return output;
   } catch {
     return {
       ...base,

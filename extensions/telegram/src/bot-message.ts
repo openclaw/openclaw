@@ -4,11 +4,14 @@ import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
-import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { bindReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
-import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import type {
+  RegisterTelegramHandlerParams,
+  TelegramTurnAdoptionLifecycle,
+} from "./bot-handlers.types.js";
 import { createTelegramDirectAvatarResolver } from "./bot-message-avatar.js";
 import {
   buildTelegramMessageContext,
@@ -29,6 +32,7 @@ import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/help
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
@@ -209,7 +213,7 @@ export const createTelegramMessageProcessor = (
       await turnContext.onDispatchStart?.();
     }
     const runTelegramDispatch = async (
-      turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"],
+      turnAdoptionLifecycle?: TelegramTurnAdoptionLifecycle,
     ): Promise<TelegramMessageProcessingResult> => {
       try {
         const dispatchResult = await dispatchTelegramMessage({
@@ -323,7 +327,12 @@ export const createTelegramMessageProcessor = (
             : AbortSignal.any(turnAbortSignals);
         const result = await runTelegramDispatch({
           admission: "exclusive",
+          readQueuedEdit: context.ctxPayload.CommandSource ? undefined : turnContext.readQueuedEdit,
           abortSignal: turnAbortSignal,
+          ...bindReplyInputLane(
+            turnContext.onTurnDeferred,
+            (error) => adopted || error instanceof TelegramMessageDispatchReplayForgetError,
+          ),
           onAdopted: async () => {
             if (adopted) {
               return;
@@ -337,7 +346,9 @@ export const createTelegramMessageProcessor = (
                   : new Error("telegram spooled turn adoption was not completed");
               throw adoptionFinalizationError;
             }
-            await drainLifecycle?.onAdopted();
+            if (!turnContext.callbackReplayClaimed) {
+              await drainLifecycle?.onAdopted();
+            }
           },
           onDeferred: () => {
             deferred = true;

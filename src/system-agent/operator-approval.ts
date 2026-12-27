@@ -27,11 +27,26 @@ const APPROVE_RE =
   /^(?:y|yes|yeah|yep|yup|sure|ok|okay|approve|approved|apply|confirm|confirmed|do it|go ahead|sounds good|yes please|please do)$/i;
 const DECLINE_RE = /^(?:n|no|nope|nah|skip|not now|cancel|stop|abort|later|decline|don'?t)\b/i;
 
-export function classifySystemAgentApprovalText(message: string): SystemAgentApprovalIntent {
-  const normalized = message
+function normalizeApprovalText(message: string): string {
+  return message
     .trim()
     .replace(/[.!?,\s]+$/u, "")
     .toLowerCase();
+}
+
+export function isSystemAgentStandaloneDecline(message: string): boolean {
+  const normalized = normalizeApprovalText(message);
+  const decline = DECLINE_RE.exec(normalized);
+  return (
+    decline !== null &&
+    /^[.!?,\s]*(?:(?:thanks|thank you|please|for now)[.!?,\s]*)?$/.test(
+      normalized.slice(decline[0].length),
+    )
+  );
+}
+
+export function classifySystemAgentApprovalText(message: string): SystemAgentApprovalIntent {
+  const normalized = normalizeApprovalText(message);
   if (!normalized) {
     return "other";
   }

@@ -1,26 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { logMemoryVectorDegradedWrite } from "./manager-vector-warning.js";
 
+const degraded = {
+  vectorEnabled: true,
+  vectorReady: false,
+  chunkCount: 3,
+  warningShown: false,
+};
+
 describe("memory vector degradation warnings", () => {
   it("emits the degraded warning only once for a manager", () => {
     const warn = vi.fn();
 
-    const first = logMemoryVectorDegradedWrite({
-      vectorEnabled: true,
-      vectorReady: false,
-      chunkCount: 3,
-      warningShown: false,
-      loadError: "load failed",
-      warn,
-    });
-    const second = logMemoryVectorDegradedWrite({
-      vectorEnabled: true,
-      vectorReady: false,
-      chunkCount: 2,
-      warningShown: first,
-      loadError: "load failed",
-      warn,
-    });
+    const write = { ...degraded, loadError: "load failed", warn };
+    const first = logMemoryVectorDegradedWrite(write);
+    const second = logMemoryVectorDegradedWrite({ ...write, chunkCount: 2, warningShown: first });
 
     expect(first).toBe(true);
     expect(second).toBe(true);
@@ -33,13 +27,7 @@ describe("memory vector degradation warnings", () => {
   it("blames embedding readiness when sqlite-vec loaded but no dimensions resolved", () => {
     const warn = vi.fn();
 
-    const shown = logMemoryVectorDegradedWrite({
-      vectorEnabled: true,
-      vectorReady: false,
-      chunkCount: 3,
-      warningShown: false,
-      warn,
-    });
+    const shown = logMemoryVectorDegradedWrite({ ...degraded, warn });
 
     expect(shown).toBe(true);
     expect(warn).toHaveBeenCalledWith(
@@ -51,10 +39,9 @@ describe("memory vector degradation warnings", () => {
     const warn = vi.fn();
 
     const shown = logMemoryVectorDegradedWrite({
-      vectorEnabled: true,
+      ...degraded,
       vectorReady: true,
       chunkCount: 1,
-      warningShown: false,
       warn,
     });
 
