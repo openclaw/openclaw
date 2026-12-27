@@ -302,11 +302,10 @@ export async function appendCodexSessionTranscriptMirrorBatch(
     await import("./session-transcript-lock-runtime.js");
   return appendSessionTranscriptMirrorBatch({
     ...params,
-    async onCommitted(receipt, publish) {
-      if (isAgentMessageRecord(receipt.message)) {
-        await params.onCommitted({ ...receipt, message: receipt.message }, publish);
-      }
-    },
+    onCommitted: (receipt) =>
+      isAgentMessageRecord(receipt.message)
+        ? params.onCommitted({ ...receipt, message: receipt.message })
+        : undefined,
   });
 }
 

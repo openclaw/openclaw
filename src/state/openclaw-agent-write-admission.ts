@@ -98,6 +98,14 @@ export function hasActiveOpenClawAgentWriteReservation(
   );
 }
 
+export function holdsOpenClawAgentWriteAdmission(options: OpenClawAgentDatabaseOptions): boolean {
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  const canonicalPath = getSqliteDatabaseAdmissionSourceForPath(pathname)?.canonicalPath;
+  return [pathname, canonicalPath].some(
+    (storePath) => storePath !== undefined && isActiveStoreWriter(admission.queues, storePath),
+  );
+}
+
 function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
   const holder = currentHolder(storePath);
   if (!holder || observed.holderAtEnqueue) {

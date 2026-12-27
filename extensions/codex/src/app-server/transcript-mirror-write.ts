@@ -380,36 +380,46 @@ function prepareMirrorMessage(
   return messageToAppend;
 }
 
+type CommittedUpdate = {
+  lifecycleRevision?: string;
+  messageId: string;
+  message: AgentMessage;
+  messageSeq?: number;
+  anchor?: TranscriptEntryAnchor;
+  assistantItemIds?: readonly string[];
+};
+
+function createCommittedUpdate(params: MirrorParams, update: CommittedUpdate) {
+  const terminalOwner = params.terminalAssistantOwner;
+  const terminalRunId =
+    update.message.role === "assistant" &&
+    terminalOwner &&
+    readMirrorIdentity(update.message) === terminalOwner.mirrorIdentity
+      ? terminalOwner.runId
+      : undefined;
+  return {
+    ...update,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(terminalRunId ? { runId: terminalRunId } : {}),
+    sessionKey: params.sessionKey?.trim(),
+  };
+}
+
+function reportPublishFailure(error: unknown): void {
+  embeddedAgentLog.warn("failed to publish codex app-server transcript update", {
+    error: formatErrorMessage(error),
+  });
+}
+
 async function publishCommitted(
   params: MirrorParams,
   publish: CodexSessionTranscriptMirrorWriteContext["publishCommittedUpdate"],
-  update: {
-    lifecycleRevision?: string;
-    messageId: string;
-    message: AgentMessage;
-    messageSeq?: number;
-    anchor?: TranscriptEntryAnchor;
-    assistantItemIds?: readonly string[];
-  },
+  update: CommittedUpdate,
 ) {
   try {
-    const terminalOwner = params.terminalAssistantOwner;
-    const terminalRunId =
-      update.message.role === "assistant" &&
-      terminalOwner &&
-      readMirrorIdentity(update.message) === terminalOwner.mirrorIdentity
-        ? terminalOwner.runId
-        : undefined;
-    await publish({
-      ...update,
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      ...(terminalRunId ? { runId: terminalRunId } : {}),
-      sessionKey: params.sessionKey?.trim(),
-    });
+    await publish(createCommittedUpdate(params, update));
   } catch (error) {
-    embeddedAgentLog.warn("failed to publish codex app-server transcript update", {
-      error: formatErrorMessage(error),
-    });
+    reportPublishFailure(error);
   }
 }
 
@@ -439,12 +449,10 @@ async function checkpointBatch(
     config: params.config,
     cwd: params.cwd,
     messages: prepared,
-    async onCommitted(
-      { anchor, appended, lifecycleRevision, message, messageId, messageSeq },
-      publish,
-    ) {
+    onPublishError: reportPublishFailure,
+    onCommitted({ anchor, appended, lifecycleRevision, message, messageId, messageSeq }) {
       if (!isMirroredAgentMessage(message)) {
-        return;
+        return undefined;
       }
       const fingerprint = readCodexMirrorSourceFingerprint(message);
       const assistantItemIds = candidates.find(
@@ -452,15 +460,15 @@ async function checkpointBatch(
           candidate.sourceFingerprint === fingerprint &&
           candidate.idempotencyKey === Reflect.get(message, "idempotencyKey"),
       )?.assistantItemIds;
-      if (appended || assistantItemIds) {
-        await publishCommitted(params, publish, {
-          lifecycleRevision,
-          messageId,
-          message,
-          ...(anchor ? { anchor } : { messageSeq }),
-          ...(assistantItemIds ? { assistantItemIds } : {}),
-        });
-      }
+      return appended || assistantItemIds
+        ? createCommittedUpdate(params, {
+            lifecycleRevision,
+            messageId,
+            message,
+            ...(anchor ? { anchor } : { messageSeq }),
+            ...(assistantItemIds ? { assistantItemIds } : {}),
+          })
+        : undefined;
     },
   });
 }

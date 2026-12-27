@@ -190,14 +190,15 @@ export type SessionTranscriptMirrorBatchParams<TMessage = unknown> =
         lifecycleRevision?: string;
         messageSeq?: number;
       },
-      publish: (update?: TranscriptUpdatePayload) => Promise<void>,
-    ) => Promise<void>;
+    ) => TranscriptUpdatePayload | undefined;
+    onPublishError: (error: unknown) => void;
   };
 
 export async function appendSessionTranscriptMirrorBatch(
   params: SessionTranscriptMirrorBatchParams,
 ): Promise<boolean> {
-  const { assertCurrent, config, cwd, messages, onCommitted, ...requested } = params;
+  const { assertCurrent, config, cwd, messages, onCommitted, onPublishError, ...requested } =
+    params;
   const target = await resolveSessionTranscriptRuntimeTarget(requested, config, {
     keyFormat: "agent-qualified",
   });
@@ -206,6 +207,7 @@ export async function appendSessionTranscriptMirrorBatch(
     ...target,
   });
   const turn = await appendExpectedSessionTranscriptTurn(scope, {
+    groupCommit: true,
     assertCurrent,
     config,
     cwd,
@@ -216,17 +218,22 @@ export async function appendSessionTranscriptMirrorBatch(
     keyFormat: "agent-qualified",
     messages: messages.map((message) => ({ message, idempotencyLookup: "scan" as const })),
     onMessageCommitted: (receipt, acceptCompletion, committed) =>
-      acceptCompletion(() =>
-        onCommitted(
-          {
-            ...receipt,
-            lifecycleRevision: committed?.sessionEntry?.lifecycleRevision,
-            messageSeq: readCommittedTranscriptMessageSequence(receipt),
-          },
-          (update) => publishTranscriptUpdate(scope, update),
-        ),
-      ),
+      acceptCompletion(async () => {
+        const update = onCommitted({
+          ...receipt,
+          lifecycleRevision: committed?.sessionEntry?.lifecycleRevision,
+          messageSeq: readCommittedTranscriptMessageSequence(receipt),
+        });
+        if (update) {
+          await publishTranscriptUpdate(scope, update).catch(onPublishError);
+        }
+      }),
     sessionFile: target.sessionKey,
+  }).catch((error: unknown) => {
+    if (error instanceof Error && error.name === "TranscriptTurnAdmissionConflictError") {
+      return undefined;
+    }
+    throw error;
   });
-  return !turn.rejectedReason;
+  return turn !== undefined && !turn.rejectedReason;
 }

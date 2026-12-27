@@ -29,6 +29,7 @@ import {
   type PreparedSessionSourceAuthority,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import * as turnGroup from "../config/sessions/session-turn-group.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
@@ -42,6 +43,7 @@ import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   appendCodexSessionTranscriptMirrorBatch,
@@ -235,9 +237,10 @@ it("commits a mirror batch and its replay in one worker transaction each", async
           }).assertLegacyCurrent,
         ]),
         messages: keys.map(message),
-        async onCommitted(receipt, publish) {
+        onPublishError: assert.fail,
+        onCommitted(receipt) {
           receipts.push([receipt.message, receipt.appended, receipt.messageSeq]);
-          await publish({ messageId: receipt.messageId, message: receipt.message });
+          return { messageId: receipt.messageId, message: receipt.message };
         },
       });
       return { accepted, commits, receipts };
@@ -281,6 +284,121 @@ it("commits a mirror batch and its replay in one worker transaction each", async
         isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
       ),
     ).toEqual(["a", "b", "c", "d"]);
+  });
+});
+
+it("groups waiting mirror batches of separate chats and isolates a failing chat", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const first = await seed(env);
+    const chat = async (name: string) => {
+      const target = { ...first, sessionId: `${name}-session`, sessionKey: `agent:main:${name}` };
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      return target;
+    };
+    const chats = {
+      a: await chat("a"),
+      b: await chat("b"),
+      c: await chat("c"),
+      d: await chat("d"),
+    };
+    let commits = 0;
+    using _ = probe.admission(admission, (request, grant, authorize) => {
+      const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+      if (
+        request.stage === "commit" &&
+        isRecord(publication) &&
+        publication.kind === "session-entry-patch-committed"
+      ) {
+        commits++;
+      }
+      authorize(request, grant);
+    });
+    const save = (
+      target: typeof first,
+      key: string,
+      content = key,
+      assertCurrent: () => void = () => {},
+    ) =>
+      appendCodexSessionTranscriptMirrorBatch({
+        ...target,
+        assertCurrent: composeSessionTranscriptWriteAssertion([
+          createNativeSessionBindingScope(assertCurrent).assertLegacyCurrent,
+        ]),
+        messages: [{ role: "assistant", content, idempotencyKey: key }],
+        onPublishError: assert.fail,
+        onCommitted: ({ message, messageId }) => ({ messageId, message }),
+      });
+    const contents = (target: typeof first) =>
+      loadTranscriptEventsSync(target).flatMap((event) =>
+        isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
+      );
+    const updates: unknown[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) =>
+      updates.push(isRecord(update.message) && update.message.content),
+    );
+    const whileWaiting = async (start: () => Promise<unknown>[], onJoined?: () => void) => {
+      const held = createDeferred();
+      const holder = runOpenClawAgentWriteAdmission(
+        { ...first, path: first.storePath },
+        () => held.promise,
+      );
+      const lead = save(first, `lead-${updates.length}`);
+      const joined = vi.spyOn(turnGroup, "commitSessionTurnInGroup");
+      const outcomes = start();
+      const waiting = Promise.allSettled(outcomes);
+      try {
+        await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length + 1));
+        onJoined?.();
+      } finally {
+        joined.mockRestore();
+        held.resolve();
+      }
+      await holder;
+      await lead;
+      commits = 0;
+      return waiting;
+    };
+    try {
+      const saved = await whileWaiting(() => [
+        save(chats.a, "a1"),
+        save(chats.b, "b1"),
+        save(chats.c, "c1"),
+        save({ ...chats.d, sessionId: "replaced-session" }, "d1"),
+      ]);
+      expect(saved).toEqual([
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: false },
+      ]);
+      expect(commits).toBe(1);
+      expect(updates.slice(-3)).toEqual(["a1", "b1", "c1"]);
+
+      let retired = false;
+      const isolated = await whileWaiting(
+        () => [
+          save(chats.a, "a1", "changed payload"),
+          save(chats.b, "b2"),
+          save(chats.c, "c2", "c2", () => {
+            if (retired) {
+              throw new Error("checkpoint retired");
+            }
+          }),
+        ],
+        () => {
+          retired = true;
+        },
+      );
+      expect(isolated).toMatchObject([
+        { status: "fulfilled", value: false },
+        { status: "fulfilled", value: true },
+        { status: "rejected", reason: { message: "checkpoint retired" } },
+      ]);
+    } finally {
+      off();
+    }
+    expect(Object.values(chats).map(contents)).toEqual([["a1"], ["b1", "b2"], ["c1"], []]);
   });
 });
 
