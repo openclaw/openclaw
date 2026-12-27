@@ -488,7 +488,7 @@ export function createHookRunner(
     <K extends "before_compaction" | "before_reset">(hookName: K) =>
     (event: HookEvent<K>, ctx: HookContext<K>) =>
       runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
-        context,
+        context: { ...context },
         event:
           hook.conversationAccessAllowed === true ? { ...event } : omitConversationMessages(event),
         dispose() {},

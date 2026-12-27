@@ -89,7 +89,7 @@ it("delivers compaction and reset messages only to non-bundled plugins with conv
         `globalThis.${slot} = [];`,
         ...["before_compaction", "before_reset"].map(
           (hook) =>
-            `api.on("${hook}", (event) => { globalThis.${slot}.push({ ...event });${annotate} }, { priority: ${priority} });`,
+            `api.on("${hook}", (event, ctx) => { globalThis.${slot}.push({ ...event, ctxLeak: ctx.leak });${annotate} }, { priority: ${priority} });`,
         ),
       ].join("\n"),
     });
@@ -97,7 +97,7 @@ it("delivers compaction and reset messages only to non-bundled plugins with conv
     "granted-reader",
     "openclawGrantedEvents",
     10,
-    " event.digest = event.messages.length;",
+    " event.leak = event.messages; ctx.leak = event.messages;",
   );
   const metadataOnly = observe("metadata-reader", "openclawMetadataEvents", 0);
   const registry = loadOpenClawPlugins({
