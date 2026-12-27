@@ -1206,3 +1206,167 @@ it("does not disclose pre-hook caption when before_message_write clears all text
     expect(JSON.stringify(history)).not.toContain(preHookCaption);
   });
 });
+
+it("keeps a separately appended hook footer block visible in phased media history projection", async () => {
+  await withReplyTranscript(async ({ dispatch, scope, runId, userTurnRecorder }, state) => {
+    const filename = state.statePath("media", "phased-separate-footer.md");
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, "# Phased separate footer\n");
+    const hookSpy = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+      createHookRunnerWithRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event: unknown) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+              return undefined;
+            }
+            return {
+              message: {
+                ...message,
+                content: [...message.content, textBlock("FOOTER LINE")],
+              },
+            };
+          },
+        },
+      ]).runner,
+    );
+    try {
+      await dispatch.runAgentMediaTranscript(admission, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+        assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+        await capturePrompt("Inspect the phased separate-footer fixture.", () => {});
+        const manager = guardSessionManager(await SessionManager.openAsync(scope), {
+          agentId: scope.agentId,
+          sessionKey: scope.sessionKey,
+          runId,
+          prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
+        });
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          blockReplyBreak: "message_end",
+        });
+        const preHookText = `Caption.\nMEDIA:${filename}`;
+        const message = answerMessage([
+          {
+            ...textBlock(preHookText),
+            textSignature: JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+          },
+        ]);
+        try {
+          emit({ type: "message_start", message });
+          emit({ type: "message_end", message });
+          await subscription.waitForPendingEvents();
+          const completed = subscription.getCurrentAttemptAssistant();
+          await manager.appendMessageAsync(message);
+          const payloads = buildEmbeddedRunPayloads({
+            assistantTexts: [preHookText],
+            lastAssistant: message,
+            currentAssistant: completed,
+            keptAnswer: subscription.getKeptAnswer(),
+            assistantMessageIndex: 1,
+            isCronTrigger: false,
+            sessionKey: scope.sessionKey,
+            verboseLevel: "off",
+            reasoningLevel: "off",
+            toolResultFormat: "plain",
+          });
+          expect(payloads).toHaveLength(1);
+          dispatcher.sendFinalReply(payloads[0]!);
+        } finally {
+          subscription.unsubscribe();
+        }
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+    } finally {
+      hookSpy.mockRestore();
+    }
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message): message is Record<string, unknown> => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    const history = projectChatDisplayMessages(assistants);
+    expect(history).toHaveLength(1);
+    const displayContent = Array.isArray(history[0]?.content)
+      ? history[0].content.map(asOptionalRecord)
+      : [];
+    expect(displayContent.map((block) => block?.type)).toEqual(["text", "attachment", "text"]);
+    expect(displayContent[0]?.text).toBe("Caption.");
+    expect(displayContent[2]?.text).toBe("FOOTER LINE");
+    expect(JSON.stringify(history)).not.toContain("MEDIA:");
+  });
+});
+
+it("keeps a final attachment visible when only the final caption is cleared beside signed commentary", async () => {
+  await withReplyTranscript(async ({ dispatch, scope, userTurnRecorder, append }, state) => {
+    const filename = state.statePath("media", "commentary-cleared-caption.md");
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, "# Cleared caption beside commentary\n");
+    const preHookCaption = "Sensitive pre-hook caption.";
+    const idempotencyKey = "cli-assistant:commentary-cleared-caption";
+    await dispatch.runAgentMediaTranscript(admission, async () => {
+      dispatch.captureAgentTranscriptStart();
+      const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+      assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+      await capturePrompt("Inspect commentary plus cleared caption.", () => {});
+      const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+      await append("cli-commentary-cleared", {
+        ...answerMessage([
+          {
+            ...textBlock("Checking files..."),
+            textSignature: JSON.stringify({ v: 1, id: "c1", phase: "commentary" }),
+          },
+        ]),
+        api: "cli",
+        provider: "claude-cli",
+        idempotencyKey,
+      });
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(
+          {
+            text: preHookCaption,
+            mediaUrl: filename,
+            mediaUrls: [filename],
+            trustedLocalMedia: true,
+          },
+          {
+            assistantTranscriptOwned: true,
+            assistantTranscriptIdempotencyKey: idempotencyKey,
+          },
+        ),
+      );
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    });
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message): message is Record<string, unknown> => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+
+    const defaultHistory = projectChatDisplayMessages(assistants);
+    expect(defaultHistory).toHaveLength(1);
+    const defaultBlocks = Array.isArray(defaultHistory[0]?.content)
+      ? defaultHistory[0].content.map(asOptionalRecord)
+      : [];
+    expect(defaultBlocks.filter((block) => block?.type === "attachment")).toHaveLength(1);
+    expect(JSON.stringify(defaultHistory)).not.toContain(preHookCaption);
+    expect(JSON.stringify(defaultHistory)).not.toContain("Checking files...");
+
+    const withFallbacks = projectChatDisplayMessages(assistants, {
+      includeCommentaryFallbacks: true,
+    });
+    expect(withFallbacks).toHaveLength(2);
+    expect(withFallbacks[0]).toMatchObject({
+      content: [textBlock("Checking files...")],
+      openclawStreamFallback: { itemId: "c1" },
+    });
+    const finalBlocks = Array.isArray(withFallbacks[1]?.content)
+      ? withFallbacks[1].content.map(asOptionalRecord)
+      : [];
+    expect(finalBlocks.filter((block) => block?.type === "attachment")).toHaveLength(1);
+    expect(JSON.stringify(withFallbacks[1])).not.toContain(preHookCaption);
+  });
+});
