@@ -85,6 +85,10 @@ final class DeepLinkHandler {
             await DashboardManager.shared.show(atPath: link.dashboardPath, search: link.dashboardSearch)
             return
         }
+        if let link = SessionNavigationDeepLink(url: url) {
+            await self.handleSessionNavigation(link: link)
+            return
+        }
         guard let route = DeepLinkParser.parse(url) else {
             deepLinkLogger.debug("ignored deep link \(Self.invalidRouteMetadata(url), privacy: .public)")
             return
@@ -110,6 +114,54 @@ final class DeepLinkHandler {
         let scheme = url.scheme?.lowercased() ?? "missing"
         let route = url.host?.lowercased() ?? "missing"
         return "scheme=\(scheme) route=\(route)"
+    }
+
+    private func handleSessionNavigation(link: SessionNavigationDeepLink) async {
+        guard Date().timeIntervalSince(self.lastPromptAt) >= 1.0 else { return }
+        self.lastPromptAt = Date()
+        let primary = AppStateStore.shared.primaryGatewaySnapshot()
+        let generation = AppNavigationActions.presentationGeneration
+        let message =
+            "Open this conversation on the primary Gateway?\n\n\(link.sessionKey)\n\n" +
+            "Opening chat may mark it as read and resume delivery of previously queued messages."
+        guard await self.confirm(title: "Open conversation?", message: message, buttonTitle: "Open"),
+              AppStateStore.shared.isCurrentPrimaryGateway(primary),
+              generation == AppNavigationActions.presentationGeneration
+        else { return }
+
+        let connection = GatewayConnection.shared
+        var lease: GatewayConnection.ServerLease?
+        let isCurrent: @MainActor () -> Bool = {
+            AppStateStore.shared.isCurrentPrimaryGateway(primary) &&
+                generation == AppNavigationActions.presentationGeneration &&
+                (lease.map { connection.serverLeaseMatchesCurrentState($0) } ?? true)
+        }
+        do {
+            let sourceLease = try await connection.acquireServerLease()
+            lease = sourceLease
+            guard isCurrent() else { return }
+            let data = try await connection.request(
+                method: "sessions.describe",
+                params: ["key": AnyCodable(link.sessionKey)],
+                ifCurrentServerLease: sourceLease)
+            guard isCurrent() else { return }
+            struct Descriptor: Decodable {
+                struct Session: Decodable { let key: String }
+                let session: Session?
+            }
+            guard try JSONDecoder().decode(Descriptor.self, from: data).session?.key == link.sessionKey else {
+                self.presentAlert(
+                    title: "Conversation unavailable",
+                    message: "This conversation no longer exists or is not accessible on the primary Gateway.")
+                return
+            }
+            AppNavigationActions.openChat(sessionKey: link.sessionKey)
+        } catch {
+            guard isCurrent(), !(error is CancellationError) else { return }
+            self.presentAlert(
+                title: "Could Not Open Conversation",
+                message: "Connect to the primary Gateway and check that this conversation is accessible, then try again.")
+        }
     }
 
     private func handleAgent(link: AgentDeepLink, originalURL: URL) async {
@@ -197,11 +249,11 @@ final class DeepLinkHandler {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    private func confirm(title: String, message: String) async -> Bool {
+    private func confirm(title: String, message: String, buttonTitle: String = "Run") async -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
-        alert.addButton(withTitle: "Run")
+        alert.addButton(withTitle: buttonTitle)
         alert.addButton(withTitle: "Cancel")
         alert.alertStyle = .warning
         return await AppActivation.shared.response(to: alert) == .alertFirstButtonReturn
