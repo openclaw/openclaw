@@ -158,7 +158,7 @@ describe("memory manager FTS-only reindex", () => {
         backend: "builtin",
 
         search: {
-          provider: params.provider ?? "auto",
+          provider: params.provider,
           rememberAcrossConversations: params.rememberAcrossConversations,
           model: "",
           store,

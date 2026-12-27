@@ -40,7 +40,6 @@ import {
   restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
 import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
-import { preserveImplicitOpenAIMemorySearch } from "./implicit-openai-memory-search.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
@@ -148,13 +147,9 @@ async function planConfigRepair(
     pluginContracts && preserveImplicitPrimary
       ? await preserveImplicitOpenAIPrimary(normalized, { env })
       : { config: normalized, changes: [] };
-  const memorySearch =
-    pluginContracts && preserveImplicitPrimary
-      ? await preserveImplicitOpenAIMemorySearch(primary.config, { env })
-      : { config: primary.config, changes: [] };
   const googleAdaptive = pluginContracts
-    ? await repairGoogleAdaptiveConfig(memorySearch.config, { env })
-    : { config: memorySearch.config, changes: [] };
+    ? await repairGoogleAdaptiveConfig(primary.config, { env })
+    : { config: primary.config, changes: [] };
   const config = backupDiscovery
     ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
     : googleAdaptive.config;
@@ -225,7 +220,6 @@ async function planConfigRepair(
       ...(additionalMigration?.changes ?? []),
       ...migration.changes,
       ...primary.changes,
-      ...memorySearch.changes,
       ...googleAdaptive.changes,
     ],
     snapshot: {

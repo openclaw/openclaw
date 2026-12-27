@@ -255,15 +255,12 @@ function resolveConfigurationIndexIdentityState(
       };
     }
     if (
-      (meta.model === "fts-only" || !params.provider) &&
+      params.provider &&
+      meta.model === "fts-only" &&
       resolveContentScopeIdentityState(params, meta).status === "valid"
     ) {
       return {
-        ...openClawIndexMismatch(
-          "embedding_weights",
-          params.provider ? "embedding provider configured" : "embedding provider removed",
-          "older",
-        ),
+        ...openClawIndexMismatch("embedding_weights", "embedding provider configured", "older"),
         lexicalCompatible: true,
       };
     }

@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/config.js";
+import { isImplicitMemoryEmbeddingEraConfig } from "../config/implicit-memory-embedding-era.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
   resolveRememberAcrossConversations,
@@ -195,12 +196,13 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   }
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
+  const configuredProvider = overrides?.provider ?? defaults?.provider;
+  const provider =
+    configuredProvider === undefined && isImplicitMemoryEmbeddingEraConfig(cfg)
+      ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
+      : resolveMemorySearchProviderId(configuredProvider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
-  const sameProvider = isSameMemorySearchProvider(
-    overrides?.provider ?? defaults?.provider,
-    defaults?.provider,
-  );
+  const sameProvider = isSameMemorySearchProvider(configuredProvider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;

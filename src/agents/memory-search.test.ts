@@ -85,6 +85,18 @@ describe("memory search config", () => {
   const resolve = (...args: Parameters<typeof searchConfig>) =>
     resolveMemorySearchConfig(searchConfig(...args), args[2] ?? "main");
 
+  it.each([
+    ["a config from this release", "2026.12.22", "none"],
+    ["an earlier config", "2026.12.21", "openai"],
+    ["an unstamped config", undefined, "openai"],
+  ] as const)("resolves an unset provider for %s", (_name, lastTouchedVersion, provider) => {
+    const cfg = asConfig({
+      ...(lastTouchedVersion && { meta: { lastTouchedVersion } }),
+      memory: { search: {} },
+    });
+    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe(provider);
+  });
+
   it("returns null when disabled", () => {
     expect(resolve({ enabled: true }, { enabled: false })).toBeNull();
   });
@@ -163,7 +175,6 @@ describe("memory search config", () => {
       { rememberAcrossConversations: true, sources: ["sessions"] },
       { sources: ["sessions"], searchSources: ["sessions"] },
     ],
-    ["no provider set", {}, undefined, { provider: "none" }],
     [
       "mixed-case auto provider",
       { provider: "Auto" },

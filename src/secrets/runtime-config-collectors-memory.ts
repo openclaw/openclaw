@@ -32,9 +32,8 @@ function resolveMemoryEmbeddingProviderContract(params: {
   const configuredProvider =
     normalizeOptionalString(params.override?.provider) ??
     normalizeOptionalString(params.defaults?.provider);
-  const providerId = !configuredProvider
-    ? "none"
-    : configuredProvider === "auto"
+  const providerId =
+    !configuredProvider || configuredProvider === "auto"
       ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
       : configuredProvider;
   const lookupIds = new Set(

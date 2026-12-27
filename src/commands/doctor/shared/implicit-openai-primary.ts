@@ -99,14 +99,6 @@ export async function preserveImplicitOpenAIPrimary(
 }
 
 async function hasOpenAIAuth(cfg: OpenClawConfig, agentId: string, env: NodeJS.ProcessEnv) {
-  return (await evaluateOpenAIAuth(cfg, agentId, env))?.availability === true;
-}
-
-export async function evaluateOpenAIAuth(
-  cfg: OpenClawConfig,
-  agentId: string,
-  env: NodeJS.ProcessEnv,
-) {
   const agentDir = resolveAgentDir(cfg, agentId, env);
   const authStore = await loadAuthProfileStoreForSecretsRuntimeAsync(agentDir, {
     config: cfg,
@@ -122,9 +114,9 @@ export async function evaluateOpenAIAuth(
     return undefined;
   });
   if (!authStore) {
-    return undefined;
+    return false;
   }
-  return createModelAuthAvailabilityResolver({
+  const evaluation = createModelAuthAvailabilityResolver({
     cfg,
     agentId,
     agentDir,
@@ -132,4 +124,5 @@ export async function evaluateOpenAIAuth(
     env,
     externalCliProviderIds: ["openai"],
   }).evaluateModelAuth("openai", { modelId: LEGACY_MODEL_ID });
+  return evaluation.availability === true;
 }

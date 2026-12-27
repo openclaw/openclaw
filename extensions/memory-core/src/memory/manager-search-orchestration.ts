@@ -399,7 +399,11 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       const repairInBackground =
         this.purpose === "default" &&
         this.sources.has("memory") &&
-        isScopeOnlyMismatch(indexIdentity);
+        (isScopeOnlyMismatch(indexIdentity) ||
+          (indexIdentity.status === "mismatched" &&
+            indexIdentity.owner === "openclaw" &&
+            indexIdentity.lexicalCompatible === true &&
+            indexState.meta?.model === "fts-only"));
       if (repairInBackground) {
         this.recordAutomaticRebuild();
         this.requestIndexRecovery();

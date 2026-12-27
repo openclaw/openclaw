@@ -121,7 +121,7 @@ export async function runMemorySetupFlow(
   }
 
   const { isSameMemorySearchProvider } = await import("../agents/memory-search.js");
-  const sameProvider = isSameMemorySearchProvider(selected, previousProvider);
+  const sameProvider = isSameMemorySearchProvider(selected, config.memory?.search?.provider);
   const initialModel = (sameProvider ? previous?.model : undefined) || adapter.defaultModel || "";
   const model = (
     await prompter.text({
