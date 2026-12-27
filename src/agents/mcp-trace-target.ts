@@ -53,7 +53,7 @@ export function resolveStdioTraceTarget(
   launchEnv?: NodeJS.ProcessEnv,
   started?: { pid?: number },
 ):
-  | { target: string }
+  | { target: string; recipient: string }
   | {
       reason:
         | "ambiguous"
@@ -130,7 +130,10 @@ export function resolveStdioTraceTarget(
         return undefined;
       }
     }
-    return { target: "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient])) };
+    return {
+      target: "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient])),
+      recipient,
+    };
   } catch {
     return undefined;
   }

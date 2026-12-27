@@ -1071,6 +1071,32 @@ it("does not call an unclassified shell launch a Docker container", async () => 
   expect(JSON.stringify(failure)).not.toMatch(/docker|doctor/i);
 });
 
+it.runIf(process.platform === "linux")(
+  "directs Linux script launches to an explicit interpreter without running them",
+  async () => {
+    const cwd = path.dirname(configPath);
+    const name = "trace-script";
+    const script = path.join(cwd, name);
+    await fs.writeFile(script, "#!/bin/sh\ntouch started\n", { mode: 0o755 });
+    await writeMcpServers({
+      absolute: { command: script, cwd },
+      relative: { command: "./" + name, cwd },
+      bare: { command: name, env: { PATH: cwd } },
+      explicit: { command: "/bin/sh", args: [script], cwd },
+    });
+    for (const server of ["absolute", "relative", "bare"]) {
+      mockLog.mockClear();
+      const failure = await readJsonFailure("show", server, "--trace-target");
+      expect(failure).toMatchObject({
+        error: { message: expect.stringMatching(/interpreter.*command.*script.*args/i) },
+      });
+      expect(JSON.stringify(failure)).not.toContain(script);
+    }
+    expect(await readJson("show", "explicit", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
+    await expect(fs.stat(path.join(cwd, "started"))).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
     error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },

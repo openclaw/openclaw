@@ -1,4 +1,6 @@
+import { constants, open } from "node:fs/promises";
 import path from "node:path";
+import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeStringifiedOptionalString,
@@ -79,6 +81,19 @@ const traceTargetHints = {
 
 const PROBE_ONLINE_ALTERNATIVE =
   "Probing a server needs the Gateway stopped. Save without probing (mcp add --no-probe, or mcp configure without --probe) to use the running Gateway.";
+
+async function isLinuxScript(recipient: string): Promise<boolean> {
+  const handle = await open(
+    recipient,
+    constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+  );
+  try {
+    const prefix = Buffer.alloc(2);
+    return (await readFileWindowFully(handle, prefix, 0)) === 2 && prefix.toString() === "#!";
+  } finally {
+    await handle.close();
+  }
+}
 
 function fail(message: string, json?: boolean): never {
   if (json) {
@@ -525,6 +540,21 @@ export function registerMcpCli(program: Command) {
             : resolveStdioTraceTarget(name, server);
         if (resolved && "reason" in resolved) {
           fail(traceTargetHints[resolved.reason], opts.json);
+        }
+        if (process.platform === "linux" && resolved && "recipient" in resolved) {
+          const script = await isLinuxScript(resolved.recipient).catch(() => undefined);
+          if (script === undefined) {
+            fail(
+              "Cannot inspect the Linux executable for trace sharing. Check its file permissions. Local MCP spans are still available.",
+              opts.json,
+            );
+          }
+          if (script) {
+            fail(
+              "Linux runs this script through an interpreter. Set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+              opts.json,
+            );
+          }
         }
         const target = resolved?.target;
         if (!target) {
