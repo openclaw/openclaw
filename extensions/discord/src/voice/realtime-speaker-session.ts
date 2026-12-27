@@ -644,10 +644,7 @@ export class DiscordRealtimeSpeakerSession {
 
   private recordQuestionFinal(text: string): DiscordRealtimeRecordingInput | undefined {
     const input = this.pendingQuestions.shift();
-    const stored = this.recording.transcript(
-      text,
-      this.responseInput === input ? input : undefined,
-    );
+    const stored = this.recording.transcript(text);
     if (input) {
       if (stored) {
         this.questionWrites.set(input, stored);

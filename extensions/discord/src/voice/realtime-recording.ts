@@ -94,7 +94,6 @@ export class DiscordRealtimeRecordingInput {
 
 export class DiscordRealtimeRecording {
   private readonly inputs = new Map<DiscordRealtimeRecordingInput, number>();
-  private readonly inputOrder = new WeakMap<DiscordRealtimeRecordingInput, number>();
   private nextInput = 0;
   private capture: Capture;
   private speaker: { id: string; label: string } | undefined;
@@ -154,12 +153,11 @@ export class DiscordRealtimeRecording {
       void this.publish();
     };
     this.inputs.set(input, ++this.nextInput);
-    this.inputOrder.set(input, this.nextInput);
     input.onChange = changed;
     changed();
   }
 
-  transcript(text: string, input?: DiscordRealtimeRecordingInput): Promise<void> | undefined {
+  transcript(text: string): Promise<void> | undefined {
     if (this.stopped || !this.capture?.isCurrent() || !this.params.isCurrent()) {
       return;
     }
@@ -178,7 +176,7 @@ export class DiscordRealtimeRecording {
     const stored = createDeferred<void>();
     this.finals.push({
       stored,
-      throughInput: (input && this.inputOrder.get(input)) ?? this.nextInput,
+      throughInput: this.nextInput,
       text,
       bytes,
       ...(this.inputCount < 2 ? { startedAt: this.firstStartedAt } : {}),
