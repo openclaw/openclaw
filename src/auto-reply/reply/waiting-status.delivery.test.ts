@@ -1,5 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  clearGeneratedMediaTaskActivity,
+  createMediaGenerationOperation,
+  updateMediaGenerationOperation,
+} from "../../agents/media-generation-activity.js";
+import { resetGeneratedMediaTaskActivityForTests } from "../../agents/media-generation-activity.test-support.js";
 import { SubagentRegistryWriteError } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import type * as SubagentRegistry from "../../agents/subagents/registry/subagent-registry.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -169,6 +175,38 @@ it.each([
 });
 
 describe.each(["ordinary", "queued"] as const)("%s waiting status delivery", (lane) => {
+  it("shows a failed image once on a draft without its own failure text", async () => {
+    onTestFinished(resetGeneratedMediaTaskActivityForTests);
+    const requesterSessionKey = "agent:main:discord:default:direct:42";
+    context.runtimePolicySessionKey = requesterSessionKey;
+    context.followupRun.run.runtimePolicySessionKey = requesterSessionKey;
+    result.acceptedSessionSpawns = [];
+    result.meta = { durationMs: 0, continuationPending: true };
+    createMediaGenerationOperation({
+      taskId: "waiting-image",
+      runId: "waiting-image",
+      requesterSessionKey,
+      requesterAgentId: context.followupRun.run.agentId,
+      taskKind: "image_generation",
+      sourceId: "image_generate:test",
+      task: "draw a tree",
+      status: "running",
+    });
+
+    const [payload] = await prepare(lane);
+    const draft = { push: vi.fn(), retire: vi.fn() };
+    expect(getReplyPayloadMetadata(payload ?? {})?.progressContinuation?.adopt(draft)).toBe(true);
+    updateMediaGenerationOperation("waiting-image", { status: "failed", endedAt: Date.now() });
+    clearGeneratedMediaTaskActivity("waiting-image");
+
+    expect(draft.push.mock.calls.map(([item]) => [item.itemId, item.status])).toEqual([
+      ["waiting-image", "running"],
+      ["waiting-image", "failed"],
+    ]);
+    expect(draft.push.mock.contexts.every((receiver) => receiver === draft)).toBe(true);
+    expect(draft.retire).not.toHaveBeenCalled();
+  });
+
   it.each(["required", "optional"] as const)(
     "honors %s waiting replies without newly spawned children",
     async (expectation) => {

@@ -329,10 +329,18 @@ export async function resolveFollowupDeliveryDecision(params: {
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
   if (waitingStatusPayload) {
+    const { run } = turn.queued;
+    const mediaSessionKey = waitingStatusParams.mediaContinuation
+      ? (run.runtimePolicySessionKey ??
+        (turn.session.kind === "session" ? turn.session.key : run.sessionKey))
+      : undefined;
     await attachWaitingStatusProgressContinuation({
       payload: waitingStatusPayload,
       runId: execution.runId,
       acceptedSessionSpawns: result.acceptedSessionSpawns,
+      mediaRequester: mediaSessionKey
+        ? { sessionKey: mediaSessionKey, agentId: run.agentId }
+        : undefined,
       operation: turn.operation,
     });
   }
