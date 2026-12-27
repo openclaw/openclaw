@@ -26,6 +26,7 @@ import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
+import * as worktreeCheckout from "./checkout.js";
 import { gitIdentity, isWorktreeAdd } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
@@ -479,6 +480,33 @@ exec git-upload-pack "$1"
       }
     });
 
+    it.each([0, 1])("refuses a truncated settings read with exit code %i", async (code) => {
+      const lock = await holdLock();
+      const run = commandRunner.runCommandWithTimeout;
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) =>
+          args[0].includes("^branch\\.")
+            ? createCommandResult({
+                code,
+                stdout: "branch.main.remote\n",
+                stdoutTruncatedBytes: 32,
+              })
+            : await run(...args),
+        );
+      await expect(
+        service.create({ repoRoot: repo, name: "config-truncated", baseRef: "origin/main" }),
+      ).rejects.toThrow(
+        /could not lock config file[\s\S]*saved branch settings could not be read/u,
+      );
+      expect(registrations(command)).toEqual(["create"]);
+      expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-truncated")).toBe(
+        await git(repo, "rev-parse", "origin/main"),
+      );
+      expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-truncated");
+      expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+    });
+
     it("names the kept branch and a retry that works while the config stays locked", async () => {
       await addRemote(root, repo);
       await git(repo, "config", "branch.openclaw/config-kept.pushRemote", "origin");
@@ -702,6 +730,40 @@ exec git-upload-pack "$1"
       } finally {
         await fs.rm(lock, { force: true });
       }
+    });
+
+    it("reports the failed attach outcome alongside the original config lock", async () => {
+      const lock = await holdLock();
+      const run = commandRunner.runCommandWithTimeout;
+      const add = vi.spyOn(worktreeCheckout, "addManagedWorktree");
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (...args) =>
+          isWorktreeAdd(args[0]) && !args[0].includes("-b")
+            ? createCommandResult({
+                code: null,
+                signal: "SIGTERM",
+                termination: "signal",
+                cleanup: "forced",
+                stderr: "attach interrupted\n",
+              })
+            : await run(...args),
+        );
+      await expect(
+        service.create({ repoRoot: repo, name: "config-interrupted", baseRef: "origin/main" }),
+      ).rejects.toThrow(
+        /signal SIGTERM[\s\S]*could not lock config file[\s\S]*attach interrupted[\s\S]*different worktree name/u,
+      );
+      await expect(add.mock.results[0]?.value).resolves.toMatchObject({
+        code: null,
+        termination: "signal",
+        cleanup: "forced",
+      });
+      expect(registrations(command)).toEqual(["create", "attach"]);
+      expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-interrupted")).toBe(
+        await git(repo, "rev-parse", "origin/main"),
+      );
+      expect(await fs.readFile(lock, "utf8")).toBe("held\n");
     });
 
     it("registers nothing when the caller aborts as the locked create returns", async () => {

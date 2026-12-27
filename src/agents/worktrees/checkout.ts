@@ -3,7 +3,10 @@ import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
-import { lstatIfExists } from "../../infra/path-existence.js";
+import {
+  lstatIfExists,
+  resolveIdentityPathViaExistingAncestor,
+} from "../../infra/path-existence.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -437,7 +440,11 @@ async function savedBranchSettings(
     ...options,
     baseEnv,
   });
-  if (keys.code !== 0 && keys.code !== 1) {
+  if (
+    keys.termination !== "exit" ||
+    (keys.code !== 0 && keys.code !== 1) ||
+    keys.stdoutTruncatedBytes
+  ) {
     return "its saved branch settings could not be read";
   }
   const prefix = `branch.${branch}.`;
@@ -481,9 +488,6 @@ async function attachConfigLockedBranch(
       checkoutGitOptions(input, 0),
     ),
   );
-  if (result.code !== 0) {
-    return undefined;
-  }
   return { result, commit };
 }
 
@@ -560,6 +564,18 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     if (attached && "refusal" in attached) {
       added = { ...added, stderr: `${added.stderr.trimEnd()}\n${attached.refusal}\n` };
     } else if (attached) {
+      if (attached.result.code !== 0) {
+        return {
+          ...attached.result,
+          stderr: [
+            lockFailure.stderr.trimEnd(),
+            attached.result.stderr.trimEnd(),
+            `Check the worktree registration and branch ${createdBranch} before retrying. If the branch still exists, use a different worktree name or omit the name to generate one.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        };
+      }
       added = attached.result;
       attachedCommit = attached.commit;
     }
@@ -575,10 +591,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const relative = path.relative(input.repoRoot, absolute);
   const gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
+  const attachedDestination = attachedCommit ? await fs.realpath(input.destination) : undefined;
   const readAttachedRegistration = async (commandOptions: Parameters<typeof requireGit>[2]) => {
-    const destination = await fs.realpath(input.destination);
     for (const entry of await listGitWorktrees(input.repoRoot, commandOptions)) {
-      if ((await fs.realpath(entry.path).catch(() => entry.path)) === destination) {
+      if ((await resolveIdentityPathViaExistingAncestor(entry.path)) === attachedDestination) {
         return `${entry.head ?? ""}\n${entry.branch ?? "HEAD"}`;
       }
     }
@@ -601,7 +617,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   if (!commit || headRef !== expectedHeadRef || (registeredCommit && commit !== registeredCommit)) {
     throw new Error("Worktree registration changed during creation; preserve it for recovery.");
   }
-  const options = { ...input, base: commit };
+  const options = { ...input, base: commit, destination: attachedDestination ?? input.destination };
   let preserve = false;
   let keepBranch = false;
   let materializationStarted = false;
