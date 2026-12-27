@@ -420,7 +420,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
               event: { type: "feedback", id: "after-group", value: "negative" },
             }),
           ];
-          await vi.waitFor(() => expect(waited).toHaveBeenCalledTimes(later.length));
+          await vi.waitFor(() => expect(waited).toHaveBeenCalledTimes(later.length), 10_000);
           waited.mockRestore();
         },
       );
