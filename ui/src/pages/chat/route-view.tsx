@@ -1,19 +1,23 @@
 import type { RouteMatch } from "@openclaw/uirouter";
-import { Match, Show, Switch } from "solid-js";
+import { lazy, Loading, Match, Show, Switch } from "solid-js";
 import { bootComposerElement, retireBootComposer } from "../../app/boot-composer.ts";
 import { HomeSessionUnavailable } from "../../components/home-session-unavailable.tsx";
 import { PanelErrorState } from "../../components/solid/lazy-view-error.tsx";
 import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
+import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import "./chat-page.tsx";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type { ChatPageProps } from "./chat-page-types.ts";
 import type { ChatRouteData } from "./route-loader.ts";
-import { SavedChatPreview } from "./saved-chat-preview.tsx";
 import { SessionRouteChoices } from "./session-route-choices.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
+
+const SavedChatPreview = lazy(() => import("./saved-chat-preview.tsx"), {
+  export: "SavedChatPreview",
+});
 
 const CHAT_PAGE_OWNER_KEY = "chat-page";
 const SAVED_CHAT_PREVIEW_OWNER_KEY = "saved-chat-preview";
@@ -114,7 +118,13 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
       <Match when={unavailableHome()}>
         {(data) => <HomeSessionUnavailable agentId={data().agentId} />}
       </Match>
-      <Match when={preview()}>{(data) => <SavedChatPreview data={data()} />}</Match>
+      <Match when={preview()}>
+        {(data) => (
+          <Loading fallback={<LoadingState route composer />}>
+            <SavedChatPreview data={data()} />
+          </Loading>
+        )}
+      </Match>
       <Match when={session()}>
         {(data) => (
           <openclaw-chat-page prop:data={data()} prop:presented={props.presented !== false} />
