@@ -427,7 +427,7 @@ export async function runAcpAgentCommand(params: {
     cfg: params.cfg,
     deps: params.deps,
     runtime: params.runtime,
-    opts: params.opts,
+    opts: resultStatus === "cancelled" ? { ...params.opts, deliver: false } : params.opts,
     outboundSession: params.outboundSession,
     sessionEntry,
     result,
