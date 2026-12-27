@@ -839,11 +839,37 @@ class ChatCompletedWorkLayoutTest {
     capture("quiet-poll-output")
     poll.performClick()
     quiet.performClick()
-    for ((prefix, secondRun, visible) in listOf(Triple("same", "read-run", false), Triple("cross", "other-run", true), Triple("live", null, true))) {
+    for ((prefix, secondRun, expectedSummary) in listOf(
+      Triple("same", "read-run", null),
+      Triple("cross", "other-run", "Read files"),
+      Triple("suppressed-unknown", "read-run", "Outcome unknown"),
+      Triple("suppressed-skipped", "read-run", "Read draft (skipped)"),
+      Triple("live", null, "File reads"),
+    )) {
       val firstRun = if (prefix == "live") null else "read-run"
-      showToolResults(
+      val suppressedReceipt = prefix.startsWith("suppressed-")
+      val callId = if (suppressedReceipt) "$prefix-read" else "shared-read"
+      val firstTitle =
+        when (prefix) {
+          "suppressed-unknown" -> "Outcome unknown"
+          "suppressed-skipped" -> "Read draft"
+          else -> "Read file"
+        }
+      val firstStatus =
+        when (prefix) {
+          "suppressed-unknown" -> "null"
+          "suppressed-skipped" -> "\"skipped\""
+          else -> "\"completed\""
+        }
+      val receiptItems =
+        if (suppressedReceipt) {
+          """[{"itemId":"tool:receipt","toolCallId":"$callId","name":"read","kind":"tool","phase":"end","title":"Read receipt","status":"completed","suppressChannelProgress":true}]"""
+        } else {
+          "[]"
+        }
+      val rows =
         listOf(
-          toolResult("$prefix-first", "read", "First read detail", false, toolCallId = "shared-read", runId = firstRun),
+          toolResult("$prefix-first", "read", "First read detail", false, toolCallId = callId, runId = firstRun),
           buildJsonObject {
             put("role", "assistant")
             put("content", "Checking the read again")
@@ -857,20 +883,25 @@ class ChatCompletedWorkLayoutTest {
               },
             )
           },
-          toolResult("$prefix-second", "read", "Second read detail", false, toolCallId = "shared-read", runId = secondRun),
-        ),
-        activity =
-          if (prefix == "live") {
-            null
-          } else {
-            Json
-              .parseToJsonElement(
-                """[{"messageId":"$prefix-first","items":[{"itemId":"tool:shared-read","toolCallId":"shared-read","name":"read","kind":"tool","phase":"end","title":"Read file","status":"completed"}]},{"messageId":"$prefix-second","items":[]}]""",
-              ).jsonArray
-          },
-      )
-      if (visible) {
-        composeRule.onNode(hasClickAction() and hasText(if (prefix == "live") "File reads" else "Read files")).assertIsDisplayed()
+          toolResult("$prefix-second", "read", "Second read detail", false, toolCallId = callId, runId = secondRun),
+        )
+      val activity =
+        if (prefix == "live") {
+          null
+        } else {
+          Json
+            .parseToJsonElement(
+              """[{"messageId":"$prefix-first","items":[{"itemId":"tool:$callId","toolCallId":"$callId","name":"read","kind":"tool","phase":"end","title":"$firstTitle","status":$firstStatus}]},{"messageId":"$prefix-second","items":$receiptItems}]""",
+            ).jsonArray
+        }
+      if (suppressedReceipt) {
+        showToolResults(rows.take(1), activity = JsonArray(checkNotNull(activity).take(1)))
+        composeRule.onNode(hasClickAction() and hasText(checkNotNull(expectedSummary))).assertIsDisplayed()
+      }
+      showToolResults(rows, activity = activity)
+      if (suppressedReceipt) capture("$prefix-after-receipt")
+      if (expectedSummary != null) {
+        composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed().assert(hasText(expectedSummary))
       } else {
         composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed()
         composeRule.onNodeWithText("Read files").assertDoesNotExist()

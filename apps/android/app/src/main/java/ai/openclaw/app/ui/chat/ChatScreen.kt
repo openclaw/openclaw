@@ -2835,13 +2835,16 @@ private fun ToolActivityDisclosure(
   fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val tools = item.tools.map { it.activity }
   val summaryTools =
-    item.tools.groupBy { it.identity }.map { (identity, rows) ->
-      val live = item.liveTools[identity]
-      when (live?.activity?.status) {
-        "failed", "blocked", "skipped" -> rows.first()
-        else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
+    item.tools
+      .filterNot { it.activity.activity?.suppressChannelProgress == true }
+      .groupBy { it.identity }
+      .map { (identity, rows) ->
+        val live = item.liveTools[identity]
+        when (live?.activity?.status) {
+          "failed", "blocked", "skipped" -> rows.first()
+          else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
+        }
       }
-    }
   val summary =
     completedToolGroupSummary(summaryTools) { tool ->
       tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning() != false
