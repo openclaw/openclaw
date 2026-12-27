@@ -15,7 +15,6 @@ import {
   resolveSandboxScope,
 } from "../agents/sandbox/config-contract.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
 import {
   isToolPolicyPath,
@@ -45,6 +44,7 @@ import { findLegacyConfigRuleIssues } from "./legacy.shared.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import { createModelPolicyRefValidator } from "./model-policy-ref.js";
 import { isBuiltInModelProviderOverlayId } from "./model-provider-overlay-ids.js";
+import { formatConfigRecoveryCommand } from "./recovery-command.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import { collectRawBundledChannelConfigIssues } from "./validation-channel-rules.js";
 import {
@@ -77,7 +77,7 @@ export function collectRedactPatternWarnings(
           : "Rewrite the nested repetition, for example (a+)+ as a+";
       warnings.push({
         path: `logging.redactPatterns.${index}`,
-        message: `Redaction pattern is ignored (${compiled.reason}); values it should mask stay visible in logs and diagnostics. ${repair}, then run ${formatRecoveryCommand("openclaw config validate", env)} again.`,
+        message: `Redaction pattern is ignored (${compiled.reason}); values it should mask stay visible in logs and diagnostics. ${repair}, then run ${formatConfigRecoveryCommand("openclaw config validate", env)} again.`,
       });
     }
   });
@@ -434,7 +434,7 @@ function collectSandboxContainerEnvIssues(
             path: issuePath,
             message:
               `${backendName} sandbox backend requires portable environment names and single-line, non-NUL values because the secure env-file transport is line-delimited. ` +
-              `${remediation} SSH/OpenShell backends may keep multiline values. Run ${formatRecoveryCommand("openclaw doctor", cliEnv)} to report the invalid path; manual remediation is required.`,
+              `${remediation} SSH/OpenShell backends may keep multiline values. Run ${formatConfigRecoveryCommand("openclaw doctor", cliEnv)} to report the invalid path; manual remediation is required.`,
           },
           pathSegments,
         ),

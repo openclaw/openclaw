@@ -1,8 +1,9 @@
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { findJsonRootSuffix } from "../config/io.recovery.js";
+import { formatConfigRecoveryCommand } from "../config/recovery-command.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
-import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
+import { formatCliCommand } from "./command-format.js";
 
 export function formatConfigSourceRepairHint(
   snapshot: ConfigFileSnapshot,
@@ -16,7 +17,7 @@ export function formatConfigSourceRepairHint(
     return "Fix the include error shown above.";
   }
   if (!recoveryFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)) {
-    return `Try ${formatRecoveryCommand("openclaw doctor --fix")} to remove the extra text before the config.`;
+    return `Try ${formatConfigRecoveryCommand("openclaw doctor --fix")} to remove the extra text before the config.`;
   }
   return formatUnparseableConfigNextSteps(snapshot.path, recoveryFailed);
 }
@@ -44,7 +45,7 @@ export function formatInvalidConfigRepairHint(
   }
   return isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
     ? formatPluginPackagingRuntimeOutputRecoveryHint()
-    : `Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` ${doctorMessage}`;
+    : `Run \`${formatConfigRecoveryCommand("openclaw doctor --fix")}\` ${doctorMessage}`;
 }
 
 export function formatInvalidConfigRecoveryHint(): string {

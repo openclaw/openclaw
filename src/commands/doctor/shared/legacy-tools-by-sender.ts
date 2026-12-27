@@ -1,13 +1,13 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../../config/bundled-channel-config-metadata.generated.js";
 import type { LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
+import { formatConfigRecoveryCommand } from "../../../config/recovery-command.js";
 import type { ConfigValidationIssue } from "../../../config/types.openclaw.js";
 import { parseToolsBySenderTypedKey } from "../../../config/types.tools.js";
 import { visitAgentConfigScopes } from "./legacy-config-record-shared.js";
 
 function migrationMessage() {
-  return `Untyped toolsBySender keys are retired. Run "${formatRecoveryCommand("openclaw doctor --fix")}" to migrate them to id: entries.`;
+  return `Untyped toolsBySender keys are retired. Run "${formatConfigRecoveryCommand("openclaw doctor --fix")}" to migrate them to id: entries.`;
 }
 
 type SenderPolicyScope = { parent: Record<string, unknown>; path: string };

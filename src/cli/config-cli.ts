@@ -19,6 +19,7 @@ import {
   resolveIsConfigReadOnly,
   resolveIsNixMode,
 } from "../config/paths.js";
+import { formatConfigRecoveryCommand } from "../config/recovery-command.js";
 import { danger, success, warn } from "../globals.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -33,7 +34,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatConcreteConfigPath, parseConcreteConfigPathTokens } from "../shared/dot-path.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { shortenHomePath } from "../utils.js";
-import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
+import { formatCliCommand } from "./command-format.js";
 import type {
   ConfigMutationOptions,
   ConfigPatchOptions,
@@ -554,7 +555,7 @@ export function registerConfigCli(program: Command) {
           } else {
             runtime.error(danger(`Config file not found: ${formatConfigFilePath(outputPath)}`));
             runtime.error(
-              `Create one with ${formatRecoveryCommand("openclaw onboard")} or run ${formatRecoveryCommand("openclaw doctor --fix")}.`,
+              `Create one with ${formatConfigRecoveryCommand("openclaw onboard")} or run ${formatConfigRecoveryCommand("openclaw doctor --fix")}.`,
             );
           }
           exitCliAfterOutput(runtime, 1);
@@ -601,7 +602,7 @@ export function registerConfigCli(program: Command) {
               formatInvalidConfigRepairHint(snapshot, "to repair, or fix the keys above manually."),
             );
             runtime.error(
-              `Run ${formatRecoveryCommand("openclaw config schema")} to inspect supported settings and values, then rerun ${formatRecoveryCommand("openclaw config validate")}.`,
+              `Run ${formatConfigRecoveryCommand("openclaw config schema")} to inspect supported settings and values, then rerun ${formatConfigRecoveryCommand("openclaw config validate")}.`,
             );
           }
           exitCliAfterOutput(runtime, 1);

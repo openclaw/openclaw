@@ -94,7 +94,7 @@ it("accepts provider ids registered by installed plugin manifests", () => {
 it.each([
   [
     "Brave",
-    missingPlugins,
+    { ...missingPlugins, env: {} },
     'web_search provider is not available: Brave (install or enable plugin "brave", then run openclaw doctor --fix)',
     ["brave"],
   ],

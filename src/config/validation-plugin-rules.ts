@@ -4,7 +4,6 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { planManifestModelCatalogSuppressions } from "../model-catalog/index.js";
 import { isExplicitPluginDisableMarker, normalizePluginId } from "../plugins/config-state.js";
@@ -31,6 +30,7 @@ import { listCronDefaultDestinationChannels } from "./cron-default-destinations.
 import { resolveConfigWidePluginManifestRegistry } from "./io.plugin-metadata.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import { collectMcpTransportIssues } from "./mcp-config-normalize.js";
+import { formatConfigRecoveryCommand } from "./recovery-command.js";
 import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import {
@@ -97,7 +97,7 @@ export function validatePreparedConfigWithPlugins(
     installedPluginRecordIds?: ReadonlySet<string>;
   },
 ): ValidateConfigWithPluginsResult {
-  const doctorFix = () => formatRecoveryCommand("openclaw doctor --fix", opts.env);
+  const doctorFix = () => formatConfigRecoveryCommand("openclaw doctor --fix", opts.env);
   const workshopPolicy = projectSkillWorkshopPluginPolicy(authoredRaw);
   const raw = workshopPolicy.config;
   const parsedConfig = projectSkillWorkshopPluginPolicy(authoredParsedConfig).config;

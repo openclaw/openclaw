@@ -75,6 +75,33 @@ async function getError(field: string, json: boolean): Promise<string> {
 }
 
 describe("config cli integration", () => {
+  it.each([
+    { profile: undefined, variable: "OPENCLAW_PROFILE", cli: "openclaw" },
+    { profile: "default", variable: "OPENCLAW_CONTAINER_HINT", cli: "openclaw --profile default" },
+  ])(
+    "ignores config-supplied $variable in validation advice",
+    async ({ profile, variable, cli }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      try {
+        const env = { vars: { [variable]: "other" } };
+        const mcp = { servers: { docs: { command: "echo", disabled: true } } };
+        await withConfig(JSON.stringify({ env, mcp }), async () => {
+          await reject(run("validate", "--json"));
+          const failure = JSON.parse(logs[0] ?? "");
+          expect(failure.issues[0].message).toContain(`"${cli} doctor --fix"`);
+          expect(failure.repairHint).toContain(`${cli} doctor --fix`);
+        });
+        await withConfig(JSON.stringify({ env, logging: { redactPatterns: ["["] } }), async () => {
+          await run("validate");
+          expect(logs.join("\n")).toContain(`run ${cli} config validate again`);
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each(["restore", "empty external replacement"])(
     "openclaw config set reports owned root removal with %s",
     async (recovery) => {
