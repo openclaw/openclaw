@@ -193,6 +193,10 @@ async function readConfigPreflightSnapshot(
               captured.snapshot,
               heartbeatMigration,
               env,
+              undefined,
+              (issues) => {
+                result = { ...result, snapshot: { ...result.snapshot, issues } };
+              },
             );
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
