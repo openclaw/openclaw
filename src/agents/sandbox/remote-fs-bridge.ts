@@ -128,7 +128,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
-  }): Promise<string[]> {
+  }): Promise<[string, ...string[]]> {
     const target = this.resolveTarget(params);
     if (await this.remotePathIsDirectory(target.containerPath, params.signal)) {
       const canonical = await this.resolveCanonicalPath({
@@ -166,8 +166,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     selectedPolicyPath: string,
     signal?: AbortSignal,
     leafBasename?: string,
-  ): Promise<string[]> {
-    const paths = [selectedPolicyPath];
+  ): Promise<[string, ...string[]]> {
+    const paths: [string, ...string[]] = [selectedPolicyPath];
     for (const mount of this.getMounts()) {
       const canonicalRoot = await this.resolveCanonicalPath({
         containerPath: mount.containerRoot,
@@ -181,6 +181,15 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }
       const basePolicyPath =
         relative === "" ? mount.containerRoot : path.posix.join(mount.containerRoot, relative);
+      const candidateCanonical = await this.resolveCanonicalPath({
+        containerPath: basePolicyPath,
+        mountRootPath: mount.containerRoot,
+        action: "authorize file reads",
+        signal,
+      });
+      if (candidateCanonical.canonicalPath !== canonicalDirectoryPath) {
+        continue;
+      }
       const policyPath = leafBasename
         ? path.posix.join(basePolicyPath, leafBasename)
         : basePolicyPath;

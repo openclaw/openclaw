@@ -47,7 +47,7 @@ export type CopySourceAdmission = {
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
-  }): Promise<string[]>;
+  }): Promise<[string, ...string[]]>;
   readDirectory(params: {
     filePath: string;
     cwd?: string;

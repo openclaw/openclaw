@@ -113,13 +113,15 @@ async function authorizePhysicalCopySourceReadPath(
     const policyPaths = resolveCopySourcePolicyPaths
       ? await resolveCopySourcePolicyPaths({ filePath: sourcePath, signal })
       : [await resolveCopySourcePolicyPath!({ filePath: sourcePath, signal })];
-    if (policyPaths.length === 0) {
-      return {};
-    }
     const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
+    if (!requiredPolicyPath) {
+      throw new Error(
+        `Cannot authorize copy source ${sourcePath}: copy source admission returned no policy path.`,
+      );
+    }
     assertResolvedFsSandboxAccess(policy, [
       { path: sourcePath, access: "read" },
-      { path: requiredPolicyPath!, access: "read" },
+      { path: requiredPolicyPath, access: "read" },
     ]);
     for (const alternatePolicyPath of alternatePolicyPaths) {
       assertNoExplicitFsSandboxReadDeny(policy, alternatePolicyPath);

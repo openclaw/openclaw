@@ -257,7 +257,8 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       copyFile,
       copySourceAdmission: {
         resolvePolicyPath: async () => "/workspace/public/dir",
-        resolvePolicyPaths: async () => ["/workspace/public/dir", "/workspace/private/dir"],
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/private/dir"] as [string, ...string[]],
         readDirectory,
       },
       resolvePinnedMutationTarget: async ({ filePath }) => ({
@@ -287,7 +288,8 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       copyFile,
       copySourceAdmission: {
         resolvePolicyPath: async () => "/workspace/public/dir",
-        resolvePolicyPaths: async () => ["/workspace/public/dir", "/workspace/agent/dir"],
+        resolvePolicyPaths: async () =>
+          ["/workspace/public/dir", "/workspace/agent/dir"] as [string, ...string[]],
         readDirectory,
       },
       resolvePinnedMutationTarget: async ({ filePath }) => ({
@@ -299,10 +301,13 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     await expect(
       copy(socket, "public/dir", "public/backup", {
         recursive: true,
-        sandbox: makeWorkspacePolicy({
-          type: "path",
-          path: "file:///workspace/private",
-          access: "deny",
+        sandbox: codexFsSandboxContext({
+          entries: [
+            {
+              path: { type: "path", path: "file:///workspace/public" },
+              access: "write",
+            },
+          ],
         }),
       }),
     ).resolves.toEqual({});
@@ -310,6 +315,31 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       filePath: "/workspace/public/dir",
       expectedPolicyPath: "/workspace/public/dir",
     });
+  });
+
+  it("rejects an opted-in copy admission with no policy path", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPath: async () => "",
+        resolvePolicyPaths: async () => [] as unknown as [string, ...string[]],
+        readDirectory,
+      },
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("copy source admission returned no policy path");
+    expect(readDirectory).not.toHaveBeenCalled();
   });
 
   it("preserves the requested source entry kind for recursive copy", async () => {

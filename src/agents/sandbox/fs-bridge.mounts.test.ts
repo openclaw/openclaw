@@ -190,6 +190,24 @@ describe("sandbox effective filesystem mounts", () => {
     });
   });
 
+  it("excludes policy paths shadowed by deeper mounts", async () => {
+    await withTempDir("openclaw-shadowed-policy-", async (workspace) => {
+      const other = path.join(path.dirname(workspace), `${path.basename(workspace)}-other`);
+      await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+      await fs.mkdir(other, { recursive: true });
+      await fs.writeFile(path.join(workspace, "reports/summary.txt"), "workspace");
+      await fs.writeFile(path.join(other, "summary.txt"), "other");
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, {
+          binds: [`${workspace}:/data:rw`, `${other}:/data/reports:rw`],
+        }),
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths!({ filePath: "reports/summary.txt" }),
+      ).resolves.toEqual(["/workspace/reports/summary.txt"]);
+    });
+  });
+
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));

@@ -218,12 +218,12 @@ export class SandboxFsPathGuard {
   async resolveReadPolicyPaths(
     target: SandboxResolvedFsPath,
     signal?: AbortSignal,
-  ): Promise<string[]> {
+  ): Promise<[string, ...string[]]> {
     const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
     const observedPath = await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath);
     const first = this.policyPathForCanonicalHostIdentity(resolved.target, observedPath);
     const canonicalHostPath = normalizeSandboxHostPath(observedPath);
-    const paths = [first];
+    const paths: [string, ...string[]] = [first];
     for (const mount of this.mountsByContainer) {
       if (!isPathInside(mount.canonicalHostRoot, canonicalHostPath)) {
         continue;
@@ -234,6 +234,27 @@ export class SandboxFsPathGuard {
           ? path.posix.join(mount.containerRoot, ...relative.split(path.sep))
           : mount.containerRoot,
       );
+      const effectiveMount = this.resolveMountByContainerPath(policyPath);
+      if (!effectiveMount) {
+        continue;
+      }
+      const effectiveRelative = path.posix.relative(effectiveMount.containerRoot, policyPath);
+      if (relativePathEscapesContainerRoot(effectiveRelative)) {
+        continue;
+      }
+      const effectiveHostPath = path.resolve(
+        effectiveMount.hostRoot,
+        ...effectiveRelative.split("/"),
+      );
+      const effectiveCanonicalHostPath = normalizeSandboxHostPath(
+        resolveSandboxHostPathViaExistingAncestor(effectiveHostPath),
+      );
+      if (
+        getSandboxHostPathPolicyKey(effectiveCanonicalHostPath) !==
+        getSandboxHostPathPolicyKey(canonicalHostPath)
+      ) {
+        continue;
+      }
       if (!paths.includes(policyPath)) {
         paths.push(policyPath);
       }
