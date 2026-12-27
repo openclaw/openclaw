@@ -1893,6 +1893,28 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
   });
 
+  it("checks nested manual holds before dating a proof release from a later push witness", () => {
+    const seed = handOff(snapshot(), DECISION, firstProof);
+    seed.pr.labels = ["stale"];
+    seed.pr.head.sha = "b".repeat(40);
+    Object.assign(seed.workflowRuns[0], {
+      head_sha: seed.pr.head.sha,
+      created_at: RECENT,
+      pull_requests: [{ number: seed.pr.number }],
+    });
+    seed.timeline.push(statusEvent(DECISION, "2026-10-12T00:00:00Z", "unlabeled"));
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal(evaluateItem(seed, NOW).eligibleAt, new Date(due).toISOString());
+    assert.equal(evaluateItem(seed, due).action, "warn");
+    seed.timeline.splice(
+      1,
+      0,
+      { ...statusEvent(READY, "2026-10-05T00:00:00Z"), actor: human },
+      statusEvent(READY, "2026-10-10T00:00:00Z", "unlabeled"),
+    );
+    assert.equal(evaluateItem(seed, due).reason, "unknown-maintainer-handoff");
+  });
+
   it("rejects a previous head assignment published after the label was removed", () => {
     const at = "2026-10-03T00:00:00Z";
     const seed = handOff(snapshot(), DECISION, at);

@@ -738,7 +738,7 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
     }
   }
   let released = after;
-  let overlap = after;
+  let overlap = after || Infinity;
   for (const [status, entry] of applied) {
     if (status !== READY_FOR_MAINTAINER) {
       overlap = Math.min(overlap, time(entry.created_at));
@@ -746,11 +746,11 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   }
   for (const interval of intervals.toReversed()) {
     const cleared = time(interval.event.created_at);
-    if (interval.status !== READY_FOR_MAINTAINER && cleared >= after && interval.applied) {
+    if (interval.status !== READY_FOR_MAINTAINER && cleared >= released && interval.applied) {
       overlap = Math.min(overlap, interval.applied);
     }
     if (cleared <= released) {
-      if (!after || cleared <= overlap) {
+      if (cleared <= overlap) {
         break;
       }
       if (interval.status !== READY_FOR_MAINTAINER || !interval.manual) {
