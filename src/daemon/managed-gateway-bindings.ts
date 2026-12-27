@@ -90,7 +90,13 @@ function profileEnvFields(profile: string): GatewayServiceEnv {
 
 export async function discoverManagedGatewayBindings(
   env: Record<string, string | undefined>,
-  options: { requireComplete?: boolean; includeInvoking?: boolean } = {},
+  options: {
+    requireComplete?: boolean;
+    includeInvoking?: boolean;
+    observeInventory?: (
+      inventory: Awaited<ReturnType<typeof listManagedOpenClawGatewayServices>>,
+    ) => void;
+  } = {},
 ): Promise<ManagedGatewayBinding[]> {
   const results: ManagedGatewayBinding[] = [];
   const seen = new Set<string>();
@@ -114,7 +120,9 @@ export async function discoverManagedGatewayBindings(
     }
   }
   try {
-    const { services, errors } = await listManagedOpenClawGatewayServices(env);
+    const inventory = await listManagedOpenClawGatewayServices(env);
+    options.observeInventory?.(inventory);
+    const { services, errors } = inventory;
     if (options.requireComplete && errors.length > 0) {
       throw new Error("Managed Gateway inventory could not be completely inspected.");
     }
