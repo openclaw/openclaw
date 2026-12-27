@@ -2,11 +2,16 @@ use std::io::{self, BufRead, Read, Write};
 
 fn read_reply(input: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
-    input.take(33).read_line(&mut line)?;
+    if input.take(33).read_line(&mut line)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "input closed before reply",
+        ));
+    }
     line.strip_suffix('\n')
         .filter(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_owned)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing or invalid reply"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid reply"))
 }
 
 fn main() -> io::Result<()> {

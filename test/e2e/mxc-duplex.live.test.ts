@@ -147,7 +147,7 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
           expect(exit.exitCode, exit.stderr).toBe(outcome === "complete" ? 0 : 1);
         }
         if (outcome === "disconnect") {
-          expect(exit.stderr).toContain("missing or invalid reply");
+          expect(exit.stderr).toContain("input closed before reply");
         }
         await run.waitForExtinction?.();
       } finally {
