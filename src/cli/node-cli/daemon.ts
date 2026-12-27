@@ -170,13 +170,11 @@ function formatNodeServiceConfigMismatch(
 ): { message: string; hints: string[] } | undefined {
   const effectiveWorkingDirectory = effective?.workingDirectory;
   const launchOverride = effective?.managedOverrides?.launcher;
-  const launchers = [managed.programArguments, effective?.programArguments].map(
-    (args) => classifyNodeRunLauncher(args)?.kind,
-  );
+  const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
   if (
     launchOverride === "command" ||
     managed.environment?.OPENCLAW_WRAPPER?.trim() ||
-    launchers.some((kind) => kind && kind !== "standalone")
+    (launcher && launcher.kind !== "standalone")
   ) {
     return undefined;
   }

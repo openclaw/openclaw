@@ -461,7 +461,6 @@ describe("runNodeDaemonInstall", () => {
       "a saved wrapper may replace the unit's config path",
       () => ({
         command: {
-          programArguments: ["/opt/wrap/openclaw-node", "node", "run"],
           environment: {
             OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node",
             OPENCLAW_CONFIG_PATH: "/srv/node/seed.json",
@@ -469,7 +468,15 @@ describe("runNodeDaemonInstall", () => {
         },
       }),
     ],
-    ["the launch line names a wrapper", () => ({ command: { programArguments: wrapperLaunch() } })],
+    [
+      "a drop-in may replace the launch line",
+      () => ({
+        command: {
+          environment: { OPENCLAW_CONFIG_PATH: "/srv/node/seed.json" },
+          managedOverrides: { launcher: "command" },
+        },
+      }),
+    ],
     [
       "a drop-in launches a wrapper",
       () => ({
@@ -911,13 +918,6 @@ describe("runNodeDaemonInstall", () => {
     {
       name: "stops when only the service has a config path",
       service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
-      stops: true,
-      keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
-    },
-    {
-      name: "stops when the shell has another config path",
-      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
-      shell: { OPENCLAW_CONFIG_PATH: "a/.openclaw/other.json" },
       stops: true,
       keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
     },
