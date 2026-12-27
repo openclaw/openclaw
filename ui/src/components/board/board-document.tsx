@@ -1,8 +1,9 @@
 import type { BoardGetParams, BoardSnapshot } from "@openclaw/gateway-protocol";
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { BOARD_WIDGET_PUT_CANVAS_DOC } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import {
   hasOperatorApprovalsAccess,
   hasOperatorReadAccess,
@@ -11,6 +12,7 @@ import {
 } from "../../app/operator-access.ts";
 import {
   acquireBoardProviderForSession,
+  boardExists,
   type BoardProvider,
   type BoardProviderLease,
 } from "../../lib/board/provider.ts";
@@ -24,12 +26,15 @@ import {
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { readSessionMethodScopeAccess } from "../../lib/session-method-access.ts";
 import type {
   SessionCapability,
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import { EmbeddedPluginPanel } from "../../pages/chat/chat-pane-plugin-panel.tsx";
+import { HubTabs } from "../solid/hub-tabs.tsx";
 import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import "../../styles/board-document.css";
@@ -419,6 +424,39 @@ function BoardDocumentContent(
     };
   });
   const state = createMemo(() => projection.read().read(props.passive ?? false));
+  const plugins =
+    context?.plugins && isNativeMobileHost() && !props.passive
+      ? projectOwner(context.plugins, (runtime) => runtime)
+      : undefined;
+  const tabs = createMemo(() => {
+    const panels = plugins?.read().registrations("panels") ?? [];
+    const board = state().board;
+    if (!panels.length || !board || props.passive) {
+      return [];
+    }
+    return [
+      ...(boardExists(board.snapshot)
+        ? [{ value: "dashboard", label: t("outputs.dashboard") }]
+        : []),
+      ...panels.map(({ key, value }) => ({ value: key, label: value.label })),
+    ];
+  });
+  const [selection, select] = createSignal<{ sessionKey: string; key: string } | undefined>(
+    (previous) => {
+      const sessionKey = state().board?.session.sessionKey;
+      if (
+        previous &&
+        previous.sessionKey === sessionKey &&
+        tabs().some((tab) => tab.value === previous.key)
+      ) {
+        return previous;
+      }
+      const key = tabs()[0]?.value;
+      return key && sessionKey ? { sessionKey, key } : undefined;
+    },
+  );
+  const activeTab = () => selection()?.key;
+  const panel = () => (activeTab() === "dashboard" ? undefined : activeTab());
   const statusText = () =>
     state().kind === "missing-session"
       ? t("dashboardDocument.missingSession")
@@ -444,7 +482,23 @@ function BoardDocumentContent(
           {t("dashboardDocument.close")}
         </button>
       ) : null}
-      <div class="board-document__content">
+      <Show when={state().kind === "ready" && tabs().length > 0}>
+        <HubTabs
+          id="session-panels"
+          panelId="session-panel-content"
+          ariaLabel={t("board.label")}
+          tabs={tabs()}
+          active={activeTab() ?? null}
+          onSelect={(key) => select((current) => current && { ...current, key })}
+          carapace
+        />
+      </Show>
+      <div
+        class="board-document__content"
+        id={tabs().length ? "session-panel-content" : undefined}
+        role={tabs().length ? "tabpanel" : undefined}
+        aria-labelledby={activeTab() ? `session-panels-tab-${activeTab()}` : undefined}
+      >
         <Show when={state().kind === "loading"}>
           <PanelLoadingSkeleton variant="board" label={t("common.loading")} />
         </Show>
@@ -492,18 +546,31 @@ function BoardDocumentContent(
         </Show>
         <Show when={state().kind === "ready" && state().board}>
           {(board) => (
-            <BoardView
-              active={true}
-              bridgeEnabled={!props.passive}
-              fitAutoContent={true}
-              session={board().session}
-              snapshot={board().snapshot}
-              activeTabId={board().activeTabId}
-              widgetFrameUrl={board().widgetFrameUrl}
-              callbacks={board().callbacks}
-              canMutate={!props.passive && board().provider.canMutate}
-              canGrant={!props.passive && board().provider.canGrant}
-            />
+            <>
+              <Show when={panel()} keyed>
+                {(key) => (
+                  <div class="board-document__panel">
+                    <EmbeddedPluginPanel
+                      contributionKey={key}
+                      props={board().session}
+                      presentation={true}
+                    />
+                  </div>
+                )}
+              </Show>
+              <BoardView
+                active={!panel()}
+                bridgeEnabled={!props.passive}
+                fitAutoContent={true}
+                session={board().session}
+                snapshot={board().snapshot}
+                activeTabId={board().activeTabId}
+                widgetFrameUrl={board().widgetFrameUrl}
+                callbacks={board().callbacks}
+                canMutate={!props.passive && board().provider.canMutate}
+                canGrant={!props.passive && board().provider.canGrant}
+              />
+            </>
           )}
         </Show>
       </div>

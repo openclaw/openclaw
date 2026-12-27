@@ -8,6 +8,14 @@ extension OpenClawChatSessionEntry {
     }
 }
 
+private struct PanelCatalog: Decodable, Sendable {
+    struct Plugin: Decodable, Sendable {
+        let uiCapabilities: [String]?
+    }
+
+    let plugins: [Plugin]
+}
+
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
@@ -15,6 +23,7 @@ struct ChatInfoPage: View {
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var panelVisit: UUID?
     @State private var scrolled = false
     @State private var avatarScroll = ChatInfoAvatarScroll()
     @State private var visibleHeight: CGFloat = 0
@@ -56,6 +65,20 @@ struct ChatInfoPage: View {
 
     var body: some View {
         self.page
+            .task(id: self.visit.id) {
+                guard self.isCurrent, self.panelVisit != self.visit.id, self.session?.offersDashboardShortcut != true,
+                      let gatewayID = self.visit.catalogGatewayID else { return }
+                let gateway = self.appModel.operatorSession
+                guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
+                      await gateway.supportsServerMethod("plugins.controlUi.list", ifCurrentRoute: route) == true,
+                      let data = try? await gateway.request(
+                          method: "plugins.controlUi.list", paramsJSON: "{}", ifCurrentRoute: route),
+                      let catalog = try? await GatewayPayloadDecoding.decode(PanelCatalog.self, from: data),
+                      !Task.isCancelled, await gateway.currentRoute() == route else { return }
+                if catalog.plugins.contains(where: { $0.uiCapabilities?.contains("panel") == true }) {
+                    self.panelVisit = self.visit.id
+                }
+            }
             .onChange(of: self.visit.model.contextUsage, initial: true) { _, usage in
                 if self.isCurrent, let usage { self.catalog.usage = usage }
             }
@@ -147,23 +170,8 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            if self.isCurrent, let session = self.session, session.offersDashboardShortcut {
-                Button {
-                    self.openDashboard(.init(
-                        sessionKey: session.key, agentID: session.agentId ?? self.visit.catalogTarget.agentID))
-                } label: {
-                    ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
-                        HStack {
-                            Text("Dashboard").font(OpenClawType.body)
-                            Spacer()
-                            Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
-                                .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
-                        }
-                    }.contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .chatSectionSurface(OpenClawBrand.surfaceRaised)
-                .accessibilityIdentifier("chat-info-dashboard")
+            if self.isCurrent, self.session?.offersDashboardShortcut == true {
+                self.dashboardShortcut
             }
             let machine = self.visit.isProfile ? nil : ChatInfoMachine(
                 session: self.session,
@@ -236,9 +244,32 @@ struct ChatInfoPage: View {
                         })
                 }
             }
+            if self.isCurrent, self.session?.offersDashboardShortcut != true, self.panelVisit == self.visit.id {
+                self.dashboardShortcut
+            }
         }
         .padding(.horizontal, 16).padding(.bottom, 24)
         .padding(.top, self.visit.isProfile ? -ChatInfoAvatarMotion.size / 2 : 6)
+    }
+
+    private var dashboardShortcut: some View {
+        Button {
+            self.openDashboard(.init(
+                sessionKey: self.session?.key ?? self.visit.catalogTarget.sessionKey,
+                agentID: self.session?.agentId ?? self.visit.catalogTarget.agentID))
+        } label: {
+            ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
+                HStack {
+                    Text("Dashboard").font(OpenClawType.body)
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
+                        .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
+                }
+            }.contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .chatSectionSurface(OpenClawBrand.surfaceRaised)
+        .accessibilityIdentifier("chat-info-dashboard")
     }
 
     @ViewBuilder private var header: some View {

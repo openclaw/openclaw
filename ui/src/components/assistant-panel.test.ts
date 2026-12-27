@@ -447,6 +447,26 @@ describe("assistant panel", () => {
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
   });
 
+  it("opens the focused mobile Dashboard's own chat and keeps its identity for a worker", async () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+    const { context, panel } = await mountPanel({
+      pageRouteId: "dashboard",
+      pageSessionKey: "agent:research:review",
+      pageAgentId: "research",
+    });
+    openReview(context.assistantDock);
+    await vi.dynamicImportSettled();
+    await panel.updateComplete;
+    expect(home(panel)?.sessionKey).toBe("agent:research:review");
+    openReview(context.assistantDock, "main");
+    await panel.updateComplete;
+    expect(home(panel)?.workContext).toMatchObject({
+      page: "dashboard",
+      agentId: "research",
+      sessionKey: "agent:research:review",
+    });
+  });
+
   it("replaces the custodian with an activation-owned session and follows navigation without restoring closed docks", async () => {
     const { context, panel, store, dom } = await mountPanel();
     const refresh = vi.spyOn(store, "refreshTranscriptIfIdle");

@@ -1,11 +1,13 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { Match, Show, Switch, createMemo, onSettled } from "solid-js";
+import { AssistantPanel } from "../components/assistant-panel-solid.tsx";
 import type { BoardDocumentProps } from "../components/board/board-document.tsx";
 import { registerSessionNavigationEnglish } from "../i18n/locales/en-session-navigation.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { SessionRouteChoices } from "../pages/chat/session-route-choices.tsx";
 import type { FocusDashboardRouteState } from "./app-root-focus.ts";
 import type { ApplicationGatewaySnapshot } from "./context.ts";
+import { isNativeMobileHost } from "./native-web-chrome.ts";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
 
@@ -97,6 +99,13 @@ export function FocusDashboard(props: FocusDashboardProps): SolidJSX.Element {
                       ? { sessionKey: data().sessionKey, agentId: data().agentId }
                       : null,
                   })}
+                  <Show when={isNativeMobileHost()}>
+                    <AssistantPanel
+                      pageRouteId="dashboard"
+                      pageSessionKey={data().sessionKey}
+                      pageAgentId={data().agentId ?? ""}
+                    />
+                  </Show>
                   <Show when={!connected() && props.snapshot.lastError === null}>
                     {props.renderSplash()}
                   </Show>

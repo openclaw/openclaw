@@ -1,5 +1,7 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, expect, it, vi } from "vitest";
+import type { BoardGetParams } from "@openclaw/gateway-protocol";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ControlUiViewContext } from "../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -8,6 +10,7 @@ import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import {
   createApplicationContextProvider,
   createApplicationGateway,
@@ -128,6 +131,36 @@ it("binds an acknowledged conversation only while the dashboard document is moun
   document.body.append(element);
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(request).toHaveBeenLastCalledWith("board.get", { sessionKey: "global", agentId: "work" });
+});
+
+it("opens a registered panel in the mobile session without a saved widget", async () => {
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  onTestFinished(() => vi.unstubAllGlobals());
+  const signal = new AbortController().signal;
+  const panel = {
+    key: "example/inbox",
+    pluginId: "example",
+    host: createInertViewHost(signal),
+    signal,
+    value: {
+      id: "inbox",
+      label: "Inbox",
+      mount(container: HTMLElement, view: ControlUiViewContext<BoardGetParams>) {
+        container.textContent = view.props.sessionKey;
+      },
+    },
+  };
+  const client = createTestGatewayClient(async () => snapshot({ tabs: [], widgets: [] }));
+  const gatewaySnapshot = connected(client, gatewayHelloForMethods(["board.get"]));
+  const provider = createApplicationContextProvider({
+    gateway: createApplicationGateway(gatewaySnapshot).gateway,
+    plugins: {
+      registrations: (kind: string) => (kind === "panels" ? [panel] : []),
+      subscribe: () => () => {},
+    },
+  } as unknown as ApplicationContext);
+  const element = mountDocument({ preparedSession, gatewaySnapshot }, provider);
+  await waitForSolid(() => expect(element.textContent).toContain(preparedSession.sessionKey));
 });
 
 it("uses a prepared gallery session without describing it again", async () => {
