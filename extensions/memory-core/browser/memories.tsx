@@ -50,6 +50,7 @@ type DetailPage = {
   text?: string;
   truncated?: boolean;
   nextFrom?: number;
+  reference?: MemoryProviderReference;
 };
 type ResolvedDetail = DetailPage & { loadingMore?: boolean; loadMoreFailed?: boolean };
 type DetailEntry = ResolvedDetail | Promise<DetailPage | undefined>;
@@ -174,12 +175,14 @@ function parseProviderDetail(raw: unknown): DetailPage {
     typeof nextFrom === "number" && Number.isInteger(nextFrom) && nextFrom > 0
       ? nextFrom
       : undefined;
+  const reference = readProviderReference(record?.reference);
   const truncated = record?.truncated === true || nextFromLine !== undefined;
   return {
     status: "ok",
     text,
     truncated,
     ...(nextFromLine !== undefined ? { nextFrom: nextFromLine } : {}),
+    ...(reference ? { reference } : {}),
   };
 }
 
@@ -282,7 +285,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   const [openResultKey, setOpenResultKey] = createSignal<string | null>(null);
   const [detailRevision, setDetailRevision] = createSignal(0);
   let searchRequest: object | null = null;
-  let providerSearch = false;
+  let providerSearchEpoch: number | undefined;
   const detailRequests = new Map<string, DetailEntry>();
   const canRequest = () => props.snapshot.connected && Boolean(props.snapshot.agentId);
 
@@ -310,10 +313,11 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     setQuery(normalizedQuery);
     setOpenResultKey(null);
     const current = () => searchRequest === request && !props.context.signal.aborted;
+    const epoch = props.snapshot.connectionEpoch;
     const load = async (): Promise<SearchResponseData | undefined> => {
       let response: unknown;
       let loaded = false;
-      if (!providerSearch) {
+      if (providerSearchEpoch !== epoch) {
         try {
           response = await props.context.request("memory.search", {
             query: normalizedQuery,
@@ -324,7 +328,6 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           if (!current() || !isProviderRuntimeSearchError(error)) {
             throw error;
           }
-          providerSearch = true;
         }
       }
       if (!loaded) {
@@ -336,6 +339,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           query: normalizedQuery,
           agentId,
         });
+        providerSearchEpoch = epoch;
       }
       if (!current()) {
         return undefined;
@@ -379,9 +383,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     result: SearchResult,
     agentId: string,
     from?: number,
+    reference = result.providerReference,
   ): Promise<DetailPage> {
-    const { path, providerReference } = result;
-    if (!providerReference) {
+    const { path } = result;
+    if (!reference) {
       return props.context
         .request<AgentsWorkspaceGetResult>("agents.workspace.get", { agentId, path })
         .then((response): DetailPage =>
@@ -393,7 +398,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     return props.context
       .request("memory.get", {
         agentId,
-        reference: providerReference,
+        reference,
         ...(from === undefined ? {} : { from }),
       })
       .then((response) => parseProviderDetail(response));
@@ -481,17 +486,24 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     };
     detailRequests.set(detailKey, pending);
     setDetailRevision((revision) => revision + 1);
-    void requestDetailPage(result, agentId, currentEntry.nextFrom)
+    void requestDetailPage(
+      result,
+      agentId,
+      currentEntry.nextFrom,
+      currentEntry.reference ?? result.providerReference,
+    )
       .then((page) => {
         if (detailRequests.get(detailKey) !== pending || props.context.signal.aborted) {
           return;
         }
         if (page.status === "ok") {
+          const reference = page.reference ?? currentEntry.reference;
           detailRequests.set(detailKey, {
             status: "ok",
             text: `${currentEntry.text ?? ""}\n${page.text ?? ""}`,
             truncated: page.truncated,
             ...(page.nextFrom !== undefined ? { nextFrom: page.nextFrom } : {}),
+            ...(reference ? { reference } : {}),
           });
         } else {
           detailRequests.set(detailKey, page);

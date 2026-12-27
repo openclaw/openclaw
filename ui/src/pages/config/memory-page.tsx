@@ -516,7 +516,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   let retainedEngine: { scopeKey: number; selection: MemoryEngineSelection } | undefined;
   function acceptedEngineSelection(): MemoryEngineSelection {
     const scopeKey = gatewayPresentationScope(application.gateway).key;
-    const configObject = currentConfigObject(application.runtimeConfig.state);
+    const configObject = currentConfigObject(runtime.read().state);
     if (configObject) {
       retainedEngine = { scopeKey, selection: resolveMemoryEngineSelection(configObject) };
       return retainedEngine.selection;

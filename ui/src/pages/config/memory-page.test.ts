@@ -494,6 +494,23 @@ it("keeps the configured memory engine view through a same-identity reconnect an
   expect(settingsViews.at(-1)).not.toBe(first);
 });
 
+it("keeps the engine picker subscribed to config-only updates", async () => {
+  const page = createPage({
+    configObject: { plugins: { slots: { memory: "knowledge" } } },
+    catalog: [engine("memory-core", true), engine("knowledge", true)],
+    routeData: memoryTabRoute("settings"),
+  });
+  const { element, runtimeConfig, setPhase } = page;
+  await waitForSolid(() => expect(activeEngine(element)).toBe("knowledge"));
+  // A runtime-config publication that does not touch the configObject prop.
+  runtimeConfig.state = {
+    ...runtimeConfig.state,
+    configForm: { plugins: { slots: { memory: "memory-core" } } },
+  };
+  setPhase("connected");
+  await waitForSolid(() => expect(activeEngine(element)).toBe("memory-core"));
+});
+
 it("passes a replaced pinned engine to a new presentation", async () => {
   const { element, settingsViews } = createPage({
     configObject: { plugins: { slots: { memory: "engine-a" } } },

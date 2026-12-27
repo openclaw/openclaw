@@ -579,6 +579,76 @@ it.each(["open", "load-more"] as const)(
   },
 );
 
+it("renegotiates the search contract after a reconnect changes the memory engine", async () => {
+  let epoch = 1;
+  const providerHit = { providerId: "knowledge", id: "record-before-reconnect" };
+  request.mockImplementation(async (method, params) => {
+    if (method !== "memory.search") {
+      throw new Error(`unexpected request ${method}`);
+    }
+    if (params.version === 2) {
+      return {
+        version: 2,
+        agentId: "main",
+        providerId: "knowledge",
+        hits: [{ reference: providerHit, excerpt: "Provider hit before reconnect" }],
+      };
+    }
+    if (epoch === 1) {
+      throw providerRuntimeError();
+    }
+    return searchResponse([{ ...result, snippet: "Legacy Memory Core hit after reconnect" }]);
+  });
+  const searchCalls = () =>
+    request.mock.calls.filter(([method]) => method === "memory.search").map(([, params]) => params);
+  search("Ada");
+  await waitText("Provider hit before reconnect");
+  expect(searchCalls().map((params) => params.version)).toEqual([undefined, 2]);
+
+  search("Ada again");
+  await waitText("Provider hit before reconnect");
+  expect(searchCalls().map((params) => params.version)).toEqual([undefined, 2, 2]);
+
+  update({ connected: false, connectionEpoch: 2 });
+  epoch = 2;
+  update({ connected: true, connectionEpoch: 3 });
+  search("Ada after reconnect");
+  await waitText("Legacy Memory Core hit after reconnect");
+  expect(searchCalls().map((params) => params.version)).toEqual([undefined, 2, 2, undefined]);
+});
+
+it("uses the provider-returned reference for continuation reads", async () => {
+  const hitReference = { providerId: "knowledge", id: "record-resolved-revision" };
+  const resolvedReference = { ...hitReference, revision: "1:resolved@vault" };
+  providerSearchMock([{ reference: hitReference, excerpt: "Unversioned hit" }], (params) => {
+    if (params.from === undefined) {
+      return {
+        version: 2,
+        status: "ok",
+        reference: resolvedReference,
+        text: "line 1",
+        truncated: true,
+        nextFrom: 2,
+      };
+    }
+    return {
+      version: 2,
+      status: "ok",
+      reference: { ...resolvedReference, revision: "1:resolved-next@vault" },
+      text: "line 2",
+      truncated: false,
+    };
+  });
+  search("Ada");
+  await openResult();
+  await waitText("line 1");
+  findButton(element, /^Load more$/)?.click();
+  await waitText("line 1\nline 2");
+  const calls = request.mock.calls.filter(([method]) => method === "memory.get");
+  expect(calls[0]?.[1]).toEqual({ agentId: "main", reference: hitReference });
+  expect(calls[1]?.[1]).toEqual({ agentId: "main", reference: resolvedReference, from: 2 });
+});
+
 it.each(["search", "detail", "resolve", "reject"])(
   "ignores retired/replaced %s completions",
   async (kind) => {
