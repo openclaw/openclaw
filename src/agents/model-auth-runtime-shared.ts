@@ -102,7 +102,6 @@ export function isMissingProviderAuthError(err: unknown): err is MissingProvider
   return typeof err === "object" && err !== null && authErrorInstances.missing.has(err);
 }
 
-/** Host-written refusal: a config-backed key is inside its billing/auth cooldown; no request was sent. */
 export class InlineProviderApiKeyCooldownError extends Error {
   readonly waitMinutes: number;
 

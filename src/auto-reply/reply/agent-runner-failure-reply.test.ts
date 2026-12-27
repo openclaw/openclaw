@@ -107,24 +107,29 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
 });
 
 it("names the inline API key pause instead of the generic failure", () => {
-  const usageId = resolveInlineProviderApiKeyUsageId("litellm");
-  const store = {
-    version: 1,
-    profiles: {},
-    usageStats: {
-      [usageId]: { disabledUntil: Date.now() + 150_000, disabledReason: "billing" as const },
-    },
-  };
-  let error: unknown;
+  vi.useFakeTimers({ now: 1_000_000 });
   try {
-    assertInlineProviderApiKeyUsable({ store, provider: "litellm" });
-  } catch (err) {
-    error = err;
+    const usageId = resolveInlineProviderApiKeyUsageId("litellm");
+    const store = {
+      version: 1,
+      profiles: {},
+      usageStats: {
+        [usageId]: { disabledUntil: 1_150_000, disabledReason: "billing" as const },
+      },
+    };
+    let error: unknown;
+    try {
+      assertInlineProviderApiKeyUsable({ store, provider: "litellm" });
+    } catch (err) {
+      error = err;
+    }
+    expect(knownReply(error)).toMatchObject({
+      text: "⚠️ This API key is paused for about 3 minutes after a billing or sign-in error. Please try again after that.",
+      isError: true,
+    });
+  } finally {
+    vi.useRealTimers();
   }
-  expect(knownReply(error)).toMatchObject({
-    text: "⚠️ This API key is paused for about 3 minutes after a billing or sign-in error. Please try again after that.",
-    isError: true,
-  });
 });
 
 it("shows a trusted terminal notice in Control UI and chat without diagnostics", () => {
