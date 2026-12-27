@@ -401,12 +401,12 @@ export class DiscordRealtimePlayback<TState> {
 
   takeSpeechSource(text: string): { source: DiscordReplySource; confirmed: boolean } | undefined {
     const spoken = this.spokenSpeech;
-    if (
-      spoken?.source &&
-      normalizeControlSpeechText(spoken.text) === normalizeControlSpeechText(text)
-    ) {
+    if (spoken?.source && text.trim()) {
       this.spokenSpeech = undefined;
-      return { source: spoken.source, confirmed: true };
+      return {
+        source: spoken.source,
+        confirmed: normalizeControlSpeechText(spoken.text) === normalizeControlSpeechText(text),
+      };
     }
     const source = this.activeSpeechSource() ?? this.closingSpeechSource;
     return source && { source, confirmed: false };

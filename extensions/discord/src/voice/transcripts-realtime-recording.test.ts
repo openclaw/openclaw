@@ -1951,6 +1951,8 @@ defineDiscordVoiceTests((harness) => {
     "after response done",
     "recording replaced",
     "paraphrased after done",
+    "paraphrased without start",
+    "paraphrased then same text",
   ] as const)("keeps a notice started before the recording out of it (%s)", async (mode) => {
     const notice = "I lost a speaker's voice connection. Please try speaking again.";
     const f = await fixture("bidi");
@@ -1968,15 +1970,21 @@ defineDiscordVoiceTests((harness) => {
         true,
       ),
     );
-    warm.bridgeParams.onEvent?.({
-      direction: "server",
-      type: "response.created",
-      responseId: "notice",
-    });
+    if (mode !== "paraphrased without start") {
+      warm.bridgeParams.onEvent?.({
+        direction: "server",
+        type: "response.created",
+        responseId: "notice",
+      });
+    }
     await startTranscripts(f.manager, f.sink);
     await f.audio(OWNER, 2);
     expect(lastRealtimeBridgeParams()).toBe(warm.bridgeParams);
-    if (mode === "after response done" || mode === "paraphrased after done") {
+    const doneFirst =
+      mode === "after response done" ||
+      mode === "paraphrased after done" ||
+      mode === "paraphrased without start";
+    if (doneFirst) {
       warm.bridgeParams.onResponseDone?.({ status: "completed", responseId: "notice" });
     }
     warm.bridgeParams.onTranscript?.(
@@ -1984,7 +1992,7 @@ defineDiscordVoiceTests((harness) => {
       mode.startsWith("paraphrased") ? "I lost the speaker connection." : notice,
       true,
     );
-    if (mode !== "after response done" && mode !== "paraphrased after done") {
+    if (!doneFirst) {
       warm.bridgeParams.onResponseDone?.({ status: "completed", responseId: "notice" });
     }
     warm.bridgeParams.onEvent?.({
@@ -1992,9 +2000,10 @@ defineDiscordVoiceTests((harness) => {
       type: "response.created",
       responseId: "answer",
     });
-    warm.bridgeParams.onTranscript?.("assistant", "Real answer.", true);
+    const answer = mode === "paraphrased then same text" ? notice : "Real answer.";
+    warm.bridgeParams.onTranscript?.("assistant", answer, true);
     await f.manager.leave({ guildId: "g1" });
-    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-2-96000", "Real answer."]);
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-2-96000", answer]);
     expect(earlier.mock.calls.map(([u]) => u.text)).not.toContain(notice);
   });
 });
