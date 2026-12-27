@@ -592,7 +592,18 @@ it("keeps a run command's captured recovery scope when defaults change during it
 
 describe("sending a recalled prompt over a reply draft", () => {
   const replyTarget = { messageId: "budget", text: "Budget review" };
-  const draft = { chatMessage: "Draft about the budget", chatReplyTarget: replyTarget };
+  const draft = {
+    chatMessage: "Draft about the budget",
+    chatReplyTarget: replyTarget,
+    chatAttachments: [
+      {
+        id: "notes",
+        origin: "paste" as const,
+        mimeType: "text/plain",
+        dataUrl: "data:,Budget notes",
+      },
+    ],
+  };
   const recallAndSend = async (recalled: string, requestHandlers: Record<string, unknown>) => {
     const host = makeChatHost({ ...draft, requestHandlers });
     recordNonTranscriptInputHistory(host, recalled);
@@ -602,10 +613,12 @@ describe("sending a recalled prompt over a reply draft", () => {
     return host;
   };
 
-  it("keeps the reply on the restored draft after a local command", async () => {
+  it("keeps the reply and paste on the restored draft after /help", async () => {
     const host = await recallAndSend("/help", {});
     expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
     expect(host).toMatchObject(draft);
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    expect(host.chatMessage).toBe("/help");
   });
 
   it("restores the failed command and its reply", async () => {
@@ -617,6 +630,7 @@ describe("sending a recalled prompt over a reply draft", () => {
     expect(host).toMatchObject({
       chatMessage: "/redirect correction",
       chatReplyTarget: replyTarget,
+      chatAttachments: draft.chatAttachments,
     });
   });
 
@@ -627,7 +641,13 @@ describe("sending a recalled prompt over a reply draft", () => {
         status: "started",
       }),
     });
-    expect(findChatSendPayload(host).message).toContain("Budget review");
-    expect(host).toMatchObject({ chatMessage: draft.chatMessage, chatReplyTarget: null });
+    expect(findChatSendPayload(host).message).toBe(
+      "> **User:** Budget review\n\nShip it\n\nBudget notes",
+    );
+    expect(host).toMatchObject({
+      chatMessage: draft.chatMessage,
+      chatReplyTarget: null,
+      chatAttachments: [],
+    });
   });
 });

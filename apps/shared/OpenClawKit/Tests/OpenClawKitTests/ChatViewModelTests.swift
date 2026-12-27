@@ -918,6 +918,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
+    private let liveConnection: Bool?
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -966,6 +967,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         thinkingPatchResults: [OpenClawChatModelPatchResult?] = [],
         commandResponses: [[OpenClawChatCommandChoice]] = [],
         requestHistoryHook: (@Sendable (String) async throws -> Void)? = nil,
+        liveConnection: Bool? = nil,
         historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)? = nil,
         fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)? = nil,
         advertisedMethodHook: (@Sendable (String) async -> Bool?)? = nil,
@@ -1008,6 +1010,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
+        self.liveConnection = liveConnection
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1065,6 +1068,10 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.record { $0.createdSessionKeys.append(key) }
         await self.state.record { $0.createdParentSessionKeys.append(parentSessionKey) }
         return OpenClawChatCreateSessionResponse(ok: true, key: key, sessionId: "created-\(key)")
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        self.liveConnection
     }
 
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
@@ -14712,6 +14719,38 @@ struct ChatHistoryCoalescingTests {
         await disconnected.bootstrapTask?.value
         #expect(disconnected.errorText == "not connected")
         #expect(disconnected.chatLoadFailure == nil)
+    }
+
+    @Test(arguments: [
+        (URLError(.cannotConnectToHost) as any Error, false, "not connected"),
+        (CancellationError(), false, "not connected"),
+        (CancellationError(), true, nil),
+        (
+            GatewayResponseError(
+                method: "chat.history", code: "INVALID_REQUEST", message: "Rejected", details: nil),
+            true,
+            "Couldn’t load this chat."),
+    ] as [(any Error, Bool, String?)])
+    @MainActor func `a chat blames its load only while its connection is up`(
+        error: any Error, connected: Bool, expected: String?) async
+    {
+        let refused = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [historyPayload(messages: [assistantText("Saved reply", at: 1)])],
+            requestHistoryHook: { _ in if await refused.increment() > 1 { throw error } },
+            liveConnection: connected)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        let rows = model.messages.map(\.id)
+        #expect(!rows.isEmpty)
+
+        model.refresh()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == expected)
+        #expect(model.messages.map(\.id) == rows)
+        #expect(!model.isLoading)
     }
 
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {

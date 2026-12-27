@@ -1410,6 +1410,9 @@ actor LocalFixtureChatStore {
             ]
         }
         if let reading = ScreenshotFixtureMode.readingConversation(at: now) { return reading }
+        #if DEBUG
+        if let artifact = ArtifactFixture.messages(at: now) { return artifact }
+        #endif
         return ScreenshotFixtureMode.numberedPrompt(at: now) ?? fixture.seedMessages.enumerated().map { i, text in
             self.message(
                 role: "assistant",
