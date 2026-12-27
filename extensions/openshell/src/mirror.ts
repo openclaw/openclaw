@@ -71,28 +71,31 @@ export async function listMirrorAdmittedDirectory(params: {
   directoryPath: string;
   directoryRemotePath: string;
   publishedRoots: readonly string[];
+  hostDirectoryMissing?: boolean;
 }): Promise<MirrorAdmittedDirectoryEntry[]> {
   const excludeDirs = params.rootDirectory
     ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
     : NESTED_GIT_EXCLUDE_DIRS;
   const isExcluded = createExcludeMatcher(params.hostRoot, params.relativeDir, excludeDirs);
   const entries: MirrorAdmittedDirectoryEntry[] = [];
-  for (const name of (await fs.readdir(params.directoryPath)).toSorted()) {
-    if (await isExcluded(name)) {
-      continue;
-    }
-    const entryPath = path.join(params.directoryPath, name);
-    const stats = await lstatIfExists(entryPath, "ENOENT");
-    if (!stats) {
-      continue;
-    }
-    if (stats.isDirectory()) {
-      if (await isOwnedMirrorStage(entryPath)) {
+  if (!params.hostDirectoryMissing) {
+    for (const name of (await fs.readdir(params.directoryPath)).toSorted()) {
+      if (await isExcluded(name)) {
         continue;
       }
-      entries.push({ name, isDirectory: true, isFile: false });
-    } else if (stats.isFile()) {
-      entries.push({ name, isDirectory: false, isFile: true });
+      const entryPath = path.join(params.directoryPath, name);
+      const stats = await lstatIfExists(entryPath, "ENOENT");
+      if (!stats) {
+        continue;
+      }
+      if (stats.isDirectory()) {
+        if (await isOwnedMirrorStage(entryPath)) {
+          continue;
+        }
+        entries.push({ name, isDirectory: true, isFile: false });
+      } else if (stats.isFile()) {
+        entries.push({ name, isDirectory: false, isFile: true });
+      }
     }
   }
   const nestedNames = new Set<string>();

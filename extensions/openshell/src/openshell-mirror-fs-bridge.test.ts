@@ -376,25 +376,71 @@ it("omits owned recovery stages and host-only entries from admitted listings", a
   ).resolves.toEqual([{ name: "real.txt", isDirectory: false, isFile: true }]);
 });
 
-it("includes nested published mirror roots in admitted listings", async () => {
+it("includes and traverses publication-created nested mirror directories", async () => {
   backend.remoteAgentWorkspaceDir = "/sandbox/nested/agent";
   bridge = createBridge({
     agentWorkspaceDir: agentDir(),
     containerWorkdir: "/sandbox",
     workspaceAccess: "rw",
   });
-  await seedLocal("nested/readme.txt", "host-tree");
+  await seedLocal("readme.txt", "host-tree");
   await fs.mkdir(agentDir(), { recursive: true });
   await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent-tree");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([
+    { name: "nested", isDirectory: true, isFile: false },
+    { name: "readme.txt", isDirectory: false, isFile: true },
+  ]);
+  await expect(bridge.stat({ filePath: "/sandbox/nested" })).resolves.toMatchObject({
+    type: "directory",
+  });
   await expect(
     bridge.copySourceAdmission.readDirectory({
       filePath: "/sandbox/nested",
       expectedPolicyPath: "/sandbox/nested",
     }),
+  ).resolves.toEqual([{ name: "agent", isDirectory: true, isFile: false }]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/nested/agent",
+      expectedPolicyPath: "/sandbox/nested/agent",
+    }),
+  ).resolves.toEqual([{ name: "agent.txt", isDirectory: false, isFile: true }]);
+});
+
+it("uses publisher inventory for equal-root mirror copies", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox";
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await seedLocal("primary-only.txt", "primary");
+  await seedLocal("shared.txt", "primary-shared");
+  await fs.writeFile(path.join(agentDir(), "agent-only.txt"), "agent");
+  await fs.writeFile(path.join(agentDir(), "shared.txt"), "agent-shared");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
   ).resolves.toEqual([
-    { name: "agent", isDirectory: true, isFile: false },
-    { name: "readme.txt", isDirectory: false, isFile: true },
+    { name: "agent-only.txt", isDirectory: false, isFile: true },
+    { name: "shared.txt", isDirectory: false, isFile: true },
   ]);
+  await expect(bridge.stat({ filePath: "/sandbox/agent-only.txt" })).resolves.toMatchObject({
+    type: "file",
+  });
+  await expect(
+    bridge.readFile({
+      filePath: "/sandbox/agent-only.txt",
+      expectedPolicyPath: "/sandbox/agent-only.txt",
+    }),
+  ).resolves.toEqual(Buffer.from("agent"));
 });
 
 it("keeps host filesystem paths out of mirror listing errors", async () => {
