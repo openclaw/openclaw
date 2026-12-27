@@ -4268,6 +4268,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       const runtime = Object.assign(toolsRuntime(), {
         getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
         steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+          // acpx checks this before and after it waits for the prompt.
+          request.assertActive?.();
           request.assertActive?.();
           if (rejection) {
             throw Object.assign(new Error("steer failed"), { code: rejection });
