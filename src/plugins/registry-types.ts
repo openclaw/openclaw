@@ -96,6 +96,7 @@ export type PluginHttpRouteRegistration = {
   path: string;
   handler: import("./types.js").OpenClawPluginHttpRouteHandler;
   handleUpgrade?: OpenClawPluginHttpRouteUpgradeHandler;
+  reportsUpgradeAcceptance?: boolean;
   auth: OpenClawPluginHttpRouteAuth;
   match: import("./types.js").OpenClawPluginHttpRouteMatch;
   gatewayRuntimeScopeSurface?: OpenClawPluginGatewayRuntimeScopeSurface;

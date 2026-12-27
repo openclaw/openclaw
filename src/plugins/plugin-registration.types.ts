@@ -55,6 +55,7 @@ export type OpenClawPluginHttpRouteParams = {
   path: string;
   handler: OpenClawPluginHttpRouteHandler;
   handleUpgrade?: OpenClawPluginHttpRouteUpgradeHandler;
+  reportsUpgradeAcceptance?: boolean;
   auth: OpenClawPluginHttpRouteAuth;
   match?: OpenClawPluginHttpRouteMatch;
   gatewayRuntimeScopeSurface?: OpenClawPluginGatewayRuntimeScopeSurface;
