@@ -24,6 +24,7 @@ import {
   type PluginRuntimeRefreshSource,
 } from "../plugin-runtime-refresh.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
+import { hasCommittedMessagingToolDeliveryEvidence } from "./delivery-evidence.js";
 import {
   copyAttemptDeliveryState,
   type AttemptDeliveryState,
@@ -89,20 +90,25 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   function retainAttempt(
     attempt: ReturnType<typeof normalizeEmbeddedRunAttemptResult>,
     handoff?: TranscriptHandoff,
-    toolsPrecedeSteer = false,
   ) {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
-    delivered = copyAttemptDeliveryState(attempt);
-    if (toolsPrecedeSteer) {
-      delivered.sourceReplyDelivered = undefined;
-      delivered.didDeliverSourceReplyViaMessageTool = false;
-      delivered.didSendViaMessagingTool = false;
-      delivered.messagingToolSentTargets = [];
-      delivered.messagingToolSentTexts = [];
-      delivered.messagingToolSentMediaUrls = [];
-      delivered.messagingToolSourceReplyPayloads = [];
+    const boundary = attempt.answerSegments?.at(-1);
+    if (boundary) {
+      const sends = boundary.followingInputSends;
+      const current = <T>(entries: T[], count = 0) => (count ? entries.slice(-count) : []);
+      delivered = copyAttemptDeliveryState({
+        ...attempt,
+        sourceReplyDelivered: sends?.sourceReplyDelivered,
+        didDeliverSourceReplyViaMessageTool: sends?.deliveredViaMessageTool === true,
+        messagingToolSentTargets: current(attempt.messagingToolSentTargets, sends?.targets),
+        messagingToolSentTexts: current(attempt.messagingToolSentTexts, sends?.texts),
+        messagingToolSentMediaUrls: current(attempt.messagingToolSentMediaUrls, sends?.media),
+      });
+      delivered.didSendViaMessagingTool = hasCommittedMessagingToolDeliveryEvidence(delivered);
+    } else {
+      delivered = copyAttemptDeliveryState(attempt);
     }
     pendingToolMedia.capture(attempt);
     if (handoff) {

@@ -493,7 +493,6 @@ export function resolveSettledToolBatchEvidence(
     assistant,
     allToolCallsRecorded,
     allToolsProvenSettled,
-    toolsPrecedeSteer: assistantIndex >= 0 && assistantIndex < latestSteer,
     parkedCodeModeRun,
     failedToolNames,
     hasStaleToolError,

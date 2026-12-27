@@ -97,6 +97,13 @@ export class EmbeddedAgentSubscribeState {
     lastAssistant: AssistantHistoryMessage;
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
+    followingInputSends?: {
+      targets: number;
+      texts: number;
+      media: number;
+      sourceReplyDelivered?: true;
+      deliveredViaMessageTool?: boolean;
+    };
   }> = [];
   declare inputAnswer?: CompletedAssistantAnswer;
   declare keptAnswer?: CompletedAssistantAnswer;

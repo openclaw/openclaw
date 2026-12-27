@@ -272,6 +272,23 @@ describe("subscribeEmbeddedAgentSession", () => {
     expect(onReasoningEnd).not.toHaveBeenCalled();
   });
 
+  it("counts only sends after the newest user input for a continuation", async () => {
+    const { emit, subscription } = createBlockReplyHarness("message_end");
+    await emitMessageToolLifecycle(emit, "Earlier status");
+    emitAssistantMessageEnd(emit, "Done");
+    emit({ type: "message_end", message: { role: "user", content: "More details", timestamp: 1 } });
+    await subscription.waitForPendingEvents();
+    const boundary = subscription.answerSegments.at(-1);
+    expect(boundary?.followingInputSends).toMatchObject({ texts: 0, targets: 0, media: 0 });
+    await emitMessageToolLifecycle(emit, "New details", {
+      toolCallId: "followup-send",
+      media: "https://example.test/chart.png",
+    });
+    await subscription.waitForPendingEvents();
+    expect(boundary?.followingInputSends).toMatchObject({ texts: 1, targets: 1, media: 1 });
+    expect(subscription.getMessagingToolSentTexts()).toEqual(["Earlier status", "New details"]);
+  });
+
   it("tracks media-only message tool sends as messaging delivery", async () => {
     const { emit, subscription } = createBlockReplyHarness("message_end");
     await emitMessageToolLifecycle(emit, "", {

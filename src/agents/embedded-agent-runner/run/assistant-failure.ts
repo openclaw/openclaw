@@ -202,11 +202,12 @@ export async function handleEmbeddedAssistantFailure(input: {
   const rateLimitHandoff = continuation && assistantFailoverReason === "rate_limit";
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   if (
-    !continuation &&
-    (terminalAssistantError ||
-      isEmbeddedRunTimeoutFinal(attempt) ||
-      !currentAttemptReplaySafe ||
-      !attempt.replayMetadata.replaySafe)
+    continuation === "finish" ||
+    (!continuation &&
+      (terminalAssistantError ||
+        isEmbeddedRunTimeoutFinal(attempt) ||
+        !currentAttemptReplaySafe ||
+        !attempt.replayMetadata.replaySafe))
   ) {
     return buildOutcome(input, {
       action: "proceed",

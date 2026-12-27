@@ -96,6 +96,7 @@ export function handleMessageEnd(
       lastAssistant: ctx.state.lastAssistant,
       keptAnswer: ctx.state.keptAnswer,
       sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
+      followingInputSends: { targets: 0, texts: 0, media: 0 },
     });
     ctx.state.inputAnswer = undefined;
     ctx.state.keptAnswer = undefined;

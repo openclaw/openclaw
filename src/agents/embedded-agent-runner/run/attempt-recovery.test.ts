@@ -880,6 +880,8 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each([
       { label: "a pending answer", retry: false },
+      { label: "a pending answer before a billing rejection", retry: false, billing: true },
+      { label: "a pending answer before an authentication rejection", retry: false, auth: true },
       { label: "a pending answer after a read", retry: false, replaySafe: true },
       {
         label: "a pending attachment",
@@ -896,6 +898,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
       const fixture = await recoverAfterTransportDrop({
         ...exhaustedAccount,
+        ...("billing" in scenario
+          ? { errorType: "billing", errorMessage: "HTTP 402: insufficient credits" }
+          : "auth" in scenario
+            ? { errorType: "authentication_error", errorMessage: "HTTP 401: Invalid API key" }
+            : {}),
         replaySafe: "replaySafe" in scenario,
         assistantTexts: [text],
         afterToolMessages: [prior, steer],
@@ -911,6 +918,10 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
       const outcome = await handleAssistantFailureAfterRecovery(fixture);
       expect(outcome.action).toBe(scenario.retry ? "retry" : "proceed");
+      if (!scenario.retry) {
+        expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+        expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+      }
       expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledTimes(
         scenario.retry ? 1 : 0,
       );
@@ -1093,7 +1104,6 @@ describe("recoverEmbeddedRunAttempt", () => {
         });
         expect(fixture.onTranscriptContinuation).toHaveBeenCalledExactlyOnceWith(
           getAgentRunContext(runId)?.transcriptContinuation,
-          false,
         );
         expect(sleepWithAbort).not.toHaveBeenCalled();
         await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({

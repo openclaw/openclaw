@@ -735,8 +735,9 @@ it.each([false, true])("requires producer-owned finalization context (%s)", asyn
 
 async function queueAccountRetry(
   text: string,
-  delivery: Parameters<typeof makeAttemptResult>[0],
+  delivery: NonNullable<Parameters<typeof makeAttemptResult>[0]>,
   steer?: string,
+  afterSteer?: "read" | "message",
 ) {
   const { registerAgentRunContext, clearAgentRunContext } =
     await import("../../infra/agent-run-registry.js");
@@ -783,9 +784,34 @@ async function queueAccountRetry(
     const inputs = steer
       ? [{ ...userMessage(steer, 3), __openclaw: { steerTargetRunId: runId } }]
       : [];
+    const after: EmbeddedRunAttemptResult["messagesSnapshot"] = [];
+    const metas = [{ toolName: "message", toolCallId: "committed-message", isError: false }];
+    if (afterSteer) {
+      const id = "followup-tool";
+      const args =
+        afterSteer === "read"
+          ? { path: "status.txt" }
+          : { action: "send", message: "Checking the status." };
+      after.push(
+        buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id, name: afterSteer, arguments: args }],
+        }),
+        {
+          role: "toolResult",
+          toolCallId: id,
+          toolName: afterSteer,
+          content: [{ type: "text", text: "Done." }],
+          isError: false,
+          timestamp: 4,
+        },
+      );
+      metas.push({ toolName: afterSteer, toolCallId: id, isError: false });
+    }
+    const sends = afterSteer === "message" ? 1 : 0;
     return emptyAttempt({
       ...delivery,
-      messagesSnapshot: [original, ...batch, ...inputs, rejected],
+      messagesSnapshot: [original, ...batch, ...inputs, ...after, rejected],
       answerSegments: steer
         ? [
             {
@@ -793,35 +819,51 @@ async function queueAccountRetry(
               messageEnd: 1,
               finalMessageStart: 1,
               lastAssistant: call,
-              sourceReplyDeliveryState: "delivered",
+              sourceReplyDeliveryState: delivery.didDeliverSourceReplyViaMessageTool
+                ? "delivered"
+                : "missing",
+              followingInputSends: { texts: sends, targets: sends, media: 0 },
             },
           ]
         : undefined,
-      toolMetas: [{ toolName: "message", toolCallId: "committed-message", isError: false }],
+      toolMetas: metas,
       lastAssistant: rejected,
       currentAttemptAssistant: rejected,
-      itemLifecycle: completedItem,
+      itemLifecycle: { startedCount: metas.length, completedCount: metas.length, activeCount: 0 },
     });
   });
 }
 
-it.each([false, true])(
-  "keeps a final source reply scoped to its input across account rotation (steered: %s)",
-  async (steered) => {
+it.each(["answered", "steered", "read", "message"] as const)(
+  "keeps a final source reply scoped to its input across account rotation (%s)",
+  async (scenario) => {
+    const steered = scenario !== "answered";
     const text = "Status delivered by the message tool.";
+    const progress = "Checking the status.";
+    const receipts = delivered({ text });
+    if (scenario === "message") {
+      receipts.messagingToolSentTexts.push(progress);
+      receipts.messagingToolSentTargets.push(
+        ...delivered({ text: progress }).messagingToolSentTargets,
+      );
+    }
     const partials: string[] = [];
     const blocks: string[] = [];
     await queueAccountRetry(
       text,
       {
-        ...delivered({ text }),
+        ...receipts,
         sourceReplyDeliveryState: steered ? "missing" : "delivered",
         sourceReplyDelivered: true,
         didDeliverSourceReplyViaMessageTool: true,
       },
       steered ? "Please repeat the exact same status." : undefined,
+      scenario === "read" || scenario === "message" ? scenario : undefined,
     );
     attempt.mockImplementationOnce(async (params) => {
+      if (scenario === "message") {
+        await params.onBlockReply?.({ text: progress });
+      }
       const answer = steered ? text : "Another answer for the original input.";
       await params.onPartialReply?.({ text: answer });
       await params.onBlockReply?.({ text: answer });
@@ -852,6 +894,9 @@ it.each([false, true])(
       },
     });
     expect(attempt).toHaveBeenCalledTimes(steered ? 2 : 1);
+    if (steered) {
+      expect(result.messagingToolSentTexts ?? []).toEqual(scenario === "message" ? [progress] : []);
+    }
     const expected = steered ? [text] : [];
     expect(partials).toEqual(expected);
     expect(blocks).toEqual(expected);
@@ -870,6 +915,61 @@ it.each([false, true])(
     expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
   },
 );
+
+it("keeps the pending tool reply and its delivery identity across a steer and quota failure", async () => {
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const text = "Attached is the earlier report.";
+  const mediaUrls = ["https://example.test/status.pdf"];
+  const idempotencyKey = "first:report";
+  await queueAccountRetry(
+    text,
+    {
+      sourceReplyDeliveryState: "missing",
+      messagingToolSourceReplyPayloads: [
+        {
+          text,
+          mediaUrls,
+          idempotencyKey,
+          toolAuthored: true,
+          toolAuthoredForToolCallId: "committed-message",
+          sourceReplyFinal: true,
+        },
+      ],
+    },
+    "Now check the totals.",
+  );
+  const answer = "The total is 42.";
+  const last = assistant(answer);
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      sourceReplyDeliveryState: "missing",
+      assistantTexts: [answer],
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      lastAssistantTextMessageIndex: 1,
+    }),
+  );
+  const result = await run({
+    sessionKey: "agent:main:telegram:123",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  const pending = result.payloads?.filter((p) => p.text === text) ?? [];
+  expect(pending).toMatchObject([{ text, mediaUrls }]);
+  expect(getReplyPayloadMetadata(pending[0]!)?.sourceReplyTranscriptMirror).toMatchObject({
+    text,
+    mediaUrls,
+    idempotencyKey,
+  });
+  expect(result.payloads?.filter((p) => p.text === answer)).toHaveLength(1);
+});
 
 it.each([
   { name: "another target", otherRoute: true, toolOnly: false, mirror: false },

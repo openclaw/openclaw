@@ -6,6 +6,7 @@ import { isBlockedHostnameOrIp } from "../../infra/net/ssrf.js";
 import { findControlUiSetting } from "../../shared/control-ui-settings/index.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
+  providerNoticeTitle,
   renderProviderFailureChannelText,
   resolveProviderFailureNotice,
 } from "../../shared/provider-failure-notice.js";
@@ -131,7 +132,10 @@ export function prepareProviderFailurePayload(
       }),
   });
   if (metadata?.providerNoticeSentence) {
-    notice.sentence = metadata.providerNoticeSentence;
+    notice.sentence =
+      !preview && options?.fallbackSetting
+        ? metadata.providerNoticeSentence
+        : providerNoticeTitle(metadata.providerNoticeSentence) || notice.sentence;
   }
   const prepared = copyReplyPayloadMetadata(payload, {
     ...payload,

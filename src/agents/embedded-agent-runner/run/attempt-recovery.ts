@@ -86,7 +86,11 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
-export type SettledToolContinuation = "same_model" | "profile_then_model" | "model_fallback";
+export type SettledToolContinuation =
+  | "finish"
+  | "same_model"
+  | "profile_then_model"
+  | "model_fallback";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
@@ -110,7 +114,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   sessionPromptState: SessionPromptState;
   onTranscriptContinuation: (
     continuation: NonNullable<AgentRunContext["transcriptContinuation"]>,
-    toolsPrecedeSteer: boolean,
   ) => void;
   failoverRetryController: FailoverRetryController;
   compactionRuntime: CompactionRuntime;
@@ -661,13 +664,18 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.fallbackConfigured &&
     runContext !== undefined &&
     (params.isFinalFallbackAttempt === false || (await params.modelWorkState?.offline) === true);
-  if (canFallback && settledRunTools && failureReason === "rate_limit" && !promptError) {
+  if (
+    settledRunTools &&
+    !promptError &&
+    attemptAssistant?.stopReason === "error" &&
+    (failureReason === "rate_limit" || attempt.answerSegments?.length)
+  ) {
     const answered =
       attempt.sourceReplyDeliveryState === "delivered" &&
       !hasUnansweredSteeredUserInput(params.replyOperation);
     if (answered || hasUnsentPrecedingAnswer(attempt)) {
       recordRecoveryDecision("rejected", answered ? "reply_delivered" : "reply_composed");
-      return { action: "proceed", settledToolContinuation: "same_model" };
+      return { action: "proceed", settledToolContinuation: "finish" };
     }
   }
   const failoverRefusal =
@@ -900,7 +908,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
-      input.onTranscriptContinuation(continuation, settledEvidence.toolsPrecedeSteer);
+      input.onTranscriptContinuation(continuation);
     }
     if (refusalHandoff) {
       recordRecoveryDecision("accepted", "settled_tools_fallback");
