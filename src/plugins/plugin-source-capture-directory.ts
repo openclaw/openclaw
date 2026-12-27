@@ -407,21 +407,24 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
   const instanceId = randomUUID();
   // Windows mkdir mode does not protect a shared TEMP. Only promote the account's
   // physical profile subtree ahead of state. Explicit temporary placement remains authoritative.
-  const preferredTemporaryRoot =
-    instance.compactGeneration && placement === "state"
-      ? resolveAccountPluginPreparationTempRoot(tmpdir())
-      : undefined;
-  const temporaryPrefix = () => {
+  let verifiedTemp: string | null | undefined;
+  const verifyTemp = () => {
+    if (verifiedTemp === undefined) {
+      verifiedTemp = resolveAccountPluginPreparationTempRoot(tmpdir()) ?? null;
+    }
+    return verifiedTemp;
+  };
+  const temporaryPrefix = (root: string) => {
     const prefixes = resolvePluginSourceCaptureFallbackPrefixes(stateDir);
     const selected = instance.compactGeneration ? prefixes.at(-1)! : prefixes[0];
-    return path.join(preferredTemporaryRoot ?? tmpdir(), selected);
+    return path.join(root, selected);
   };
   const prepare = (fallback: boolean): string => {
     let directory: string | undefined;
     let token: SqliteStagingToken | undefined;
     try {
       if (fallback) {
-        directory = mkdtempPluginCaptureSync(temporaryPrefix());
+        directory = mkdtempPluginCaptureSync(temporaryPrefix(verifiedTemp ?? tmpdir()));
       } else {
         fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
         instance.managedRoot = fs.realpathSync.native(parent);
@@ -473,16 +476,23 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
     return prepare(true);
   }
   const preferTemporary =
-    preferredTemporaryRoot !== undefined &&
+    instance.compactGeneration &&
     prefersTemporaryPluginPreparationRoot(
       path.join(resolveIdentityPathViaExistingAncestorSync(parent), instanceId),
-      temporaryPrefix(),
-    );
+      temporaryPrefix(resolveIdentityPathViaExistingAncestorSync(tmpdir())),
+    ) &&
+    verifyTemp() !== null;
   try {
     return prepare(preferTemporary);
   } catch (error) {
     if (instance.closing) {
       throw error;
+    }
+    if (instance.compactGeneration && !preferTemporary && !verifyTemp()) {
+      throw new Error(
+        "Cannot allocate Windows plugin capture storage. Use a writable Gateway state directory or a private TEMP directory inside the Gateway account's profile and retry.",
+        { cause: error },
+      );
     }
     warn(error);
     return prepare(!preferTemporary);

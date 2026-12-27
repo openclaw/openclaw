@@ -4,6 +4,7 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -17,6 +18,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { createWindowsAllowEntry } from "../test-utils/windows-acl.test-support.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { retainGatewayPluginMetadata } from "./plugin-metadata-lifecycle.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
@@ -121,12 +123,31 @@ it("uses an existing physical profile descendant for compact placement", () => {
   const outside = path.join(stateDir, "redirect");
   fs.symlinkSync(source, outside, "junction");
   const accountHome = () => stateDir;
-  expect(capturePaths.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome)).toBe(
-    fs.realpathSync(privateTemp),
-  );
+  const current = "S-1-5-21-1000";
+  const facts = {
+    status: "supported",
+    currentUserSid: current,
+    ownerSid: current,
+    isLocal: true,
+    daclPresent: true,
+    complete: true,
+    unsupportedAceTypes: [],
+    aces: [createWindowsAllowEntry(current, 0x1f01ff)],
+  } satisfies OwnerAndDaclResult;
+  const inspect = vi.fn(() => facts);
+  expect(
+    capturePaths.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspect),
+  ).toBe(fs.realpathSync(privateTemp));
   for (const refused of [stateDir, source, outside, path.join(stateDir, "missing")]) {
     expect(
-      capturePaths.resolveAccountPluginPreparationTempRoot(refused, accountHome),
+      capturePaths.resolveAccountPluginPreparationTempRoot(refused, accountHome, inspect),
+    ).toBeUndefined();
+  }
+  const shared = { ...facts, aces: [...facts.aces, createWindowsAllowEntry("S-1-1-0", 0x1f01ff)] };
+  for (const target of [fs.realpathSync(privateTemp), fs.realpathSync(stateDir)]) {
+    const inspected = (dir: string) => (dir === target ? shared : facts);
+    expect(
+      capturePaths.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspected),
     ).toBeUndefined();
   }
 });

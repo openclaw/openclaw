@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
+import { readOwnerAndDacl } from "@openclaw/fs-safe/permissions";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { tryReadDiskSpace } from "../infra/disk-space.js";
 import {
@@ -8,6 +9,7 @@ import {
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import { isPathStrictlyInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
+import { assertTrustedWindowsStagingAcl } from "../infra/windows-staging-acl.js";
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
@@ -44,11 +46,23 @@ export async function resolvePluginSourceCaptureFallbackPrefixesAsync(
 export function resolveAccountPluginPreparationTempRoot(
   directory: string,
   accountHome = () => userInfo().homedir,
+  inspect = readOwnerAndDacl,
 ): string | undefined {
   try {
     const candidate = fs.realpathSync.native(directory);
     const profile = fs.realpathSync.native(accountHome());
-    return isPathStrictlyInside(profile, candidate) ? candidate : undefined;
+    if (!isPathStrictlyInside(profile, candidate)) {
+      return undefined;
+    }
+    // A canonical profile descendant can still carry a shared DACL. Require private
+    // inherited access at the destination and protect the path back to its account root.
+    let current = candidate;
+    while (isPathStrictlyInside(profile, current)) {
+      assertTrustedWindowsStagingAcl(current, current === candidate, inspect(current));
+      current = path.dirname(current);
+    }
+    assertTrustedWindowsStagingAcl(profile, false, inspect(profile));
+    return candidate;
   } catch {
     return undefined;
   }
