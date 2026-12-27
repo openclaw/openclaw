@@ -13,7 +13,10 @@ afterEach(async () => {
 });
 afterAll(() => roots.cleanup());
 
-const workAgents = { entries: { main: {}, work: { agentDir: "${MEMDATA}/work" } } };
+const workAgents = {
+  ownership: "explicit",
+  entries: { main: {}, work: { agentDir: "${MEMDATA}/work" } },
+};
 
 it.each([
   ["written inline", false],
