@@ -191,21 +191,31 @@ export function startDiagnosticMcpRequest(
   }
 }
 
-export function captureMcpTrace(includeState: boolean) {
-  if (!includeState && restoredMcpTrace.getStore()) {
-    return undefined;
-  }
+function resolveSampledExport(trace: DiagnosticTraceContext | undefined, purpose?: "mcp") {
   const bridge = tracePropagationState.activeBridge;
-  const trace = getActiveDiagnosticTraceContext();
   if (!bridge || !trace) {
     return undefined;
   }
-  const exported = resolveExportedTraceContext(bridge, trace, includeState ? "mcp" : undefined);
+  const exported = resolveExportedTraceContext(bridge, trace, purpose);
   if (
     exported?.exportEligible !== true ||
     !isValidDiagnosticTraceFlags(exported.traceFlags) ||
     (Number.parseInt(exported.traceFlags, 16) & 1) === 0
   ) {
+    return undefined;
+  }
+  return exported;
+}
+
+export function captureMcpTrace(includeState: boolean) {
+  if (!includeState && restoredMcpTrace.getStore()) {
+    return undefined;
+  }
+  const exported = resolveSampledExport(
+    getActiveDiagnosticTraceContext(),
+    includeState ? "mcp" : undefined,
+  );
+  if (!exported) {
     return undefined;
   }
   const traceparent = formatDiagnosticTraceparent(exported);
@@ -218,7 +228,11 @@ export function captureMcpTrace(includeState: boolean) {
 
 export function formatPropagatedDiagnosticTraceparent(
   traceContext: DiagnosticTraceContext | undefined,
+  options?: { requireSampledExport: boolean },
 ): string | undefined {
+  if (options?.requireSampledExport) {
+    return formatDiagnosticTraceparent(resolveSampledExport(traceContext));
+  }
   const bridge = tracePropagationState.activeBridge;
   return formatDiagnosticTraceparent(
     bridge && traceContext ? resolveExportedTraceContext(bridge, traceContext) : traceContext,
