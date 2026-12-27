@@ -1507,6 +1507,12 @@ describe("Barnacle maintainer handoffs", () => {
     seed.timeline.at(-1).created_at = RECENT;
     assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
+    seed.pr.labels = [WAITING];
+    seed.timeline.push(statusEvent(author, "2026-10-15T00:00:00Z", "unlabeled"));
+    assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
+    review.body = review.body.replaceAll("reviewed_at=2026-09-10", "reviewed_at=2026-10-16");
+    review.updated_at = "2026-10-16T00:00:00Z";
+    assert.equal(evaluateItem(seed, NOW + 7 * DAY).reason, "maintainer-handoff");
   });
 
   it("requires the current PR source and latest CI workflow, not arbitrary pending checks", () => {
@@ -1763,6 +1769,8 @@ describe("Barnacle maintainer handoffs", () => {
       conclusion: "skipped",
     });
     assert.deepEqual(await scan(), []);
+    h.state.workflowRuns.at(-1).created_at = new Date(NOW - DAY / 2).toISOString();
+    assert.equal((await scan())[0]?.since, start);
   });
 
   it("finds the first executing attempt after approval and ignores later retries", async () => {

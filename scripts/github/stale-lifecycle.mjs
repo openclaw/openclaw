@@ -659,15 +659,16 @@ function labelHandoff(snapshot, witnesses) {
   if (marker.state === "needs-changes" && !assignedInInterval(snapshot, marker, status, since)) {
     return unknown;
   }
-  const returned = AUTHOR_STATUSES.filter((name) => labels.includes(name));
-  if (returned.length) {
-    const at = labelTime(snapshot, returned, "labeled");
-    if (!at || at === handoffAt) {
-      return unknown;
-    }
-    if (at > handoffAt) {
-      return { released: Math.max(released, contributorReturn(snapshot, marker, since)) };
-    }
+  const returned = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
+  if (
+    !Number.isFinite(returned) ||
+    returned === handoffAt ||
+    (!returned && labels.some((name) => AUTHOR_STATUSES.includes(name)))
+  ) {
+    return unknown;
+  }
+  if (returned > handoffAt) {
+    return { released: Math.max(released, contributorReturn(snapshot, marker, since)) };
   }
   if (marker.state === "needs-changes") {
     return marker.at > since
@@ -688,8 +689,20 @@ function labelHandoff(snapshot, witnesses) {
 }
 
 function reminderStart(snapshot, ci, handoff) {
-  const approvalStart = ci.task ? ci.since : ci.approvalSince;
-  if (!ci.task && (!approvalStart || !(ci.released >= handoff.since))) {
+  let approvalStart = ci.task ? ci.since : 0;
+  for (const interval of [
+    ...(ci.approvalIntervals ?? []),
+    { since: ci.approvalSince, through: ci.released },
+  ]) {
+    if (
+      interval.since > 0 &&
+      interval.through >= handoff.since &&
+      (!approvalStart || interval.since < approvalStart)
+    ) {
+      approvalStart = interval.since;
+    }
+  }
+  if (!approvalStart) {
     return handoff.since;
   }
   if (handoff.task && handoff.since <= approvalStart) {

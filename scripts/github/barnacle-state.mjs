@@ -543,18 +543,34 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
     let approvalSince = 0;
+    let approvalThrough = 0;
     let needsSourceCheck = false;
     for (const previous of matching.slice(index + 1)) {
       if (!uniqueSource && !previous.pull_requests?.length) {
         needsSourceCheck = true;
         continue;
       }
-      if (!required(previous)) {
+      if (required(previous)) {
+        approvalSince = time(previous.created_at);
+      } else if (
+        !approvalSince &&
+        previous.status === "completed" &&
+        previous.conclusion === "skipped"
+      ) {
+        approvalThrough = time(previous.created_at);
+      } else {
         break;
       }
-      approvalSince = time(previous.created_at);
     }
-    return { forkRun: run, approvalSince, needsSourceCheck };
+    return {
+      forkRun: run,
+      approvalSince: approvalThrough ? 0 : approvalSince,
+      approvalIntervals:
+        approvalSince && approvalThrough
+          ? [{ since: approvalSince, through: approvalThrough }]
+          : [],
+      needsSourceCheck,
+    };
   }
   return {};
 }
@@ -595,7 +611,11 @@ async function observedCiHandoff(io, pr, workflowRuns) {
       const approvalSince = Math.min(
         ...[ci.approvalSince, execution.approvalSince].filter((date) => date > 0),
       );
-      return { ...execution, approvalSince: Number.isFinite(approvalSince) ? approvalSince : 0 };
+      return {
+        ...execution,
+        approvalSince: Number.isFinite(approvalSince) ? approvalSince : 0,
+        approvalIntervals: ci.approvalIntervals,
+      };
     }
     unexecuted.add(ci.forkRun);
   }

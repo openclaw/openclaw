@@ -11,6 +11,7 @@ export function ciHandoff(snapshot: unknown): {
   needsSourceCheck?: boolean;
   released?: number;
   approvalSince?: number;
+  approvalIntervals?: Array<{ since: number; through: number }>;
   task?: string;
   since?: number;
   forkRun?: unknown;
