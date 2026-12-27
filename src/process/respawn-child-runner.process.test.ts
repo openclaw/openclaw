@@ -5,7 +5,6 @@ import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
 import { withinTest } from "../../test/helpers/promise.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { killPidIfAlive } from "../test-utils/process-tree.js";
 
 const moduleArgs = ["--input-type=module", "-e"];
 const moduleUrl = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
@@ -132,9 +131,9 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
       const source = `
       import assert from "node:assert/strict";
       import { watchCliRespawnParent, getCliParentPid } from ${moduleUrl("../../cli-parent-lifetime.mjs")};
-      const timer = setInterval(() => {}, 1000);
+      const timer = setTimeout(() => { process.exitCode = 1; }, 10_000);
       let signals = 0;
-      process.on("SIGTERM", () => { signals++; clearInterval(timer); });
+      process.on("SIGTERM", () => { signals++; clearTimeout(timer); });
       process.once("disconnect", () => {
         if (${lifetime === "job-exit"}) return;
         assert.equal(process.connected, false);
@@ -142,7 +141,7 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
         watchCliRespawnParent();
         watchCliRespawnParent();
         assert.equal(signals, ${bound ? 1 : 0}, "only an admitted parent may dispatch termination once");
-        if (!${bound}) clearInterval(timer);
+        if (!${bound}) clearTimeout(timer);
         process.stdout.write("settled");
       });
       process.send({ pid: process.pid, parent: getCliParentPid(),
@@ -178,7 +177,6 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
       const closed = once(launcher, "close");
       let stdout = "";
       let stderr = "";
-      let childPid: number | undefined;
       launcher.stdout?.on("data", (chunk) => {
         stdout += chunk;
       });
@@ -187,15 +185,19 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
       });
       try {
         const [message] = await withinTest(once(launcher, "message"), signal);
-        childPid = message.pid;
-        expect(message).toEqual({ pid: childPid, ...(bound ? { parent: launcher.pid } : {}) });
+        expect(message.pid).toBeGreaterThan(0);
+        expect(message).toEqual({
+          pid: expect.any(Number),
+          ...(bound ? { parent: launcher.pid } : {}),
+        });
         expect(await withinTest(closed, signal), stderr).toEqual([0, null]);
         expect(stdout, stderr).toBe(lifetime === "job-exit" ? "" : "settled");
         if (process.platform === "win32") {
           await vi.waitFor(() => expect(isPidDefinitelyDead(message.pid)).toBe(true));
         }
       } finally {
-        killPidIfAlive(childPid);
+        // The waiting child has its own failure deadline. Only the launcher is
+        // ours to signal here, since an exited grandchild's PID can be reused.
         if (launcher.exitCode === null && launcher.signalCode === null) {
           launcher.kill("SIGKILL");
         }
