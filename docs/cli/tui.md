@@ -53,7 +53,7 @@ You can also pass a session URL directly: `openclaw <url>`. That form accepts
 | `--thinking <level>`         | (model default)                           | Thinking level override.                                                           |
 | `--message <text>`           | (none)                                    | Send an initial message after connecting.                                          |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`          | Agent timeout. Invalid values log a warning and are ignored.                       |
-| `--history-limit <n>`        | `200`                                     | History entries to load on attach.                                                 |
+| `--history-limit <n>`        | `200`                                     | Positive integer. Gateway rejects >1,000. Local mode caps loading at 1,000.        |
 
 Pass only one Gateway target. A session target cannot be combined with `--session`
 or `--local`, and a URL target cannot be combined with `--url`.
