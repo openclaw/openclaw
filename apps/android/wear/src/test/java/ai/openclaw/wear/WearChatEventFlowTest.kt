@@ -5,6 +5,10 @@ import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
+import ai.openclaw.wear.shared.WearRealtimeTalkEntry
+import ai.openclaw.wear.shared.WearRealtimeTalkRole
+import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import android.Manifest
@@ -44,6 +48,7 @@ import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -70,6 +75,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowTextToSpeech
+import org.robolectric.util.ReflectionHelpers
 import java.util.concurrent.atomic.AtomicInteger
 
 private fun WearViewModel.sendReply(
@@ -505,6 +511,40 @@ class WearChatEventFlowTest {
       flow.changeReachablePhone("phone-a")
       flow.send()
       assertEquals(listOf("agent:main:proof"), flow.sentSessionKeys)
+    }
+
+  @Test
+  fun liveStartRecoveryWaitsForTheOriginalGatewayRoster() =
+    withFlow { flow ->
+      val original = checkNotNull(flow.state.selectedSession)
+      val recovery =
+        WearRealtimeTalkSnapshot(
+          attemptId = "missed-start",
+          status = WearRealtimeTalkStatus.ERROR,
+          statusText = "Phone not reachable",
+          conversation = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply")),
+        )
+      val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
+      for (route in listOf(original.gatewayRoute, "other-gateway")) {
+        state.value = flow.state.resetForPhoneChange(null, recovery)
+        flow.gatewayConnected = false
+        flow.vm.refresh()
+        flow.idle()
+        assertNull(flow.state.selectedSession)
+        assertFalse(flow.state.talkStartFailed)
+        assertTrue(
+          flow.state.realtimeTalk.conversation
+            .isEmpty(),
+        )
+        flow.gatewayRoute = route
+        flow.gatewayConnected = true
+        flow.connection(true)
+        assertEquals(original.key, flow.state.selectedSession?.key)
+        assertEquals(route, flow.state.selectedSession?.gatewayRoute)
+        val sameGateway = route == original.gatewayRoute
+        assertEquals(sameGateway, flow.state.talkStartFailed)
+        assertEquals(if (sameGateway) recovery else WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+      }
     }
 
   @Test
