@@ -415,26 +415,29 @@ it("restores an executable script and its manifest without installed dependencie
   await write("scripts/package.json", "{}");
   const scripts = skillPath(liveSkillName, "scripts");
   const script = path.join(scripts, "report.sh");
+  const instructions = skillPath(liveSkillName, "SKILL.md");
   await fs.writeFile(script, "#!/bin/sh\necho ready\n");
   await fs.chmod(script, 0o750);
+  await fs.chmod(instructions, 0o644);
   const { versionId = "" } = await archive();
   const installed = skillPath(".archive", liveSkillName, versionId, "scripts/node_modules/kleur");
   await fs.mkdir(installed, { recursive: true });
   await fs.writeFile(path.join(installed, "package.json"), "{}");
 
-  await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
+  const restored = await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
   expect((await fs.readdir(scripts)).toSorted()).toEqual(["package.json", "report.sh"]);
   if (process.platform !== "win32") {
     expect((await fs.stat(script)).mode & 0o777).toBe(0o750);
     expect((await fs.stat(path.join(scripts, "package.json"))).mode & 0o111).toBe(0);
+    const undo = (undoRestoreChangeId: string) =>
+      lib.archiveWorkshopSkill(ctx, { name: liveSkillName, undoRestoreChangeId });
+    await fs.chmod(instructions, 0o600);
+    expect((await undo(restored.id)).versionId).toBe(versionId);
+    await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
     await fs.chmod(script, 0o640);
     await archive();
     const selected = await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
-    const redo = await lib.archiveWorkshopSkill(ctx, {
-      name: liveSkillName,
-      undoRestoreChangeId: selected.id,
-    });
-    expect(redo.versionId).toBe(versionId);
+    expect((await undo(selected.id)).versionId).toBe(versionId);
   }
 });
 

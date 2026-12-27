@@ -134,7 +134,7 @@ async function readBundleFile(
     maxBytes: workshopFileByteLimit(config, file),
     symlinks: "reject",
   });
-  return { buffer, mode: stat.mode & 0o777 };
+  return { buffer, mode: process.platform === "win32" ? 0o666 : stat.mode & 0o777 };
 }
 
 async function readRestorableVersion(
@@ -530,13 +530,7 @@ async function archivedRestoreUndoVersion(
       legacyId ??= id;
     }
   }
-  const mode = live.get(SKILL_FILE)?.mode;
-  if (
-    legacyId &&
-    mode !== undefined &&
-    (mode & 0o111) === 0 &&
-    [...live.values()].every((file) => file.mode === mode)
-  ) {
+  if (legacyId) {
     return { id: legacyId, live };
   }
   throw restoreUndoMismatch(name);
@@ -647,7 +641,7 @@ export async function restoreWorkshopSkill(
       path.join(paths.versionsDir, target.id),
     );
     const versionId = await publishSkillBundle(paths, "restore", async (staging) => {
-      const staged = await root(staging, { mkdir: true, durable: false });
+      const staged = await root(staging, { durable: false });
       for (const [file, { buffer, mode }] of files) {
         await staged.write(file, buffer, { mode });
       }
