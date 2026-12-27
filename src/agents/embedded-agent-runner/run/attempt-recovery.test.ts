@@ -924,6 +924,10 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each([
       { errorMessage: "429 Organization-wide usage limit reached" },
+      {
+        errorMessage: "HTTP 429: Usage limit reached",
+        errorBody: JSON.stringify({ detail: "Organization-wide usage limit reached" }),
+      },
       { content: [{ type: "text", text: "Partial answer" }] },
     ] satisfies TransportDropScenario[])("skips account rotation for %j", async (scenario) => {
       const fixture = await recoverAfterTransportDrop({ ...exhaustedAccount, ...scenario });

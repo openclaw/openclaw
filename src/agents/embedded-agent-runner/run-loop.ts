@@ -251,6 +251,7 @@ export async function runPreparedEmbeddedLoop(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
     const attemptCarryover = createAttemptCarryover();
+    let nextHandoff = transcriptContinuation;
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
@@ -345,6 +346,8 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      const dispatchHandoff = nextHandoff;
+      nextHandoff = undefined;
       try {
         const dispatchAttempt = () =>
           prepareAndDispatchEmbeddedRunAttempt(
@@ -409,14 +412,14 @@ export async function runPreparedEmbeddedLoop(
         accounting.close();
         providerReview.failure(error);
         const canReprepareHandoff =
-          runRetryBudget.attemptsDispatched === 1 &&
+          dispatchHandoff !== undefined &&
           sessionPromptState.activePrompt.persisted &&
           (sessionPromptState.activePrompt.internal ||
             sessionPromptState.activePrompt.replayCurrentTranscript) &&
-          getAgentRunContext(params.runId)?.transcriptContinuation === transcriptContinuation;
+          getAgentRunContext(params.runId)?.transcriptContinuation === dispatchHandoff;
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          (transcriptContinuation === undefined || canReprepareHandoff) &&
+          ((!transcriptContinuation && !dispatchHandoff) || canReprepareHandoff) &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
@@ -632,6 +635,7 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
+          nextHandoff = recovery.profileHandoff;
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

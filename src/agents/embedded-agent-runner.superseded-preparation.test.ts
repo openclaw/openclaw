@@ -71,6 +71,7 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
+  replaceHandoff?: boolean;
   userProfileFallback?: boolean;
   modelOnlyPrompt?: string;
   publishDuringInPlaceRetry?:
@@ -85,6 +86,7 @@ async function runWithPublicationDuringPreparation(params: {
     | "direct-limit-overlap"
     | "steered-limit"
     | "both-limited"
+    | "intermediate-limit"
     | "fallback";
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
@@ -95,7 +97,8 @@ async function runWithPublicationDuringPreparation(params: {
       });
     }
     const sessionId = "superseded-preparation";
-    const fallback = params.publishDuringInPlaceRetry === "fallback";
+    const intermediate = params.publishDuringInPlaceRetry === "intermediate-limit";
+    const fallback = intermediate || params.publishDuringInPlaceRetry === "fallback";
     const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
     const steered = params.publishDuringInPlaceRetry === "steered-limit";
     const overlap = params.publishDuringInPlaceRetry === "direct-limit-overlap";
@@ -113,7 +116,7 @@ async function runWithPublicationDuringPreparation(params: {
     if (usageLimit) {
       names.push("second");
     }
-    if (bothLimited) {
+    if (bothLimited || intermediate) {
       names.push("third");
     }
     const accounts = new Map<string, string>();
@@ -174,11 +177,17 @@ async function runWithPublicationDuringPreparation(params: {
     } else {
       delete config.models!.providers!.openai!.apiKey;
     }
+    const fallbackModels = intermediate ? [backupModel, "synthetic-last"] : [backupModel];
+    if (intermediate) {
+      config.auth = { order: { openai: ["openai:second", "openai:third", profileId] } };
+    }
     if (usageLimit) {
       const models = config.models!.providers!.openai!.models;
       assert(models[0]);
-      models.push({ ...models[0], id: backupModel, name: backupModel });
-      config.agents!.defaults!.models![`openai/${backupModel}`] = { params: { transport: "sse" } };
+      for (const id of fallbackModels) {
+        models.push({ ...models[0], id, name: id });
+        config.agents!.defaults!.models![`openai/${id}`] = { params: { transport: "sse" } };
+      }
     }
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
@@ -245,10 +254,11 @@ async function runWithPublicationDuringPreparation(params: {
           assert(await injection.acceptance);
         }
         const retryScript = usageLimit || params.publishDuringInPlaceRetry === "settled-tool";
-        if ((usageLimit && turn === 2) || (bothLimited && turn === 3)) {
-          const message = fallback
-            ? "Organization-wide usage limit reached"
-            : "Monthly usage limit reached";
+        if ((usageLimit && turn === 2) || ((bothLimited || intermediate) && turn === 3)) {
+          const message =
+            fallback && turn === 2
+              ? "Organization-wide usage limit reached"
+              : "Monthly usage limit reached";
           return new Response(JSON.stringify({ error: { message, type: "usage_limit_reached" } }), {
             status: 429,
             headers: {
@@ -295,12 +305,19 @@ async function runWithPublicationDuringPreparation(params: {
     let attemptBootstraps = 0;
     attemptPreparation.beforeSkills = async () => {
       attemptBootstraps += 1;
+      const refreshAt = intermediate ? 3 : 2;
       if (
         params.publishDuringInPlaceRetry &&
-        (attemptBootstraps === 2 || (attemptBootstraps > 2 && params.republishEveryPreparation))
+        (attemptBootstraps === refreshAt ||
+          (attemptBootstraps > refreshAt && params.republishEveryPreparation))
       ) {
         await publish(`during retry ${attemptBootstraps}`);
-        if (supersedeDirect) {
+        if (params.replaceHandoff) {
+          const context = getAgentRunContext(runId);
+          assert(context?.transcriptContinuation);
+          context.transcriptContinuation = { ...context.transcriptContinuation };
+        }
+        if (supersedeDirect || intermediate) {
           throw new PreparedModelRuntimePublicationSupersededError("Preparation retired");
         }
       }
@@ -338,7 +355,10 @@ async function runWithPublicationDuringPreparation(params: {
           usageLimit && params.userProfileFallback === undefined ? "auto" : "user",
         allowAuthProfileFallback: params.userProfileFallback,
         ...(usageLimit
-          ? { modelFallbacksOverride: [`openai/${backupModel}`], isFinalFallbackAttempt: false }
+          ? {
+              modelFallbacksOverride: fallbackModels.map((id) => `openai/${id}`),
+              isFinalFallbackAttempt: false,
+            }
           : {}),
         agentHarnessRuntimeOverride: "openclaw",
         modelSelectionLocked: true,
@@ -375,7 +395,7 @@ async function runWithPublicationDuringPreparation(params: {
           ...input,
           model: backupModel,
           authProfileId: bothLimited ? "openai:third" : "openai:second",
-          isFinalFallbackAttempt: true,
+          isFinalFallbackAttempt: !intermediate,
           suppressNextUserMessagePersistence: true,
         });
       }
@@ -497,6 +517,7 @@ it.each([
   { scenario: "steered-limit", models: [model, model, model] },
   { scenario: "fallback", models: [model, model, backupModel] },
   { scenario: "both-limited", models: [model, model, model, backupModel] },
+  { scenario: "intermediate-limit", models: [model, model, backupModel, backupModel] },
 ] as const)(
   "continues a settled tool across a catalog refresh during $scenario",
   async ({ scenario, models }) => {
@@ -546,6 +567,17 @@ it.each([true, false])(
   },
   120_000,
 );
+
+it("stops an intermediate account retry if another continuation replaces its handoff", async () => {
+  const { error, requestAccounts, toolRuns } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    publishDuringInPlaceRetry: "intermediate-limit",
+    replaceHandoff: true,
+  });
+  expect(error).toMatchObject({ code: "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED" });
+  expect(requestAccounts).toEqual(["first", "first", "second"]);
+  expect(toolRuns).toBe(1);
+}, 120_000);
 
 it("bounds fallback preparation without replaying the settled work", async () => {
   const { error, requestAccounts, toolRuns, attemptBootstraps } =

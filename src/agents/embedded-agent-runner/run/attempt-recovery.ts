@@ -1,6 +1,7 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import type { AgentRunContext } from "../../../infra/agent-run-registry.types.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
@@ -132,6 +133,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   | {
       action: "proceed";
       settledToolContinuation?: SettledToolContinuation;
+      profileHandoff?: AgentRunContext["transcriptContinuation"];
       providerRefusalHandoff?: true;
     }
 > {
@@ -895,6 +897,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       rejectedWithoutOutput &&
       assistantSignal?.errorType === "usage_limit_reached" &&
       !hasSharedRateLimitEvidence(assistantSignal.message) &&
+      !assistantSignal.details?.some(hasSharedRateLimitEvidence) &&
       !failoverRetryController.rateLimitProfileRotationExhausted();
     if (
       (failureReason !== "rate_limit" || Boolean(promptError) || rotateProfile) &&
@@ -910,6 +913,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
+        profileHandoff: rotateProfile ? continuation : undefined,
         settledToolContinuation: rotateProfile
           ? "profile_then_model"
           : canFallback
