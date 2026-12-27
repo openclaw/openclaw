@@ -80,10 +80,7 @@ export function reasoningResponseOptions(source: Record<string, unknown> | undef
 
 // Keep the scalar in its original key position for prompt caches. Copy
 // descriptors so a provider patch does not read unrelated lazy hook fields.
-function patchCopiedPayload(
-  target: Record<string, unknown>,
-  patchPayload: (payload: Record<string, unknown>) => void,
-) {
+export function copyWithClearedEffort(target: Record<string, unknown>): Record<string, unknown> {
   const descriptors = Object.getOwnPropertyDescriptors(target);
   // A copied setter can share storage with the real request. Validate the
   // confirmed null as plain data so a generated tier cannot escape the draft.
@@ -91,9 +88,16 @@ function patchCopiedPayload(
     value: null,
     writable: true,
     configurable: true,
-    enumerable: true,
+    enumerable: descriptors.reasoning_effort?.enumerable,
   };
-  const draft: Record<string, unknown> = Object.create(Object.getPrototypeOf(target), descriptors);
+  return Object.create(Object.getPrototypeOf(target), descriptors);
+}
+
+function patchCopiedPayload(
+  target: Record<string, unknown>,
+  patchPayload: (payload: Record<string, unknown>) => void,
+) {
+  const draft = copyWithClearedEffort(target);
   patchPayload(draft);
   const updates = Object.getOwnPropertyDescriptors(draft);
   // The provider may delete a whole reasoning object. Only the retained

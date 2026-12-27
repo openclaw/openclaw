@@ -260,11 +260,12 @@ function patchQwenEffortPayload(
       : effort === "xhigh" && allowed.includes(middle)
         ? middle
         : allowed[0];
-  // An admitted clear is already on the copy. Reassigning it can invoke a hook setter.
-  if (!selected) {
+  // Validate after setting the switch. A hook setter may have changed
+  // the scalar, but an account with no admitted tier still omits it.
+  if (selected) {
+    payload.reasoning_effort = override === null ? null : selected;
+  } else {
     delete payload.reasoning_effort;
-  } else if (override !== null) {
-    payload.reasoning_effort = selected;
   }
 }
 

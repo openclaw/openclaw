@@ -938,6 +938,65 @@ it.each([
   expect(reads).toBe(1);
 });
 
+it.each([
+  ["qwen", "qwen4-max", "high", highOnly],
+  ["qwen-token-plan", "qwen3.8-max", "high", {}],
+  ["qwen-token-plan", "qwen3.8-max", "high", highOnly],
+  ["xiaomi", "mimo-v2.5", "off", highOnly],
+  ["deepseek", "deepseek-v4-pro", "high", highOnly],
+  ["zai", "glm-5.2", "off", highOnly],
+] as const)(
+  "matches an ordinary copy when the %s switch setter changes the effort",
+  async (providerId, id, level, compat) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat,
+    });
+    const stream = configuredTransport(model, level, { extra_body: clearEffort });
+    const { send } = captureCompletion(model, level);
+    const ordinary = await send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return { ...input };
+    });
+    const key = providerId.startsWith("qwen") ? "enable_thinking" : "thinking";
+    for (const linked of [true, false]) {
+      let scalar: unknown = null;
+      let switches = 0;
+      const sent = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        const copy: Record<string, unknown> = { ...input };
+        let active = copy[key];
+        Object.defineProperty(copy, key, {
+          configurable: true,
+          enumerable: true,
+          get: () => active,
+          set(this: Record<string, unknown>, value: unknown) {
+            active = value;
+            switches++;
+            scalar = "max";
+            if (!linked) {
+              this.reasoning_effort = scalar;
+            }
+          },
+        });
+        if (linked) {
+          Object.defineProperty(copy, "reasoning_effort", {
+            enumerable: true,
+            get: () => scalar,
+          });
+        }
+        return copy;
+      });
+      expect(switches).toBeGreaterThan(0);
+      expect(sent).toEqual(ordinary);
+    }
+  },
+);
+
 it("skips a copied template getter when the configured value wins", async () => {
   const model = makeProviderModelFixture<"openai-completions">({
     id: "glm-5.2",

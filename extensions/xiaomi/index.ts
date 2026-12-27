@@ -141,6 +141,7 @@ function wrapMiMoStream({
       disabled,
       override,
       clearsEffort,
+      prepareCopiedClear,
       configuredThinking,
       keepsThinking,
       configuredSwitch,
@@ -192,6 +193,7 @@ function wrapMiMoStream({
         }
       },
       (payload, restore) => {
+        const retained = prepareCopiedClear(payload, options);
         if (
           !enabled ||
           (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
@@ -199,6 +201,11 @@ function wrapMiMoStream({
           restore();
         } else if (configuredSwitch) {
           applySwitch(payload, true);
+        }
+        // Restoring the switch can invoke a hook setter on the actual copy.
+        // Keep the validated clear independent of that write.
+        if (retained && payload.reasoning_effort !== null) {
+          payload.reasoning_effort = null;
         }
       },
       { preserveCopiedClear: true },

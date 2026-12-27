@@ -2,6 +2,7 @@ import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copiedPayloadOverrides,
+  copyWithClearedEffort,
   reasoningResponseOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -155,10 +156,6 @@ function createCopiedClearPolicy(
       const original = controls.get(payload);
       if (original) {
         controls.delete(payload);
-        // The copy already owns the clear. Reassigning even null can run a hook setter.
-        if (copies.has(payload)) {
-          delete original.body.reasoning_effort;
-        }
         return original;
       }
       // A returned copy can become the input of a later payload hook.
@@ -188,25 +185,29 @@ function createCopiedClearPolicy(
           if (original) {
             controls.delete(original);
           }
-          const copy = asOptionalRecord(result);
-          if (copy && copy !== input) {
-            if (local) {
-              controls.set(copy, local);
-            }
-            // Record the retained clear before the extra body is reapplied to a copy.
-            if (
-              original &&
-              Object.hasOwn(copy, "reasoning_effort") &&
-              copy.reasoning_effort === null
-            ) {
-              copies.set(copy, {
-                prepare: captureCopiedEdits(original, copy, body, template, thinking),
-              });
-            } else {
-              copies.delete(copy);
-            }
+          const replacement = asOptionalRecord(result);
+          if (!replacement || replacement === input) {
+            return result;
           }
-          return result;
+          const scalar = Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
+          const retained = original && scalar && replacement.reasoning_effort === null;
+          // A switch setter can share state with the scalar getter. Snapshot
+          // the clear before any provider writes a switch or removes a tier.
+          const copy =
+            retained && (!scalar.writable || !scalar.configurable)
+              ? copyWithClearedEffort(replacement)
+              : replacement;
+          if (local) {
+            controls.set(copy, local);
+          }
+          if (retained) {
+            copies.set(copy, {
+              prepare: captureCopiedEdits(original, copy, body, template, thinking),
+            });
+          } else {
+            copies.delete(copy);
+          }
+          return copy;
         },
         undefined,
         true,
