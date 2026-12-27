@@ -14,6 +14,7 @@ import {
   isAgentRunRestartAbortReason,
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
+import { isSameSessionConversation } from "../../config/sessions/lifecycle.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -281,6 +282,12 @@ export function enqueueSessionEventForHost(
     assertOwnerCurrent();
     if (checkedSettings !== null && generationLease) {
       const currentSettings = generationLease.readSessionSettings();
+      if (
+        options.expectedConversation &&
+        !isSameSessionConversation(options.expectedConversation, currentSettings ?? {})
+      ) {
+        throw new Error("The session was reset again before this event started");
+      }
       if (currentSettings !== checkedSettings) {
         assertSessionEventSettingsCurrent(settings, currentSettings);
         checkedSettings = currentSettings;

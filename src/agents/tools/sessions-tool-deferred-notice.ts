@@ -47,7 +47,9 @@ export async function reportDeferredSessionVisibilityFailure(
                     ? `This session wasn’t reset: ${params.refusal}`
                     : "OpenClaw couldn’t confirm the scheduled reset, so this conversation may continue. Send /reset to start fresh."
                   : operation === "reset-message"
-                    ? "This session was reset, but OpenClaw couldn’t start the follow-up message. Send it again to continue."
+                    ? params.refusal
+                      ? `This session was reset, but its follow-up message didn’t run. ${params.refusal}`
+                      : "This session was reset, but OpenClaw couldn’t start the follow-up message. Send it again to continue."
                     : outcome === "failed"
                       ? "The requested snooze time isn’t set. Ask OpenClaw to try again."
                       : "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",

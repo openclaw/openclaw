@@ -380,13 +380,12 @@ async function performPreparedGatewaySessionReset({
         assertReadAuthorized();
         if (
           params.whenIdle &&
-          currentEntry &&
-          !isSameSessionConversation(params.whenIdle.conversation, currentEntry)
+          (!currentEntry || !isSameSessionConversation(params.whenIdle.conversation, currentEntry))
         ) {
           params.whenIdle.onSuperseded();
           resetPreparationError = errorShape(
             ErrorCodes.UNAVAILABLE,
-            `Session ${params.key} was already reset.`,
+            `Session ${params.key} was already reset or removed.`,
           );
           return;
         }

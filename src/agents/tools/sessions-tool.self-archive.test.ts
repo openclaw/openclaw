@@ -18,6 +18,7 @@ import {
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { readInProcessIdleSessionReset } from "../../gateway/in-process-idle-reset.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
+import { claimAgentRunContext, clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import * as sessionLifecycle from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -30,6 +31,7 @@ import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
@@ -423,12 +425,9 @@ describe("sessions tool self-reset", () => {
       "You reset this session and left this for the fresh one:\n\nShip the docs",
       expect.objectContaining({ agentId: "main", sessionKey, source: "tool_handoff" }),
     );
-    const { expectedTarget, onAdopted } = followUp.mock.calls[0]![1];
+    const { expectedTarget, expectedConversation } = followUp.mock.calls[0]![1];
     const target = expectedTarget!;
-    await session.update({ sessionId, lifecycleRevision: "fresh", updatedAt: 3 });
-    await expect(onAdopted?.()).resolves.toBeUndefined();
-    await session.update({ sessionId, lifecycleRevision: "reset-again", updatedAt: 4 });
-    await expect(onAdopted?.()).rejects.toThrow(/reset again/);
+    expect(expectedConversation).toEqual({ lifecycleRevision: "fresh" });
     expect(target).toMatchObject({ toolsAllow: ["read", "sessions"], settings });
     expect(readSessionEventTargetPermissionCeiling(target)).toBe("guarded");
   });
@@ -598,6 +597,13 @@ describe("sessions tool self-reset", () => {
       expect.stringContaining("couldn’t start the follow-up message"),
     ],
     [
+      "follow-up canceled while waiting",
+      commitReset,
+      { status: "cancelled", executionStarted: false },
+      1,
+      expect.stringContaining("canceled before it started"),
+    ],
+    [
       "follow-up failed while running",
       commitReset,
       { status: "failed", executionStarted: true, error: failed },
@@ -617,6 +623,30 @@ describe("sessions tool self-reset", () => {
         : [],
     );
     expect(JSON.stringify(recorded)).not.toContain("/private/session/path");
+  });
+
+  it("refuses to hand off from a scheduled turn in an ordinary chat", async () => {
+    const session = await createArchiveSession("reset-scheduled");
+    const { sessionKey } = session;
+    const runId = "scheduled-self-reset";
+    claimAgentRunContext(runId, { agentId: "main", sessionKey, sessionEventScheduledOrigin: true });
+    const gateway = vi.fn();
+    try {
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          operationalRunInstance: createOperationalRunInstanceRef(runId),
+        },
+        () =>
+          expect(scheduleReset(session, gateway, undefined, "Continue")).rejects.toThrow(
+            /automation run/,
+          ),
+      );
+    } finally {
+      clearAgentRunContext(runId);
+    }
+    expect(gateway).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { captureSessionEventTargetForHost } from "../../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetScheduledOrigin } from "../../auto-reply/reply/session-event-target.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import {
-  isSameSessionConversation,
-  type SessionConversation,
-} from "../../config/sessions/lifecycle.js";
+import type { SessionConversation } from "../../config/sessions/lifecycle.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { bindInProcessIdleSessionReset } from "../../gateway/in-process-idle-reset.js";
@@ -34,6 +32,8 @@ import { recordSessionToolActionFact } from "./sessions-access.js";
 import { reportDeferredSessionVisibilityFailure } from "./sessions-tool-deferred-notice.js";
 
 const log = createSubsystemLogger("agents/sessions");
+const AUTOMATION_MESSAGE_ERROR =
+  "An automation run ends with this turn, so message can't start another";
 const latestResets = new Map<string, symbol>();
 
 export async function scheduleSelfReset(params: {
@@ -54,9 +54,7 @@ export async function scheduleSelfReset(params: {
     throw new ToolInputError("Resetting an incognito session deletes it, so it can't reset itself");
   }
   if (message && isCronRunSessionKey(key)) {
-    throw new ToolInputError(
-      "An automation run ends with this turn, so message can't start another",
-    );
+    throw new ToolInputError(AUTOMATION_MESSAGE_ERROR);
   }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const target = { agentId, sessionKey: key, storePath };
@@ -89,8 +87,14 @@ export async function scheduleSelfReset(params: {
   const conversation = await readEntry();
   const gateway = getInProcessGatewayToolContext();
   const origin = message
-    ? await captureSessionEventTargetForHost(agentId, key, { retainRequesterOwner: true })
+    ? await captureSessionEventTargetForHost(agentId, key, {
+        retainRequesterOwner: true,
+        retainScheduledOrigin: true,
+      })
     : undefined;
+  if (origin && readSessionEventTargetScheduledOrigin(origin)) {
+    throw new ToolInputError(AUTOMATION_MESSAGE_ERROR);
+  }
   const resumeRoute = origin && resolveInternalResumeRoute(getGatewayToolCallerIdentity(), origin);
   const permissionCeiling = readReplyOperationPermissionCeiling(requestingTurn);
   const resetKey = `${storePath}\0${key}`;
@@ -178,11 +182,7 @@ export async function scheduleSelfReset(params: {
             sessionKey: key,
             source: "tool_handoff",
             sourceRunId: params.runId,
-            onAdopted: async () => {
-              if (!isSameSessionConversation(fresh, await readEntry())) {
-                throw new Error("The session was reset again before the follow-up started");
-              }
-            },
+            expectedConversation: fresh,
             contextKey: `self-reset:${randomUUID()}`,
             ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
           },
@@ -193,7 +193,15 @@ export async function scheduleSelfReset(params: {
           throw new Error(accepted.error);
         }
         const settled = await receipt.settled;
-        if (settled.status === "failed" && !settled.executionStarted) {
+        if (settled.executionStarted) {
+          return;
+        }
+        if (settled.status === "cancelled") {
+          await reportFailure(
+            "reset-message",
+            "It was canceled before it started. Send it again if you still want it.",
+          );
+        } else if (settled.status === "failed") {
           throw new Error(settled.error ?? "The follow-up did not start");
         }
       } catch (error) {

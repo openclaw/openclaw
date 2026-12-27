@@ -12,6 +12,7 @@ import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
+import type { SessionConversation } from "../../config/sessions/lifecycle.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionPendingInputRow } from "../../config/sessions/session-pending-input.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -159,6 +160,8 @@ export type SessionEventOptions = {
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
+  /** Refuse the event, before its input is stored, once the chat was reset past this point. */
+  expectedConversation?: SessionConversation;
   createIfMissing?: true;
   assertAcceptanceCurrent?: () => void;
   onAdopted?: () => void | Promise<void>;

@@ -257,6 +257,9 @@ test("an idle-only reset leaves a busy chat alone", async () => {
   await expect(reset()).rejects.toThrow("already reset");
   expect(idle.onSuperseded).toHaveBeenCalledOnce();
   expect(readSession()?.lifecycleRevision).toBe(fresh);
+  await request("sessions.delete");
+  await expect(reset()).rejects.toThrow("already reset or removed");
+  expect(readSession()).toBeUndefined();
 });
 
 async function reopen() {

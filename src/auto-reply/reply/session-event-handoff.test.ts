@@ -233,6 +233,40 @@ describe("session event target custody", () => {
     },
   );
 
+  it.for(["before admission", "before its input is stored"] as const)(
+    "refuses an event for a conversation that was reset %s",
+    async (when, { receiptState: { env, storePath } }) => {
+      const expectedTarget = await captureTarget("main", sessionKey, { env });
+      const reset = () =>
+        replaceSessionEntry(
+          { ...eventScope, storePath },
+          {
+            sessionId: "original-session",
+            lifecycleRevision: "reset-again",
+            updatedAt: Date.now(),
+          },
+        );
+      if (when === "before admission") {
+        await reset();
+      } else {
+        dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+          await reset();
+          replyOptions?.internalEventExecution?.assertCurrent?.();
+          throw new Error("the event was not refused");
+        });
+      }
+      const receipt = enqueueCompletion(expectedTarget, {
+        expectedConversation: { lifecycleRevision: "original-revision" },
+      });
+      await expectStopped(
+        receipt,
+        "failed",
+        when === "before admission" ? "reset again" : "SessionDeliveryGenerationRevokedError",
+      );
+      expect(dispatch).toHaveBeenCalledTimes(when === "before admission" ? 0 : 1);
+    },
+  );
+
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },
   }) => {
