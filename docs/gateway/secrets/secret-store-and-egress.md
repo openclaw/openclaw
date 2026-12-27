@@ -94,6 +94,8 @@ Restart the Gateway after changing these keys.
 
 The proxy sets these variables for each command: `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`, `http_proxy`, `NODE_USE_ENV_PROXY=1`, and the certificate variables `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, and `GIT_SSL_CAINFO`. They replace your own proxy settings for the command. `NO_PROXY` is unchanged, so a client that honors it bypasses the proxy and sends the placeholder.
 
+A self-daemonizing program started from exec keeps these variables after the command exits, but the command's access ends, so later requests through that proxy get `407`. Durable mode does not apply while the secret egress proxy is enabled. Start such a program with all of them unset: `env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u NODE_USE_ENV_PROXY -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u CURL_CA_BUNDLE -u REQUESTS_CA_BUNDLE -u GIT_SSL_CAINFO <command>`. It bypasses the proxy and sends the placeholder. When the Gateway stops or restarts, it removes the trust bundle. Clients that reread that file can then fail TLS verification.
+
 The proxy itself uses the Gateway's `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` for outbound connections. Restart the Gateway after changing them.
 
 <Warning>
@@ -127,6 +129,7 @@ A command can ignore the proxy variables and connect directly, so this is not a 
 | Symptom                                  | Fix                                                                                             |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `407 Proxy Authentication Required`      | The command's access ended, for example after a Gateway restart. Start a new command.           |
+| `407` from a daemon a command started    | The command exited, which ended its access. Start the daemon with the variables above unset.    |
 | `503` on an upload                       | The proxy is busy with other uploads. Retry when they finish.                                   |
 | Certificate errors in one client         | The client ignores the certificate variables. Set its proxy and trusted CA explicitly.          |
 | Certificate warning in `openclaw status` | Check the system clock and OpenSSL, then restart the Gateway. Do not turn off TLS verification. |
