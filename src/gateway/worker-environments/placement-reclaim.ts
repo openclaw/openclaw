@@ -71,8 +71,9 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
     authorize?: WorkerPlacementAuthorization,
     beforeDrain?: WorkerPlacementReclaimSourceCheck,
     onTransition?: (placement: WorkerDispatchPlacement) => void,
-  ): Promise<WorkerReclaimPlacement> =>
-    await options.runReclaimBarrier({
+  ): Promise<WorkerReclaimPlacement> => {
+    let stoppedGeneration: number | undefined;
+    return await options.runReclaimBarrier({
       ...request,
       authorize,
       beforeDrain,
@@ -109,6 +110,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
           },
         });
         let draining: WorkerDispatchPlacement;
+        stoppedGeneration = current.generation;
         try {
           draining = await placements.startDrain(
             {
@@ -485,7 +487,8 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 !options.isShuttingDown?.() &&
                 !wasAccepted();
               const discardConfirmed =
-                request.discardUnsaved?.expectedGeneration === current.generation;
+                stoppedGeneration !== undefined &&
+                request.discardUnsaved?.expectedGeneration === stoppedGeneration;
               if (saveFailed && !discardConfirmed) {
                 const resumed = await resumeUnsavedDeviceWorkspace(options, {
                   placement: current,
@@ -558,4 +561,5 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         );
       },
     });
+  };
 }
