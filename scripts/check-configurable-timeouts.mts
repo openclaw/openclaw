@@ -129,12 +129,14 @@ function rustCallArguments(text: string) {
       const fields =
         prev === "." || (prev === ":" && at(i - 2) === ":") ? undefined : locals.get(token);
       if (fields) {
+        const borrowed = prev === "mut" && at(i - 2) === "&";
+        const argumentStart = borrowed ? at(i - 3) : prev === "&" ? at(i - 2) : prev;
         if (mutable.has(fields) && !group.pattern) {
           const member = next === "." ? at(i + 2) : undefined;
           const op = member === undefined ? i + 1 : i + 3;
           const write =
             /^(?:=(?!=)|(?:[+*/%&|^-]|<<|>>)=)/u.test(at(op) + at(op + 1) + at(op + 2)) ||
-            (prev === "mut" && at(i - 2) === "&");
+            (borrowed && member !== undefined);
           const setter = member?.match(/^set_(\w+)\s*\($/u)?.[1];
           if (write && member === undefined) {
             fields.clear();
@@ -157,9 +159,7 @@ function rustCallArguments(text: string) {
           locals.set(at(initializer), copied);
         }
         const direct =
-          group.kind === "call" &&
-          startsArgument(prev === "&" ? at(i - 2) : prev) &&
-          endsArgument(after);
+          group.kind === "call" && startsArgument(argumentStart) && endsArgument(after);
         const tail =
           group.kind === "argument-block" &&
           prev === ";" &&
@@ -170,7 +170,7 @@ function rustCallArguments(text: string) {
             consumed.add(field);
           }
         }
-        if (group.pattern || (!direct && !tail && next !== ".")) {
+        if (group.pattern || (borrowed && next !== ".") || (!direct && !tail && next !== ".")) {
           locals.delete(token);
         }
       }
@@ -243,7 +243,7 @@ async function shellScanner(resources: DisposableStack) {
   const grammar = createRequire(import.meta.url).resolve("tree-sitter-bash/tree-sitter-bash.wasm");
   const parser = new Parser().setLanguage(await Language.load(grammar));
   resources.defer(() => parser.delete());
-  return (text: string) => {
+  return function argumentsIn(text: string): Set<number> {
     const tree = parser.parse(text);
     if (!tree) {
       throw new Error("Could not parse shell script for timeout checks");
@@ -258,9 +258,27 @@ async function shellScanner(resources: DisposableStack) {
         if (name.text === "timeout") {
           argumentsAt.add(name.startIndex);
         }
-        for (const argument of command.childrenForFieldName("argument")) {
+        const args = command.childrenForFieldName("argument");
+        const executable = /^(?:env|command|exec)$/u.test(name.text)
+          ? args.find((arg) => !/^(?:-|\w+=)/u.test(arg.text))
+          : name;
+        const shell = executable && /(?:^|\/)(?:ba|da|k|z)?sh$/u.test(executable.text);
+        let script = false;
+        for (const argument of args) {
           const quoted = argument.type === "string" || argument.type === "raw_string";
-          argumentsAt.add(argument.startIndex + (quoted ? 1 : 0));
+          const start = argument.startIndex + (quoted ? 1 : 0);
+          if (script) {
+            const source = quoted ? argument.text.slice(1, -1) : argument.text;
+            for (const offset of argumentsIn(source)) {
+              argumentsAt.add(start + offset);
+            }
+            break;
+          }
+          if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(argument.text)) {
+            script = true;
+          } else {
+            argumentsAt.add(start);
+          }
         }
       }
       return argumentsAt;
@@ -694,7 +712,6 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       ? (lists ??= namedJsonLists(source, constants, checker))(name)
       : undefined;
   const requestProperties = new Set<ts.Node>();
-  const transportProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
     value: ts.Expression,
@@ -807,37 +824,14 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         node.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword
           ? node.arguments[1]
           : undefined;
-      const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-      const transport =
-        ts.isIdentifier(name) && /^(?:fetch|Request|request|post|put|patch|send)$/u.test(name.text);
       for (const argument of node.arguments ?? []) {
-        const properties =
-          inspection || argument === payload
-            ? otherProperties
-            : transport
-              ? transportProperties
-              : requestProperties;
+        const properties = inspection || argument === payload ? otherProperties : requestProperties;
         collectOptions(argument, new Map(), new Set(), properties);
-        if (properties === transportProperties) {
-          collectOptions(argument, new Map(), new Set(), requestProperties, undefined, "json");
-        }
       }
     }
     node.forEachChild(collectRequestObjects);
   }
   collectRequestObjects(source);
-  for (const property of transportProperties) {
-    requestProperties.add(property);
-    if (
-      (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
-      getPropertyNameText(property.name) === "body"
-    ) {
-      const body = optionValue(property);
-      if (body) {
-        collectOptions(body, new Map(), new Set(), requestProperties, undefined, "json");
-      }
-    }
-  }
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
