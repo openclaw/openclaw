@@ -437,14 +437,29 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
       const runtime = createCronScriptRuntime({ config, loadPluginRegistry: () => registry });
       const signal = new AbortController().signal;
       const ownerSessionKey = "agent:main:telegram:work:direct:123";
+      const requesterOnly = {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: { version: 1, channel: "telegram", accountId: "work", senderId: "123" },
+      } as const;
       const cases = [
         ["payload", [], 'return { notify: "done" };', false],
         ["trigger", [], "return { fire: false };", false],
         ["payload", [], "return { notify: typeof MCP };", true],
         ["trigger", [], 'return { fire: typeof MCP === "object" };', true],
         ["payload", ["read"], 'return { notify: "done" };', true],
+        [
+          "payload",
+          ["sessions_history"],
+          "await sessions_history({}); return {};",
+          true,
+          requesterOnly,
+        ],
       ] as const;
-      for (const [index, [entry, toolsAllow, script, blocked]] of cases.entries()) {
+      for (const [
+        index,
+        [entry, toolsAllow, script, blocked, toolsAllowProvenance],
+      ] of cases.entries()) {
         const jobId = `reauthorization-${index}`;
         const marker = markCronJobActive(jobId);
         const job: CronStoredJob = makeCronJob({
@@ -463,6 +478,9 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
             ownerAccountId: "work",
           },
         });
+        if (toolsAllowProvenance) {
+          job.toolsAllowProvenance = toolsAllowProvenance;
+        }
         const params = {
           occurrence: TEST_SCHEDULED_OCCURRENCE,
           job,
