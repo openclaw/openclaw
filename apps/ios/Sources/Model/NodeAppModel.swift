@@ -810,6 +810,18 @@ final class NodeAppModel {
     @ObservationIgnored private var foregroundGatewayResumeCheckTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundGatewayResumeGeneration: UInt64 = 0
     @ObservationIgnored private var gatewayRetrySleeps: [GatewaySessionRole: Task<Void, Never>] = [:]
+    @ObservationIgnored private var isBrandingStale = true
+    @ObservationIgnored private var isAgentListStale = true
+    /// Set on leaving the app, changing Gateway or starting a refresh.
+    /// Cleared once both reads applied in the foreground.
+    private(set) var isGatewayOverviewStale: Bool {
+        get { self.isBrandingStale || self.isAgentListStale }
+        set {
+            self.isBrandingStale = newValue
+            self.isAgentListStale = newValue
+        }
+    }
+
     private var lastSignificantLocationWakeAt: Date?
     private var watchChatStorageWarning: String?
     private var watchChatAdmissionWarning: String?
@@ -1790,6 +1802,7 @@ final class NodeAppModel {
         switch phase {
         case .background:
             self.isBackgrounded = true
+            self.isGatewayOverviewStale = true
             // iOS may terminate a suspended app; do not leave typing behind the save pause.
             self.chatPresentation.viewModel?.flushComposerDraftText()
             // This durable reason outlives asynchronous PTT/Talk teardown. A
@@ -2271,6 +2284,7 @@ final class NodeAppModel {
     private static let apnsDeviceTokenUserDefaultsKey = "push.apns.deviceTokenHex"
 
     private func refreshBrandingFromGateway(shouldApply: () -> Bool = { true }) async {
+        self.isBrandingStale = true
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
                   let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
@@ -2293,6 +2307,7 @@ final class NodeAppModel {
             self.mainSessionBaseKey = mainKey
             self.gatewaySessionScope = scope
             self.gatewayAccentColorHex = profileAccentHex ?? accentHex
+            if !self.isBackgrounded { self.isBrandingStale = false }
             self.synchronizeTalkSessionKey()
         } catch {
             // Best-effort only.
@@ -2340,6 +2355,7 @@ final class NodeAppModel {
             self.gatewaySessionScope = decoded.scope.value as? String
             self.chatSessionRoutingGatewayKey = GatewayStableIdentifier.key(sourceGatewayID)
             self.applyMainSessionKey(decoded.mainkey)
+            if !self.isBackgrounded { self.isAgentListStale = false }
 
             self.retireSelectedAgentIfRemoved(from: decoded.agents)
             self.synchronizeTalkSessionKey()
@@ -2353,6 +2369,7 @@ final class NodeAppModel {
 
     func refreshGatewayOverviewIfConnected() async {
         guard self.operatorConnected else { return }
+        self.isGatewayOverviewStale = true
         let generation = self.foregroundGatewayResumeGeneration
         func isCurrent() -> Bool {
             self.foregroundGatewayResumeGeneration == generation && self.operatorConnected && !Task.isCancelled
@@ -2518,6 +2535,7 @@ final class NodeAppModel {
             {
                 return
             }
+            self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         case "users.prefs.changed":
             struct Changed: Decodable { let keys: [String] }
@@ -4408,6 +4426,7 @@ extension NodeAppModel {
         }
         self.gatewayAccentColorHex = nil
         self.gatewayAgents = []
+        self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
         // while initial connects and target changes must not inherit another route.
@@ -5005,6 +5024,7 @@ extension NodeAppModel {
         if self.pendingCompletion != nil {
             Task { await self.openPendingCompletion() }
         }
+        self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
