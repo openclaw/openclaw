@@ -286,6 +286,7 @@ function wrapStreamTextTransforms(
 function projectStablePrefix(
   text: string,
   replacements: PluginTextReplacement[],
+  partEnds?: number[],
 ): string | undefined {
   let prefix = text;
   for (const { from, to } of replacements) {
@@ -295,6 +296,9 @@ function projectStablePrefix(
     if (prefix && !prefix.includes(from)) {
       return undefined;
     }
+    partEnds?.forEach((end, index) => {
+      partEnds[index] = rewrittenPrefixLength(prefix, end, from, to);
+    });
     prefix = prefix.replace(from, to);
   }
   return prefix;
@@ -336,8 +340,8 @@ export function wrapStreamFnTextTransforms(params: {
       : context;
     const output = params.output;
     const nextOptions = output?.length
-      ? providerSnapshotText.withProjection(options ?? {}, (text) =>
-          projectStablePrefix(text, output),
+      ? providerSnapshotText.withProjection(options ?? {}, (text, partEnds) =>
+          projectStablePrefix(text, output, partEnds),
         )
       : options;
     return mapAssistantMessageStream(params.streamFn(model, nextContext, nextOptions), (stream) =>

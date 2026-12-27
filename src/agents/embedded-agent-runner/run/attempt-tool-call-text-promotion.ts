@@ -182,8 +182,19 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
   }
   return (model, context, streamOptions) => {
     const policy = createTextToolCallPolicy(context, allowedToolNames, guard);
-    const options = providerSnapshotText.withProjection(streamOptions ?? {}, (text) => {
-      const projected = policy.scrub({ role: "assistant", content: text })?.message.content;
+    const options = providerSnapshotText.withProjection(streamOptions ?? {}, (text, partEnds) => {
+      const scrubbed = policy.scrub({ role: "assistant", content: text });
+      if (scrubbed && partEnds) {
+        partEnds.forEach((end, index) => {
+          partEnds[index] =
+            end -
+            scrubbed.ranges.reduce(
+              (removed, range) => removed + Math.max(0, Math.min(end, range.end) - range.start),
+              0,
+            );
+        });
+      }
+      const projected = scrubbed?.message.content;
       return typeof projected === "string" ? projected : text;
     });
     return mapAssistantMessageStream(baseFn(model, context, options), (stream) =>

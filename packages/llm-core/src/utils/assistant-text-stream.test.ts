@@ -57,6 +57,9 @@ describe("queued assistant text appends", () => {
       copyAssistantEventTimes(event, restored);
       strict(restored, keys);
       expect(getAssistantEventTimes(restored)).toEqual(getAssistantEventTimes(event));
+      const frozen = Object.freeze({ ...event, buffered: true });
+      copyAssistantEventTimes(event, frozen);
+      expect(getAssistantEventTimes(frozen)).toEqual(getAssistantEventTimes(event));
       seen.push("delta" in copy ? copy.delta : copy.type);
     }
     expect(seen).toEqual(["Hello world", "plan", "toolcall_start", "{}"]);

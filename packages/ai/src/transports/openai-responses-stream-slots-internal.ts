@@ -183,12 +183,25 @@ export function createResponsesOutputTracker(
         } else {
           prefix = update ? parts.join("") + seed : seed;
         }
-        const projected = options.projectSnapshotText(prefix);
+        let offset = 0;
+        const partEnds =
+          !update && parts.length > 1 ? parts.map((part) => (offset += part.length)) : undefined;
+        const projected = options.projectSnapshotText(prefix, partEnds);
         if (!prefix || projected === "") {
           if (update?.completed && parts[update.index] !== update.text) {
             const overlays = completed ?? new Map<number, string>();
             overlays.set(update.index, update.text);
             (completionParts ??= new WeakMap()).set(item, overlays);
+          }
+          return;
+        }
+        if (projected !== undefined && partEnds) {
+          let start = 0;
+          for (const end of partEnds) {
+            if (end > start) {
+              this.observeSnapshot(item, projected.slice(start, end));
+            }
+            start = end;
           }
           return;
         }
@@ -198,14 +211,11 @@ export function createResponsesOutputTracker(
       }
       if (!update && parts.length > 1) {
         for (const part of parts) {
-          const fragment = options?.projectSnapshotText?.(part) ?? part;
-          if (fragment && visible.includes(fragment)) {
-            this.observeSnapshot(item, fragment);
+          if (part) {
+            this.observeSnapshot(item, part);
           }
         }
-        if (visible === seed) {
-          return;
-        }
+        return;
       }
       this.observeSnapshot(item, visible, update?.completed);
     },

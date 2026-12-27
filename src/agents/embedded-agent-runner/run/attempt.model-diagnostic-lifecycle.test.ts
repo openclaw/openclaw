@@ -1213,6 +1213,9 @@ describe("model diagnostic lifecycle", () => {
         ["m", "m", "answer", 20, ["<think>plan</think>draft", "answer"]],
         ["m", "m", "draft", 20, ["<think>plan</think>draft", "answer"]],
         ["m", "m", "new", 100, ["<think>plan</think>draft", "answer"]],
+        ["m", "m", "answer", 20, ["draft<think>pl", "an</think>answer"]],
+        ["m", "m", "draft", 20, ["draft<think>pl", "an</think>answer"]],
+        ["m", "m", "plan", 100, ["draft<think>pl", "an</think>answer"]],
       ] as const) {
         const events = await collect(async () => {
           const source = createAssistantMessageEventStream();
