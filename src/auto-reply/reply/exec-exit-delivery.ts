@@ -73,9 +73,12 @@ export function resolveExecExitDelivery(
     exit &&
     options.deliver !== false &&
     !target.execReportDisabled &&
-    (target.deliver === false ? target.privateParentCompletion : saved?.visibility === "parent") &&
+    (target.deliver === false
+      ? target.privateParentCompletion === true
+      : saved?.visibility === "parent") &&
     saved?.visibility !== "private";
-  const restricted = target.deliver === false || (saved && saved.visibility !== "automatic");
+  const restricted =
+    target.deliver === false || (saved !== undefined && saved.visibility !== "automatic");
   const marked = saved?.reportRoute !== undefined;
   const report =
     marked &&
