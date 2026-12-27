@@ -28,7 +28,10 @@ export function findAssistantCaptionBlocks(params: {
   const expectedPrefix =
     rawPrefix.trim().length > 0 ? (rawPrefix.endsWith(" ") ? rawPrefix : `${rawPrefix} `) : "";
   const usageLine = params.usageLine && params.usageLine.trim().length > 0 ? params.usageLine : "";
+  const preparedUsageLine = usageLine.trimEnd();
+  const trimmedUsageLine = usageLine.trim();
   const suffix = usageLine ? `\n${usageLine}` : "";
+  const preparedSuffix = preparedUsageLine ? `\n${preparedUsageLine}` : "";
   let prefix = "";
   let usage = "";
   const blocks = params.content.filter((block) => {
@@ -43,8 +46,18 @@ export function findAssistantCaptionBlocks(params: {
     const delivered = block.text;
     const hasPrefix = Boolean(expectedPrefix) && delivered.startsWith(expectedPrefix);
     const withoutPrefix = hasPrefix ? delivered.slice(expectedPrefix.length) : delivered;
-    const hasUsage =
-      Boolean(usageLine) && (withoutPrefix === usageLine || delivered.endsWith(suffix));
+    const matchedWholeUsage =
+      Boolean(usageLine) &&
+      (withoutPrefix === usageLine ||
+        withoutPrefix === preparedUsageLine ||
+        withoutPrefix === trimmedUsageLine);
+    const matchedSuffix =
+      Boolean(suffix) && delivered.endsWith(suffix)
+        ? suffix
+        : Boolean(preparedSuffix) && delivered.endsWith(preparedSuffix)
+          ? preparedSuffix
+          : "";
+    const hasUsage = matchedWholeUsage || Boolean(matchedSuffix);
     if (params.canonicalMedia) {
       if (hasPrefix && !prefix) {
         prefix = expectedPrefix;
@@ -57,12 +70,11 @@ export function findAssistantCaptionBlocks(params: {
     if (!params.caption) {
       return false;
     }
-    const strippedBody =
-      hasUsage && withoutPrefix.endsWith(suffix)
-        ? withoutPrefix.slice(0, -suffix.length)
-        : hasUsage && withoutPrefix === usageLine
-          ? ""
-          : withoutPrefix;
+    const strippedBody = matchedWholeUsage
+      ? ""
+      : matchedSuffix && withoutPrefix.endsWith(matchedSuffix)
+        ? withoutPrefix.slice(0, -matchedSuffix.length)
+        : withoutPrefix;
     const text = sanitizeAssistantDisplayText(strippedBody);
     const matched =
       text === params.caption ||
@@ -119,6 +131,9 @@ export function appendCaptionUsage(
     return;
   }
   const usageBody = usage.startsWith("\n") ? usage.slice(1) : usage;
+  const preparedUsage = usage.trimEnd();
+  const preparedUsageBody = usageBody.trimEnd();
+  const trimmedUsageBody = usageBody.trim();
   const index = content.findLastIndex(
     (block) =>
       block.type === "text" &&
@@ -135,14 +150,17 @@ export function appendCaptionUsage(
       raw.endsWith(usage) ||
       raw === usageBody ||
       trimmed.endsWith(usage) ||
-      trimmed === usageBody
+      trimmed === usageBody ||
+      (preparedUsage.length > 0 && trimmed.endsWith(preparedUsage)) ||
+      (preparedUsageBody.length > 0 && trimmed === preparedUsageBody) ||
+      (trimmedUsageBody.length > 0 && trimmed === trimmedUsageBody)
     ) {
       return;
     }
     content[index] = withPreservedPhaseTextSignature(block, `${trimmed}${usage}`);
     return;
   }
-  if (usageBody.trim().length > 0) {
+  if (trimmedUsageBody.length > 0) {
     content.push({ type: "text", text: usageBody });
   }
 }

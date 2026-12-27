@@ -1370,3 +1370,75 @@ it("keeps a final attachment visible when only the final caption is cleared besi
     expect(JSON.stringify(withFallbacks[1])).not.toContain(preHookCaption);
   });
 });
+
+it.each([
+  { label: "trailing-space unedited", usageLine: "Usage: 12 in / 3 out ", hookFooter: false },
+  { label: "trailing-space hook-edited", usageLine: "Usage: 12 in / 3 out ", hookFooter: true },
+  {
+    label: "indented trailing-space hook-edited",
+    usageLine: "  Usage: 12 in / 3 out ",
+    hookFooter: true,
+  },
+])(
+  "preserves custom usage footer after WebChat PDF media preparation trims trailing whitespace ($label)",
+  async ({ label, usageLine, hookFooter }) => {
+    await withReplyTranscript(async ({ dispatch, scope, userTurnRecorder, append }, state) => {
+      const filename = state.statePath("media", "receipt.pdf");
+      await mkdir(path.dirname(filename), { recursive: true });
+      await writeFile(filename, Buffer.from("%PDF-1.4\n%%EOF\n", "utf8"));
+      const preHookText = `Caption.\n\nMEDIA:${filename}`;
+      const persistedText = hookFooter ? `${preHookText}\n\nFOOTER LINE` : preHookText;
+      const idempotencyKey = `cli-assistant:pdf-usage-${label.replaceAll(" ", "-")}`;
+
+      await dispatch.runAgentMediaTranscript(admission, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+        assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+        await capturePrompt("Attach the PDF with usage footer.", () => {});
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        await append("cli-pdf-usage", {
+          ...answerMessage([textBlock(persistedText)]),
+          api: "cli",
+          provider: "claude-cli",
+          idempotencyKey,
+        });
+        dispatcher.sendFinalReply(
+          setReplyPayloadMetadata(
+            {
+              text: `Caption.\n${usageLine}`,
+              mediaUrl: filename,
+              mediaUrls: [filename],
+              trustedLocalMedia: true,
+            },
+            {
+              assistantTranscriptOwned: true,
+              assistantTranscriptIdempotencyKey: idempotencyKey,
+              responseUsageLine: usageLine,
+            },
+          ),
+        );
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+
+      const assistants = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(assistants).toHaveLength(1);
+      expect(assistants[0]?.content).toEqual([textBlock(persistedText)]);
+      const display = projectChatDisplayMessage(assistants[0]);
+      const displayContent = Array.isArray(display?.content)
+        ? display.content.map(asOptionalRecord)
+        : [];
+      if (hookFooter) {
+        expect(displayContent.map((block) => block?.type)).toEqual(["text", "attachment", "text"]);
+        expect(displayContent[0]?.text).toBe("Caption.\n");
+        expect(displayContent[2]?.text).toBe(`FOOTER LINE\n${usageLine}`);
+      } else {
+        expect(displayContent.map((block) => block?.type)).toEqual(["text", "attachment"]);
+        expect(displayContent[0]?.text).toBe(`Caption.\n${usageLine}`);
+      }
+      expect(JSON.stringify(display)).not.toContain("MEDIA:");
+    });
+  },
+);
