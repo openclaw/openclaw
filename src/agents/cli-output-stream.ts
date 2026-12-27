@@ -138,9 +138,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       appendAssistantText(text);
     } else {
-      nativeReplies.flushCommentary(assistantText.length);
+      const nativeIdentity = nativeReplies.flushCommentary(assistantText.length);
       if (text) {
-        params.onCommentaryText?.(text);
+        params.onCommentaryText?.(text, nativeIdentity);
       }
     }
   };

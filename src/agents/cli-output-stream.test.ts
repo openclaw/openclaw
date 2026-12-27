@@ -764,3 +764,52 @@ it.each<[name: string, frames: unknown[], expected: unknown[]]>([
   parser.finish();
   expect(observed).toEqual(expected);
 });
+
+it("passes the recorded native reply identity when flushing commentary before a tool block", () => {
+  const commentary: Array<{
+    text: string;
+    nativeIdentity?: { cliSessionId: string; externalId: string };
+  }> = [];
+  const parser = createClaudeParser({
+    onCommentaryText: (text, nativeIdentity) => commentary.push({ text, nativeIdentity }),
+    onToolUseStart: () => {},
+  });
+  parser.push(
+    joinJsonlFrames(
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "Checking the config." },
+        },
+      },
+      {
+        type: "assistant",
+        session_id: "claude-sess-1",
+        uuid: "note-1",
+        message: {
+          id: "msg-1",
+          content: [{ type: "text", text: "Checking the config." }],
+        },
+      },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "tool_use", id: "tool-1", name: "Bash" },
+        },
+      },
+      result("Done"),
+      "",
+    ),
+  );
+  parser.finish();
+  expect(commentary).toEqual([
+    {
+      text: "Checking the config.",
+      nativeIdentity: { cliSessionId: "claude-sess-1", externalId: "note-1" },
+    },
+  ]);
+});

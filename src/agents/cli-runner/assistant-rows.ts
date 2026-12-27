@@ -9,12 +9,13 @@ function includeStreamedNarration(
   terminal: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
   delivery: string,
   observations: CliPreToolText[],
+  flushed: readonly CliNativeReply[] = [],
 ): (CliNativeReply | CliPreToolText)[] {
   if (!terminal.text || delivery === terminal.text) {
     return replies;
   }
   const terminalKey = cliNativeReplyKey(terminal);
-  const late = replies.filter(
+  const late = [...flushed, ...replies].filter(
     (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
   );
   const textByMessage = new Map<string, string>();
@@ -66,6 +67,7 @@ export function resolveCliAssistantRows(params: {
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
+  flushedReplies?: ReadonlyMap<string, CliNativeReply>;
   preserveNativeWrites?: boolean;
   sourceReplyWasDelivered: boolean;
 }): {
@@ -86,6 +88,7 @@ export function resolveCliAssistantRows(params: {
     !output.yielded &&
     !output.terminalInterruption &&
     checkpointId &&
+    !params.flushedReplies?.has(checkpointId) &&
     params.cliSessionId &&
     (params.finalMessageText || receipt)
       ? {
@@ -137,10 +140,11 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
+  const anyNative = replies.length || (!output.yielded && params.flushedReplies?.size);
   return {
     text: params.sourceReplyWasDelivered
       ? ""
-      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+      : (persistedText ?? (anyNative ? (output.pendingNativeText ?? "") : output.text)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
@@ -152,7 +156,9 @@ export function resolveCliAssistantRows(params: {
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
-        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
+        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText, [
+            ...(params.flushedReplies?.values() ?? []),
+          ])
         : replies,
   };
 }

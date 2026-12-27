@@ -78,6 +78,12 @@ it("records messages read together in the order they were sent, even when one be
       params: { runId: "run", cwd: process.cwd(), workspaceDir: process.cwd() },
       backendResolved: { id: "claude-cli" },
     },
+    beforePersistSteeredInput: async () => {
+      records.push("flush");
+      if (records.length === 1) {
+        throw new Error("flush-boom");
+      }
+    },
   });
   const submitted: string[] = [];
   const records: string[] = [];
@@ -119,5 +125,5 @@ it("records messages read together in the order they were sent, even when one be
   acknowledgements[0]?.("first-id");
   await Promise.all([first, third]);
 
-  expect(records).toEqual(["first", "first-id", "third", "third-id"]);
+  expect(records).toEqual(["flush", "first", "first-id", "flush", "third", "third-id"]);
 });

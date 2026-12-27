@@ -98,10 +98,15 @@ export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
   formatReport?: (text: string) => string | undefined,
+  contextHandoff?: ContextHandoffRecord,
 ) {
   const replies = new Map<string, CliNativeReply>();
+  const flushed = new Map<string, CliNativeReply>();
+  let flushing: Promise<unknown> | undefined;
   return {
     replies,
+    flushed,
+    waitForFlushes: () => flushing,
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
@@ -118,15 +123,52 @@ export function collectCliNativeReplies(
           }
         }
       },
+      flushNativeRepliesBeforeSteer: async (mirrored?: ReadonlySet<string | undefined>) => {
+        const pending: CliNativeReply[] = [];
+        for (const [id, reply] of replies) {
+          if (mirrored?.has(reply.text.trim())) {
+            flushed.set(id, reply);
+            replies.delete(id);
+          } else {
+            pending.push(reply);
+          }
+        }
+        if (!pending.length) {
+          return false;
+        }
+        const save = persistCliAssistantTranscript({
+          runParams,
+          text: "",
+          modelId,
+          stopReason: "stop",
+          nativeReplies: pending,
+          contextHandoff,
+        }).then((result) => {
+          const settled = new Set(result.settledNativeExternalIds);
+          for (const reply of pending) {
+            if (settled.has(reply.externalId)) {
+              flushed.set(reply.externalId, reply);
+              if (replies.get(reply.externalId) === reply) {
+                replies.delete(reply.externalId);
+              }
+            }
+          }
+          return settled.size > 0;
+        });
+        flushing = save.catch(() => undefined);
+        return save;
+      },
     },
-    persistFailed: (error: unknown) =>
-      persistCliAssistantTranscript({
+    persistFailed: async (error: unknown) => {
+      await flushing;
+      return persistCliAssistantTranscript({
         runParams,
         text: "",
         modelId,
         stopReason: isAbortError(error) ? "aborted" : "error",
         nativeReplies: replies.values(),
-      }),
+      });
+    },
   };
 }
 
@@ -293,6 +335,7 @@ export async function persistCliAssistantTranscript(params: {
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
   idempotencyKey?: string;
   committedCheckpointId?: string;
+  settledNativeExternalIds?: string[];
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
   const { runParams } = params;
@@ -303,6 +346,7 @@ export async function persistCliAssistantTranscript(params: {
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
   let committedCheckpointId: string | undefined;
+  const settledNativeExternalIds: string[] = [];
   const roomEvent = runParams.currentInboundEventKind === "room_event";
   const usageOnly = roomEvent || !params.text;
   const nativeMetadata = !usageOnly &&
@@ -336,7 +380,7 @@ export async function persistCliAssistantTranscript(params: {
       ) {
         continue;
       }
-      await persistCliAssistantTranscript({
+      const child = await persistCliAssistantTranscript({
         runParams,
         text: reply.text,
         modelId: params.modelId,
@@ -352,6 +396,9 @@ export async function persistCliAssistantTranscript(params: {
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
       });
+      if (child.owned && !("offset" in reply)) {
+        settledNativeExternalIds.push(reply.externalId);
+      }
     }
   }
   const admission = usageOnly
@@ -360,6 +407,7 @@ export async function persistCliAssistantTranscript(params: {
   const noReply = {
     owned: roomEvent,
     committedCheckpointId,
+    ...(settledNativeExternalIds.length ? { settledNativeExternalIds } : {}),
     ...(admission ? { terminalAnchor: admission } : {}),
   };
   if (

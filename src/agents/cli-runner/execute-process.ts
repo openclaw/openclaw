@@ -308,13 +308,15 @@ export async function executeCliProcess(params: {
           params.diagnostics?.observeAssistantMessage(message);
         },
         onNativeReplyStreamed: (externalId, cliSessionId, end) => {
+          const offset = params.events.getLiveTextOffset();
           if (
             params.events.emitLiveEvents &&
-            !params.toolTracking.shouldSuppressAssistantOutput()
+            !params.toolTracking.shouldSuppressAssistantOutput() &&
+            end > offset
           ) {
             (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
               key: cliNativeReplyKey({ cliSessionId, externalId }),
-              end,
+              end: end - offset,
             });
           }
         },
@@ -527,6 +529,13 @@ export async function executeCliProcess(params: {
           }
           terminalInterruption = { reason };
           return true;
+        },
+        beforePersistSteeredInput: async () => {
+          const offset = params.events.getRawTextLength();
+          const mirrored = params.toolTracking.getMirroredSourceReplyTexts();
+          if (await params.options?.flushNativeRepliesBeforeSteer?.(mirrored)) {
+            params.events.resetLiveAssistantText(offset);
+          }
         },
         mcpCapture: {
           captureKey: params.initialGatewayCaptureKey,

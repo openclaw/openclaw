@@ -676,6 +676,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       yieldTurnEnd.beginInput();
     },
     shouldSuppressAssistantOutput,
+    getMirroredSourceReplyTexts: () =>
+      new Set(messagingToolSourceReplyPayloads.map((p) => p.text?.trim())),
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
     handleCliToolUseStart,

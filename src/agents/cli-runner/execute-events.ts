@@ -6,6 +6,7 @@ import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import {
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
+  type AgentAssistantProjection,
   type AgentAssistantSourceReceipt,
   type AgentEventStream,
 } from "../../infra/agent-events.js";
@@ -40,7 +41,7 @@ import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
-import { cliAssistantItemId } from "./assistant-identity.js";
+import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
@@ -60,6 +61,7 @@ function withPresentationDetails(result: unknown, presentation: Record<string, u
   return result;
 }
 
+type CliNativeId = Parameters<typeof cliInterimAssistantItemId>[1];
 export function createCliEventHandlers(params: {
   context: PreparedCliRunContext;
   toolTracking: CliToolTracking;
@@ -68,6 +70,8 @@ export function createCliEventHandlers(params: {
   const context = params.context;
   const runParams = context.params;
   const emitLiveEvents = runParams.executionMode !== "side-question";
+  let lastRawText = "";
+  let liveTextOffset = 0;
   const assistantSource: AgentAssistantSourceReceipt = {
     itemId: cliAssistantItemId(runParams.runId),
   };
@@ -75,11 +79,13 @@ export function createCliEventHandlers(params: {
     stream: AgentEventStream,
     data: () => Record<string, unknown>,
     source?: AgentAssistantSourceReceipt,
+    projection?: AgentAssistantProjection,
   ) => {
     if (emitLiveEvents) {
       emitAgentEventWithAssistantSourceIfCurrent(
         { runId: runParams.runId, stream, data: data() },
         source,
+        projection,
       );
     }
   };
@@ -107,6 +113,7 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
+  let projectedVisibleText = "";
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   const toolArgsByCallId = new Map<
     string,
@@ -525,7 +532,7 @@ export function createCliEventHandlers(params: {
       });
     }
   };
-  const emitCliCommentaryText = (text: string) => {
+  const emitCliCommentaryText = (text: string, id?: CliNativeId) => {
     if (!emitLiveEvents || params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
@@ -540,40 +547,71 @@ export function createCliEventHandlers(params: {
     commentaryCounter += 1;
     emitLiveEvent("item", () => ({
       kind: "preamble",
-      itemId: `commentary-${runParams.runId}-${commentaryCounter}`,
+      itemId: id
+        ? cliInterimAssistantItemId(runParams.runId, id)
+        : `commentary-${runParams.runId}-${commentaryCounter}`,
       phase: "end",
       title: "commentary",
       status: "running",
       progressText: visibleText,
     }));
   };
-  const emitCliAssistantDelta = ({ text, delta, replace }: CliStreamingDelta) => {
+  const normalizeVisibleAssistantText = (value: string) => {
+    const candidate = value.trimStart().toUpperCase();
+    const stripped = stripMixedSilentReplyTokens(value);
+    const hidden =
+      stripped === null &&
+      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
+    return { hidden, sourceText: hidden ? "" : (stripped ?? value) };
+  };
+  const emitCliAssistantDelta = (
+    { text: rawText, delta, replace }: CliStreamingDelta,
+    forceProjection = false,
+  ) => {
+    lastRawText = rawText;
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
-    if (!replace && (text || delta)) {
+    if (!forceProjection && !replace && (rawText || delta)) {
       runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:assistant");
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }
-    const candidate = text.trimStart().toUpperCase();
-    const stripped = stripMixedSilentReplyTokens(text);
-    const hidden =
-      stripped === null &&
-      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
-    if (hidden && !replace) {
+    const full = normalizeVisibleAssistantText(rawText);
+    if (full.hidden && !replace && !forceProjection) {
       return;
     }
-    const sourceText = hidden ? "" : (stripped ?? text);
-    if (replace && sourceText === assistantVisibleText) {
+    let projection: AgentAssistantProjection | undefined;
+    if (liveTextOffset > 0) {
+      if (!projectedVisibleText && rawText.length > liveTextOffset) {
+        liveTextOffset += /^\n{1,2}/.exec(rawText.slice(liveTextOffset))?.[0].length ?? 0;
+      }
+      const sliced = normalizeVisibleAssistantText(rawText.slice(liveTextOffset));
+      if (
+        !forceProjection &&
+        (replace || full.sourceText === assistantVisibleText) &&
+        sliced.sourceText === projectedVisibleText
+      ) {
+        return;
+      }
+      projectedVisibleText = sliced.sourceText;
+      projection = {
+        itemId: assistantSource.itemId ?? cliAssistantItemId(runParams.runId),
+        text: applyPluginTextReplacements(
+          sliced.sourceText,
+          context.backendResolved.textTransforms?.output,
+        ),
+        replace: forceProjection || replace === true,
+      };
+    } else if (!forceProjection && replace && full.sourceText === assistantVisibleText) {
       return;
     }
-    const sourceDelta = sourceText.startsWith(assistantVisibleText)
-      ? sourceText.slice(assistantVisibleText.length)
-      : sourceText;
-    assistantVisibleText = sourceText;
+    const sourceDelta = full.sourceText.startsWith(assistantVisibleText)
+      ? full.sourceText.slice(assistantVisibleText.length)
+      : full.sourceText;
+    assistantVisibleText = full.sourceText;
     const preparedText = applyPluginTextReplacements(
-      sourceText,
+      full.sourceText,
       context.backendResolved.textTransforms?.output,
     );
     emitLiveEvent(
@@ -581,15 +619,17 @@ export function createCliEventHandlers(params: {
       () => ({
         itemId: assistantSource.itemId,
         text: preparedText,
-        delta: replace
-          ? ""
-          : applyPluginTextReplacements(
-              sourceDelta,
-              context.backendResolved.textTransforms?.output,
-            ),
+        delta:
+          replace || forceProjection
+            ? ""
+            : applyPluginTextReplacements(
+                sourceDelta,
+                context.backendResolved.textTransforms?.output,
+              ),
         ...(replace ? { replace } : {}),
       }),
       assistantSource,
+      projection,
     );
   };
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
@@ -601,6 +641,7 @@ export function createCliEventHandlers(params: {
       observedCliActivity = true;
     }
     assistantVisibleText = "";
+    projectedVisibleText = "";
     const prepared = prepareAgentRunTerminalReply({ rawText: text });
     const visibleText = applyPluginTextReplacements(
       prepared.text,
@@ -661,6 +702,18 @@ export function createCliEventHandlers(params: {
   return {
     emitLiveEvents,
     assistantSource,
+    getLiveTextOffset: () => liveTextOffset,
+    getRawTextLength: () => lastRawText.length,
+    resetLiveAssistantText: (offset: number) => {
+      const shift = Math.max(0, offset - liveTextOffset);
+      liveTextOffset += shift;
+      assistantSource.nativeReplies = new Map(
+        [...(assistantSource.nativeReplies ?? [])]
+          .filter(([, r]) => r.end > shift)
+          .map(([id, r]) => [id, { ...r, end: r.end - shift }]),
+      );
+      emitCliAssistantDelta({ text: lastRawText, delta: "" }, true);
+    },
     signalModelCallStarted: () => signalExecutionPhase("model_call_started"),
     emitCliToolInputDelta,
     emitCliDisplayToolUseStart: (event: CliToolUseStartDelta) => emitToolUseStart(event, false),

@@ -37,6 +37,7 @@ export function createSteeredCliMessageInjection(params: {
     submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
+  beforePersistSteeredInput?: () => Promise<void>;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   let lastInput: Promise<void> = Promise.resolve();
@@ -154,6 +155,11 @@ export function createSteeredCliMessageInjection(params: {
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
+        try {
+          await params.beforePersistSteeredInput?.();
+        } catch (flushError) {
+          cliBackendLog.warn(`pre-steer assistant flush failed: ${formatErrorMessage(flushError)}`);
+        }
         const persisted = await recorder.persistApproved({ cwd });
         if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
           recorder.markBlocked();

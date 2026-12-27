@@ -20,7 +20,7 @@ import {
   joinJsonlFrames,
 } from "../cli-output.test-helpers.js";
 import { createCliEventHandlers } from "./execute-events.js";
-import { buildContext } from "./execute-events.tool-result-args.test-support.js";
+import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking, type CliToolTracking } from "./execute-tool-tracking.js";
 
 it("keeps native Bash detail without asserting ambiguous MCP execution", () => {
@@ -280,4 +280,36 @@ it("keeps display-only, empty, and suppressed thinking out of output phases", as
   } finally {
     tracking.finalizeCapture(() => {});
   }
+});
+
+it("resetLiveAssistantText emits empty replace projection after completed reply while keeping event text cumulative", () => {
+  const runId = "cli-live-reset-projection";
+  const context = buildContext(runId);
+  const handlers = createCliEventHandlers({
+    context,
+    toolTracking: buildToolTracking(),
+    getRunState: () => ({ failed: false, error: undefined }),
+  });
+  const events: Array<{ data: Record<string, unknown>; projection?: Record<string, unknown> }> = [];
+  const off = onAgentEvent((evt) => {
+    if (evt.runId === runId && evt.stream === "assistant") {
+      events.push({
+        data: evt.data,
+        projection: (evt as { assistantProjection?: Record<string, unknown> }).assistantProjection,
+      });
+    }
+  });
+  try {
+    handlers.emitCliAssistantDelta({ text: "NOTE-ONE", delta: "NOTE-ONE" });
+    handlers.emitCliCompletedReply("NOTE-ONE", 0);
+    handlers.resetLiveAssistantText(handlers.getRawTextLength());
+    handlers.emitCliAssistantDelta({ text: "NOTE-ONE\n\nNOTE-TWO", delta: "\n\nNOTE-TWO" });
+  } finally {
+    off();
+  }
+  expect(events[2]?.data).toMatchObject({ text: "NOTE-ONE", delta: "" });
+  expect(events[2]?.data.replace).toBeUndefined();
+  expect(events[2]?.projection).toMatchObject({ text: "", replace: true });
+  expect(events[3]?.data).toMatchObject({ text: "NOTE-ONE\n\nNOTE-TWO" });
+  expect(events[3]?.projection).toMatchObject({ text: "NOTE-TWO", replace: false });
 });

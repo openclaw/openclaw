@@ -466,6 +466,7 @@ async function runPreparedCliAgentOwned(
       params,
       context.modelId,
       context.memoryScribe?.formatReport,
+      !cliSessionIdToUse && context.openClawHistoryPrompt ? context.contextHandoff : undefined,
     );
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
@@ -706,26 +707,28 @@ async function runPreparedCliAgentOwned(
           turnUsage: output.diagnosticUsage,
         });
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
+        await nativeReplies.waitForFlushes();
+        const assistantRows = resolveCliAssistantRows({
+          output,
+          preserveNativeWrites:
+            params.privateCompletion ||
+            isHostGeneratedInputProvenance(params.inputProvenance) ||
+            hookRunner?.hasHooks("before_message_write"),
+          deliveryText:
+            !params.privateCompletion && output.preToolText?.length
+              ? ((
+                  (assistantText ? output.streamedTextParts : undefined) ?? preparedReply.textParts
+                )?.join("\n\n") ?? assistantText)
+              : undefined,
+          finalMessageText: preparedReply.nativeFinalText,
+          cliSessionId: effectiveCliSessionId,
+          nativeReplies: nativeReplies.replies.values(),
+          flushedReplies: nativeReplies.flushed,
+          sourceReplyWasDelivered,
+        });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
-          ...resolveCliAssistantRows({
-            output,
-            preserveNativeWrites:
-              params.privateCompletion ||
-              isHostGeneratedInputProvenance(params.inputProvenance) ||
-              hookRunner?.hasHooks("before_message_write"),
-            deliveryText:
-              !params.privateCompletion && output.preToolText?.length
-                ? ((
-                    (assistantText ? output.streamedTextParts : undefined) ??
-                    preparedReply.textParts
-                  )?.join("\n\n") ?? assistantText)
-                : undefined,
-            finalMessageText: preparedReply.nativeFinalText,
-            cliSessionId: effectiveCliSessionId,
-            nativeReplies: nativeReplies.replies.values(),
-            sourceReplyWasDelivered,
-          }),
+          ...assistantRows,
           modelId: context.modelId,
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
@@ -749,7 +752,11 @@ async function runPreparedCliAgentOwned(
           preparedReply,
           effectiveCliSessionId,
           bindingFlushOk,
-          assistantTranscriptOwned: assistantTranscript.owned,
+          assistantTranscriptOwned:
+            assistantTranscript.owned ||
+            (Boolean(params.persistAssistantTranscript) &&
+              !assistantRows.text &&
+              nativeReplies.flushed.size > 0),
           assistantTranscriptIdempotencyKey: assistantTranscript.idempotencyKey,
           usedHistoryPrompt,
           userTurnHandled,

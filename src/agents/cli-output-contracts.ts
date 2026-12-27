@@ -150,6 +150,7 @@ export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
   onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
+  flushNativeRepliesBeforeSteer?: (mirrored?: ReadonlySet<string | undefined>) => Promise<boolean>;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
@@ -172,7 +173,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onToolResult?: (delta: CliToolResultDelta) => void;
   onDisplayToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onDisplayToolResult?: (delta: CliToolResultDelta) => void;
-  onCommentaryText?: (text: string) => void;
+  onCommentaryText?: (text: string, id?: { cliSessionId: string; externalId: string }) => void;
   onSessionId?: (sessionId: string) => void;
   onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;

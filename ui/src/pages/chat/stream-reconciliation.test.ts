@@ -437,3 +437,36 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   const next = appendTerminal(materialized, terminal);
   expectTexts(next, "latest ask", "A B Final");
 });
+
+it("deduplicates a persisted pre-steer commentary segment that sits above a steered user message", () => {
+  const state = idle({
+    chatRunId: "run-tg-1",
+    chatStreamSegments: [
+      streamSegment("Checking the first item", 2, {
+        itemId: "commentary-run-tg-1-1",
+        runId: "run-tg-1",
+      }),
+      streamSegment("Checking the third item", 5, {
+        itemId: "commentary-run-tg-1-2",
+        runId: "run-tg-1",
+      }),
+    ],
+  });
+  const messages = [
+    user("start from telegram", 1),
+    {
+      ...assistant("Checking the first item", 2),
+      runId: "run-tg-1",
+      openclawStreamFallback: { itemId: "commentary-run-tg-1-1" },
+    },
+    user("steered message", 3),
+  ];
+  const next = materialize(messages, state);
+  expectTexts(
+    next,
+    "start from telegram",
+    "Checking the first item",
+    "steered message",
+    "Checking the third item",
+  );
+});

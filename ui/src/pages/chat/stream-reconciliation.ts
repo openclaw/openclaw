@@ -173,12 +173,13 @@ export function hasAssistantStreamPartReplacement(
 ): boolean {
   const rows = messages.slice(interval.start, interval.end);
   if (part.itemId) {
-    return rows.some((message) => {
+    return messages.some((message, index) => {
       const identity = readAssistantStreamSegmentIdentity(message);
       return (
-        identity !== undefined &&
-        identity.itemId === part.itemId &&
-        (!identity.runId || !part.runId || identity.runId === part.runId)
+        identity?.itemId === part.itemId &&
+        (identity?.runId && part.runId
+          ? identity.runId === part.runId
+          : index >= interval.start && index < interval.end)
       );
     });
   }

@@ -1,7 +1,10 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
-import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+} from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
@@ -779,4 +782,134 @@ it("retains a held response across a warning, trailing thinking and later silent
   expect(projected.filter((message) => isRecord(message.openclawStreamFallback))).toMatchObject([
     { content: [{ type: "text", text: "Beta." }] },
   ]);
+});
+
+const steerFlushFixture = async (name: string, cliSessionId: string) => {
+  const fixture = await transcriptFixture(name);
+  const collector = collectCliNativeReplies(fixture.runParams, "claude-opus-4-6");
+  const resolveRows = (
+    output: Parameters<typeof resolveCliAssistantRows>[0]["output"],
+    finalMessageText?: string,
+  ) =>
+    resolveCliAssistantRows({
+      output,
+      finalMessageText,
+      cliSessionId,
+      nativeReplies: collector.replies.values(),
+      flushedReplies: collector.flushed,
+      sourceReplyWasDelivered: false,
+    });
+  return { ...fixture, collector, resolveRows };
+};
+
+it("flushes pre-steer native replies before steered user input and does not duplicate on turn end or stop", async () => {
+  const sessionId = "claude-native-steer";
+  const { target, runParams, persist, collector, resolveRows } = await steerFlushFixture(
+    "steer-flush",
+    sessionId,
+  );
+  collector.callbacks.onNativeReply({
+    text: "Checking the first item",
+    cliSessionId: sessionId,
+    externalId: "note-1",
+    timestamp: 1_000,
+    phase: "commentary",
+  });
+  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toBe(true);
+  expect(collector.flushed.has("note-1")).toBe(true);
+  const firstPreSteer = (await transcriptMessages(target))[0];
+  const preSteerBlock =
+    isRecord(firstPreSteer) && Array.isArray(firstPreSteer.content)
+      ? firstPreSteer.content[0]
+      : undefined;
+  expect(isRecord(preSteerBlock) ? preSteerBlock.textSignature : undefined).toBe(
+    JSON.stringify({
+      v: 1,
+      id: `cli-assistant:${runParams.runId}:interim:${sessionId}:note-1`,
+      phase: "commentary",
+    }),
+  );
+  await appendTranscriptMessage(target, {
+    message: { role: "user", content: "Steer follow-up", timestamp: 2_000 },
+  });
+  const noNewReply = resolveRows(
+    { text: "Checking the first item", resumeCheckpointId: "note-1" },
+    "Checking the first item",
+  );
+  expect(noNewReply).toMatchObject({ text: "", nativeReplies: [] });
+  await persist(noNewReply);
+  expect(resolveRows({ text: "Yielded summary", yielded: true }).text).toBe("Yielded summary");
+  await persist(
+    resolveRows({
+      text: "Checking the first item",
+      resumeCheckpointId: "note-1",
+      terminalInterruption: { reason: "aborted" },
+    }),
+  );
+  collector.callbacks.onNativeReply({
+    text: "All finished",
+    cliSessionId: sessionId,
+    externalId: "note-2",
+    timestamp: 3_000,
+  });
+  await persist(
+    resolveRows(
+      { text: "Checking the first item\n\nAll finished", resumeCheckpointId: "note-2" },
+      "All finished",
+    ),
+  );
+  expect(
+    (await transcriptMessages(target)).map((m) =>
+      isRecord(m)
+        ? {
+            role: m.role,
+            text:
+              typeof m.content === "string" ? m.content : extractAssistantTranscriptSourceText(m),
+          }
+        : null,
+    ),
+  ).toEqual([
+    { role: "assistant", text: "Checking the first item" },
+    { role: "user", text: "Steer follow-up" },
+    { role: "assistant", text: "All finished" },
+  ]);
+});
+
+it("does not re-save a pre-steer reply blocked by before_message_write on turn end or failure", async () => {
+  const sessionId = "claude-native-blocked";
+  const { target, persist, collector, resolveRows } = await steerFlushFixture(
+    "steer-blocked",
+    sessionId,
+  );
+  let hookCalls = 0;
+  const registry = createEmptyPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "block-secret",
+    source: "test",
+    hookName: "before_message_write",
+    handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+      if (message.role === "assistant") {
+        hookCalls += 1;
+      }
+      return message.role === "assistant" &&
+        (extractAssistantTranscriptSourceText(message) ?? "").includes("SECRET")
+        ? { block: true }
+        : undefined;
+    },
+  });
+  initializeGlobalHookRunner(registry);
+  collector.callbacks.onNativeReply({
+    text: "SECRET note",
+    cliSessionId: sessionId,
+    externalId: "blocked-1",
+    timestamp: 1_000,
+  });
+  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toBe(true);
+  expect(collector.flushed.has("blocked-1")).toBe(true);
+  await collector.persistFailed(new Error("aborted"));
+  await persist(
+    resolveRows({ text: "SECRET note", resumeCheckpointId: "blocked-1" }, "SECRET note"),
+  );
+  expect(hookCalls).toBe(1);
+  expect(await transcriptMessages(target)).toHaveLength(0);
 });

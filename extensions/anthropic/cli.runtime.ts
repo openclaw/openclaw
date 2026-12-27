@@ -25,6 +25,7 @@ import { createClaudeCliTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
+const INPUT_STARTED_BARRIER = Symbol("claudeInputStartedBarrier");
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
   prepareCredentialUse?: () => Promise<void>;
@@ -58,6 +59,7 @@ type ClaudeCliTurn = {
     }
   >;
   heldResult?: Record<string, unknown>;
+  pendingInputBarriers?: Array<{ reject: (error: Error) => void }>;
   error?: Error;
 };
 type ClaudeCliSession = {
@@ -446,12 +448,22 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     if (message.state === "started" && message.command_uuid === turn.inputUuid) {
       turn.inputStarted = true;
     }
+    const enqueueBarrier = async (started: { resolve: () => void; reject: (e: Error) => void }) => {
+      if (turn.events.readableLength === 0) {
+        started.resolve();
+        return;
+      }
+      (turn.pendingInputBarriers ??= []).push(started);
+      if (!turn.events.write({ [INPUT_STARTED_BARRIER]: started.resolve })) {
+        await once(turn.events, "drain", { signal: turn.controller.signal });
+      }
+    };
     const injectedUuid =
       typeof message.command_uuid === "string" ? message.command_uuid : undefined;
     const injected = injectedUuid ? turn.injectedInputs.get(injectedUuid) : undefined;
     if (injected && injectedUuid && message.state === "started") {
       turn.promptInputUuid = injectedUuid;
-      injected.started.resolve();
+      await enqueueBarrier(injected.started);
       await emitHeldInterimResult(turn);
     } else if (
       injected &&
@@ -462,7 +474,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         message.state === "refused")
     ) {
       if (message.state === "completed") {
-        injected.started.resolve();
+        await enqueueBarrier(injected.started);
       } else {
         injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
       }
@@ -871,6 +883,10 @@ export async function* executeClaudeCli(
       });
     })().catch((error: unknown) => session.handle.close("abort", error));
     for await (const record of turn.events) {
+      if (INPUT_STARTED_BARRIER in record) {
+        Reflect.get(record, INPUT_STARTED_BARRIER)();
+        continue;
+      }
       if (record.type !== "result") {
         yield record;
         continue;
@@ -900,6 +916,7 @@ export async function* executeClaudeCli(
     session.handle.close("abort", error);
     throw turn.error ?? error;
   } finally {
+    turn.pendingInputBarriers?.forEach((b) => b.reject(new Error("Claude CLI stream ended.")));
     turn.controller.abort();
     context.abortSignal?.removeEventListener("abort", abort);
     if (session.currentTurn === turn) {

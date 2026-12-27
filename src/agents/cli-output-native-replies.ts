@@ -19,6 +19,7 @@ export function createClaudeNativeReplies(
   let textStart = 0;
   let rejectedAt: number | undefined;
   let hookEligible = false;
+  let lastRecorded: { cliSessionId: string; externalId: string } | undefined;
   const ids = new Set<string>();
   const response = new Map<string, { text: string; thinking: boolean }>();
   let canCoverResponse = true;
@@ -28,6 +29,7 @@ export function createClaudeNativeReplies(
   };
   const startSegment = () => {
     hookEligible = false;
+    lastRecorded = undefined;
     ids.clear();
     textStart = textLength();
   };
@@ -43,6 +45,7 @@ export function createClaudeNativeReplies(
     startSegment,
     flushCommentary(visibleLength: number) {
       textStart = Math.min(textStart, visibleLength);
+      return lastRecorded;
     },
     coveredByResult(text: string, checkpointId: string | undefined) {
       if (
@@ -148,6 +151,7 @@ export function createClaudeNativeReplies(
         canCoverResponse &&= source.supported && source.text === sourceText;
         response.set(externalId, { text: sourceText, thinking: source.thinking });
       }
+      lastRecorded = { cliSessionId: sessionId, externalId };
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }
@@ -156,6 +160,7 @@ export function createClaudeNativeReplies(
     reject(text: string) {
       rejectedAt = textStart;
       hookEligible = false;
+      lastRecorded = undefined;
       for (const id of ids) {
         callbacks.onNativeReplyRejected?.(id);
       }
