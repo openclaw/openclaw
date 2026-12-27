@@ -29,6 +29,7 @@ import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
+  CronFailureNotificationDetail,
   CronJob,
   CronWebhookDeliveryOutcome,
 } from "../cron/types.js";
@@ -665,6 +666,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  failureNotificationDetail?: CronFailureNotificationDetail;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -672,9 +674,13 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   webhookToken?: unknown;
   ssrfPolicy?: SsrFPolicy;
 }): void {
+  const renewalNoticeRequested =
+    params.failureNotificationDetail?.kind === "missing-creator-channel" &&
+    params.evt.failureNotificationDelivery !== undefined;
   if (
     params.job &&
     params.resolveCronAgent &&
+    !renewalNoticeRequested &&
     !params.quietTrigger &&
     !params.admissionDeferredReason &&
     ((params.evt.status === "skipped" &&

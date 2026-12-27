@@ -281,7 +281,10 @@ export async function enqueueCronNotification(
   options?: { failedTransport: true },
 ): Promise<void> {
   const { job, kind } = notification;
-  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
+  const text =
+    kind === "failure-alert"
+      ? (notification.sessionText ?? notification.payload.text ?? "")
+      : notification.text;
   const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);

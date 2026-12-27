@@ -1097,12 +1097,8 @@ function maybeEmitFailureAlert(
       : ownerConversation
         ? { skipRepairAfterPost: true as const }
         : {};
-  const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
-    kind: "failure-alert",
-    ...sessionNotice,
-    ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
-    job,
-    payload: buildFailureAlertPayload({
+  const payloadFor = (route: ResolvedFailureAlert) =>
+    buildFailureAlertPayload({
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
@@ -1110,12 +1106,30 @@ function maybeEmitFailureAlert(
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
-      route: ownerConversation && missingCreatorChannel ? AGENT_SESSION_NOTICE : alertConfig,
+      route,
       status: params.status,
       oneTimeNotice,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
-    }),
+    });
+  if (ownerConversation && needsOwnerAction && !transportOnly) {
+    params.deferredNotifications.push({
+      kind: "auto-disabled",
+      ...sessionNotice,
+      job,
+      text: payloadFor(missingCreatorChannel ? AGENT_SESSION_NOTICE : alertConfig).text ?? "",
+    });
+    return;
+  }
+  const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
+    kind: "failure-alert",
+    ...sessionNotice,
+    ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
+    job,
+    payload: payloadFor(alertConfig),
+    ...(missingCreatorChannel && alertConfig.mode === "webhook" && !transportOnly
+      ? { sessionText: payloadFor(AGENT_SESSION_NOTICE).text }
+      : {}),
     runAtMs: params.runAtMs,
     route: alertConfig,
   };
@@ -1137,15 +1151,6 @@ function maybeEmitFailureAlert(
   }
   if (params.hadPotentialSideEffects) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
-  }
-  if (ownerConversation && needsOwnerAction && !transportOnly) {
-    params.deferredNotifications.push({
-      kind: "auto-disabled",
-      ...sessionNotice,
-      job,
-      text: alert.payload.text ?? "",
-    });
-    return;
   }
   params.deferredNotifications.push(alert);
 }

@@ -143,6 +143,7 @@ type CronSessionNotice = {
 type CronFailureAlertNotification = CronSessionNotice & {
   kind: "failure-alert";
   skipSessionFallback?: true;
+  sessionText?: string;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

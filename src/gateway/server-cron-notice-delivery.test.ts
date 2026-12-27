@@ -5,12 +5,19 @@ import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
+import * as fetchGuard from "../infra/net/fetch-guard.js";
 import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
+import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
+import {
+  dispatchGatewayCronFinishedNotifications,
+  sendGatewayCronFailureAlert,
+} from "./server-cron-notifications.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   createCronFixture,
@@ -207,33 +214,72 @@ it.each(["unavailable", "not delivered"] as const)(
 );
 
 it.each([
-  { explicit: false, failedPost: false },
-  { explicit: false, failedPost: true },
-  { explicit: true, failedPost: false },
-  { explicit: true, failedPost: true },
-])(
-  "keeps one-time channel renewal instructions out of model turns ($explicit, $failedPost)",
-  async ({ explicit, failedPost }) => {
+  { route: "owner", failedPost: false },
+  { route: "owner", failedPost: true },
+  { route: "channel", failedPost: false },
+  { route: "channel", failedPost: true },
+  { route: "webhook", failedPost: false },
+  { route: "webhook", failedPost: true },
+  { route: "disabled", failedPost: false },
+  { route: "below threshold", failedPost: false },
+] as const)(
+  "posts one channel renewal notice with $route alerts (post failed = $failedPost)",
+  async ({ route, failedPost }) => {
+    const webhookUrl = "https://example.invalid/cron";
+    const error = new MissingCronCreatorChannelError("scheduled").message;
+    const logger = { warn: vi.fn() };
+    const resolveCronAgent = () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! });
+    const finished = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>((evt, details) => {
+      dispatchGatewayCronFinishedNotifications({
+        evt,
+        job: evt.job,
+        ...details,
+        resolveCronAgent,
+        logger,
+      });
+    });
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockResolvedValue({
+      response: new Response(null, { status: 400 }),
+      finalUrl: webhookUrl,
+      release: async () => {},
+    });
     const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
-    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
-      async ({ onDeliverySettled }) => {
-        await onDeliverySettled({ delivered: false, status: "not-delivered" });
-      },
-    );
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
+      if (params.mode === "webhook") {
+        return sendGatewayCronFailureAlert({ ...params, deps: {}, resolveCronAgent, logger });
+      }
+      await params.onDeliverySettled({ delivered: false, status: "not-delivered" });
+    });
     const { context, job, resolver } = await createNoticeFixture({
       runIsolatedAgentJob: async () => ({
         status: "error",
-        error: "missing creator channel",
+        executionStarted: false,
+        error,
         errorClassification: { kind: "missing-creator-channel" },
         failureNotificationDetail: { kind: "missing-creator-channel" },
       }),
       enqueueSessionEvent: enqueue,
       sendCronFailureAlert: send,
+      onEvent: (evt, details) => {
+        if (evt.action === "finished") {
+          finished(evt, details);
+        }
+      },
     });
+    const belowThreshold = route === "below threshold";
+    const failureAlert = {
+      owner: { after: 1 },
+      channel: { after: 1, channel: "whatsapp", to: "owner" },
+      webhook: { after: 1, mode: "webhook", to: webhookUrl },
+      disabled: false,
+      "below threshold": { after: 2 },
+    } as const;
     await context.cron.update(job.id, {
       sessionKey: SESSION,
-      schedule: { kind: "at", at: new Date().toISOString() },
-      failureAlert: explicit ? { after: 1, channel: "whatsapp", to: "owner" } : { after: 1 },
+      ...(!belowThreshold
+        ? { schedule: { kind: "at" as const, at: new Date().toISOString() } }
+        : {}),
+      failureAlert: failureAlert[route],
     });
     enqueue.mockImplementation(resolver.enqueueSessionEvent);
     using post = vi.spyOn(sessionNotice, "postSessionNotice");
@@ -250,24 +296,48 @@ it.each([
         throw new Error("Renewing a creator channel requires its owner");
       });
     try {
-      expect(await context.cron.run(job.id, "due")).toEqual({ ok: true, ran: true });
+      expect(await context.cron.run(job.id, belowThreshold ? "force" : "due")).toEqual({
+        ok: true,
+        ran: true,
+      });
+      expect(finished).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ jobId: job.id, status: "error" }),
+        expect.objectContaining({
+          runNotStarted: true,
+          failureNotificationDetail: { kind: "missing-creator-channel" },
+        }),
+      );
+      const suppressed = belowThreshold || route === "disabled";
+      if (suppressed) {
+        await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+        expect(send).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+        expect(await shownNoticeRoles(SESSION, "did not start")).toEqual(["assistant"]);
+        return;
+      }
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
-      expect(send).toHaveBeenCalledTimes(explicit ? 1 : 0);
-      if (explicit) {
+      expect(send).toHaveBeenCalledTimes(route === "owner" ? 0 : 1);
+      if (route === "channel") {
         expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "whatsapp", to: "owner" });
       }
+      if (route === "webhook") {
+        expect(webhook).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].payload.text).toContain("Last error: ");
+        expect(send.mock.calls[0]?.[0].payload.text).not.toContain(
+          "enable this one-time automation again",
+        );
+      }
       await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
       expect(text).toContain('toolsAllowMode to "exact"');
       expect(text).toContain("enable this one-time automation again");
       expect(peekSystemEvents(SESSION)).toEqual(failedPost ? [text] : []);
-      if (!failedPost) {
-        expect(await readProjectedMessages(SESSION)).toMatchObject([
-          { role: "assistant", content: [{ type: "text", text }] },
-        ]);
-      }
+      expect(await readProjectedMessages(SESSION)).toMatchObject(
+        failedPost ? [] : [{ role: "assistant", content: [{ type: "text", text }] }],
+      );
     } finally {
       drainSystemEvents(SESSION);
     }
