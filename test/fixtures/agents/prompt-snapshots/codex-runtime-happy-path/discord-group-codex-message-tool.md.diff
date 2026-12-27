@@ -1,5 +1,5 @@
---- telegram-direct-codex-message-tool.md	sha256=a34d9166b26f79bf6a57559cd0dba10383b2872dc62ef1841fa79ece0b753b00
-+++ discord-group-codex-message-tool.md	sha256=6c70e660c47c036c19f3ff613043c67f94a6adc031bd55c23d5ed5f759b095c0
+--- telegram-direct-codex-message-tool.md	sha256=0f524625fc1b0d143640835976692c76bf241482434b0bf5327da5266b0ce511
++++ discord-group-codex-message-tool.md	sha256=6303e3fa4bcf904f168683a1e4b50a165db72ad1166eba2dd55414336b51fa28
 @@ -1,1 +1,1 @@
 -# Telegram Direct Codex Message Tool Turn
 +# Discord Group Codex Message Tool Turn
@@ -28,11 +28,9 @@
 @@ -221,1 +221,1 @@
 -    "dynamicToolsFrom": "codex-dynamic-tools.telegram-direct.json",
 +    "dynamicToolsFrom": "codex-dynamic-tools.discord-group.json",
-@@ -234,2 +234,2 @@
--    "chars": 997,
--    "roughTokens": 250
-+    "chars": 996,
-+    "roughTokens": 249
+@@ -234,1 +234,1 @@
+-    "chars": 1075,
++    "chars": 1074,
 @@ -250,2 +250,2 @@
 -    "chars": 106278,
 -    "roughTokens": 26570
@@ -44,15 +42,15 @@
 +    "chars": 4242,
 +    "roughTokens": 1061
 @@ -266,2 +266,2 @@
--    "chars": 12153,
--    "roughTokens": 3039
-+    "chars": 13052,
-+    "roughTokens": 3263
+-    "chars": 12231,
+-    "roughTokens": 3058
++    "chars": 13130,
++    "roughTokens": 3283
 @@ -270,2 +270,2 @@
--    "chars": 118433,
--    "roughTokens": 29609
-+    "chars": 116568,
-+    "roughTokens": 29142
+-    "chars": 118511,
+-    "roughTokens": 29628
++    "chars": 116646,
++    "roughTokens": 29162
 @@ -274,2 +274,2 @@
 -    "chars": 879,
 -    "roughTokens": 220
@@ -80,19 +78,19 @@
 @@ -434,1 +433,1 @@
 -<external_openclaw_current_sender>{"sender":{"id":"1000001","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
 +<external_openclaw_current_sender>{"sender":{"id":"424242","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
-@@ -460,1 +459,1 @@
+@@ -461,1 +460,1 @@
 -[OpenClaw conversation info: sender={"id":"1000001","name":"Pash","username":"pash"}]
 +[OpenClaw conversation info: sender={"id":"424242","name":"Pash","username":"pash"}]
-@@ -479,1 +478,1 @@
+@@ -480,1 +479,1 @@
 -{"chat_id":"user:1000001","message_id":"tg-msg-0001","sender":{"id":"1000001","name":"Pash","username":"pash"}}
 +{"chat_id":"channel:987654321","message_id":"discord-msg-0001","conversation_label":"OpenClaw/#agent-sandbox","sender":{"id":"424242","name":"Pash","username":"pash"},"sender_time_zone":null,"group_subject":"OpenClaw maintainers","group_channel":"#agent-sandbox","group_space":"OpenClaw","is_group_chat":true,"was_mentioned":true,"history_count":2}
-@@ -482,1 +481,5 @@
+@@ -483,1 +482,5 @@
 -Can you check whether the nightly build finished and tell me what happened?
 +Chat history since last reply: ⟦openclaw:ctx⟧
 +Peter: I pushed the Discord-side message-tool bridge.
 +Pash: @OpenClaw please verify the Codex happy path too.
 +
 +can you audit whether this prompt path has conflicting silence instructions?
-@@ -487,1 +490,1 @@
+@@ -488,1 +491,1 @@
 -Full JSON: `codex-dynamic-tools.telegram-direct.json`
 +Full tool overrides: `codex-dynamic-tools.discord-group.json` (base: `codex-dynamic-tools.telegram-direct.json`)

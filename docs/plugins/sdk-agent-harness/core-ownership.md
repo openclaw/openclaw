@@ -28,6 +28,8 @@ A harness runs a prepared attempt. It does not pick providers, replace channel d
 
 `await params.hostCapabilities.createToolSurfaceAsync(options)` builds the OpenClaw tools with current exec policy. If approval settings cannot be read, the tools deny by default.
 
+Check whether the agent can call `message` before using `params.hostCapabilities.messageToolHints?.()`. The optional callback is bound to the current attempt. It uses the recorded conversation’s channel and account, or the inbound route for a fresh turn. It can return an empty list. Hints describe how to use the tool and do not grant access. Replace earlier hints on each turn, including when the tool is unavailable or the list is empty.
+
 `params.hostCapabilities.openToolLoopback(options)` serves the turn's OpenClaw tools to an MCP-capable native agent:
 
 | Result field      | Contains                                                                                                                        | Use it for                                                                    |

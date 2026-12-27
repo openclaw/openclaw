@@ -158,7 +158,7 @@
     },
     "openclaw_source_delivery": {
       "kind": "application",
-      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
+      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.\nCurrent message tool channel guidance: none. Ignore earlier channel guidance."
     },
     "openclaw_temporal_context": {
       "kind": "application",
@@ -231,8 +231,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 997,
-    "roughTokens": 250
+    "chars": 1075,
+    "roughTokens": 269
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 12153,
-    "roughTokens": 3039
+    "chars": 12231,
+    "roughTokens": 3058
   },
   "totalWithDynamicToolsJson": {
-    "chars": 118433,
-    "roughTokens": 29609
+    "chars": 118511,
+    "roughTokens": 29628
   },
   "userInputText": {
     "chars": 879,
@@ -442,7 +442,8 @@ This turn has no current conversation. Your final response is private: OpenClaw 
 
 `send`: `target` + `message`; target required this turn.
 
-Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.</openclaw_source_delivery>
+Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.
+Current message tool channel guidance: none. Ignore earlier channel guidance.</openclaw_source_delivery>
 ```
 
 ### Developer: OpenClaw Additional Context (openclaw_temporal_context)
