@@ -190,6 +190,18 @@ it("drops a start whose turn lost its access", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
+it("keeps the turn's container in use after its start failed", async () => {
+  const { sandbox, backend } = await open();
+  const scopeKey = createBackend.mock.calls[0]![0].scopeKey;
+  start.reject(new Error("no space left on device"));
+  await expect(getSandboxStart(backend)!()).rejects.toThrow("no space left on device");
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(isSandboxContainerInUse(scopeKey)).toBe(true);
+  sandbox[Symbol.dispose]?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(isSandboxContainerInUse(scopeKey)).toBe(false);
+});
+
 it("keeps an ended turn's container in use until its start settles", async () => {
   const { sandbox, backend } = await open();
   const scopeKey = createBackend.mock.calls[0]![0].scopeKey;

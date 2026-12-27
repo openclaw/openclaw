@@ -101,8 +101,8 @@ export function createStartingSandboxContext(
     fsBridge,
     [Symbol.dispose]: () =>
       void start.then(
-        (sandbox) => sandbox[Symbol.dispose]?.(),
-        () => undefined,
+        () => planned[Symbol.dispose]?.(),
+        () => planned[Symbol.dispose]?.(),
       ),
   };
 }
