@@ -538,6 +538,59 @@ it.each(["pause", "replace", "pause then replace"] as const)(
   },
 );
 
+it("delivers one empty recovery when an unrelated receipt follows a failed first passive read", async () => {
+  const other = "agent:main:unrelated";
+  await fixture.seed(other);
+  const read = stateReads.executeExistingOpenClawStateRead;
+  const failReceipts: typeof read = async (options, command, readOptions) => {
+    if (command.type === "githubPublications.taskReceipts") {
+      throw new Error("Receipt read unavailable");
+    }
+    return read(options, command, readOptions);
+  };
+  const reads = vi
+    .spyOn(stateReads, "executeExistingOpenClawStateRead")
+    .mockImplementation(failReceipts);
+  await passive();
+  reads.mockRestore();
+  expect(snapshots()).toMatchObject([{ status: "unavailable" }]);
+  receipt(other, 73);
+  await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+  receipt(other, 74);
+  await passive();
+  expect(snapshots()).toMatchObject([
+    { status: "unavailable" },
+    { status: "ready", branchRead: false, taskPullRequestCount: 0, taskPullRequests: [] },
+  ]);
+});
+
+it("recovers a rate-limited passive row only for the reader that received the warning", async () => {
+  await fixture.seedRepository();
+  const other = "agent:main:other";
+  await fixture.seed(other);
+  vi.stubGlobal("fetch", async () => githubJson({}, 429));
+  await fixture.subscribe();
+  await fixture.subscriptions.pollNow();
+  await passive();
+  expect(latest()).toMatchObject({
+    status: "rate-limited",
+    branchRead: false,
+    taskPullRequestCount: 0,
+  });
+  await passive(fixture.client, [other]);
+  const fresh = fixture.addReader("fresh");
+  await passive(fresh.client);
+  expect(deliveries(fresh.socket)).toEqual([]);
+  fixture.socket.send.mockClear();
+  await passive();
+  expect(snapshots()).toMatchObject([
+    { status: "ready", branchRead: false, taskPullRequestCount: 0 },
+  ]);
+  await fixture.subscribe([]);
+  await passive();
+  expect(snapshots()).toHaveLength(1);
+});
+
 it("does not recheck unrelated PR audiences for owner-certified metadata writes", async () => {
   const unrelated = "agent:main:metadata-only";
   await fixture.seed(unrelated);

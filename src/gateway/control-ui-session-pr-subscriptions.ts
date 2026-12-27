@@ -444,13 +444,13 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
           );
           if (subscriptions.get(connId)?.get(sessionKey) === watched) {
             watched.deliveredHash = hash;
-            if (snapshot.taskPullRequestCount || snapshot.taskPullRequests?.length) {
-              rememberPendingClear(connId, sessionKey);
-            } else if (
-              snapshot.status === "ready" &&
-              snapshot.taskPullRequestCount === 0 &&
-              pendingClear !== "all"
+            if (
+              snapshot.status !== "ready" ||
+              snapshot.taskPullRequestCount ||
+              snapshot.taskPullRequests?.length
             ) {
+              rememberPendingClear(connId, sessionKey);
+            } else if (snapshot.taskPullRequestCount === 0 && pendingClear !== "all") {
               pendingClear?.delete(sessionKey);
             }
             if (refresh) {
