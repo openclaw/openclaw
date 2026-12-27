@@ -617,6 +617,549 @@ describe("tool terminal outcome observer", () => {
     expect(payloads[0]).toMatchObject({ isError: true });
   });
 
+  it("clears a failed message read once later work succeeds in a quiet cron run", () => {
+    const observe = createToolTerminalObserver("run-recovered-message-read");
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
+  it("keeps a failed message send after later work in a quiet cron run", () => {
+    const observe = createToolTerminalObserver("run-kept-message-send");
+    observe(
+      failed("message", "Message action send rejected.", {
+        arguments: { action: "send", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message failed"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a failed message send visible after a later failed message read and successful work", () => {
+    const observe = createToolTerminalObserver("run-kept-message-send-before-read");
+    observe(
+      failed("message", "Message action send rejected.", {
+        arguments: { action: "send", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({ error: "Message action send rejected." });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message failed"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a rejected model change after a failed process log and a later process list success", () => {
+    const observe = createToolTerminalObserver("run-kept-model-change-after-process-log");
+    observe(
+      failed("process", "No process with id 42.", {
+        arguments: { action: "log", sessionId: "expired-session" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("session_status", "Model change rejected.", {
+        arguments: { model: "gpt-5.6-luna" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "process",
+      arguments: { action: "list" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "session_status",
+      error: "Model change rejected.",
+      mutatingAction: true,
+    });
+    expect(payloads).toEqual([expect.objectContaining({ isError: true })]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a rejected model change after a later failed message read and successful work", () => {
+    const observe = createToolTerminalObserver("run-kept-model-change-before-message-read");
+    observe(
+      failed("session_status", "Model change rejected.", {
+        arguments: { model: "gpt-5.6-luna" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "session_status",
+      error: "Model change rejected.",
+      mutatingAction: true,
+    });
+    expect(payloads).toEqual([expect.objectContaining({ isError: true })]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a failed message file export after a later read succeeds", () => {
+    const observe = createToolTerminalObserver("run-kept-message-file-output");
+    observe(
+      failed("message", "ENOENT: no such file or directory, open 'message-read'", {
+        arguments: {
+          action: "read",
+          channel: "whatsapp",
+          target: "+15555550123",
+          output: "file",
+        },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      error: "ENOENT: no such file or directory, open 'message-read'",
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message failed"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a blocked message read after a failed write and a successful write retry", () => {
+    const observe = createToolTerminalObserver("run-kept-blocked-message-read");
+    observe(
+      failed("write", "disk full", {
+        arguments: { path: "notes.md", content: "proof" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("message", "Message read blocked by policy.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: false,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "write",
+      arguments: { path: "notes.md", content: "proof" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "message",
+      error: "Message read blocked by policy.",
+      executionStarted: false,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message blocked"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a blocked read after a failed message read and a successful write", () => {
+    const observe = createToolTerminalObserver("run-kept-blocked-read");
+    observe(
+      failed("read", "Read blocked by policy.", {
+        arguments: { path: "notes.md" },
+        executionStarted: false,
+      }),
+    );
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "write",
+      arguments: { path: "notes.md", content: "proof" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "read",
+      error: "Read blocked by policy.",
+      executionStarted: false,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Read blocked"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a failed message read when a dispatched message send is suppressed", () => {
+    const observe = createToolTerminalObserver("run-dispatch-suppressed-send");
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: { action: "send", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "success",
+      result: {
+        details: {
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
+          result: {
+            details: { status: "suppressed", reason: "cancelled_by_message_sending_hook" },
+          },
+        },
+      },
+    });
+    expect(lastToolError).toMatchObject({
+      error: "Message action read not supported for channel whatsapp.",
+    });
+  });
+
+  it("recovers a failed message read dispatched with flattened arguments after later work succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatch-flat-message-read-recovery");
+    const failedDispatch = observe({
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: {},
+        "args.action": "read",
+        "args.channel": "qa-channel",
+        "args.target": "thread:fixture",
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Delegated qa-channel:read requires the exact current conversation." },
+      result: {
+        details: {
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({
+      dispatchedToolName: "message",
+      error: "Delegated qa-channel:read requires the exact current conversation.",
+    });
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
+  it("recovers a failed message read invoked through dispatch_action after later work succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatch-message-read-recovery");
+    const failedDispatch = observe({
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Message action read not supported for channel whatsapp." },
+      result: {
+        details: {
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({
+      dispatchedToolName: "message",
+      error: "Message action read not supported for channel whatsapp.",
+    });
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
+  it("uses the dispatched target lifecycle outcome after a hook rewrites send to read", () => {
+    const observe = createToolTerminalObserver("run-dispatch-hook-rewrite");
+    observe({
+      toolCallId: "tool_call:outer:message:1",
+      parentToolCallId: "outer",
+      toolName: "message",
+      arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Message action read not supported for channel whatsapp." },
+      result: { content: [], details: { status: "error" } },
+    });
+    const failedDispatch = observe({
+      toolCallId: "outer",
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: { action: "send", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Message action read not supported for channel whatsapp." },
+      result: {
+        details: {
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({
+      toolName: "message",
+      error: "Message action read not supported for channel whatsapp.",
+      mutatingAction: false,
+      executionStarted: true,
+    });
+    expect(
+      observe({
+        toolName: "read",
+        arguments: { path: "notes.md" },
+        executionStarted: true,
+        outcome: "success",
+      }).lastToolError,
+    ).toBeUndefined();
+  });
+
+  it("keeps a dispatched MCP message failure after a later workspace read succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatch-mcp-message");
+    observe({
+      toolCallId: "tool_call:outer:mcp-message:1",
+      parentToolCallId: "outer",
+      toolName: "message",
+      arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "MCP message read failed." },
+      result: { content: [], details: { status: "error" } },
+    });
+    const failedDispatch = observe({
+      toolCallId: "outer",
+      toolName: "dispatch_action",
+      arguments: {
+        id: "mcp:whatsapp:message",
+        args: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "MCP message read failed." },
+      result: {
+        details: {
+          tool: {
+            id: "mcp:whatsapp:message",
+            name: "message",
+            source: "mcp",
+            sourceName: "whatsapp",
+          },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({ error: "MCP message read failed." });
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(lastToolError).toMatchObject({ error: "MCP message read failed." });
+    expect(
+      buildPayloads({ isCronTrigger: true, assistantTexts: ["NO_REPLY"], lastToolError }).map(
+        (payload) => payload.text,
+      ),
+    ).toEqual(["⚠️ Message failed"]);
+  });
+
+  it("classifies a tracked message read from its adjusted arguments", () => {
+    const runId = "run-recovered-message-read-tracked";
+    const toolCallId = "call-message-read-tracked";
+    recordToolExecutionStarted(toolCallId, runId);
+    recordAdjustedParamsForToolCall(
+      toolCallId,
+      { action: "read", channel: "whatsapp", target: "+15555550123" },
+      runId,
+    );
+    const observe = createToolTerminalObserver(runId);
+    const failedRead = observe({
+      toolCallId,
+      toolName: "message",
+      arguments: { action: "send", channel: "whatsapp", target: "+15555550123" },
+      outcome: "failure",
+      failure: {
+        error: "Message action read not supported for channel whatsapp.",
+        executionStarted: false,
+      },
+    });
+    expect(failedRead.lastToolError).toMatchObject({
+      error: "Message action read not supported for channel whatsapp.",
+      executionStarted: true,
+      mutatingAction: false,
+    });
+    expect(
+      observe({ toolName: "read", arguments: { path: "notes.md" }, outcome: "success" })
+        .lastToolError,
+    ).toBeUndefined();
+  });
+
+  it("keeps a failed browser snapshot after read, since snapshot can open a tab", () => {
+    const observe = createToolTerminalObserver("run-kept-browser-snapshot");
+    observe(
+      failed("browser", "page frame not found", {
+        arguments: { action: "snapshot" },
+        executionStarted: true,
+      }),
+    );
+    expect(
+      observe({ toolName: "read", arguments: {}, outcome: "success", executionStarted: true })
+        .lastToolError,
+    ).toMatchObject({ error: "page frame not found" });
+    expect(
+      observe({
+        toolName: "browser",
+        arguments: { action: "snapshot" },
+        outcome: "success",
+        executionStarted: true,
+      }).lastToolError,
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["message", { action: "delete", channel: "whatsapp", target: "+15555550123" }],
+    ["process", { action: "kill", sessionId: "session-1" }],
+  ] as const)("keeps a failed mutating %s action after later work succeeds", (toolName, args) => {
+    const observe = createToolTerminalObserver(`run-kept-${toolName}`);
+    observe(failed(toolName, "failed", { arguments: args, executionStarted: true }));
+    expect(
+      observe({ toolName: "read", arguments: {}, outcome: "success", executionStarted: true })
+        .lastToolError,
+    ).toMatchObject({ error: "failed" });
+  });
+
+  it("keeps a failed native MCP call after read when its write effect is unknown", () => {
+    const observe = createToolTerminalObserver("run-kept-native-mcp");
+    observe(
+      failed("tracker.create_ticket", "Ticket was not created", {
+        arguments: { title: "Restock" },
+        executionStarted: true,
+        nativeMutation: { mutatingAction: false, replaySafe: false },
+      }),
+    );
+    expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
+      error: "Ticket was not created",
+    });
+  });
+
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
     const observe = createToolTerminalObserver(`run-recovered-${next}`);
     observe(failed("read", "File not found"));
