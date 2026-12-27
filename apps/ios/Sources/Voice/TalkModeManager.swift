@@ -263,8 +263,23 @@ final class TalkModeManager {
         }
     }
 
-    var isListening: Bool = false
-    var isSpeaking: Bool = false
+    var isListening: Bool {
+        get { self.ownerIsListening && !self.isAudioInterrupted }
+        set { self.ownerIsListening = newValue }
+    }
+
+    var isSpeaking: Bool {
+        get { self.ownerIsSpeaking && !self.isAudioInterrupted }
+        set { self.ownerIsSpeaking = newValue }
+    }
+
+    /// While iOS has stopped the relay's audio, Talk neither listens nor speaks, whatever the relay reports.
+    var isAudioInterrupted: Bool {
+        self.realtimeRelayCapture?.isInterrupted == true
+    }
+
+    private var ownerIsListening = false
+    private var ownerIsSpeaking = false
     var isUserSpeechDetected: Bool = false
     var isPushToTalkActive: Bool = false
     var hasActivePushToTalkSession: Bool {
@@ -409,6 +424,7 @@ final class TalkModeManager {
     private var realtimeRelaySession: RealtimeTalkRelaySession?
     private var realtimeRelayStartGeneration: UInt64?
     private var realtimeRelayGeneration: UInt64 = 0
+    weak var realtimeRelayCapture: IOSRealtimeTalkAudioCapture?
     private var prefetchedRealtimeSession: TalkRealtimeClientSession?
     private var realtimePrefetchTask: Task<Void, Never>?
     private var realtimeSessionIdentity: TalkModeGatewayConfigState.RealtimeSessionIdentity?
@@ -514,6 +530,7 @@ final class TalkModeManager {
     /// The conversation's state for the chat composer. Every status that is not an issue maps to one of
     /// four phases; idle while Talk is on is the moment before the first turn or between two.
     var chatPhase: OpenClawChatTalkPhase {
+        if self.isAudioInterrupted { return .issue(.audioInterrupted) }
         if let issue { return .issue(issue) }
         switch self.phase {
         case .idle, .connecting: return .connecting
@@ -2793,10 +2810,12 @@ final class TalkModeManager {
             AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType))
         GatewayDiagnostics.log("talk realtime audio: voiceProcessing=\(voiceProcessing)")
         let audioCapture = IOSRealtimeTalkAudioCapture(voiceProcessing: voiceProcessing)
+        self.realtimeRelayCapture = audioCapture
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {
             pcmPlayer = RealtimePCMStreamingAudioPlayer(sharedEngine: audioCapture.audioEngine)
             audioCapture.onEngineRestarted = { pcmPlayer.resumePlaybackAfterEngineRestart() }
+            audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
         } else {
             pcmPlayer = RealtimePCMStreamingAudioPlayer()
         }
@@ -2827,11 +2846,7 @@ final class TalkModeManager {
             },
             onSpeakingChanged: { [weak self] speaking in
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-                self.isSpeaking = speaking
-                if speaking {
-                    self.isListening = false
-                    self.phase = .speaking
-                }
+                self.handleRealtimeRelaySpeaking(speaking)
             },
             onInputLevel: { [weak self] level in
                 guard let self,
@@ -4334,6 +4349,17 @@ extension TalkModeManager {
             self.isUserSpeechDetected = false
         }
         return presentation.phase
+    }
+
+    func handleRealtimeRelaySpeaking(_ speaking: Bool) {
+        self.isSpeaking = speaking
+        if speaking {
+            self.isListening = false
+            self.phase = .speaking
+        } else if self.isAudioInterrupted, self.phase == .speaking {
+            self.isListening = !self.isMicrophoneMuted
+            self.phase = .listening
+        }
     }
 
     private func handleRealtimeRelayStatus(_ status: String) {

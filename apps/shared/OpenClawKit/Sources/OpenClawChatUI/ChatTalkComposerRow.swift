@@ -71,6 +71,7 @@ struct ChatTalkPresentation: Equatable {
         case .notAllowed: String(localized: "Talk needs approval")
         case .approvalRequested: String(localized: "Waiting for approval")
         case .startFailed: String(localized: "Couldn’t start Talk")
+        case .audioInterrupted: String(localized: "Audio interrupted. If it doesn’t resume, restart Talk.")
         case .replyFailed: String(localized: "Couldn’t get a reply")
         case .speechFailed: String(localized: "Couldn’t play audio")
         }
@@ -190,7 +191,7 @@ struct ChatTalkComposerRow<Trailing: View>: View {
             Text(presentation.text)
                 .font(OpenClawChatTypography.body)
                 .foregroundStyle(presentation.showsHeardWords ? .primary : CleanChatComposerMetrics.footerStrongInk)
-                .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .lineLimit(presentation.mark == .issue ? nil : self.dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .truncationMode(presentation.showsHeardWords ? .head : .tail)
                 .accessibilityLabel(Text(presentation.status))
                 .accessibilityIdentifier("chat-talk-status")

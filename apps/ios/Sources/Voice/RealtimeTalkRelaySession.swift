@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import Observation
 import OpenClawKit
 
 private func makeRealtimeAudioTapBlock(
@@ -23,6 +24,7 @@ private func makeRealtimeAudioTapBlock(
 }
 
 @MainActor
+@Observable
 final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private static let bufferSize: AVAudioFrameCount = 2048
     /// With voice processing the reply player renders on this engine too: echo cancellation only
@@ -32,9 +34,12 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private var tappedInputNode: AVAudioInputNode?
     private var voiceProcessingActive = false
     private var configurationObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private(set) var isInterrupted = false
     private var onFailure: (@MainActor (String) -> Void)?
     /// Restarting the engine stops attached nodes; the owner of the reply player resumes it.
     var onEngineRestarted: (@MainActor () -> Void)?
+    var activateAudioSession: (@MainActor () throws -> Void)?
 
     init(voiceProcessing: Bool) {
         self.voiceProcessing = voiceProcessing
@@ -97,6 +102,19 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
                 MainActor.assumeIsolated { self?.restartAfterConfigurationChange() }
             }
         }
+        // Without voice processing, replies play through a separate engine that this capture cannot resume.
+        if self.voiceProcessing {
+            self.interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: AVAudioSession.sharedInstance(),
+                queue: .main)
+            { [weak self] notification in
+                guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: rawType)
+                else { return }
+                MainActor.assumeIsolated { self?.handleInterruption(type) }
+            }
+        }
         self.audioEngine.prepare()
         try self.audioEngine.start()
     }
@@ -106,6 +124,11 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
             NotificationCenter.default.removeObserver(configurationObserver)
             self.configurationObserver = nil
         }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+        self.isInterrupted = false
         self.onFailure = nil
         // Reading inputNode creates RemoteIO even when capture never started.
         // Cold relay cancellation must only tear down an already installed tap.
@@ -114,8 +137,39 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
         self.audioEngine.stop()
     }
 
-    private func restartAfterConfigurationChange() {
+    func restartAfterConfigurationChange() {
         guard self.tappedInputNode != nil, !self.audioEngine.isRunning else { return }
+        guard !self.isInterrupted else {
+            self.resumeCapture()
+            return
+        }
+        self.restartEngine()
+    }
+
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
+        guard self.tappedInputNode != nil else { return }
+        self.isInterrupted = type == .began
+        guard type == .ended else { return }
+        do {
+            try self.activateAudioSession?()
+        } catch {
+            self.onFailure?(error.localizedDescription)
+            return
+        }
+        self.resumeCapture()
+    }
+
+    private func resumeCapture() {
+        self.isInterrupted = false
+        guard !self.audioEngine.isRunning else { return }
+        // Otherwise iOS skips the audio that was left when the interruption stopped the engine.
+        for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
+            player.pause()
+        }
+        self.restartEngine()
+    }
+
+    private func restartEngine() {
         do {
             self.audioEngine.prepare()
             try self.audioEngine.start()
