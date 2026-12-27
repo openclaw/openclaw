@@ -126,12 +126,18 @@ export function resolveDraftModelControls(params: {
     metadata.catalog,
   ] as const;
   const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
-  const thinkingProfile = params.recoverEffortLevels
-    ? resolveThinkingDisplayProfile(...thinkingArgs)
-    : submissionProfile;
+  const recovered =
+    params.recoverEffortLevels && entry?.reasoning !== false
+      ? resolveThinkingDisplayProfile(...thinkingArgs)
+      : submissionProfile;
   const submittable = model
     ? undefined
     : submissionProfile?.thinkingLevels?.map((level) => normalizeThinkingOptionValue(level.id));
+  const recoveredLevels = recovered?.thinkingLevels?.filter(
+    (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
+  );
+  const nothingLeft = recoveredLevels?.length === 0 && Boolean(recovered?.thinkingLevels?.length);
+  const thinkingProfile = nothingLeft ? submissionProfile : recovered;
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -167,9 +173,7 @@ export function resolveDraftModelControls(params: {
       model: defaultTarget?.model ?? null,
       contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
       agentRuntime: thinkingProfile?.agentRuntime,
-      thinkingLevels: thinkingProfile?.thinkingLevels?.filter(
-        (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
-      ),
+      thinkingLevels: nothingLeft ? submissionProfile?.thinkingLevels : recoveredLevels,
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
     thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
