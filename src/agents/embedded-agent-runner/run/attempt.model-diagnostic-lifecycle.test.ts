@@ -473,6 +473,25 @@ describe("model diagnostic lifecycle", () => {
     { buffered: false, transform: "none", expected: "firstlast" },
     {
       buffered: false,
+      transform: "unused later capture",
+      rewrite: { from: /^(first)(last)?/, to: "$1" },
+      expected: "first",
+    },
+    {
+      buffered: false,
+      transform: "unused later named capture",
+      rewrite: { from: /^(?<earlier>first)(?<later>last)?/, to: "$<earlier>" },
+      expected: "first",
+    },
+    {
+      buffered: false,
+      transform: "uses later capture",
+      rewrite: { from: /^(first)(last)?/, to: "$2" },
+      expected: "last",
+      bound: 60,
+    },
+    {
+      buffered: false,
       transform: "lookahead needs later text",
       rewrite: { from: /^first(?=last)/, to: "$$" },
       expected: "$last",

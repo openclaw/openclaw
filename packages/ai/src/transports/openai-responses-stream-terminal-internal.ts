@@ -282,6 +282,7 @@ export function createResponsesTerminalController(params: {
     if (toolCall.async) {
       for (const index of pendingReasoning) {
         if (index < contentIndex) {
+          params.outputs.observeSnapshot();
           deferredToolCompletions.push(completion);
           return;
         }

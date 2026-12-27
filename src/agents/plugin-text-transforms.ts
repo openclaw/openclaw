@@ -65,41 +65,32 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     }
     retained += start - cursor;
     const standalone = initial?.next();
-    if (standalone) {
-      if (standalone.done) {
-        return retained;
-      }
-      const prefixSpans = standalone.value;
-      if (
-        !spans.every((span, i) => {
-          const prefix = prefixSpans[i];
-          return span
-            ? prefix?.[0] === span[0] && prefix[1] === Math.min(span[1], length)
-            : !prefix;
-        })
-      ) {
-        return retained;
-      }
+    if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
+      return retained;
     }
+    const prefixSpans = standalone?.value ?? spans;
     cursor = end;
     let offset = 0;
     const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
     for (const token of to.matchAll(substitutions)) {
-      if (token.index > offset && end > length) {
-        return retained;
-      }
       retained += token.index - offset;
       offset = token.index + token[0].length;
       const key = token[0].slice(1);
       let span: [number, number] | undefined;
+      let prefixSpan: [number, number] | undefined;
       if (key === "&") {
-        span = spans[0];
+        span = whole;
+        prefixSpan = prefixSpans[0];
       } else if (key === "`") {
         span = [0, start];
+        prefixSpan = span;
       } else if (key === "'") {
         span = [end, text.length];
+        prefixSpan = [prefixSpans[0]?.[1] ?? end, length];
       } else if (key.startsWith("<") && spans.groups) {
-        span = spans.groups[key.slice(1, -1)];
+        const name = key.slice(1, -1);
+        span = spans.groups[name];
+        prefixSpan = prefixSpans.groups?.[name];
       } else {
         let index = Number(key);
         if (
@@ -112,25 +103,26 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
           offset--;
         }
         if (!(index > 0 && index < spans.length)) {
-          if (end > length) {
-            return retained;
-          }
           retained += key === "$" ? 1 : token[0].length;
           continue;
         }
         span = spans[index];
+        prefixSpan = prefixSpans[index];
       }
-      if (span && span[1] > span[0]) {
-        retained += Math.max(0, Math.min(span[1], length) - span[0]);
-        if (span[1] > length) {
+      if (span || prefixSpan) {
+        if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
+          return retained;
+        }
+        retained += Math.max(0, Math.min(span[1], prefixSpan[1], length) - span[0]);
+        if (span[1] !== prefixSpan[1] || span[1] > length) {
           return retained;
         }
       }
     }
-    if (end > length) {
+    retained += to.length - offset;
+    if (end > length || prefixSpans[0]?.[1] !== end) {
       return retained;
     }
-    retained += to.length - offset;
   }
   return retained + length - cursor;
 }

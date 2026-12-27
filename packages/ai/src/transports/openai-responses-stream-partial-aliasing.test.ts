@@ -7,8 +7,10 @@ import { onLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import {
   expectReplaceAppendText,
+  argumentDelta,
   completedResponse,
   outputItem,
+  wireCall,
   wireMessage,
   type TextOrDelta,
 } from "./openai-stream-cases.test-support.js";
@@ -65,6 +67,39 @@ async function runResponses(
   stream.end();
   return { output, emitted: await collected };
 }
+
+it.each([false, true])(
+  "observes validated async tool arguments before deferred delivery (streamed=%s)",
+  async (streamed) => {
+    const pending = { type: "reasoning", id: "rs_pending", summary: [] };
+    const call = {
+      ...wireCall("lookup", "lookup", '{"query":"cats"}'),
+      status: "completed",
+      async: true,
+    };
+    const answer = wireMessage("answer", "live");
+    const { output, emitted } = await runResponses(
+      [
+        outputItem("added", pending, 0),
+        outputItem("done", pending, 0),
+        outputItem("added", { ...call, arguments: "", status: "in_progress" }, 1),
+        ...(streamed ? [argumentDelta(call.id, call.arguments, 1)] : []),
+        outputItem("done", call, 1),
+        outputItem("added", { ...answer, content: [] }, 2),
+        { type: "response.output_text.delta", output_index: 2, item_id: "answer", delta: "live" },
+        outputItem("done", answer, 2),
+        completedResponse("resp_async", [pending, call, answer]),
+      ],
+      { asyncToolExecution: true },
+    );
+    const types = emitted.map((event) => event.type);
+    expect(types).toContain("text_delta");
+    expect(types.indexOf("toolcall_end")).toBeGreaterThan(types.indexOf("text_delta"));
+    expect(
+      output.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
+    ).toBe(!streamed);
+  },
+);
 
 it.each(["refusal", "output_text"] as const)(
   "keeps the first %s snapshot bound without replaying its text",

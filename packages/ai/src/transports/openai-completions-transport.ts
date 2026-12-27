@@ -681,12 +681,6 @@ export function streamOpenAICompletionsRequest(
       discardCandidate = Boolean(
         buffered?.bounded && (buffered.failed || buffered.finishReason === "length"),
       );
-      if (buffered?.bounded || !params.stream) {
-        output.diagnostics = [
-          ...(output.diagnostics ?? []),
-          { type: "provider_response_buffered", timestamp: Date.now() },
-        ];
-      }
       if (buffered && !discardCandidate) {
         stream.push({ type: "start", partial: output });
       }
@@ -715,6 +709,12 @@ export function streamOpenAICompletionsRequest(
             cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
+        if (buffered?.bounded || !params.stream) {
+          output.diagnostics = [
+            ...(output.diagnostics ?? []),
+            { type: "provider_response_buffered", timestamp: Date.now() },
+          ];
+        }
         if (discardCandidate) {
           throw new Error(
             `Context length exceeded: automatic output budget of ${contextOutputBudget} tokens exhausted before completion.`,

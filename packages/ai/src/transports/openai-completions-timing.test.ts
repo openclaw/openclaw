@@ -138,20 +138,27 @@ it("marks text released only by the final parser flush as buffered", async () =>
   });
 });
 
-it.each([undefined, "application/vnd.api+json"])(
+it.each([undefined, "application/vnd.api+json", "application/json"])(
   "marks JSON decoding as buffered regardless of its content type (%s)",
   async (contentType) => {
+    let sendBody: (() => void) | undefined;
     await withServer(
       (_request, response) => {
         response.writeHead(200, contentType ? { "content-type": contentType } : {});
-        response.end(
-          JSON.stringify({
-            id: "sample",
-            choices: [
-              { index: 0, message: { role: "assistant", content: "reply" }, finish_reason: "stop" },
-            ],
-          }),
-        );
+        sendBody = () =>
+          response.end(
+            JSON.stringify({
+              id: "sample",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: "reply" },
+                  finish_reason: "stop",
+                },
+              ],
+            }),
+          );
+        response.flushHeaders();
       },
       async (baseUrl) => {
         const options = {
@@ -162,9 +169,25 @@ it.each([undefined, "application/vnd.api+json"])(
           createOpenAICompletionsTransportStreamFn(),
           streamSimpleOpenAICompletions,
         ]) {
-          const { result } = await collectStream(
-            createStream(makeCompletionsModel({ baseUrl }), replyContext(), options),
+          const stream = await createStream(
+            makeCompletionsModel({ baseUrl }),
+            replyContext(),
+            options,
           );
+          const start = await stream[Symbol.asyncIterator]().next();
+          try {
+            expect(start.value).toMatchObject({ type: "start" });
+            if (!start.done && start.value.type === "start") {
+              expect(
+                start.value.partial.diagnostics?.some(
+                  (entry) => entry.type === "provider_response_buffered",
+                ),
+              ).not.toBe(true);
+            }
+          } finally {
+            sendBody?.();
+          }
+          const { result } = await collectStream(stream);
           expect(result.stopReason).toBe("stop");
           expect(result.diagnostics).toContainEqual({
             type: "provider_response_buffered",
