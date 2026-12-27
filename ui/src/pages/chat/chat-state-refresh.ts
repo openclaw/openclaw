@@ -14,7 +14,10 @@ import {
 } from "../../lib/chat/chat-metadata-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
-import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
+import {
+  hasUnrestrictedModelCatalogSnapshot,
+  isModelCatalogRetired,
+} from "../../lib/model-catalog-cache.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
@@ -280,7 +283,10 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   };
   projectChatFields(binding, ["requiredWorkerInferenceProfileId"]);
   metadataBindings.set(host, binding);
-  host.chatModelCatalogInitialized ||= hasUnrestrictedModelCatalogSnapshot(client);
+  if (!host.chatModelCatalogInitialized) {
+    host.chatModelCatalogRetired = isModelCatalogRetired(client, scope);
+    host.chatModelCatalogInitialized = hasUnrestrictedModelCatalogSnapshot(client);
+  }
   const cached = peekChatMetadata(client, scope);
   if (cached) {
     applyChatMetadataCommands(host, cached);

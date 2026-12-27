@@ -143,6 +143,43 @@ describe("chat pane composer controls", () => {
     expect(container.querySelector('[data-chat-model-option="fixture/s-42"]')).toBeNull();
   });
 
+  function rememberChoice(state: ChatPageHost) {
+    cacheChatSessionSnapshot(
+      state.chatMessagesBySession,
+      state,
+      { sessionKey: state.sessionKey },
+      {
+        sessionId: "saved",
+        messages: [],
+        pagination: { hasMore: false },
+        composer: cachedModel,
+      },
+    );
+  }
+
+  it("keeps a saved choice hidden when another chat opens after withdrawal", async () => {
+    const response = createDeferred<ModelCatalogResult>();
+    const client = createTestGatewayClient(
+      makeRequestMock({ "models.list": () => response.promise }),
+    );
+    invalidateChatMetadataStore(client, { agentId: "main" }, undefined, "clear");
+    const { state } = createRefreshChatPane(client);
+    state.sessionKey = "agent:main:second";
+    rememberChoice(state);
+    const pending = refreshChatModelCatalogOnDemand(state);
+    const container = mountPicker(state, false, () => response.resolve({ models: [] }));
+    const trigger = () => container.querySelector<HTMLElement>("[data-chat-model-select]")!;
+    await waitForSolid(() => expect(trigger()).not.toBeNull());
+    expect.soft(trigger().textContent).not.toContain(cachedModel.name);
+    expect.soft(trigger().getAttribute("aria-disabled")).toBe("true");
+    response.reject(new Error("Catalog unavailable"));
+    await pending;
+    flush();
+    expect(state.chatModelCatalogError).toContain("Catalog unavailable");
+    expect.soft(trigger().textContent).not.toContain(cachedModel.name);
+    expect(trigger().getAttribute("aria-disabled")).toBe("false");
+  });
+
   it("withdraws a saved restricted model until the affected picker reloads", async () => {
     const replacement = createDeferred<ModelCatalogResult>();
     const request = makeRequestMock({
@@ -158,17 +195,7 @@ describe("chat pane composer controls", () => {
     });
     seedCatalog(client, state.sessionKey, restricted(cachedModel));
     await refreshChatModelCatalogOnDemand(state);
-    cacheChatSessionSnapshot(
-      state.chatMessagesBySession,
-      state,
-      { sessionKey: state.sessionKey },
-      {
-        sessionId: "saved",
-        messages: [],
-        pagination: { hasMore: false },
-        composer: cachedModel,
-      },
-    );
+    rememberChoice(state);
     const container = mountPicker(state, false, () => replacement.resolve(restricted(freshModel)));
     const trigger = () => container.querySelector<HTMLElement>("[data-chat-model-select]")!;
     await waitForSolid(() => expect(trigger().textContent).toContain(cachedModel.name));

@@ -301,7 +301,9 @@ export function clearModelCatalogCache(
   const cache = modelCatalogCache.get(client);
   cache?.snapshot?.release();
   modelCatalogCache.delete(client);
-  getModelCatalogCache(client).requiresSnapshot =
+  const next = getModelCatalogCache(client);
+  next.retiredAgents = cache?.retiredAgents;
+  next.requiresSnapshot =
     options?.requireSnapshot === true ||
     cache?.requiresSnapshot === true ||
     (cache?.entries.size ?? 0) > 0;
@@ -320,9 +322,11 @@ export function isModelCatalogRetired(
   scope: ModelsListParams,
 ): boolean {
   const cache = modelCatalogCache.get(client);
+  const agentId = catalogAgent(scope);
+  const retired = cache?.retiredAgents;
   return Boolean(
     cache &&
-    (cache.requiresSnapshot || cache.retiredAgents?.has(catalogAgent(scope) ?? "")) &&
+    (cache.requiresSnapshot || (agentId ? retired?.has(agentId) : retired?.size)) &&
     !cache.entries.has(modelCatalogKey(modelCatalogParams(scope))),
   );
 }

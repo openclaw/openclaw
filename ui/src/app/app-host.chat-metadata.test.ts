@@ -300,6 +300,37 @@ it("withdraws only the moved agent's picker and rejects stale replies", async ()
   expect(defaults()).toMatchObject({ ...result, retired: false, hasSnapshot: true });
 });
 
+it("preserves withdrawal for implicit reads and through a same-client reconnect", async () => {
+  const { gateway, current, client, emit } = connectedGateway();
+  listenShell(gateway);
+  const result = { models: [{ id: "current", name: "Current", provider: "example" }] };
+  const request = current().request.mockResolvedValue(result);
+  const writer = { agentId: "writer" };
+  const implicit = { sessionKey: "main" };
+  await loadModelCatalog(client, implicit);
+  emit("chat.metadata.changed", {
+    ...writer,
+    modelSelectionChanged: true,
+    modelCatalogChanged: true,
+    commandsChanged: false,
+  });
+  expect.soft(isModelCatalogRetired(client, implicit)).toBe(true);
+  request.mockResolvedValueOnce({ models: [], refreshFailed: true });
+  await loadModelCatalog(client, implicit);
+  expect.soft(peekModelCatalog(client, implicit, { allowStale: true })).toBeUndefined();
+  await loadModelCatalog(client, implicit);
+  expect(isModelCatalogRetired(client, implicit)).toBe(false);
+  current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+  current().testOptions.onHello?.(gatewayHelloForMethods([]));
+  expect(gateway.snapshot.client).toBe(client);
+  expect(peekModelCatalog(client, implicit)).toBeUndefined();
+  await loadModelCatalog(client, { agentId: "reader" });
+  expect.soft(isModelCatalogRetired(client, writer)).toBe(true);
+  expect.soft(isModelCatalogRetired(client, {})).toBe(true);
+  await loadModelCatalog(client, writer);
+  expect(isModelCatalogRetired(client, writer)).toBe(false);
+});
+
 it("keeps a pending agent catalog read when another agent publishes changes", async () => {
   const { gateway, current, client, emit } = connectedGateway();
   const wire = createDeferred<ModelCatalogResult>();

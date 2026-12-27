@@ -37,13 +37,23 @@ import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerModelControlsEnglish);
 
-export const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"), {
+type Accounts = typeof import("./chat-model-account-control.ts");
+const [accounts, publish] = createSignal<Accounts>();
+const loadAccounts = () => import("./chat-model-account-control.ts");
+export const renderChatModelAccountControl: Accounts["renderChatModelAccountControl"] = (params) =>
+  accounts()?.renderChatModelAccountControl(params);
+export const prefetchChatModelAccounts: Accounts["prefetchChatModelAccounts"] = (scope) =>
+  void Promise.allSettled([loadAccounts().then((api) => api.prefetchChatModelAccounts(scope))]);
+const loadPanel = () => import("./chat-model-picker-panel.tsx");
+const loadPicker = () => Promise.all([loadPanel(), loadAccounts().then(publish)]).then(([p]) => p);
+export const ChatModelPickerPanel = lazy(loadPicker, {
   export: "ChatModelPickerPanel",
 });
 
 export type ChatModelPickerParams = {
   modelAuthStatusResult?: ModelAuthStatusResult | null;
   authProfileId?: string;
+  accountKind?: ReturnType<ChatModelAccountSection["viewProps"]>["selectionKind"];
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
   disabled: boolean;
@@ -84,6 +94,7 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         !hasModelPickerOptions(params) &&
+        (!params.accountKind || params.accountKind === "automatic") &&
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
         !params.modelSelectionLocked &&
