@@ -46,12 +46,18 @@ function activeRunSlots<T extends { receiptId: string; jobId: string }>(
 export function createCronRunSlots(
   params: Pick<
     CronRunQueueOperations["cron.drainQueue"]["input"],
-    "storeKey" | "maxConcurrentRuns" | "memoryAllowsExtraRun" | "providerBackoff"
+    | "storeKey"
+    | "maxConcurrentRuns"
+    | "memoryAllowsExtraRun"
+    | "providerBackoff"
+    | "deliveringReceiptIds"
   > & { db: EngineConnection },
   receipts: readonly { receiptId: string; jobId: string }[],
   jobs: ReadonlyMap<string, CronStoredJob>,
 ) {
-  const active = activeRunSlots(receipts, jobs);
+  const active = activeRunSlots(receipts, jobs).filter(
+    ({ receiptId }) => !params.deliveringReceiptIds?.includes(receiptId),
+  );
   let activeCount = active.length;
   let extraRunOpen = params.memoryAllowsExtraRun === true;
   const baseSlots = Math.max(1, params.maxConcurrentRuns);

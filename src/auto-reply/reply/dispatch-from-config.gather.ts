@@ -500,6 +500,7 @@ export async function gatherDispatchRequest(
     dispatcher,
     dispatchOperationSessionKey,
     initialDispatchReplyOperation,
+    replyDestination: { ...replyRoute, threadId: routeReplyThreadId },
     messageAuditTerminal,
     operationSessionStoreEntry,
     replyOptions: normalizedParams.replyOptions,

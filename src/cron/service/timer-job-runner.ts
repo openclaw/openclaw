@@ -20,6 +20,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import type { CronLaneWaitCallback } from "../isolated-agent/run.types.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -38,6 +39,8 @@ import {
   cronAbortErrorClassification,
   isSetupTimeoutErrorText,
 } from "./execution-errors.js";
+import { releaseCronExtraRunCharge } from "./provider-backoff.js";
+import { wakeCronRunQueues } from "./run-queue-wake.js";
 import type { CronIdleAdmissionSource, CronServiceState } from "./state.js";
 import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
 import type { CronJobRunResult, ExecuteJobCoreOptions } from "./timer-execution-timeout.js";
@@ -410,7 +413,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
         untimedExecution = { ...untimedExecution, ...info };
       }
     };
-    const noteLaneState = (info?: { waiting?: boolean }) => {
+    const noteLaneState: CronLaneWaitCallback = (info) => {
+      if (info?.stage === "delivery-conversation" && info.waiting && opts?.runReceipt) {
+        if (opts.activeJobMarker) {
+          opts.activeJobMarker.deliveryReceiptId = opts.runReceipt.receiptId;
+          releaseCronExtraRunCharge(opts.runReceipt.receiptId);
+          wakeCronRunQueues(state);
+        }
+      }
       if (info?.waiting === false) {
         watchdog?.noteLaneAdmitted();
         return;
@@ -446,7 +456,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         reportEffect?.();
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
-      onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
+      onLaneWait: deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
       onReplyCommitted:
         job.schedule.kind === "at" && job.payload.kind === "systemEvent"
           ? (result) => {

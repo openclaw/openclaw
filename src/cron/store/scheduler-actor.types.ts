@@ -22,6 +22,7 @@ export type CronSchedulerConfig = {
   cronEnabled: boolean;
   preparingAgentIds?: string[];
   busyConversationJobIds?: string[];
+  deliveringReceiptIds?: string[];
   memoryAllowsExtraRun?: boolean;
   providerBackoff?: CronProviderBackoffSnapshot;
   cronConfig?: CronConfig;

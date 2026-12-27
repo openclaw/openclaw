@@ -11,7 +11,7 @@ import type {
 
 export type CronLaneWaitCallback = (info?: {
   waiting?: boolean;
-  stage?: "session-preparation";
+  stage?: "session-preparation" | "delivery-conversation";
 }) => void;
 
 export type CronAgentAdmissionDisposition = "session-conflict" | "rejected";

@@ -66,6 +66,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   payload: ReplyPayload | ReplyPayload[];
   admittedReasoning?: true;
   dropReplyMedia?: true;
+  beforeQueuedSend?: import("../infra/outbound/deliver-contracts.js").InternalDeliverOutboundPayloadsParams["beforeQueuedSend"];
   abortSignal: AbortSignal;
   bestEffort?: boolean;
   jobName?: string;
@@ -203,6 +204,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     sessionKey: params.target.sessionKey,
   });
   const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
+  let beforeQueuedSend = params.beforeQueuedSend;
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
@@ -299,6 +301,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
           }
         },
         cronRunReceipt,
+        beforeQueuedSend &&
+          (async (signal) => {
+            await beforeQueuedSend?.(signal);
+            beforeQueuedSend = undefined;
+          }),
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
         reachRecipient();
