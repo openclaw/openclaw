@@ -32,6 +32,7 @@ function fixture(bytes = Buffer.from("captured")) {
 it("copies small files through owned descriptors with the same bytes, identity and mode", () => {
   const { source, target, bytes, copy } = fixture();
   const admitted = fs.statSync(source, { bigint: true });
+  const fchmod = vi.spyOn(fs, "fchmodSync");
   const copied = copy();
   expect(copied).toEqual({
     contentHash: createHash("sha256").update(bytes).digest("hex"),
@@ -42,6 +43,7 @@ it("copies small files through owned descriptors with the same bytes, identity a
   expect(fs.statSync(target).ino).not.toBe(fs.statSync(source).ino);
   if (process.platform !== "win32") {
     expect(fs.statSync(target).mode & 0o777).toBe(0o700);
+    expect(fchmod).not.toHaveBeenCalled();
   }
   fs.writeFileSync(source, "edited");
   expect(fs.readFileSync(target)).toEqual(bytes);
@@ -128,6 +130,7 @@ it.runIf(process.platform !== "win32")(
     expect(withPluginGenerationMetrics(metrics, () => unchanged.finish())).toEqual(prepared);
     expect(metrics.receiptFileReads).toBe(0);
     fs.writeFileSync(target, "tampered");
+    fs.utimesSync(target, 1, 1);
     const changed = createPluginGenerationReceipt(prepared);
     record(changed);
     expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");

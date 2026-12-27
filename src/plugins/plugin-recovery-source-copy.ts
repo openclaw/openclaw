@@ -11,7 +11,11 @@ import type {
   PluginNativeNamespaceFact,
 } from "./plugin-source-admission.types.js";
 import type { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
-import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
+import {
+  hashPluginSourceFile,
+  pluginSourceStatIdentity,
+  SMALL_SOURCE_COPY_BYTES,
+} from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
 
 export type PluginRecoveryCopyInput = {
@@ -27,6 +31,58 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   storage: PluginSourceCaptureStorage;
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
+
+/** NFS before 4.2 has no copy request, so the client sends the bytes in any case. */
+function lacksServerCopy(directory: string): boolean {
+  try {
+    const fd = fs.openSync(directory, "r");
+    try {
+      const mountId = /^mnt_id:\s+(\d+)$/mu.exec(
+        fs.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"),
+      )?.[1];
+      return fs
+        .readFileSync("/proc/self/mountinfo", "utf8")
+        .split("\n")
+        .some(
+          (line) =>
+            line.startsWith(`${mountId} `) &&
+            / - nfs4? \S+ (?:\S*,)?vers=(?:3|4\.[01])(?:,|$)/u.test(line),
+        );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+const smallFile = Buffer.allocUnsafe(SMALL_SOURCE_COPY_BYTES + 1);
+
+function tryWriteFile(from: string, to: string, entry: fs.Stats): boolean {
+  const source = fs.openSync(from, "r");
+  try {
+    const target = fs.openSync(to, "wx", entry.mode & 0o777);
+    try {
+      const created = fs.fstatSync(target);
+      if (
+        created.uid === entry.uid &&
+        created.gid === entry.gid &&
+        created.mode === entry.mode &&
+        fs.readSync(source, smallFile) === entry.size
+      ) {
+        fs.writeFileSync(target, smallFile.subarray(0, entry.size));
+        return true;
+      }
+    } finally {
+      fs.closeSync(target);
+    }
+  } finally {
+    fs.closeSync(source);
+  }
+  fs.unlinkSync(to);
+  return false;
+}
+
 export function* copyPluginRecoveryFiles(
   input: PluginRecoveryCopyInput,
   directory: string,
@@ -38,6 +94,7 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
+  let writeSmall = lacksServerCopy(directory);
   yield [
     boundaryRoot,
     directory,
@@ -68,6 +125,10 @@ export function* copyPluginRecoveryFiles(
               );
               return false;
             }
+          }
+          if (writeSmall && entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
+            writeSmall = tryWriteFile(from, to, entry);
+            return !writeSmall;
           }
           return true;
         }
