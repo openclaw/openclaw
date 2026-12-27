@@ -15,6 +15,7 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { createSyncSuiteTempRootTracker } from "../../plugins/test-helpers/fs-fixtures.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { runModelsAuthLoginFlowCore } from "./auth.js";
 
 const tempDirs = createSyncSuiteTempRootTracker("models-auth-registry");
@@ -125,6 +126,14 @@ it("names the plugins that plugins.allow blocks instead of a missing provider", 
     }),
     writePlugin(path.join(root, "key"), "fixture-key", "shared-provider", "api-key"),
     writePlugin(path.join(root, "oauth"), "fixture-oauth", "shared-provider", "oauth"),
+    writePlugin(path.join(root, "mac"), "fixture-mac", "mac-provider", "local", {
+      providers: ["mac-provider", "mixed-provider"],
+      providerAuthChoices: [
+        { provider: "mac-provider", method: "local", choiceId: "mac", platforms: ["darwin"] },
+        { provider: "mixed-provider", method: "local", choiceId: "mixed", platforms: ["darwin"] },
+        { provider: "mixed-provider", method: "api-key", choiceId: "mixed-key" },
+      ],
+    }),
   ];
   const workspacePlugins = path.join(root, ".openclaw", "extensions");
   writePlugin(path.join(workspacePlugins, "ws"), "fixture-ws", "ws-provider", "api-key", {});
@@ -167,4 +176,11 @@ it("names the plugins that plugins.allow blocks instead of a missing provider", 
     await expect(login("main-provider", "device", plugins)).rejects.toThrow("No provider plugins");
   }
   await expect(login("credential-only")).rejects.toThrow("No provider plugins found");
+  for (const [platform, provider, message] of [
+    ["linux", "mac-provider", "No provider plugins found"],
+    ["darwin", "mac-provider", 'Add "fixture-mac" to'],
+    ["linux", "mixed-provider", 'Add "fixture-mac" to'],
+  ] as const) {
+    await withMockedPlatform(platform, () => expect(login(provider)).rejects.toThrow(message));
+  }
 });

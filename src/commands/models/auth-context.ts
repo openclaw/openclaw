@@ -7,6 +7,7 @@ import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
 import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
 import { resolveProviderMatch } from "../../plugins/provider-auth-choice-helpers.js";
+import { isProviderAuthChoicePlatformSupported } from "../../plugins/provider-auth-choices.js";
 import { resolveOwningPluginIdsForProvider } from "../../plugins/providers.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
@@ -143,14 +144,18 @@ export function resolveAllowlistBlockedProviderHint(params: {
           const allow = [...normalizedConfig.allow, plugin.id];
           return canSignInWith({ ...config, plugins: { ...config.plugins, allow } });
         }
-        const choices = plugin.providerAuthChoices ?? [];
+        const declared = plugin.providerAuthChoices ?? [];
+        const own = declared.filter((choice) => normalizeProviderId(choice.provider) === provider);
         const credentialOnly = plugin.setup?.providers?.some(
           (setup) => normalizeProviderId(setup.id) === provider && setup.authMethods?.length,
         );
-        return (
-          choices.some((choice) => normalizeProviderId(choice.provider) === provider) ||
-          (!credentialOnly && (choices.length > 0 || plugin.origin !== "bundled"))
-        );
+        if (own.length === 0 && credentialOnly) {
+          return false;
+        }
+        const choices = own.length > 0 ? own : declared;
+        return choices.length > 0
+          ? choices.some((choice) => isProviderAuthChoicePlatformSupported(choice.platforms))
+          : plugin.origin !== "bundled";
       });
     const installed = blocked.filter((plugin) => plugin.origin !== "workspace");
     const names = (installed.length > 0 ? installed : blocked).map(
