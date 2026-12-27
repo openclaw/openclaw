@@ -70,12 +70,12 @@ extension OpenClawChatViewModel {
 
     #if os(iOS)
     var showsSavedModelName: Bool {
-        !self.hasAppliedLiveSessions && !self.modelCatalogInvalidated &&
+        !self.hasAppliedLiveSessions && !self.isAwaitingModelCatalog &&
             self.selectedModelChoice(for: self.activeSessionEntry()) != nil
     }
 
     func restoreSavedModelName() {
-        guard !self.hasAppliedLiveSessions, !self.modelCatalogInvalidated, !self.isUpdatingSessionSettings
+        guard !self.hasAppliedLiveSessions, !self.isAwaitingModelCatalog, !self.isUpdatingSessionSettings
         else { return }
         if self.modelChoices.isEmpty, let key = self.modelCatalogCacheKey,
            let saved = ChatModelCatalogCache.load(key)

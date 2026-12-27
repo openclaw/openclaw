@@ -90,7 +90,6 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         if keepsSavedModelName, let key = self.modelCatalogCacheKey, let saved = ChatModelCatalogCache.load(key) {
             self.modelChoices = saved
-            self.modelCatalogInvalidated = false
             self.isAwaitingModelCatalog = false
             self.restoreSavedModelName()
         }

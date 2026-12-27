@@ -28,6 +28,7 @@ struct ChatModelPickerPhoneTests {
         var catalog: CatalogReads?
         var history: CatalogReads?
         var olderChat = false
+        var historyModel: String?
         let checking = AsyncTestGate()
         let release = AsyncTestGate()
         let listing = AsyncTestGate()
@@ -42,8 +43,17 @@ struct ChatModelPickerPhoneTests {
                 """#
                 return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(history.utf8))
             }
+            if let historyModel {
+                let history = #"""
+                {"sessionKey":"\#(sessionKey)","messages":[],"sessionInfo":{
+                  "key":"\#(sessionKey)","model":"\#(historyModel)","modelProvider":"fixture"}}
+                """#
+                return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(history.utf8))
+            }
             return .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
         }
+
+        func setSessionModel(sessionKey _: String, model _: String?) async throws {}
 
         func requestHealth(timeoutMs _: Int) async throws -> Bool {
             self.checking.open()
@@ -251,13 +261,48 @@ struct ChatModelPickerPhoneTests {
             key: key)
         model.sessions = [.init(key: model.sessionKey, modelProvider: "fixture", model: "nova")]
         model.load()
-        model.handleTransportEvent(.reconnected)
-        #expect(!model.isWaitingForComposerModelName)
-        #expect(model.composerInlineModelLabel == "Nova")
+        for _ in 0..<2 {
+            model.handleTransportEvent(.reconnected)
+            #expect(!model.isWaitingForComposerModelName)
+            #expect(model.composerInlineModelLabel == "Nova")
+            #expect(!model.canSelectModel("fixture/nova"))
+        }
         model.handleTransportEvent(.modelSelectionChanged)
         #expect(model.isWaitingForComposerModelName)
         model.handleTransportEvent(.reconnected)
         #expect(model.isWaitingForComposerModelName)
+    }
+
+    @Test func `a model picked while the chat opens survives the history read before it`() async throws {
+        let history = CatalogReads()
+        let transport = OpeningTransport(history: history, historyModel: "atlas")
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.modelCatalogCacheScopeOverride = UUID().uuidString
+        let key = try #require(model.modelCatalogCacheKey)
+        ChatModelCatalogCache.store(
+            [
+                .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
+                .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
+            ],
+            key: key)
+        model.sessions = [.init(key: model.sessionKey, modelProvider: "fixture", model: "atlas")]
+        model.load()
+        await history.first.wait()
+        #expect(model.composerInlineModelLabel == "Atlas")
+        model.selectModel("fixture/nova")
+        #expect(model.isUpdatingSessionSettings)
+        await model.waitForPendingSessionSettings(for: model.currentModelPatchTarget())
+        #expect(model.composerInlineModelLabel == "Nova")
+        history.finishFirst.open()
+        await transport.checking.wait()
+        await model.presentationModelCatalogRequest?.task.value
+        #expect(model.activeSessionEntry()?.model == "nova")
+        #expect(model.composerInlineModelLabel == "Nova")
+        transport.release.open()
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(model.composerInlineModelLabel == "Nova")
     }
 
     @Test func `an earlier chat finishing recovery does not cancel the new chat's model read`() async {

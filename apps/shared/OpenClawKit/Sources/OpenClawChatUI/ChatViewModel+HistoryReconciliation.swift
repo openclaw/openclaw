@@ -913,6 +913,7 @@ extension OpenClawChatViewModel {
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
             runOwnershipGeneration: self.runOwnershipGeneration,
+            settingsPatchRevision: self.settingsPatchRevisionsByTarget[self.currentModelPatchTarget(), default: 0],
             latestUserTurn: captureLatestUserTurn ? Self.latestUserTurn(in: self.conversationMessages) : nil)
     }
 
@@ -935,9 +936,9 @@ extension OpenClawChatViewModel {
         guard self.canApplyHistory(request) else { return false }
         // A retained/cache-painted transcript is display, not evidence against a fresh empty page.
         let preservingOptimisticLocalMessages = preservingOptimisticLocalMessages && !self.isShowingCachedTranscript
-        self.applyHistorySessionInfo(payload)
+        self.applyHistorySessionInfo(payload, for: request)
         #if os(iOS)
-        if !self.isUpdatingSessionSettings,
+        if self.settingsAreUnchanged(since: request),
            let row = payload.sessionRow, row.model != nil,
            self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),
            let active = self.activeSessionEntry(),
@@ -1175,14 +1176,22 @@ extension OpenClawChatViewModel {
         return nextMessages
     }
 
-    private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload) {
+    #if os(iOS)
+    private func settingsAreUnchanged(since request: HistoryRequest) -> Bool {
+        !self.isUpdatingSessionSettings &&
+            request.settingsPatchRevision ==
+            self.settingsPatchRevisionsByTarget[self.currentModelPatchTarget(), default: 0]
+    }
+    #endif
+
+    private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload, for request: HistoryRequest) {
         let reasoningLevel = payload.sessionInfo?.reasoningLevel
         if let key = self.currentSessionEntry()?.key,
            let index = self.sessions.firstIndex(where: { $0.key == key })
         {
             if let reasoningLevel { self.sessions[index].reasoningLevel = reasoningLevel }
             #if os(iOS)
-            if self.isLoading, !self.hasCurrentSessionMetadata, !self.isUpdatingSessionSettings,
+            if self.isLoading, !self.hasCurrentSessionMetadata, self.settingsAreUnchanged(since: request),
                let row = payload.sessionRow,
                self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),
                (row.updatedAt ?? 0) >= (self.sessions[index].updatedAt ?? 0),
