@@ -76,6 +76,7 @@ export function createStore(
     snapshot: { approvalQueue: [] },
     subscribe: () => () => undefined,
   } as unknown as ApplicationContext["overlays"],
+  acquireChannels?: ApplicationContext["acquireChannels"],
 ) {
   const agentSelection =
     selection ??
@@ -93,6 +94,7 @@ export function createStore(
     } as unknown as ApplicationContext["agents"],
     overlays,
     connectionBootstrap,
+    acquireChannels,
   });
 }
 
