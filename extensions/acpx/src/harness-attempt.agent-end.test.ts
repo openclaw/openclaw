@@ -3688,6 +3688,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   const generationExhausted =
     "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
+  const unfinished =
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): One example is:";
   const quotedCode =
     "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Example: RESOURCE_EXHAUSTED (code 429): quota: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota";
   const wrappedInvalidArgument =
@@ -4027,7 +4029,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     }
   });
 
-  it.each(["IGNORE_NO_REPLY", "NO_REPLY", "<think>"])(
+  it.each(["IGNORE_NO_REPLY", "NO_REPLY", "<think>", "<final>NO_REPLY</final>"])(
     "keeps %s at the end of an error's own message",
     async (word) => {
       const text = `PERMISSION_DENIED (code 403): Unsupported identifier ${word}`;
@@ -4039,11 +4041,21 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
-  it("keeps text that ends in an ordinary tag before a tool call", async () => {
+  it.each([
+    { name: "text that ends in an ordinary tag", chunks: ["<file"], commentary: "<file" },
+    {
+      name: "a paragraph after an unfinished warning",
+      chunks: [`⚠ ${unfinished}`, " The tests pass."],
+      commentary: `⚠ ${unfinished}\n\n The tests pass.`,
+    },
+  ])("keeps $name before a tool call", async ({ chunks, commentary }) => {
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
-        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: "<file" });
+        for (const text of chunks) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+          await params.onEvent?.(usageUpdate(10_000));
+        }
         await params.onOutputEvent?.({
           type: "tool_call",
           toolCallId: "tool-1",
@@ -4070,7 +4082,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
     expect(terminal).toEqual({ kind: "ok" });
     expect(assistantTexts).toEqual(["The tests pass."]);
-    expect(onCommentaryText.mock.calls.map(([{ text }]) => text)).toEqual(["<file"]);
+    expect(onCommentaryText.mock.calls.map(([{ text }]) => text)).toEqual([commentary]);
   });
 
   it.each([503, 429])("leaves a wrapped HTTP %i to the shared retry", async (status) => {
