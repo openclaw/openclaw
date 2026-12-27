@@ -184,7 +184,11 @@ export function createCronFixture(
   deps: Partial<
     Pick<
       CronServiceDeps,
-      "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert" | "onEvent"
+      | "runIsolatedAgentJob"
+      | "runSessionEvent"
+      | "enqueueSessionEvent"
+      | "sendCronFailureAlert"
+      | "onEvent"
     >
   > = {},
 ) {

@@ -283,21 +283,31 @@ export async function enqueueCronNotification(
   const { job, kind } = notification;
   const text =
     kind === "failure-alert"
-      ? (notification.sessionText ?? notification.payload.text ?? "")
+      ? (notification.ownerFallbackText ?? notification.payload.text ?? "")
       : notification.text;
   const failureRoute = kind === "failure-alert" ? notification.route : undefined;
-  const owner = resolveCronNotificationQueueOwner(job, kind);
+  const owner = resolveCronNotificationQueueOwner(
+    job,
+    kind,
+    kind === "failure-alert"
+      ? notification.ownerFallbackText !== undefined
+      : notification.plainOnly,
+  );
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
-  const alertSession =
-    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
-  const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
+  // An explicit alert destination can differ from the conversation that can renew the job.
+  // Keep a rejected renewal notice private to its recorded owner, even for a named session.
+  const session =
+    failureRoute && !owner.conversationKey
+      ? resolveCronFailureAlertSessionRoute(job, agentId, failureRoute)
+      : owner;
+  const { sessionKey } = session;
   const privateFallback =
     options?.failedTransport &&
     failureRoute &&
-    (Boolean(alertSession?.conversationKey) ||
+    (Boolean(session.conversationKey) ||
       failureRoute.target === "owner" ||
       failureRoute.directPolicy === "block");
   const deliveryContext = privateFallback
@@ -315,7 +325,7 @@ export async function enqueueCronNotification(
     jobId: job.id,
     ...(notification.plainOnly ? { plainOnly: true as const } : {}),
     ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
-    ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
+    ...(session.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),
     ...(deliveryContext ? { deliveryContext } : {}),

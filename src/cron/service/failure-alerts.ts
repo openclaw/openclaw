@@ -1121,14 +1121,20 @@ function maybeEmitFailureAlert(
     });
     return;
   }
+  const payload = payloadFor(alertConfig);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...sessionNotice,
     ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
-    payload: payloadFor(alertConfig),
-    ...(missingCreatorChannel && alertConfig.mode === "webhook" && !transportOnly
-      ? { sessionText: payloadFor(AGENT_SESSION_NOTICE).text }
+    payload,
+    ...(missingCreatorChannel && !transportOnly
+      ? {
+          ownerFallbackText: (alertConfig.mode === "webhook"
+            ? payloadFor(AGENT_SESSION_NOTICE)
+            : payload
+          ).text,
+        }
       : {}),
     runAtMs: params.runAtMs,
     route: alertConfig,

@@ -56,11 +56,15 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
 export function resolveCronNotificationQueueOwner(
   job: CronNotificationJob,
   kind: CronNotificationIntent["kind"],
+  bindOwnerConversation = false,
 ) {
-  const owner = kind === "auto-disabled" ? job.owner : undefined;
-  const ownerSessionKey = owner?.sessionKey?.trim() || undefined;
+  const ownerSessionKey =
+    kind === "auto-disabled" || bindOwnerConversation
+      ? job.owner?.sessionKey?.trim() || undefined
+      : undefined;
+  const owner = kind === "auto-disabled" || ownerSessionKey ? job.owner : undefined;
   const sessionKey =
-    kind === "failure-alert"
+    kind === "failure-alert" && !ownerSessionKey
       ? resolveCronDeliverySessionKey({
           sessionTarget: job.sessionTarget,
           sessionKey: job.sessionKey,
@@ -71,7 +75,11 @@ export function resolveCronNotificationQueueOwner(
     normalizeOptionalAgentId(parseAgentSessionKey(ownerSessionKey)?.agentId) ??
     normalizeOptionalAgentId(job.agentId) ??
     normalizeOptionalAgentId(parseAgentSessionKey(sessionKey)?.agentId);
-  return { agentId, sessionKey };
+  return {
+    agentId,
+    sessionKey,
+    conversationKey: bindOwnerConversation ? ownerSessionKey : undefined,
+  };
 }
 
 export type CronFailureAlertRoute = {
@@ -143,7 +151,7 @@ type CronSessionNotice = {
 type CronFailureAlertNotification = CronSessionNotice & {
   kind: "failure-alert";
   skipSessionFallback?: true;
-  sessionText?: string;
+  ownerFallbackText?: string;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;
