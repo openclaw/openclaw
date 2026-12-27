@@ -59,7 +59,6 @@ type PendingSubscription = GatewaySessionMessageSubscriptionOptions & {
   historyResult?: GatewaySessionInitialHistoryResult;
   sent?: boolean;
   shareUntil?: number;
-  earlyTimeout?: boolean;
   deadline?: number;
 };
 
@@ -268,6 +267,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
 
     const joining = !opening && waiter.deadline !== undefined;
+    const takingEarly = signal && entry.earlyApproval?.signal === signal;
     const interrupted = entry.repair && !entry.includeApprovals && (opening || joining);
     entry.pending.add(waiter);
     try {
@@ -327,7 +327,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (narration || !entry.mode) &&
         (!includeLiveToolOutput || entry.includeLiveToolOutput);
       if (
-        waiter.earlyTimeout ||
+        takingEarly ||
         (signal && entry.earlyApproval?.signal === signal) ||
         (interrupted && entry.admission === "uncertain") ||
         ((opening || joining) && !renewal && isSentTimeout(error))
@@ -381,10 +381,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     entry.cleanupRequired = undefined;
     const reconcile = async (retry = false): Promise<void> => {
-      if (reset && (entry.release || entry.wireRequest)) {
-        await Promise.allSettled([entry.release, entry.wireRequest]);
+      if (reset) {
+        while (entry.release || entry.wireRequest) {
+          await Promise.allSettled([entry.release, entry.wireRequest]);
+        }
       }
-      if (!reset || entry.wireRequest || entry.pending.size || !this.#entries.has(entry)) {
+      if (!reset || entry.pending.size || !this.#entries.has(entry)) {
         entry.backgroundCleanup = recovery;
         return this.#release(entry);
       }
@@ -495,9 +497,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
 
     const removeEntry = remaining.length === 0;
-    if (removeEntry) {
-      entry.repair = undefined;
-    }
     const recovery = !subscription && entry.backgroundCleanup;
     const request = removeEntry
       ? this.#requestMessages(entry, undefined, recovery)
@@ -507,6 +506,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         () => {
           this.#finishRelease(entry, subscription);
           if (removeEntry) {
+            entry.repair = undefined;
             this.#clearCleanupRegistrations(entry);
             this.#entries.delete(entry);
           }
@@ -674,8 +674,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         owner: historyOwner ?? replay?.[0],
         background: Boolean(options.repair || options.recovery),
       });
-      if (options.repair && entry.wireRequest) {
-        await entry.wireRequest.catch(() => undefined);
+      if (options.repair && (entry.release || entry.wireRequest)) {
+        await Promise.allSettled([entry.release, entry.wireRequest]);
       }
       if (options.repair && (entry.repair !== options.repair || this.#retired)) {
         return { key: entry.key };
@@ -753,7 +753,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.includeLiveToolOutput === includeLiveToolOutput
     ) {
       return early.request.catch((error: unknown) => {
-        owner.earlyTimeout = isSentTimeout(error);
         if (this.#retired || signal.aborted || !entry.pending.has(owner)) {
           throw error;
         }
