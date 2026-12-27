@@ -64,7 +64,7 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext">;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -378,6 +378,7 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    options?.resumesRunId,
     owed.originFacts?.mcpTask,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);

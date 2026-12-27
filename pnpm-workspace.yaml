@@ -58,7 +58,7 @@ overrides:
   "@aws-sdk/credential-provider-node": 3.972.92
   "@aws-sdk/xml-builder": 3.972.42
   "@hono/node-server": 2.1.11
-  axios: 1.21.1
+  axios: 1.22.0
   fast-uri: 4.2.4
   follow-redirects: 1.16.3
   defu: 6.1.7
@@ -75,7 +75,7 @@ overrides:
   file-type: 22.3.0
   form-data: 4.0.6
   ip-address: 10.7.6
-  minimatch: 10.2.6
+  "minimatch@<11": 10.2.6
   path-to-regexp: 8.4.2
   proxy-addr: 2.0.8
   qs: 6.17.1
