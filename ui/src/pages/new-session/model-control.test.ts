@@ -236,7 +236,11 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
 });
 
 it("preserves an explicitly remembered Off effort", async () => {
-  const { control, context, find } = setup([sol], [], effortAgent);
+  const { control, context, find } = setup(
+    [{ ...sol, thinkingLevels: levels(["off", "high"]) }],
+    [],
+    effortAgent,
+  );
   const agent = effortAgent;
   control.load(context, "main", true, { agent, preference: { thinkingLevel: "off" } });
   await vi.waitFor(() => expect(control.thinkingLevel).toBe("off"));
@@ -448,6 +452,34 @@ it.each(["agent roster", "session defaults"])(
     await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
 
     await publish(rememberedCatalog(["low", "high", "ultra"], ["low", "high"]));
+
+    await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+    expect(stored()).toBe("high");
+    await publish(rememberedCatalog(["low", "high"]));
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  },
+);
+
+it.each(["agent roster", "session defaults"])(
+  "keeps a saved effort out while the inherited row has no effort metadata despite a %s",
+  async (source) => {
+    const confirmed = levels(["low", "high"]);
+    const { control, context, load, publish, stored, save } = setupRemembered({
+      ...rememberedAgent,
+      agentRuntime: { id: "openclaw", source: "implicit" },
+      thinkingLevels: source === "agent roster" ? confirmed : undefined,
+    });
+    if (source === "session defaults") {
+      Object.assign(context.sessions.state.result!.defaults, {
+        model: "gpt-5.6-sol",
+        thinkingLevels: confirmed,
+      });
+    }
+    save({ thinkingLevel: "high" });
+    load();
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+    await publish([testModel("openai", "gpt-5.6-sol", { reasoning: true })]);
 
     await waitForFast(() => expect(control.thinkingLevel).toBe(""));
     expect(stored()).toBe("high");

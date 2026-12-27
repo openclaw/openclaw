@@ -211,7 +211,7 @@ function resolveDraftInheritedThinking(
     catalog,
   );
   if (!row?.thinkingLevels) {
-    return { session: roster, defaults };
+    return { session: roster, defaults, unconfirmed: true };
   }
   const rosterDefault = agent?.thinkingDefault ?? matchingDefaults?.thinkingDefault;
   const confirmed = row.thinkingLevels.some(
@@ -438,7 +438,10 @@ export function reconcileDraftModelSelection(params: {
     inherited?.defaults,
     params.catalog,
   );
-  const authoritativeLevels = thinkingProfile?.thinkingLevels;
+  const authoritativeLevels =
+    params.confirmedThinkingOnly && targetEntry && inherited?.unconfirmed
+      ? undefined
+      : thinkingProfile?.thinkingLevels;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
   const supported = authoritativeLevels?.some(
     (level) =>
