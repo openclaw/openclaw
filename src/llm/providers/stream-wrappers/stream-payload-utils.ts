@@ -154,6 +154,7 @@ export function copyWithClearedEffort(
   let validated: PropertyDescriptor | undefined;
   let settled = true;
   let restored = false;
+  let copySerializerFirst = serializer?.get && serializer.enumerable;
   function finish(providerField: PropertyDescriptor | undefined, reinsert = false) {
     // Transport filters can copy enumerable fields before JSON encoding.
     // Ordinary getters must already see the final effort on their receiver.
@@ -171,6 +172,7 @@ export function copyWithClearedEffort(
       // An existing lazy serializer may snapshot the validated request.
       // If it returns data, restore the clear before JSON reads any fields.
       // A serializer installed by a switch sees the final decision throughout.
+      copySerializerFirst = false;
       const original = serializer?.get && payloadSerializer(target)?.get === serializer.get;
       const applied = original ? commit(validated) : settled;
       const value: unknown = Reflect.get(target, key);
@@ -210,6 +212,20 @@ export function copyWithClearedEffort(
     },
     ownKeys() {
       const keys = Reflect.ownKeys(target);
+      // A spread can snapshot derived fields before JSON looks up toJSON.
+      // Resolve an enumerable serializer first so those getters see the
+      // same effort as the copied method. Ordinary JSON already did this.
+      if (copySerializerFirst) {
+        const index = keys.indexOf("toJSON");
+        const getter = keys.findIndex(
+          (key, i) =>
+            i < index && typeof Object.getOwnPropertyDescriptor(target, key)?.get === "function",
+        );
+        if (getter !== -1) {
+          keys.splice(index, 1);
+          keys.splice(getter, 0, "toJSON");
+        }
+      }
       const present = Object.hasOwn(scalar, effort);
       if (present && !restored && keys.includes(effort)) {
         return keys;

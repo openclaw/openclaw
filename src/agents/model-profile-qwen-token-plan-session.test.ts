@@ -768,6 +768,9 @@ it.each([
         return {
           ...input,
           tools: [{ type: "function", function: { name: "lookup" } }],
+          get temperature() {
+            return Reflect.get(this, "reasoning_effort") === expected ? 0.2 : 0.9;
+          },
           get toJSON() {
             return function (this: Record<string, unknown>) {
               return { ...this, serialized: true };
@@ -775,7 +778,7 @@ it.each([
           },
         };
       });
-      expect(sent).toMatchObject({ serialized: true });
+      expect(sent).toMatchObject({ serialized: true, temperature: 0.2 });
       if (expected) {
         expect(sent).toHaveProperty("reasoning_effort", expected);
       } else {
