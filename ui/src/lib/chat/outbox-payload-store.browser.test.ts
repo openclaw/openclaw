@@ -246,7 +246,8 @@ it("keeps a saved draft editable when legacy outbox backfill fails", async () =>
   await done;
   state.peer = undefined;
 
-  const advance = IDBCursor.prototype.continue;
+  const advance = Object.getOwnPropertyDescriptor(IDBCursor.prototype, "continue")
+    ?.value as IDBCursor["continue"];
   let failures = 0;
   const fault = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function (
     this: IDBCursor,
