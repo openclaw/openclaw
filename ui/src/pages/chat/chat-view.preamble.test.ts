@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -10,15 +10,10 @@ import { createTestTranscript, renderChatInto, waitForElement } from "./chat-vie
 import { createMessageGroup } from "./components/chat-message.test-support.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
+  useTranscriptDom,
 } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 const runId = "run-preamble";
 const activeTool = message("toolResult", "Read complete.", undefined, {

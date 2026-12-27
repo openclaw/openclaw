@@ -159,43 +159,98 @@ describe("config doc baseline integration", () => {
     expect(requireEntry(byPath, `${rangePath}.*`).type).toBe("number");
   });
 
-  it("writes the JSON artifacts and detects drift using only their hash file", async () => {
+  async function prepareBudget(tempRoot: string) {
+    const rendered = await getSharedRendered();
+    const { coreEntries, channelEntries, pluginEntries } = rendered.baseline;
+    const counts = {
+      core: coreEntries.length,
+      channel: channelEntries.length,
+      plugin: pluginEntries.length,
+    };
+    const countsPath = path.join(tempRoot, "counts.json");
+    await fs.writeFile(countsPath, JSON.stringify(counts));
+    return { options: { repoRoot: tempRoot, countsPath, rendered }, counts };
+  }
+
+  it("supports check mode for stale hash files", async () => {
     await withTestDir({ prefix: "openclaw-config-doc-baseline-" }, async (tempRoot) => {
-      const rendered = getSharedRendered();
-
-      const initial = await writeConfigDocBaselineArtifacts({
-        repoRoot: tempRoot,
-        rendered,
-      });
+      const { options } = await prepareBudget(tempRoot);
+      const initial = await writeConfigDocBaselineArtifacts(options);
       expect(initial.wrote).toBe(true);
-      expect((await fs.readdir(path.join(tempRoot, "docs/.generated"))).toSorted()).toEqual([
-        "config-baseline.channel.json",
-        "config-baseline.core.json",
-        "config-baseline.json",
-        "config-baseline.plugin.json",
-        "config-baseline.sha256",
-      ]);
 
-      const current = await writeConfigDocBaselineArtifacts({
-        repoRoot: tempRoot,
-        check: true,
-        rendered,
-      });
+      const current = await writeConfigDocBaselineArtifacts({ ...options, check: true });
       expect(current.changed).toBe(false);
 
       await fs.writeFile(
-        initial.hashPath,
+        path.join(tempRoot, "docs/.generated/config-baseline.sha256"),
         "0000000000000000000000000000000000000000000000000000000000000000  config-baseline.json\n",
         "utf8",
       );
 
-      const stale = await writeConfigDocBaselineArtifacts({
-        repoRoot: tempRoot,
-        check: true,
-        rendered,
-      });
+      const stale = await writeConfigDocBaselineArtifacts({ ...options, check: true });
       expect(stale.changed).toBe(true);
       expect(stale.wrote).toBe(false);
+    });
+  });
+
+  it("tightens shrinking budgets and requires an exact decision for each increase", async () => {
+    await withTestDir({ prefix: "openclaw-config-doc-counts-" }, async (tempRoot) => {
+      const { options, counts } = await prepareBudget(tempRoot);
+      const read = async (): Promise<unknown> =>
+        JSON.parse(await fs.readFile(options.countsPath, "utf8"));
+      const budget = {
+        core: counts.core - 1,
+        channel: counts.channel + 1,
+        plugin: counts.plugin - 1,
+      };
+      await fs.writeFile(options.countsPath, JSON.stringify(budget));
+
+      const check = await writeConfigDocBaselineArtifacts({ ...options, check: true });
+      expect(check.changed).toBe(true);
+      expect(check.countViolations).toHaveLength(3);
+      expect(check.countViolations[0]?.message).toContain(
+        `core: current ${counts.core} > budget ${budget.core}; config surface grew`,
+      );
+      expect(check.countViolations[1]?.message).toContain("budget is stale");
+      expect(await read()).toEqual(budget);
+
+      const generated = await writeConfigDocBaselineArtifacts(options);
+      expect(await read()).toEqual({ ...budget, channel: counts.channel });
+      expect(generated.countViolations.map(({ kind }) => kind)).toEqual(["core", "plugin"]);
+      expect(generated.countViolations[0]?.message).toContain(
+        `--accept-growth=core:${counts.core}`,
+      );
+
+      const partial = await writeConfigDocBaselineArtifacts({
+        ...options,
+        acceptGrowth: [`core:${counts.core}`, `plugin:${counts.plugin + 1}`],
+      });
+      expect(await read()).toEqual({ ...counts, plugin: budget.plugin });
+      expect(partial.countViolations.map(({ kind }) => kind)).toEqual(["plugin"]);
+
+      await writeConfigDocBaselineArtifacts({
+        ...options,
+        acceptGrowth: [`plugin:${counts.plugin}`],
+      });
+      expect(await read()).toEqual(counts);
+      expect((await writeConfigDocBaselineArtifacts({ ...options, check: true })).changed).toBe(
+        false,
+      );
+    });
+  });
+
+  it("leaves missing or invalid budgets for recovery without updating the hash", async () => {
+    await withTestDir({ prefix: "openclaw-config-doc-invalid-" }, async (tempRoot) => {
+      const { options } = await prepareBudget(tempRoot);
+      await fs.writeFile(options.countsPath, "{}");
+      const invalid = await writeConfigDocBaselineArtifacts(options);
+      expect(invalid.countBudgetError).toBeDefined();
+      expect(await fs.readFile(options.countsPath, "utf8")).toBe("{}");
+      await fs.unlink(options.countsPath);
+      const missing = await writeConfigDocBaselineArtifacts(options);
+      expect(missing.countBudgetError).toContain("missing");
+      await expect(fs.stat(options.countsPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(missing.hashPath)).rejects.toMatchObject({ code: "ENOENT" });
     });
   });
 });

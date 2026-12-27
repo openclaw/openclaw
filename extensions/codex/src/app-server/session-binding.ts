@@ -167,6 +167,8 @@ export type CodexAppServerBindingStore = {
   readNativeSubagentAssignments?(
     identity: CodexAppServerBindingIdentity,
     owner: CodexNativeSubagentHistoryOwner,
+    childThreadId?: string,
+    onAcknowledged?: (entry: CodexNativeSubagentPendingAssignment) => void,
   ): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   readNativeSubagentSubmissions(
     identity: CodexAppServerBindingIdentity,
@@ -407,8 +409,8 @@ export function createCodexAppServerBindingStore(
     prepareNativeSubagentGuard: (identity, owner) =>
       prepareCodexNativeSubagentBindingGuard(state, identity, owner),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state.asyncReads, identity, owner),
+    readNativeSubagentAssignments: (...args) =>
+      readCurrentNativePendingAssignments(state.asyncReads, ...args),
     readNativeSubagentSubmissions: (identity, owner) =>
       readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
 
@@ -615,6 +617,10 @@ export function createCodexAppServerBindingStore(
                 state: "active",
                 binding,
                 ...(nativeSubagentAssignments !== undefined ? { nativeSubagentAssignments } : {}),
+                ...(nativeSubagentAssignments !== undefined &&
+                active?.nativeSubagentAcknowledgements !== undefined
+                  ? { nativeSubagentAcknowledgements: active.nativeSubagentAcknowledgements }
+                  : {}),
                 ...(nativeSubagentSubmissions !== undefined ? { nativeSubagentSubmissions } : {}),
                 ...storedSessionGeneration(identity, current),
                 ...preserveNativeTaskImport(current),
@@ -658,6 +664,7 @@ export function createCodexAppServerBindingStore(
             const {
               nativeSubagentSubmissions,
               nativeSubagentAssignments: _assignments,
+              nativeSubagentAcknowledgements: _acknowledgements,
               ...bindingOwner
             } = current;
             const adoptedSubmissions =

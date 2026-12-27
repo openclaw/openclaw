@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
@@ -18,6 +19,15 @@ import {
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 type ConfigDocBaselineKind = "core" | "channel" | "plugin";
+
+type ConfigDocBaselineCounts = Record<ConfigDocBaselineKind, number>;
+
+type ConfigDocBaselineCountViolation = {
+  kind: ConfigDocBaselineKind;
+  current: number;
+  budget: number;
+  message: string;
+};
 
 export type ConfigDocBaselineEntry = {
   path: string;
@@ -59,9 +69,13 @@ type ConfigDocBaselinePathOptions = Partial<
 
 type ConfigDocBaselineArtifactsWriteResult = {
   changed: boolean;
+  hashChanged: boolean;
   wrote: boolean;
   jsonPaths: ConfigDocBaselineArtifacts;
   hashPath: string;
+  countsPath: string;
+  countViolations: ConfigDocBaselineCountViolation[];
+  countBudgetError?: string;
 };
 
 const GENERATED_BY = "scripts/generate-config-doc-baseline.ts" as const;
@@ -70,6 +84,7 @@ const DEFAULT_CORE_OUTPUT = "docs/.generated/config-baseline.core.json";
 const DEFAULT_CHANNEL_OUTPUT = "docs/.generated/config-baseline.channel.json";
 const DEFAULT_PLUGIN_OUTPUT = "docs/.generated/config-baseline.plugin.json";
 const DEFAULT_HASH_OUTPUT = "docs/.generated/config-baseline.sha256";
+const DEFAULT_COUNTS_OUTPUT = "docs/.generated/config-baseline.counts.json";
 const uiHintIndexCache = new WeakMap<
   ConfigSchemaResponse["uiHints"],
   Map<number, Array<{ parts: string[]; hint: ConfigSchemaResponse["uiHints"][string] }>>
@@ -465,11 +480,56 @@ function computeConfigBaselineHashFileContent(json: ConfigDocBaselineArtifacts):
   return `${lines.join("\n")}\n`;
 }
 
+function parseConfigBaselineCounts(content: string | null): ConfigDocBaselineCounts {
+  if (content === null) {
+    throw new Error("count budget file is missing");
+  }
+  const record = asNullableRecord(JSON.parse(content));
+  if (!record) {
+    throw new Error("count budget must be a JSON object");
+  }
+  for (const kind of ["core", "channel", "plugin"] as const) {
+    if (!Number.isInteger(record[kind]) || (record[kind] as number) < 0) {
+      throw new Error(`${kind} budget must be a non-negative integer`);
+    }
+  }
+  return {
+    core: record.core as number,
+    channel: record.channel as number,
+    plugin: record.plugin as number,
+  };
+}
+
+function collectConfigBaselineCountViolations(
+  current: ConfigDocBaselineCounts,
+  budget: ConfigDocBaselineCounts,
+): ConfigDocBaselineCountViolation[] {
+  const violations: ConfigDocBaselineCountViolation[] = [];
+  for (const kind of ["core", "channel", "plugin"] as const) {
+    if (current[kind] === budget[kind]) {
+      continue;
+    }
+    const message =
+      current[kind] > budget[kind]
+        ? `${kind}: current ${current[kind]} > budget ${budget[kind]}; config surface grew; remove unnecessary paths or, after review, run \`pnpm config:docs:gen --accept-growth=${kind}:${current[kind]}\` and justify the increase in the PR.`
+        : `${kind}: current ${current[kind]} < budget ${budget[kind]}; budget is stale; run pnpm config:docs:gen to ratchet it down.`;
+    violations.push({
+      kind,
+      current: current[kind],
+      budget: budget[kind],
+      message,
+    });
+  }
+  return violations;
+}
+
 export async function writeConfigDocBaselineArtifacts(
   params?: ConfigDocBaselinePathOptions & {
     repoRoot?: string;
     check?: boolean;
+    acceptGrowth?: readonly string[];
     hashPath?: string;
+    countsPath?: string;
     rendered?: ConfigDocBaselineArtifactsRender | Promise<ConfigDocBaselineArtifactsRender>;
   },
 ): Promise<ConfigDocBaselineArtifactsWriteResult> {
@@ -481,23 +541,55 @@ export async function writeConfigDocBaselineArtifacts(
     plugin: path.resolve(repoRoot, params?.pluginPath ?? DEFAULT_PLUGIN_OUTPUT),
   };
   const hashPath = path.resolve(repoRoot, params?.hashPath ?? DEFAULT_HASH_OUTPUT);
+  const countsPath = path.resolve(repoRoot, params?.countsPath ?? DEFAULT_COUNTS_OUTPUT);
   const rendered = params?.rendered
     ? await params.rendered
     : await renderConfigDocBaselineArtifacts();
 
   const nextHashContent = computeConfigBaselineHashFileContent(rendered.json);
+  const counts: ConfigDocBaselineCounts = {
+    core: rendered.baseline.coreEntries.length,
+    channel: rendered.baseline.channelEntries.length,
+    plugin: rendered.baseline.pluginEntries.length,
+  };
   const currentHashContent = readFileIfExists(hashPath);
-  if (!params?.check) {
+  const hashChanged = currentHashContent !== nextHashContent;
+  let countBudgetError: string | undefined;
+  let countViolations: ConfigDocBaselineCountViolation[] = [];
+  try {
+    countViolations = collectConfigBaselineCountViolations(
+      counts,
+      parseConfigBaselineCounts(readFileIfExists(countsPath)),
+    );
+  } catch (error) {
+    countBudgetError = error instanceof Error ? error.message : String(error);
+  }
+  const changed = hashChanged || countBudgetError !== undefined || countViolations.length > 0;
+
+  const wrote = !params?.check && countBudgetError === undefined;
+  if (wrote) {
+    countViolations = countViolations.filter(
+      ({ kind, current, budget }) =>
+        current > budget && !params?.acceptGrowth?.includes(`${kind}:${current}`),
+    );
+    for (const { kind, budget } of countViolations) {
+      counts[kind] = budget;
+    }
     writeFileAtomic(hashPath, nextHashContent);
+    writeFileAtomic(countsPath, `${JSON.stringify(counts, null, 2)}\n`);
     for (const key of Object.keys(jsonPaths) as Array<keyof ConfigDocBaselineArtifacts>) {
       writeFileAtomic(jsonPaths[key], rendered.json[key]);
     }
   }
 
   return {
-    changed: currentHashContent !== nextHashContent,
-    wrote: !params?.check,
+    changed,
+    hashChanged,
+    wrote,
     jsonPaths,
     hashPath,
+    countsPath,
+    countViolations,
+    ...(countBudgetError !== undefined ? { countBudgetError } : {}),
   };
 }

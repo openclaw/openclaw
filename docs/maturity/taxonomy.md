@@ -7,7 +7,7 @@ summary: "Reference for the product areas and categories behind the OpenClaw mat
 
 # Maturity taxonomy
 
-The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2061 capabilities.
+The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2072 capabilities.
 
 ## How to read this page
 
@@ -54,7 +54,7 @@ Categories: [Channel Actions Commands and Approvals](/channels/groups), [Channel
 
 **Observability**: M3 Beta. OTel, Prometheus, logging, and diagnostics docs exist. Needs a public "what operators should look at first" maturity pass.
 
-Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
+Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/gateway/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
 
 <a id="control-ui" />
 <a id="gateway-web-app" />
@@ -150,7 +150,7 @@ Categories: [Media and Sharing](/platforms/ios), [Chat and Sessions](/platforms/
 
 **Windows via WSL2**: M3 Beta. Recommended Windows path with systemd/user-service guidance and boot-chain docs. Promote after repeated install/update scorecards.
 
-Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser-wsl2-windows-remote-cdp-troubleshooting).
+Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser/troubleshooting).
 
 <a id="chromeos-raspberry-pi-and-small-linux-devices" />
 <a id="raspberry-pi-and-small-linux-devices" />

@@ -33,18 +33,11 @@ import { readSessionTranscriptWatermarkAsync } from "./session-transcript-waterm
 import { readRecentUserAssistantTextForSession as recentText } from "./transcript.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type InternalSessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory transcript read opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory transcript read allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory transcript read opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory transcript read allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/memory-transcript-read" };
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };

@@ -4,6 +4,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 const { spawnCommand } = vi.hoisted(() => ({ spawnCommand: vi.fn() }));
@@ -86,13 +87,9 @@ it("exposes configured and undefined member roles without replacing their opaque
     ["deleted", "removed-role", 14],
   ] as const) {
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: account,
-        role,
-        peer_keys: [formatIrohEndpointKey(new Uint8Array(32).fill(byte))],
-        invite_id: null,
-      }),
+      await claw.sign(
+        memberAddition(account, role, [formatIrohEndpointKey(new Uint8Array(32).fill(byte))], null),
+      ),
       "tunnel",
     );
   }

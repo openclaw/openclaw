@@ -18,7 +18,7 @@ import {
 import * as sqliteWorkerRuntime from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { createDoctorContext } from "../doctor-contract-api.test-support.js";
-import { SESSION_EVIDENCE_NAMESPACE, SHORT_TERM_RECALL_NAMESPACE } from "./dreaming-state.js";
+import { SESSION_EVIDENCE_NAMESPACE, SHORT_TERM_RECALL_NAMESPACE } from "./memory-core-state.js";
 import { pruneMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
 import { readMemoryForgetIndexInWorker } from "./memory-forget-index-read.js";
@@ -430,7 +430,6 @@ describe("memory forget source removal", () => {
         const reading = async () =>
           failure === "missing required table"
             ? pruneMemoryEntryOrigins({
-                workspaceDir: h.workspaceDir,
                 agentIds: ["main"],
                 entryKeys: ["candidate"],
                 retainedEntryKeys: new Set(),
@@ -503,7 +502,6 @@ describe("memory forget source removal", () => {
         await withMemoryWorkspaceLock(otherWorkspace, async () => {
           if (change === "removed") {
             await pruneMemoryEntryOrigins({
-              workspaceDir: otherWorkspace,
               agentIds: ["main"],
               entryKeys: [selected.entryKey],
               retainedEntryKeys: new Set(),

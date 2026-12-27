@@ -222,9 +222,37 @@ const decisionFactRetentionPruner = createAuditRetentionPruner({
     Number(deleteOverflowDecisionFacts(db, limit).numAffectedRows ?? 0n),
 });
 
+export function pruneExecutionDecisionFactsAfterBatchInDatabase(
+  db: EngineConnection,
+  insertedCount: number,
+  minOccurredAt: number,
+  options: Pick<ExecutionDecisionFactOptions, "now" | "limits"> = {},
+): void {
+  if (insertedCount <= 0) {
+    return;
+  }
+  const baseLimits = options.limits ?? {
+    maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
+    pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
+  };
+  decisionFactRetentionPruner.pruneAfterInsert(
+    db,
+    options.now ?? Date.now(),
+    minOccurredAt,
+    {
+      maxRows: baseLimits.maxRows,
+      pruneBatchRows: baseLimits.pruneBatchRows * insertedCount,
+    },
+    insertedCount,
+  );
+}
+
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
-  options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
+  options: ExecutionDecisionFactOptions & {
+    database: OpenClawStateDatabase;
+    deferPrune?: boolean;
+  },
 ): "inserted" | "existing" {
   if (!validateDecisionReceiptV1(receipt)) {
     throw new Error("execution decision fact must match DecisionReceiptV1");
@@ -285,15 +313,17 @@ export function recordExecutionDecisionFactInDatabase(
           receipt_json: receiptJson,
         })),
       );
-      decisionFactRetentionPruner.pruneAfterInsert(
-        db,
-        options.now ?? Date.now(),
-        receipt.occurredAt,
-        options.limits ?? {
-          maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
-          pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
-        },
-      );
+      if (!options.deferPrune) {
+        decisionFactRetentionPruner.pruneAfterInsert(
+          db,
+          options.now ?? Date.now(),
+          receipt.occurredAt,
+          options.limits ?? {
+            maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
+            pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
+          },
+        );
+      }
       return "inserted" as const;
     },
     options,

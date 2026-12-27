@@ -34,6 +34,7 @@ import {
 } from "./device-revocation.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
+  snapshotTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
@@ -50,7 +51,6 @@ import {
 import { sourceRolePolicy } from "./operator-role-source-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
-import { isSyntheticGatewayCaller } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 
 type OperatorSource = {
@@ -136,7 +136,6 @@ function prepareRunRolePolicy(
 }
 
 export function captureChannelOperatorRunAuthority(input: {
-  requesterBound?: true;
   profileId: string;
   canonicalIdentity: AdmittedRunOperatorAuthority["canonicalIdentity"];
   openclawIdAccountIds?: readonly string[];
@@ -171,7 +170,6 @@ export function captureChannelOperatorRunAuthority(input: {
   });
   return createAdmittedRunOperatorAuthority({
     profileId: params.profileId,
-    requesterBound: params.requesterBound,
     canonicalIdentity: params.canonicalIdentity,
     openclawIdPrincipal: params.openclawIdPrincipal,
     channelRecoverySource: params.recoveryReference
@@ -217,13 +215,6 @@ export type PreparedGatewayOperatorRunAuthority = {
 
 export async function prepareGatewayOperatorRunAuthority(
   input: GatewayOperatorRunAdmissionInput,
-): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
-  return prepareOperatorRun(input, false);
-}
-
-async function prepareOperatorRun(
-  input: GatewayOperatorRunAdmissionInput,
-  authenticatedHttp: boolean,
 ): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
   const params = {
     client: input.client,
@@ -317,7 +308,7 @@ async function prepareOperatorRun(
     return undefined;
   }
   const openclawIdPrincipal = client.internal?.openclawIdPrincipal
-    ? structuredClone(client.internal.openclawIdPrincipal)
+    ? snapshotTunnelPrincipal(client.internal.openclawIdPrincipal)
     : undefined;
   const profileId =
     actor?.kind === "operator"
@@ -477,13 +468,6 @@ async function prepareOperatorRun(
         : sourceAuthority?.gatewayAccessGrant;
     const admission = {
       profileId,
-      // HTTP constructs a synthetic client after authenticating the request.
-      // Internal system and tool clients cannot supply a requester by resemblance.
-      requesterBound:
-        (authenticatedHttp && client.authenticatedUserProfile?.profileId === profileId) ||
-        (client.internal?.authenticatedOperator === true && !isSyntheticGatewayCaller(client))
-          ? (true as const)
-          : undefined,
       openclawIdPrincipal,
       scopes,
       gatewayAccessGrant: grant ? Object.freeze({ ...grant }) : grant,
@@ -573,7 +557,7 @@ export async function prepareGatewayHttpOperatorRunAuthority(
   const { client } = input;
   return client.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID ||
     client.internal?.openclawIdPrincipal
-    ? prepareOperatorRun(input, true)
+    ? prepareGatewayOperatorRunAuthority(input)
     : admitOwnerCredential(client, input.context);
 }
 
@@ -586,7 +570,6 @@ async function admitOwnerCredential(
     kind: localOwner ? "local-owner" : "recorded",
     snapshot: {
       profileId: GATEWAY_OWNER_PROFILE_ID,
-      requesterBound: localOwner ? undefined : true,
       scopes: client.connect.scopes ?? [],
       gatewayAccessGrant: null,
       assignedRole: null,

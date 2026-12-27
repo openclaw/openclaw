@@ -52,7 +52,7 @@ export function describeToolGroup(
   const all = [
     ...new Map(
       scoped
-        .filter((item) => !item.suppressChannelProgress)
+        .filter((item) => !item.suppressChannelProgress && item.kind !== "status")
         .map((item) => [item.toolCallId ?? item.itemId, item]),
     ).values(),
   ];

@@ -7,6 +7,7 @@ import { SESSION_ABORT_KEEPS_QUEUE } from "../../../packages/gateway-protocol/sr
 import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type {
   AgentsListResult,
+  GatewaySessionsDefaults,
   ModelCatalogEntry,
   UpdateAvailable,
   UpdateScheduleState,
@@ -27,6 +28,7 @@ export interface ControlUiMockGatewayScenario
   awaitInitialRoster?: boolean;
   pluginAssetsRequireAuth?: boolean;
   openclawIdEnabled?: boolean;
+  audioRecordingsEnabled?: boolean;
   pluginSurfaceUrls?: Record<string, string>;
   attachmentMaxBytes?: number;
   agentModel?: string | null;
@@ -83,6 +85,7 @@ export interface ControlUiMockGatewayScenario
     string,
     {
       messages: unknown[];
+      defaults?: GatewaySessionsDefaults;
       hasMore?: boolean;
       olderCursor?: string;
       totalMessages?: number;
@@ -181,6 +184,7 @@ export function normalizeScenario(
     bootstrapPreferences: scenario.bootstrapPreferences,
     pluginAssetsRequireAuth: scenario.pluginAssetsRequireAuth ?? true,
     openclawIdEnabled: scenario.openclawIdEnabled ?? false,
+    audioRecordingsEnabled: scenario.audioRecordingsEnabled ?? false,
     attachmentMaxBytes: scenario.attachmentMaxBytes ?? DEFAULT_MOCK_ATTACHMENT_MAX_BYTES,
     automaticallyFetchFavicons: scenario.automaticallyFetchFavicons ?? false,
     communityInvite: scenario.communityInvite ?? false,

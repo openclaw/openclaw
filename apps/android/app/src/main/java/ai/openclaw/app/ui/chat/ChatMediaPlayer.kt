@@ -110,35 +110,6 @@ internal class ChatMediaPlaybackClaims<T>(
   }
 }
 
-internal class ChatMediaSessionLifecycle<T : Any, S : Any>(
-  private val release: (S) -> Unit,
-) {
-  private var activeOwner: T? = null
-  private var activeSession: S? = null
-
-  fun activate(
-    owner: T,
-    create: (T) -> S,
-  ): S {
-    if (activeOwner === owner) return checkNotNull(activeSession)
-    releaseActive()
-    return create(owner).also { session ->
-      activeOwner = owner
-      activeSession = session
-    }
-  }
-
-  fun release(owner: T) {
-    if (activeOwner === owner) releaseActive()
-  }
-
-  private fun releaseActive() {
-    activeSession?.let(release)
-    activeSession = null
-    activeOwner = null
-  }
-}
-
 @OptIn(UnstableApi::class)
 internal fun inlineMediaSessionPlayerCommands(availableCommands: Player.Commands): Player.Commands =
   availableCommands
@@ -173,11 +144,11 @@ private object ChatMediaPlaybackArbiter {
     val onReleased: () -> Unit,
   ) {
     var audioFocus: AudioFocusHandle? = null
+    var mediaSession: MediaSession? = null
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val claims = ChatMediaPlaybackClaims<ActivePlayback>(::pauseAndAbandon, ::stopAndRelease)
-  private val sessions = ChatMediaSessionLifecycle<ExoPlayer, MediaSession>(MediaSession::release)
   private var playbackIntentGeneration = 0L
 
   @Synchronized
@@ -246,12 +217,11 @@ private object ChatMediaPlaybackArbiter {
     val playback = existing ?: ActivePlayback(player = player, onReleased = onReleased).also(claims::claim)
     playback.audioFocus = AudioFocusHandle(manager = audioManager, request = focusRequest)
     try {
-      sessions.activate(player) { activePlayer ->
+      playback.mediaSession =
         MediaSession
-          .Builder(context, activePlayer)
+          .Builder(context, player)
           .setCallback(ChatInlineMediaSessionCallback)
           .build()
-      }
     } catch (_: Throwable) {
       pauseAndAbandon(playback)
       return false
@@ -267,7 +237,8 @@ private object ChatMediaPlaybackArbiter {
 
   private fun pauseAndAbandon(playback: ActivePlayback) {
     playback.player.pause()
-    sessions.release(playback.player)
+    playback.mediaSession?.release()
+    playback.mediaSession = null
     playback.audioFocus?.let { focus -> focus.manager.abandonAudioFocusRequest(focus.request) }
     playback.audioFocus = null
   }

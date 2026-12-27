@@ -5,10 +5,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import {
   isAgentDatabaseCorruptionRefusal,
   listAgentDatabaseAdmissionRefusals,
@@ -22,7 +24,11 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
-import { discoverDatabases, preflightStateUpgrade } from "./state-upgrade-databases.js";
+import {
+  discoverDatabases,
+  hasLegacyStateSources,
+  preflightStateUpgrade,
+} from "./state-upgrade-databases.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -251,6 +257,41 @@ it("skips a corrupt legacy main auth source at Gateway start beside a fresh agen
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
     expect.objectContaining({ agentId: "main" }),
   ]);
+});
+
+it("keeps a moved main agent available when its old default auth store is corrupt", async () => {
+  const root = dirs.make("state-boundary-legacy-main-moved-");
+  const { state, main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  state.db
+    .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+    .run(JSON.stringify({ location: "legacy-main" }));
+  stores.forEach((db) => db.close());
+  const movedDir = path.join(root, "moved-main");
+  seedAgentStore(path.join(movedDir, "openclaw-agent.sqlite"));
+  seedAgentStore(main.file, true);
+  const leftover = fs.readFileSync(main.file);
+  const env = { OPENCLAW_STATE_DIR: root };
+  const config = {
+    session: { store: path.join(root, "moved-sessions", "{agentId}.sqlite") },
+    agents: { entries: { main: { agentDir: movedDir }, pending: {} } },
+  };
+
+  noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" }, env);
+
+  const detected = await detectSharedAuthStoreMigration({
+    stateDir: root,
+    env,
+    config,
+    doctorOnlyStateMigrations: true,
+    skipCorruptAgentStores: true,
+  });
+  expect(detected).toMatchObject({ sourcePath: main.file, hasLegacy: false });
+  expect(detected.refusal).toBeUndefined();
+  const inventory = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  await expect(hasLegacyStateSources(root, config, env, inventory)).resolves.toBe(false);
+
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+  expect(fs.readFileSync(main.file)).toEqual(leftover);
 });
 
 it("inventories live stores in place during the update check while a writer commits", async () => {

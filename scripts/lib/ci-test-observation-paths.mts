@@ -1,3 +1,7 @@
+import path from "node:path";
+
+export const VITEST_OBSERVATION_CACHE_SUBDIR = path.join(".cache", "vitest", "observations");
+
 export function isObservationPath(value: unknown): value is string {
   return (
     typeof value === "string" &&

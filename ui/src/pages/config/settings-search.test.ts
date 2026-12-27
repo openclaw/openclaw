@@ -78,6 +78,15 @@ it.each(["backup", "storage locations"])("finds Backups in Session settings by %
     expect.objectContaining({ routeId: "ai-agents", hash: "#settings-session-storage" }),
   );
 });
+it.each([
+  ["enabled", "Archive older chats", "Automatically archive old chats"],
+  ["afterDays", "Archive after (days)", "Archive after inactive days"],
+])("routes archive searches for %s to the editable policy", (key, label, previousLabel) => {
+  const path = `session.maintenance.coldStorage.${key}`;
+  for (const query of [label, previousLabel, path]) {
+    expectBlocks(search(query), { routeId: "ai-agents", hash: `#${path}` });
+  }
+});
 it("keeps target metadata cold and loads Settings English when search opens", async () => {
   const testApiKey = Symbol.for("openclaw.i18nManagerTestApi");
   const previousTestApi = Object.getOwnPropertyDescriptor(globalThis, testApiKey);
@@ -94,7 +103,7 @@ it("keeps target metadata cold and loads Settings English when search opens", as
     "configView.autoSaveSaving",
     "configPage.themeImported",
     "configView.chatPrefs.title",
-    "updates.page.channelDescription",
+    "updates.page.channel",
     "modelProviders.noMatches",
   ];
   try {

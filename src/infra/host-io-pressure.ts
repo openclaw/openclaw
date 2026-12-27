@@ -9,7 +9,7 @@ type ReservationTarget = string | { reservationRoot: () => string };
 
 async function resolveBtrfsMetadataDirectory(
   target: ReservationTarget,
-): Promise<string | undefined> {
+): Promise<string | null | undefined> {
   try {
     const root = typeof target === "string" ? target : target.reservationRoot();
     const directory = await fs.open(root, "r");
@@ -27,8 +27,11 @@ async function resolveBtrfsMetadataDirectory(
       ?.split(" ");
     const boundary = fields?.indexOf("-") ?? -1;
     const source = fields?.[boundary + 2];
-    if (boundary < 6 || fields?.[boundary + 1] !== "btrfs" || !source) {
+    if (boundary < 6 || !source) {
       return undefined;
+    }
+    if (fields?.[boundary + 1] !== "btrfs") {
+      return null;
     }
     const stat = await fs.stat(decodeMountInfoPath(source), { bigint: true });
     const major = ((stat.rdev >> 8n) & 0xfffn) | ((stat.rdev >> 32n) & 0xfffff000n);
@@ -81,6 +84,36 @@ async function reservationsFillMetadata(directory: string, reserved: number): Pr
   );
 }
 
+export function createBtrfsReservationProbe(target: ReservationTarget, resume = false) {
+  let metadataDirectory =
+    process.platform === "linux" && typeof target === "string" && target
+      ? resolveBtrfsMetadataDirectory(target)
+      : undefined;
+  let reservationPressure = resume;
+  return async (checkHeadroom = true): Promise<boolean> => {
+    if (process.platform !== "linux" || !target) {
+      return false;
+    }
+    metadataDirectory ??= resolveBtrfsMetadataDirectory(target);
+    const directory = await metadataDirectory;
+    // A failed lookup can recover. Keep a confirmed non-Btrfs mount cached.
+    if (directory === undefined) {
+      metadataDirectory = undefined;
+    }
+    if (!directory) {
+      return false;
+    }
+    const reserved = Number(await readKernelCounter(`${directory}/bytes_may_use`));
+    reservationPressure = reserved >= (reservationPressure ? RESERVATION_LOW : RESERVATION_HIGH);
+    return (
+      reservationPressure ||
+      (checkHeadroom &&
+        reserved >= RESERVATION_LOW &&
+        (await reservationsFillMetadata(directory, reserved)))
+    );
+  };
+}
+
 export function createHostIoPressureProbe(
   target?: ReservationTarget,
   resume = false,
@@ -88,11 +121,7 @@ export function createHostIoPressureProbe(
   let previous = new Map<string, { commits: number; totalMs: number }>();
   let previousStarted = 0;
   const retirementRoot = typeof target === "string" ? target : undefined;
-  let metadataDirectory =
-    process.platform === "linux" && retirementRoot
-      ? resolveBtrfsMetadataDirectory(retirementRoot)
-      : undefined;
-  let reservationPressure = resume;
+  const hasReservations = target && createBtrfsReservationProbe(target, resume);
   const slowCommitMs = retirementRoot ? 500 : SLOW_COMMIT_MS;
   return async () => {
     if (process.platform !== "linux") {
@@ -101,16 +130,8 @@ export function createHostIoPressureProbe(
     const started = performance.now();
     const psi = await readKernelCounter("/proc/pressure/io");
     let pressured = Number(/^some avg10=[\d.]+ avg60=([\d.]+)/m.exec(psi)?.[1]) >= 50;
-    if (target && !metadataDirectory) {
-      metadataDirectory = resolveBtrfsMetadataDirectory(target);
-    }
-    const directory = await metadataDirectory;
-    if (directory) {
-      const reserved = Number(await readKernelCounter(`${directory}/bytes_may_use`));
-      reservationPressure = reserved >= (reservationPressure ? RESERVATION_LOW : RESERVATION_HIGH);
-      pressured ||=
-        reservationPressure ||
-        (reserved >= RESERVATION_LOW && (await reservationsFillMetadata(directory, reserved)));
+    if (hasReservations && (await hasReservations(!pressured))) {
+      pressured = true;
     }
     const next = new Map<string, { commits: number; totalMs: number }>();
     const filesystems = await fs.readdir("/sys/fs/btrfs").catch(() => []);

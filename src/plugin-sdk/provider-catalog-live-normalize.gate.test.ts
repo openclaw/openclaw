@@ -190,9 +190,67 @@ describe("live discovery unknown-model gate", () => {
     const ids = buildOpenAICompatibleLiveModels(rows, fallback, () => true).map((m) => m.id);
     expect(ids).toEqual(["brand-new-model", "known-model"]);
   });
+
+  it("retires a row when any retire flag is set behind a defined earlier flag", () => {
+    const listing = [
+      { id: "known-model", object: "model" },
+      { id: "masked-retired", object: "model", archived: false, deprecated: true },
+      { id: "plain-deprecated", object: "model", deprecated: true },
+      { id: "plain-archived", object: "model", archived: true },
+    ];
+    const ids = buildOpenAICompatibleLiveModels(listing, fallback).map((m) => m.id);
+    expect(ids).toEqual(["known-model"]);
+  });
 });
 
 describe("live listing reasoning without row metadata", () => {
+  it.each([
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+    "nemochonk-flash-422b-a24b-preview",
+    "mistralai/mistral-5-nano",
+    "mistralai/mistral-5-flash",
+  ])("fills sparse chat capabilities for %s without importing vendor pricing or limits", (id) => {
+    const route = {
+      ...fallback,
+      api: "openai-completions" as const,
+      models: [
+        makeConfiguredModel({
+          id: "mistralai/other",
+          name: "Other",
+          reasoning: false,
+          input: ["text"],
+        }),
+      ],
+    };
+    const [model] = buildOpenAICompatibleLiveModels(
+      [{ id, context_length: 24576, max_completion_tokens: 4096 }],
+      route,
+    );
+    expect(model).toMatchObject({
+      id,
+      input: ["text", "image"],
+      reasoning: true,
+      contextWindow: 24576,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0 },
+      compat: { thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "high" },
+      thinkingLevelMap: { xhigh: "max" },
+    });
+    expect(model?.compat?.supportsTemperature).toBeUndefined();
+    const [restricted] = buildOpenAICompatibleLiveModels(
+      [{ id, input_modalities: ["text"], reasoning: false }],
+      route,
+    );
+    expect(restricted).toMatchObject({ input: ["text"], reasoning: false });
+    expect(restricted?.compat?.thinkingLevels).toBeUndefined();
+    const [toolsOnly] = buildOpenAICompatibleLiveModels(
+      [{ id, supported_parameters: ["tools"] }],
+      route,
+    );
+    expect(toolsOnly?.reasoning).toBe(false);
+    expect(toolsOnly?.compat?.supportsReasoningEffort).toBeUndefined();
+  });
+
   it("takes reasoning from the bundled model row, never from the id's wording", () => {
     const listed = buildOpenAICompatibleLiveModels(
       [

@@ -1,6 +1,7 @@
 import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import { copySentMediaDigests, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import {
   currentMessagingToolText,
   getProgressPost,
@@ -64,6 +65,7 @@ export function recordCliMessagingTarget(
       isProgressSend(send),
       currentMessagingToolText(send),
       send.mediaUrls,
+      [...(copySentMediaDigests(send)[sentMediaDigestsKey] ?? [])],
     ]),
   );
   if (targets.has(key)) {

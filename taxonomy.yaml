@@ -48,7 +48,7 @@ profiles:
       upgrade paths, and platform proof where the claim depends on real upstreams or release
       artifacts.
     channelDriver: live
-    categoryIds:
+    categoryIds: &release-qa-categories
       - gateway.approvals-and-remote-execution
       - gateway.http-apis
       - gateway.hosted-web-surface
@@ -216,6 +216,10 @@ profiles:
       - tools.browser-automation
       - tools.tool-invocation-and-execution
       - tools.sandbox-and-tool-policy
+  - id: beta
+    description: Full release QA coverage using mock providers and Crabline channels.
+    channelDriver: crabline
+    categoryIds: *release-qa-categories
   - id: all
     description: Full taxonomy scorecard selector for generated maturity coverage evidence across
       every active category. Intended for explicit QA evidence workflow dispatches rather than the
@@ -507,6 +511,9 @@ surfaces:
       - name: Nodes and Remote Capabilities
         id: nodes-and-remote-capabilities
         features:
+          - name: Paired worker offline retry
+            coverageIds: [gateway.paired-worker-offline-retry]
+            description: A disconnected device reports an offline error without losing its active placement. Gateway-local work continues and the same session succeeds after reconnect.
           - name: Node presence
             coverageIds: [gateway.node-presence]
             description: Node presence in the same WS control plane as operator clients.
@@ -1145,6 +1152,9 @@ surfaces:
       - name: Installing and running plugins
         id: installing-and-running-plugins
         features:
+          - name: Provider reload during worker inference
+            coverageIds: [plugins.worker-provider-generation]
+            description: An admitted turn retains its prepared provider generation through a hot reload and a later turn uses the new generation.
           - name: Plugin setup
             coverageIds: [plugins.plugin-setup]
             description: Operators can run plugin setup flows without fully activating runtime behavior.
@@ -1464,6 +1474,9 @@ surfaces:
       - name: Agent Turn Execution
         id: agent-turn-execution
         features:
+          - name: Archived worktree recovery
+            coverageIds: [agent-runtime.archived-worktree-recovery]
+            description: Restoring an archived session recovers its dirty snapshot and provisioned inputs in the original checkout without unarchiving the conversation.
           - name: "Turn startup and runtime choice — Create"
             coverageIds: [agent-runtime.startup-create]
             description: "Exact coverage for create within Turn startup and runtime choice."
@@ -1872,10 +1885,10 @@ surfaces:
             description: Ask for missing input and resume the pending turn with the answer from the intended user.
           - name: "Tool-call handling — Apply patch"
             coverageIds: [agent-runtime.tool-apply-patch]
-            description: "Exact coverage for apply patch within Tool-call handling."
+            description: A valid patch changes the expected workspace bytes while an out-of-workspace patch leaves the external file untouched.
           - name: "Tool-call handling — Edit"
             coverageIds: [agent-runtime.tool-edit]
-            description: "Exact coverage for edit within Tool-call handling."
+            description: A targeted edit changes only the intended bytes and rejects an edit outside the allowed workspace.
           - name: "Tool-call handling — Evidence"
             coverageIds: [agent-runtime.tool-evidence]
             description: "Exact coverage for evidence within Tool-call handling."
@@ -1884,7 +1897,7 @@ surfaces:
             description: "Exact coverage for followthrough within Tool-call handling."
           - name: "Tool-call handling — FS list"
             coverageIds: [agent-runtime.tool-fs-list]
-            description: "Exact coverage for fs list within Tool-call handling."
+            description: A directory listing produces a linked result for the workspace and a failure for an absent directory.
           - name: "Tool-call handling — FS read"
             coverageIds: [agent-runtime.tool-fs-read]
             description: "Exact coverage for fs read within Tool-call handling."
@@ -1893,7 +1906,7 @@ surfaces:
             description: "Exact coverage for fs write within Tool-call handling."
           - name: "Tool-call handling — Grep"
             coverageIds: [agent-runtime.tool-grep]
-            description: "Exact coverage for grep within Tool-call handling."
+            description: A search produces the matching line and a correlated non-success result when no line matches.
           - name: "Tool-call handling — Artifacts"
             coverageIds: [agent-runtime.tool-artifacts]
             description: "Exact coverage for artifacts within Tool-call handling."
@@ -1965,7 +1978,7 @@ surfaces:
             description: "Exact coverage for approvals within Approval flow."
           - name: "Approval flow — Followthrough"
             coverageIds: [agent-runtime.approval-flow-followthrough]
-            description: "Exact coverage for followthrough within Approval flow."
+            description: After explicit user confirmation the agent performs the requested tool action and reports the observed result instead of narrating progress.
           - name: Elevated execution
             coverageIds: [agent-runtime.elevated-execution]
             description: Elevated host execution rules and related controls.
@@ -2357,6 +2370,9 @@ surfaces:
       - name: Session Routing
         id: session-routing
         features:
+          - name: Group binding to the main session
+            coverageIds: [session-memory.main-group-binding]
+            description: The bound group shares the agent main session without creating a separate group session or changing the visible reply destination.
           - name: Heartbeat and explicit wake isolation
             coverageIds: [session-memory.wake-session-isolation]
             description: Configured heartbeats and explicit wakes retain separate session histories and destinations across Gateway restart without leaking into the main session.
@@ -3207,7 +3223,6 @@ surfaces:
             coverageIds: [observability.trace-correlation-fields]
             description: Trace correlation fields on log records and linked diagnostic events.
         docs:
-          - docs/logging.md
           - docs/gateway/logging.md
           - docs/cli/logs.md
         search_anchors:
@@ -3347,7 +3362,7 @@ surfaces:
         docs:
           - docs/plugins/hooks.md
           - docs/gateway/opentelemetry.md
-          - docs/logging.md
+          - docs/gateway/logging.md
           - docs/plugins/sdk-subpaths.md
           - docs/plugins/reference/diagnostics-otel.md
           - docs/gateway/prometheus.md
@@ -3367,6 +3382,9 @@ surfaces:
       - name: Session Diagnostics
         id: session-diagnostics
         features:
+          - name: Nested execution lineage
+            coverageIds: [observability.execution-lineage]
+            description: Audit inspection after Gateway restart links nested spawned runs to the exact parent execution and preserves their depth without exposing task content.
           - name: session.state
             coverageIds: [observability.session-state]
             description: session.state, session.stuck, session.long_running, session.stalled, session.recovery.*, and session.turn.created diagnostic events
@@ -3665,12 +3683,15 @@ surfaces:
       - name: Heartbeat
         id: heartbeat
         features:
+          - name: Heartbeat context isolation
+            coverageIds: [automation.heartbeat-context-isolation]
+            description: Heartbeat delivery retains its configured destination without injecting user ingress metadata into the model request. Ordinary ingress retains its routing context.
           - name: Heartbeat scheduling
             coverageIds: [automation.heartbeat-scheduling]
             description: Covers Heartbeat scheduling across periodic heartbeat runs, active-hours and variable schedule behavior, wake/cooldown handling, heartbeat prompts, and due-only task mode.
           - name: Active hours
             coverageIds: [automation.active-hours]
-            description: Covers Active hours across periodic heartbeat runs, active-hours and variable schedule behavior, wake/cooldown handling, heartbeat prompts, and due-only task mode.
+            description: The scheduler fires during active hours, skips quiet hours and reevaluates eligibility after an active-hours configuration change.
           - name: Wake and cooldown handling
             coverageIds: [automation.wake-and-cooldown-handling]
             description: Covers Wake and cooldown handling across periodic heartbeat runs, active-hours and variable schedule behavior, wake/cooldown handling, heartbeat prompts, and due-only task mode.
@@ -4360,6 +4381,12 @@ surfaces:
       - name: Browser UI
         id: browser-ui
         features:
+          - name: Browser screenshot failure display
+            coverageIds: [control-ui.browser-screenshot-failure]
+            description: Browser panel requests preserve the selected target and authentication and render a failed screenshot request visibly.
+          - name: Responsive progress cards
+            coverageIds: [control-ui.responsive-progress-card]
+            description: Wide and narrow layouts present one live progress card and a compact transcript receipt without duplicate card content.
           - name: "Gateway-hosted UI — QA channel"
             coverageIds: [control-ui.gateway-hosted-ui-qa-channel]
             description: "Exact coverage for qa channel within Gateway-hosted UI."
@@ -4428,6 +4455,12 @@ surfaces:
       - name: WebChat Conversations
         id: webchat-conversations
         features:
+          - name: Assistant transcript role boundaries
+            coverageIds: [control-ui.assistant-transcript-roles]
+            description: Role-like Markdown remains marked inside assistant replies without mislabeling code samples or user messages.
+          - name: Local prompt reconciliation
+            coverageIds: [control-ui.local-prompt-reconciliation]
+            description: A Gateway event without prompt metadata adopts the browser-local user message without duplicating the turn.
           - name: Send and abort
             coverageIds: [control-ui.send-and-abort]
             description: "Covers Send and abort across browser chat composition and display UX after an authenticated Gateway connection exists: composer controls, slash commands, session and agent filtering, model/thinking overrides, and related chat composer and message rendering behavior."
@@ -5548,7 +5581,6 @@ surfaces:
         docs:
           - docs/platforms/mac/bundled-gateway.md
           - docs/platforms/macos.md
-          - docs/platforms/mac/dev-setup.md
         search_anchors:
           - macos companion app local gateway and launchagent
           - local gateway and launchagent
@@ -6308,7 +6340,7 @@ surfaces:
             coverageIds: [wsl.layered-diagnostics]
             description: Layered diagnostics for auth/origin/CDP failures
         docs:
-          - docs/tools/browser-wsl2-windows-remote-cdp-troubleshooting.md
+          - docs/tools/browser/troubleshooting.md
           - docs/tools/browser.md
           - docs/web/control-ui.md
         search_anchors:
@@ -6474,7 +6506,6 @@ surfaces:
             description: Windows package locks, EBUSY/EPERM behavior, staged swaps, child-window
         docs:
           - docs/install/updating.md
-          - docs/ci.md
         search_anchors:
           - openclaw update
           - package locks
@@ -7355,6 +7386,9 @@ surfaces:
       - name: Container Operations
         id: container-operations
         features:
+          - name: Worker loss across restarts
+            coverageIds: [containers.worker-loss-persistence]
+            description: An unexpected worker disappearance leaves a durable failure reason and timestamp isolated from other sessions across Gateway replacements.
           - name: Host CLI routing into running Docker/Podman
             coverageIds: [containers.host-cli-routing]
             description: Host CLI routing into running Docker/Podman containers
@@ -7445,7 +7479,6 @@ surfaces:
         docs:
           - docs/install/docker.md
           - docs/install/docker-vm-runtime.md
-          - docs/reference/full-release-validation.md
           - docs/gateway/cloud-workers/warm-images.md
         search_anchors:
           - docker / podman hosting image build, release packaging, and attestations
@@ -9544,7 +9577,7 @@ surfaces:
             description: Covers Feedback and group actions across message-tool discovery, upload-file, poll, read/search, and related actions and approvals behavior.
         docs:
           - docs/channels/msteams.md
-          - docs/tools/exec-approvals-advanced.md
+          - docs/tools/exec-approvals.md
         search_anchors:
           - Message action discovery
           - Polls and reactions
@@ -10134,7 +10167,7 @@ surfaces:
           - docs/plugins/codex-harness.md
           - docs/concepts/models.md
           - docs/concepts/oauth.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/gateway/authentication.md
         search_anchors:
           - Canonical OpenAI Model Routing
@@ -10229,8 +10262,8 @@ surfaces:
             description: "Exact coverage for turn ordering within Thread Lifecycle."
         docs:
           - docs/plugins/codex-harness.md
-          - docs/plugins/codex-harness-runtime.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/runtime-behavior.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/plugins/codex-native-plugins.md
         search_anchors:
           - Native Codex App-server Harness
@@ -11712,7 +11745,6 @@ surfaces:
           - docs/gateway/operator-scopes.md
           - docs/gateway/protocol.md
           - docs/tools/exec-approvals.md
-          - docs/tools/exec-approvals-advanced.md
           - docs/tools/elevated.md
           - docs/tools/deep-research.md
         search_anchors:
@@ -11755,7 +11787,7 @@ surfaces:
           - docs/gateway/sandboxing.md
           - docs/gateway/sandbox-vs-tool-policy-vs-elevated.md
           - docs/tools/multi-agent-sandbox-tools.md
-          - docs/plugins/codex-harness-reference.md
+          - docs/plugins/codex-harness/config-fields.md
           - docs/gateway/config-tools.md
         search_anchors:
           - Sandbox Backends

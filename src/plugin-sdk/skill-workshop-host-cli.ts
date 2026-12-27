@@ -5,3 +5,4 @@ export { applyParentDefaultHelpAction } from "../cli/program/parent-default-help
 export { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 export { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 export { theme } from "../../packages/terminal-core/src/theme.js";
+export { displayPath } from "../utils.js";

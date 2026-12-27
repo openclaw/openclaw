@@ -6,6 +6,7 @@ import { markInboundContextLabel } from "../../../auto-reply/reply/inbound-conte
 import { buildTimestampPrefix } from "../../../gateway/server-methods/agent-timestamp.js";
 import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
+import { prepareModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { captureUserMessageExcerptResolver } from "../../tools/user-message-excerpt.js";
@@ -321,6 +322,35 @@ describe("normalizeMessagesForLlmBoundary", () => {
         [1, { runtimeMessage: runtimeA, transcriptMessage: transcriptA }],
       ]),
     );
+  });
+
+  it("keeps an audio-only turn blank on replay without discarding literal user text", () => {
+    const clip = {
+      __openclaw: {
+        media: [{ url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true }],
+      },
+    };
+    const output = normalizeMessagesForLlmBoundary(
+      [
+        { ...user(""), ...clip },
+        { ...user(MEDIA_ONLY_USER_TEXT), ...clip },
+      ],
+      options,
+    );
+    expect(output).toMatchObject([{ content: "" }, { content: stamped(MEDIA_ONLY_USER_TEXT) }]);
+    const runtimeMessage = { ...user(MEDIA_ONLY_USER_TEXT), ...clip };
+    const transcriptMessage = { ...user(""), ...clip };
+    const stored = prepareModelPromptProjection(transcriptMessage, MEDIA_ONLY_USER_TEXT);
+    expect(stored).toBeDefined();
+    expect(
+      normalizeMessagesForLlmBoundary([expectDefined(stored, "stored audio")], options),
+    ).toMatchObject([{ content: "" }]);
+    expect(
+      normalizeMessagesForLlmBoundary([runtimeMessage], {
+        ...options,
+        userTranscriptContexts: [{ runtimeMessage, transcriptMessage }],
+      }),
+    ).toMatchObject([{ content: "" }]);
   });
 
   it("injects media-only text before timestamping without changing persisted facts", () => {

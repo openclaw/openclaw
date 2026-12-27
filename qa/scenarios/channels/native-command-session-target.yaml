@@ -15,7 +15,7 @@ scenario:
     - The selected transport sends a provider-native command that targets the routed conversation session.
     - Native `/stop` aborts the active turn, returns the abort acknowledgement, and unblocks the next turn.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/channels/telegram.md
     - contributing/help/testing.md
   codeRefs:

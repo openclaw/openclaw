@@ -64,6 +64,7 @@ type SyncArchiveParams = { needsFullReindex: boolean; targetArchiveFiles?: strin
 
 type ReindexHarness = {
   sync: (params: { reason?: string; force?: boolean }) => Promise<void>;
+  getIndexConcurrency: () => number;
   syncArchiveFiles: (params: SyncArchiveParams) => Promise<unknown>;
   db: DatabaseSync;
   cache: { enabled: boolean; maxEntries?: number };
@@ -175,13 +176,18 @@ describe("memory manager reindex recovery", () => {
     });
   }
 
-  async function openManager(cfg: OpenClawConfig): Promise<MemoryIndexManager> {
+  async function openManager(
+    cfg: OpenClawConfig,
+    signal?: AbortSignal,
+  ): Promise<MemoryIndexManager> {
     setRuntimeConfigSnapshot(cfg);
     const { getMemorySearchManager } = await import("./index.js");
     const result = await getMemorySearchManager({
       runInBackgroundContext: runInMemoryTestBackgroundContext,
       cfg,
       agentId: "main",
+      purpose: signal ? "cli" : undefined,
+      signal,
     });
     if (!result.manager) {
       throw new Error(result.error ?? "manager missing");
@@ -189,6 +195,143 @@ describe("memory manager reindex recovery", () => {
     manager = result.manager as unknown as MemoryIndexManager;
     return manager;
   }
+
+  it.each(["indexing", "queued publication", "accepted publication"] as const)(
+    "settles CLI cancellation during %s and removes the shadow",
+    async (phase) => {
+      const controller = new AbortController();
+      const cancelled = new Error("Indexing cancelled");
+      const cfg = createCfg({ provider: "none", sources: ["memory"] });
+      const source = path.join(memoryDir, "alpha.md");
+      await fs.writeFile(source, "Published memory");
+      const memoryManager = await openManager(cfg, controller.signal);
+      await memoryManager.sync({ reason: "cli", force: true });
+      const harness = memoryManager as unknown as ReindexHarness;
+      const indexPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      using published = new DatabaseSync(indexPath, { readOnly: true });
+      const snapshot = () => queryRows(published, "SELECT * FROM memory_index_chunks ORDER BY id");
+      const original = snapshot();
+      expect(chunkTexts(published)).toEqual([{ text: "Published memory" }]);
+      const files = harness.getIndexConcurrency() + 1;
+      const replacements = Array.from(
+        { length: files },
+        (_, index) => `Replacement memory ${index}`,
+      );
+      await Promise.all(
+        replacements.map((text, index) =>
+          fs.writeFile(
+            index === 0 ? source : path.join(memoryDir, `replacement-${index}.md`),
+            text,
+          ),
+        ),
+      );
+      const admissions: string[] = [];
+      const queued = createDeferred<void>();
+      let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
+      if (phase !== "indexing") {
+        let publishing = false;
+        const publish = harness.database.publishShadow.bind(harness.database);
+        vi.spyOn(harness.database, "publishShadow").mockImplementationOnce(async (...args) => {
+          if (phase === "queued publication") {
+            reservation = await reservePublishedWriter();
+          }
+          publishing = true;
+          return publish(...args);
+        });
+        const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
+        vi.spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2").mockImplementation(
+          async (options, authority, worker) => {
+            const store = await open(options, authority, {
+              ...worker,
+              assertAdmission(request) {
+                if (
+                  phase === "accepted publication" &&
+                  publishing &&
+                  request.stage === "transaction"
+                ) {
+                  controller.abort(cancelled);
+                }
+                return worker.assertAdmission?.(request) ?? request;
+              },
+              onAdmitted(request) {
+                worker.onAdmitted?.(request);
+                if (publishing) {
+                  admissions.push(request.stage);
+                }
+              },
+            });
+            if (phase === "queued publication") {
+              const execute = store.execute.bind(store);
+              vi.spyOn(store, "execute").mockImplementation((...args) => {
+                const result = execute(...args);
+                if (publishing && args[0].type === "database.publish") {
+                  queued.resolve();
+                }
+                return result;
+              });
+            }
+            return store;
+          },
+        );
+      }
+      let completed = 0;
+      const sync = memoryManager.sync({
+        reason: "cli",
+        force: true,
+        progress: (progress) => {
+          completed = progress.completed;
+          if (phase === "indexing" && completed > 0) {
+            controller.abort(cancelled);
+          }
+        },
+      });
+      void sync.catch(() => undefined);
+      if (phase === "queued publication") {
+        try {
+          await Promise.race([queued.promise, sync]);
+          expect(reservation).toBeDefined();
+          controller.abort(cancelled);
+        } finally {
+          reservation?.release();
+          await reservation?.done;
+        }
+      }
+      if (phase === "accepted publication") {
+        await expect(sync).resolves.toBeUndefined();
+        expect(admissions).toContain("commit");
+        expect(
+          queryRows(published, "SELECT text FROM memory_index_chunks ORDER BY text").map(
+            (row) => row.text,
+          ),
+        ).toEqual(replacements.toSorted());
+      } else {
+        await expect(sync).rejects.toBe(cancelled);
+        expect(snapshot()).toEqual(original);
+        if (phase === "indexing") {
+          expect(completed).toBeLessThan(files);
+        } else {
+          expect(admissions).not.toContain("transaction");
+        }
+      }
+      expect(controller.signal.aborted).toBe(true);
+      expect(
+        (await fs.readdir(path.dirname(indexPath))).filter((name) =>
+          name.startsWith(`${path.basename(indexPath)}.memory-reindex-`),
+        ),
+      ).toEqual([]);
+      if (phase !== "accepted publication") {
+        vi.restoreAllMocks();
+        await memoryManager.close();
+        const retry = await openManager(cfg, new AbortController().signal);
+        await retry.sync({ reason: "cli", force: true });
+        expect(
+          queryRows(published, "SELECT text FROM memory_index_chunks ORDER BY text").map(
+            (row) => row.text,
+          ),
+        ).toEqual(replacements.toSorted());
+      }
+    },
+  );
 
   it("retries both sources without force after a late shadow failure", async () => {
     const sessionsDir = resolveSessionTranscriptsDirForAgent("main");

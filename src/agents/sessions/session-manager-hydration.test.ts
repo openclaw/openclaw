@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { StatementSync } from "node:sqlite";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
@@ -50,7 +51,7 @@ function canonicalTarget(
 
 async function seedHistory(target: ReturnType<typeof canonicalTarget>, text: string) {
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-  return SessionManager.open(target).appendMessage(makeUserMessage(text, 1));
+  await SessionManager.open(target).appendMessageAsync(makeUserMessage(text, 1));
 }
 
 function expectMessages(manager: SessionManager, ...messages: unknown[]) {
@@ -796,3 +797,22 @@ it.each(["canonical", "custom"])(
     });
   },
 );
+
+it("keeps the canonical session id when the persisted header carries a foreign id", async () => {
+  await withOpenClawTestState({ label: "foreign-header-id" }, async (state) => {
+    const target = canonicalTarget(state, "foreign-header-id");
+    await seedHistory(target, "hello");
+    const seeded = await SessionManager.openAsync(target);
+    const events = seeded.getPersistedEntries();
+    for (const [index, entry] of events.entries()) {
+      if (isRecord(entry) && entry.type === "session") {
+        events[index] = { ...entry, id: "foreign-header-session-id" };
+      }
+    }
+    await replaceTranscriptEvents(target, events);
+    const reopened = await SessionManager.openAsync(target);
+    expect(reopened.getHeader()?.id).toBe("foreign-header-session-id");
+    expect(reopened.getSessionId()).toBe(target.sessionId);
+    await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
+  });
+});

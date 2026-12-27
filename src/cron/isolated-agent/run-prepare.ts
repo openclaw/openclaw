@@ -157,6 +157,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     agentSessionKey,
     sourceSessionKey,
     permissionSourceSessionKey,
+    depthSourceSessionKey,
   } = resolveCronRunSessionKeys({
     job: input.job,
     sessionKey: input.sessionKey,
@@ -205,6 +206,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       sessionKey: agentSessionKey,
       sourceSessionKey,
       permissionSourceSessionKey,
+      depthSourceSessionKey,
       skillLibrarySelections: input.job.skillLibrarySelections,
       agentId,
       nowMs: now,
@@ -352,11 +354,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         input,
         agentCfg,
         sessionKey: agentSessionKey,
+        runSessionKey,
         cronSession,
         defaultWorkspaceDir: modelOwner.workspaceDir,
         sessionPreparationEffect,
         isFastTestEnv: params.isFastTestEnv,
         childParent: input.occurrence.childParent,
+        admitRequester: () => input.occurrence.admitRequester({ agentId, operatorAuthority }),
       });
       workspaceLease = selectedWorkspace.lease;
       const workspaceDir = selectedWorkspace.workspaceDir;
@@ -483,6 +487,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             provider,
             model,
             modelApi,
+            modelSupportsTools:
+              catalogModel?.compat?.supportsTools ?? configuredModel?.compat?.supportsTools,
             modelBaseUrl:
               catalogModel?.baseUrl ?? configuredModel?.baseUrl ?? configuredProvider?.baseUrl,
             modelParams: catalogModel?.params ?? configuredModel?.params,
@@ -685,6 +691,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             cwd: selectedWorkspace.cwd,
             workspaceLease,
             commandBody,
+            workspaceNotice: selectedWorkspace.notice,
             inputProvenance:
               agentPayload && !isExternalHook
                 ? ({

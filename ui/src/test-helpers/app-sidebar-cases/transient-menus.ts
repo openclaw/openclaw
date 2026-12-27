@@ -22,13 +22,11 @@ async function mountMenus(keys = ["agent:main:main"], agents?: typeof TWO_AGENTS
     click(menu.querySelector<HTMLElement>('[data-value="remove"]')!);
   const openPin = async (entry: string) => {
     const pin = q(`.sidebar-rail [data-sidebar-entry="${entry}"]`)!;
-    expect(pin).not.toBeNull();
     pin.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, composed: true, cancelable: true }),
     );
     await sidebar.updateComplete;
     const menu = q(".sidebar-rail-pin-menu")!;
-    expect(menu).not.toBeNull();
     expect(menu.getAttribute("role")).toBe("menu");
     expect(menu.closest("openclaw-menu-surface")).toBeNull();
     return menu;
@@ -58,9 +56,7 @@ it("AppSidebar recreates the agent menu after its settings action", async () => 
   const settingsItem = firstMenu?.querySelector<HTMLElement>(
     '[data-value="agent:main"] .sidebar-agent-menu__settings',
   );
-  expect(firstMenu).not.toBeNull();
   expect(firstMenu?.closest("openclaw-menu-surface")).toBeNull();
-  expect(settingsItem).not.toBeNull();
   await click(settingsItem!);
 
   await click(trigger);

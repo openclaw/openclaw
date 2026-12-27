@@ -22,7 +22,8 @@ export const googlechatSetupAdapter = createPatchedAccountSetupAdapter<GoogleCha
     whenNotUseEnv: [
       {
         someOf: ["token", "tokenFile"],
-        message: "Google Chat requires --token (service account JSON) or --token-file.",
+        message:
+          "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
       },
     ],
   }),

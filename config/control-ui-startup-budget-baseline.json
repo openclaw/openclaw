@@ -1,0 +1,5 @@
+{
+  "startupJsGzipBytes": 92574,
+  "reason": "PR #215071: approved 1,013 B capability-first HTTP auth cost; matched base 91,727 B and candidate 92,740 B; existing growth allowance unchanged",
+  "updatedAt": "2026-12-07"
+}

@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveLoadedSessionThreadInfo } from "../../channels/plugins/session-thread-info-loaded.js";
+import { getGroupThreadTurn } from "../group-thread-context.js";
 import type { MsgContext } from "../templating.js";
 
 export function isSlackDirectRoutedThreadTurn(
@@ -29,9 +30,9 @@ export function resolveRoutedDeliveryThreadId(params: {
   ctx: MsgContext;
   sessionKey?: string;
 }): string | number | undefined {
-  return (
-    params.ctx.MessageThreadId ??
-    params.ctx.TransportThreadId ??
-    resolveLoadedSessionThreadInfo(params.sessionKey).threadId
-  );
+  const threadId = params.ctx.MessageThreadId ?? params.ctx.TransportThreadId;
+  if (getGroupThreadTurn() && normalizeChatType(params.ctx.ChatType) !== "direct") {
+    return threadId;
+  }
+  return threadId ?? resolveLoadedSessionThreadInfo(params.sessionKey).threadId;
 }

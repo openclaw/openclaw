@@ -178,6 +178,7 @@ export function registerManagedWorktreeSpawnCases(
         let projectId = "";
         const git = (...args: string[]) => gitAt(repository, ...args);
         const preparationStarted = createDeferred();
+        let runSetupScript: boolean | undefined;
         const releasePreparation = createDeferred();
         const modelStarted = createDeferred();
         const modelResult = createDeferred<EmbeddedAgentRunResult>();
@@ -254,6 +255,7 @@ export function registerManagedWorktreeSpawnCases(
           const allocation = vi
             .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
             .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
+              runSetupScript = params.runSetupScript;
               preparationStarted.resolve();
               await releasePreparation.promise;
               return allocate(this, params);
@@ -332,6 +334,7 @@ export function registerManagedWorktreeSpawnCases(
             signal,
           );
         await enter(preparationStarted.promise, "workspace preparation");
+        expect(runSetupScript).toBe(false);
         releasePreparation.resolve();
         try {
           await enter(modelStarted.promise, "model entry");

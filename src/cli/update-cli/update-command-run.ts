@@ -562,8 +562,16 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
       "Immutable installations require the native immutable openclaw update entry point.",
     );
   }
-  if (opts.sha !== undefined && installKind !== "git") {
-    throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
+  if (opts.sha !== undefined) {
+    if (installKind !== "git") {
+      throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
+    }
+    const { resolveTargetKind } = await import("../../update/target.js");
+    if (resolveTargetKind(installKind, requestedChannel ?? undefined) === "package") {
+      throw new Error(
+        `--sha cannot be used with --channel ${requestedChannel} because it switches to a package install.`,
+      );
+    }
   }
   if (!postCoreUpdateResume && opts.dryRun !== true && isGatewayExternallySupervised()) {
     throw new Error(formatExternalSupervisorUpdateRequired());

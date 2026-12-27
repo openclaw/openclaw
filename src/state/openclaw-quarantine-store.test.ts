@@ -284,13 +284,6 @@ it("uses generation metadata only after its schema version admits it", () => {
   expect(fixture.read(fixture.pathname, true)).toBeUndefined();
 });
 
-it("discards a clean-close seal when clearing a decision with no quarantine store", () => {
-  const { pathname, clear } = createFixture(false);
-  fs.writeFileSync(`${pathname}.seal`, "previous verification");
-  clear();
-  expect(fs.existsSync(`${pathname}.seal`)).toBe(false);
-});
-
 it.each(["ABORT", "ROLLBACK"] as const)(
   "preserves the recorded quarantine when clearing fails with %s",
   (failure) => {

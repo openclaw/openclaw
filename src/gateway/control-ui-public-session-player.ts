@@ -14,6 +14,10 @@ import {
   publicSessionTitle,
 } from "./control-ui-public-session-card-input.js";
 import {
+  PUBLIC_SESSION_PREVIEW_START_SCRIPT,
+  publicSessionPreviewPath,
+} from "./control-ui-public-session-preview.js";
+import {
   isPublicSessionShareActive,
   readPublicSessionShareTitle,
 } from "./control-ui-public-session-read.js";
@@ -22,8 +26,10 @@ import { resolveByteResponse, writeByteHeaders } from "./http-byte-range.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-const PLAYER_CSP =
-  "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors https://x.com https://*.x.com https://twitter.com https://*.twitter.com";
+const START_SCRIPT_HASH = createHash("sha256")
+  .update(PUBLIC_SESSION_PREVIEW_START_SCRIPT)
+  .digest("base64");
+const PLAYER_CSP = `default-src 'none'; img-src 'self'; media-src 'self'; script-src 'sha256-${START_SCRIPT_HASH}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors https://x.com https://*.x.com https://twitter.com https://*.twitter.com`;
 const PNG_HEADER = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 
 export async function getPublicSessionCardMedia(
@@ -207,7 +213,7 @@ export async function servePublicSessionPlayerAsset(params: {
         return Buffer.from(asset === "clip.mp4" ? media.video : media.poster);
       }
       const urls = publicSessionPlayerUrls(params, media);
-      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${escapeHtml(media.title)}</title><style>html,body,video{width:100%;height:100%;margin:0;background:black}video{display:block;object-fit:contain}</style></head><body><video controls playsinline muted preload="metadata" poster="${escapeHtml(urls.posterUrl)}" src="${escapeHtml(urls.videoUrl)}"></video></body></html>`;
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${escapeHtml(media.title)}</title><style>html,body,video{width:100%;height:100%;margin:0;background:black}video{display:block;object-fit:contain}</style></head><body><video controls playsinline muted preload="none" data-public-preview aria-label="${escapeHtml(media.title)}" poster="${publicSessionPreviewPath(urls.posterUrl)}" src="${publicSessionPreviewPath(urls.videoUrl)}"></video><script>${PUBLIC_SESSION_PREVIEW_START_SCRIPT}</script></body></html>`;
     },
     consume: (representation) =>
       withReadySessionRows(projection, queries, () => {

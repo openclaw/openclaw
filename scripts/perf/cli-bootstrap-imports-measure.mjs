@@ -49,10 +49,6 @@ try {
     baselinePath,
     baselineSource
       .toString()
-      .replace(
-        'import { checkWorkerModuleBudget } from "./check-worker-module-budget.mjs";',
-        'import { checkWorkerImports as checkWorkerModuleBudget } from "./check-worker-imports.mjs";',
-      )
       .replace("./lib/javascript-statements.mjs", `./lib/${path.basename(baselineHelperPath)}`),
     { flag: "wx" },
   );

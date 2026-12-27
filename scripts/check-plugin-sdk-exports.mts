@@ -8,14 +8,22 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { reportLimitViolations } from "./lib/check-limits.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import {
+  MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES,
+  PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES,
+  evaluatePluginSdkDeclarationBudget,
+  isPrivateQaPluginSdkBuild,
+} from "./lib/plugin-sdk-declaration-budget.mts";
 import { publicPluginSdkEntrypoints, publicPluginSdkSubpaths } from "./lib/plugin-sdk-entries.mts";
 import { findUndeclaredBundlerHelperDtsExports } from "./lib/sanitize-bundler-helper-dts-exports.mts";
 
@@ -40,9 +48,8 @@ const requiredSubpathExports: Record<string, string[]> = {
   ],
 };
 
-const privateRuntimeConsumers =
-  process.env.OPENCLAW_BUILD_PRIVATE_QA === "1"
-    ? `import { SessionManager, type SessionEntry } from "openclaw/plugin-sdk/agent-sessions";
+const privateRuntimeConsumers = isPrivateQaPluginSdkBuild(process.env)
+  ? `import { SessionManager, type SessionEntry } from "openclaw/plugin-sdk/agent-sessions";
 import type { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 
 type RecoveryDeliver = NonNullable<Parameters<typeof drainPendingDeliveries>[0]["deliver"]>;
@@ -56,7 +63,7 @@ sessionManager.persist(sessionEntry);
 sessionManager.persist(sessionEntry, {});
 // @ts-expect-error Persist still requires a complete session entry.
 sessionManager.persist({});`
-    : "";
+  : "";
 
 let missing = 0;
 
@@ -601,6 +608,38 @@ while (declarationQueue.length > 0) {
       );
       missing += 1;
     }
+  }
+}
+
+if (!isPrivateQaPluginSdkBuild(process.env)) {
+  const declarationBytes = Array.from(declarationPaths).reduce<number>(
+    (total, dtsPath) => total + statSync(dtsPath).size,
+    0,
+  );
+  const declarationBudget = evaluatePluginSdkDeclarationBudget({ declarationBytes });
+  if (declarationBudget.shouldFail) {
+    if (
+      reportLimitViolations(
+        [
+          {
+            file: "scripts/lib/plugin-sdk-declaration-budget.mts",
+            title: "Plugin SDK declaration size budget",
+            message: `PLUGIN SDK DTS TOO LARGE: ${declarationBytes} bytes exceeds the ${declarationBudget.budgetBytes}-byte budget by ${declarationBytes - declarationBudget.budgetBytes} bytes. Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance. Keep plugin SDK declarations in the canonical unified tsdown graph.`,
+          },
+        ],
+        process.env,
+        {
+          enforceInGitHubActions:
+            process.env.OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET === "1",
+        },
+      )
+    ) {
+      missing += 1;
+    }
+  } else {
+    console.log(
+      `Public plugin SDK declaration graph: ${declarationBytes}/${declarationBudget.budgetBytes} bytes (${MAX_PUBLIC_PLUGIN_SDK_DECLARATION_BYTES}-byte ratchet + ${PLUGIN_SDK_DECLARATION_OUTPUT_VARIANCE_BYTES}-byte output variance).`,
+    );
   }
 }
 

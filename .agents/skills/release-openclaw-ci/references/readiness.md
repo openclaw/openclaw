@@ -26,7 +26,7 @@ Optional diagnosis, **not** a prerequisite, checklist, or release gate:
 
 ## Continuous release readiness
 
-- Scheduled main validation: every **3 hours at :07 UTC**; seals a direct-root manifest and per-child receipts for exact main SHA.
+- Scheduled main validation runs at **06:07 and 18:07 UTC on Boat** and every **3 hours at :07 UTC** on other backends. It seals a direct-root manifest and per-child receipts for the exact main SHA.
 - Same-day cut: land version/changelog train on main before the scheduled run; cut `release/YYYY.M.PATCH` at its SHA so Code SHA = validated SHA.
 - Child adoption matches exact target, role, and dispatch inputs except `dispatch_id`. Context-free `productPerformance` inputs match and are adopted.
 - Stable `--target-ref release/YYYY.M.PATCH` selects `coveragePolicy=npm-stable-v1`, `ci_release_scope=npm-stable`; main uses `full`. `normalCi`, plugin prerelease, and release checks redispatch: `target_context_ref` inputs differ, plugin/release checks add `allow_frozen_target_scenario_omissions=true`, and scope differs.
@@ -35,8 +35,8 @@ Optional diagnosis, **not** a prerequisite, checklist, or release gate:
 ## Release tooling fast lane
 
 - Add `release-fast-lane` before the triggering push: CI reads event labels; label events do not start CI. Already pushed: `gh pr ready --undo` then `gh pr ready` retriggers with current labels.
-- Eligible: canonical PR, all paths in `.github/workflows/**`, `scripts/**`, `test/scripts/**`, `.agents/skills/release-*/**`, `docs/reference/RELEASING.md`, or independently checked docs.
+- Eligible: canonical PR, all paths in `.github/workflows/**`, `scripts/**`, `test/scripts/**`, `.agents/skills/release-*/**`, `contributing/reference/RELEASING.md`, or independently checked docs.
 - Keeps `security-fast`, `check-shard` (lint, prod/test types, guards, dependencies, npm lock), changed-docs `check-docs`, and changed Node rows. Planner compact-packing full-plan proof narrows to those rows.
-- Skips contracts, repository checks, bundled protocol, Bun launcher, additional checks, build artifacts (unless changed rows need `dist`), Control UI, Windows/macOS/iOS/Android, i18n, and skills. Preflight summary lists skips under "Release fast lane".
+- Skips contracts, baseline ratchets, bundled protocol, Bun launcher, additional checks, build artifacts (unless changed rows need `dist`), Control UI, Windows/macOS/iOS/Android, i18n, and skills. Preflight summary lists skips under "Release fast lane".
 - Declined for out-of-scope/global-Node inputs, forks, push/dispatch, or docs-only: warn and retain ordinary selection. Every selected lane must pass; hourly full main CI covers merged results.
 - Label changes only CI selection. [Native maintainer workflow](../../openclaw-pr-maintainer/references/landing.md) still owns review/landing; fork heads are declined.

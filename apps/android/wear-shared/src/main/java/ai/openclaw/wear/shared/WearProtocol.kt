@@ -64,6 +64,7 @@ enum class WearProxyCapability(
   val wireValue: String,
 ) {
   ReplyText(wireValue = "reply-text"),
+  ChatHistoryInputReceipt(wireValue = "chat-history-input-receipt"),
   AgentControls(wireValue = "agent-controls"),
   GatewayControls(wireValue = "gateway-controls"),
   ModelControls(wireValue = "model-controls"),

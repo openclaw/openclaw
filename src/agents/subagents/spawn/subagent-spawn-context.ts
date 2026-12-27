@@ -41,6 +41,7 @@ export async function prepareSubagentSessionContext(params: {
   targetAgentId: string;
   requesterInternalKey: string;
   childSessionKey: string;
+  signal?: AbortSignal;
 }): Promise<PreparedSpawnContext> {
   if (params.contextMode === "isolated") {
     return { status: "ok", mode: "isolated" };
@@ -72,11 +73,13 @@ export async function prepareSubagentSessionContext(params: {
     );
     const forkedResult = await forkSessionEntryFromParent({
       commitGuard: params.assertActive,
+      config: params.cfg,
       storePath: childTarget.readSource?.path ?? childTarget.storePath,
       parentSessionKey: parentTarget.canonicalKey,
       parentStoreKeys: parentTarget.storeKeys,
       sessionKey: childTarget.canonicalKey,
       sessionStoreKeys: childTarget.storeKeys,
+      signal: params.signal,
       agentId: params.requesterAgentId,
       entryPatch: {
         preserveVisibility: true,

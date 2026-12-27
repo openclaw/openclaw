@@ -268,8 +268,8 @@ suite.define(() => {
             };
           }),
         ).toEqual({ belowHeader: true, centerOffset: 0, onTop: true, lanesBelow: true });
-        expect(await status.locator(".chat-pane__connection-state").textContent()).toMatch(
-          / · Saved conversation$/,
+        expect(await status.locator(".chat-pane__connection-state").textContent()).toBe(
+          "Connecting",
         );
         await capture("slow");
         await page.clock.resume();

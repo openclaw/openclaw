@@ -39,6 +39,17 @@ describe("cron delivery outcomes", () => {
     });
   });
 
+  it("delivers a notice before the reply without selecting it as the result", () => {
+    const notices = [{ text: "Workspace conflict" }];
+    const reply = { text: "Report sent." };
+    const replied = resolveCronPayloadOutcome({ payloads: [reply], notices });
+    expect(replied.deliveryPayloads).toEqual([...notices, reply]);
+    expect(replied.outputText).toBe("Report sent.");
+    const quiet = resolveCronPayloadOutcome({ payloads: [], notices });
+    expect(quiet.deliveryPayloads).toEqual([]);
+    expect(quiet.outputText).toBeUndefined();
+  });
+
   it("keeps media visible even when its text is a silent acknowledgement", () => {
     const payload = { text: "NO_REPLY", mediaUrl: "https://example.com/update.png" };
     const outcome = resolveCronPayloadOutcome({ payloads: [payload] });

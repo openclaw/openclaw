@@ -524,7 +524,7 @@ export async function writeConfigFileFromContext(
     await options.beforeCommit?.();
     prepareRootPluginCohortIntent(snapshot, pathProof.snapshot, json, writeGuard.assertCurrent);
     const healthBaselineCapture = databaseAccessAllowed
-      ? await captureConfigHealthBaselineForWrite(deps, configPath)
+      ? await captureConfigHealthBaselineForWrite(deps, configPath, snapshot)
       : null;
     const publish = () => {
       options.assertBeforePublish?.();
@@ -556,7 +556,6 @@ export async function writeConfigFileFromContext(
     );
     const healthBaselineCompensation = await withConfigWriteState(acceptedStateSelection, () =>
       advanceConfigHealthBaselineForAcceptedWrite(deps, healthBaselineCapture, {
-        sourceSnapshot: snapshot,
         raw: json,
         parsed: stampedOutputConfig,
         resolved: sourceConfigForPreflight,

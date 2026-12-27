@@ -500,10 +500,12 @@ describe("system prompt series", () => {
   });
 
   it("replaces duplicate-heading groups without ambiguous partial removals", () => {
-    project("First.\n## File\nOne.\n## File\nTwo.");
-    const next = project("Second.\n## File\nChanged.\n## File\nTwo.");
+    project("First.\n## File\nOne.\n## Rules\nKeep this.\n## File\nTwo.");
+    const current = "Second.\n## File\nChanged.\n## Rules\nKeep this.\n## File\nTwo.";
+    const next = project(current);
     expect(next.update?.content).toContain("Second.\n");
     expect(next.update?.content).toContain("## File\nChanged.\n## File\nTwo.");
+    expect(project(current).updateFor([next.update!])).toBeUndefined();
     const partial = project("Second.\n## File\nTwo.");
     expect(partial.update?.content).toContain("Section order changed.");
     expect(project("Second.\n## File\nTwo.").update).toBeUndefined();
@@ -1227,6 +1229,21 @@ describe("session tool surface", () => {
     expect(surface([current], entries, routeKey, policy)[0]?.parameters).toMatchObject({
       properties: { readReceipt: { type: "string" } },
     });
+  });
+
+  it("ties the pin to a history limit only while one is set", () => {
+    const policy = (maxActiveTranscriptBytes?: number | string) =>
+      resolveSessionToolPolicyDigest(
+        { agents: { defaults: { compaction: { maxActiveTranscriptBytes } } } },
+        "main",
+      );
+    const shipped = "7a2d5c3f017b26bc99f12b36c39fb00c8502b1b9ea1b192bfe3123354d8a6c0d";
+    expect(resolveSessionToolPolicyDigest({}, "main")).toBe(shipped);
+    expect(policy()).toBe(shipped);
+    expect(policy(0)).toBe(shipped);
+    expect(policy("64kb")).not.toBe(shipped);
+    expect(policy("64kb")).toBe(policy(64 * 1024));
+    expect(policy("64kb")).not.toBe(policy("128kb"));
   });
 
   it("starts one new pin after an upgrade changes the tool policy digest", async () => {

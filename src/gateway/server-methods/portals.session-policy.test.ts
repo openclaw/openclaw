@@ -23,6 +23,7 @@ import {
 } from "../worker-environments/portal-node-carrier.test-support.js";
 import * as support from "../worker-environments/service.test-support.js";
 import { portalHandlers } from "./portals.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 describe("session Portal RPC policy admission", () => {
   it.each(["operator.write", "operator.sessions.write"])(
@@ -62,15 +63,11 @@ describe("session Portal RPC policy admission", () => {
           "locked-preview",
         );
         await request;
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "FORBIDDEN",
-            message: expect.stringContaining("locked model selection"),
-            details: { code: "SESSION_RESOURCE_TOOL_POLICY" },
-          }),
-        );
+        expectRpcError(respond, {
+          code: "FORBIDDEN",
+          message: expect.stringContaining("locked model selection"),
+          details: { code: "SESSION_RESOURCE_TOOL_POLICY" },
+        });
         expect(handler).not.toHaveBeenCalled();
       }),
   );

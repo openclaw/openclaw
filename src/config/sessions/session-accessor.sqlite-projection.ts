@@ -395,22 +395,44 @@ export async function applySessionEntryLifecycleMutation(
       };
     }
 
-    const { archivedTranscripts: maintenanceArchivedTranscripts, ...maintenance } =
-      await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
-        resolved,
-        committed.maintenancePlans,
-        { deletedEntriesBeforeMaintenance: preparedWrite.deletedEntries },
-      );
+    const {
+      archivedTranscripts: maintenanceArchivedTranscripts,
+      archivePublicationError,
+      ...maintenance
+    } = await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+      resolved,
+      committed.maintenancePlans,
+      { deletedEntriesBeforeMaintenance: preparedWrite.deletedEntries },
+    );
     let publishedRemovalTranscripts: SessionLifecycleArchivedTranscript[] = [];
-    try {
-      if (committed.publishArchives) {
+    let publicationFailure = archivePublicationError;
+    if (committed.publishArchives) {
+      try {
         publishedRemovalTranscripts = await publishSessionStateArchives(
           resolved,
           committed.archivedTranscripts,
         );
+        publicationFailure = undefined;
+      } catch (error) {
+        if (params.captureArtifactCleanupError === "publication") {
+          publicationFailure = archivePublicationError
+            ? new AggregateError(
+                [archivePublicationError, error],
+                "Session archive publication failed",
+              )
+            : new Error("Session archive publication failed", { cause: error });
+        } else {
+          captureArtifactCleanupError(error);
+        }
       }
-    } catch (error) {
-      captureArtifactCleanupError(error);
+    }
+    if (publicationFailure) {
+      maintenance.maintenanceError = maintenance.maintenanceError
+        ? new AggregateError(
+            [maintenance.maintenanceError, publicationFailure],
+            "Session maintenance failed",
+          )
+        : publicationFailure;
     }
     const archivedTranscripts = [...publishedRemovalTranscripts, ...maintenanceArchivedTranscripts];
     const afterCount =

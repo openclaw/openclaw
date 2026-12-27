@@ -241,6 +241,7 @@ async function requestOpenAISpeech(
       body: requestBody,
     },
     timeoutMs,
+    signal: req.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
     capture: false,
     pinDns: debugProxyFetchPatchInstalled ? false : undefined,

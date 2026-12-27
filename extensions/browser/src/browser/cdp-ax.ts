@@ -32,7 +32,6 @@ type CdpMethod = Parameters<typeof playwrightCdpSend>[0];
 export type CdpProtocolSend = <Method extends CdpMethod>(
   method: Method,
   params?: Parameters<typeof playwrightCdpSend<Method>>[1],
-  sessionId?: string,
 ) => Promise<unknown>;
 export type AriaSnapshotNode = {
   ref: string;

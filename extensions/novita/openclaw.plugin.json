@@ -1,6 +1,8 @@
 {
   "id": "novita",
   "categories": ["models"],
+  "homepage": "https://novita.ai/",
+  "termsOfServiceUrl": "https://novita.ai/legal/terms-of-service",
   "activation": {
     "onStartup": false
   },

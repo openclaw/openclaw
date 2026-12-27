@@ -24,7 +24,10 @@ import * as commandRun from "./update-command-run.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 import { updateCommand } from "./update-command.js";
 
-vi.mock("../../version.js", () => ({ VERSION: "2026.9.7" }));
+vi.mock(import("../../version.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  VERSION: "2026.9.7",
+}));
 
 const { fixture } = installFreshUpdateFixture();
 
@@ -145,12 +148,18 @@ it.each([
   const spawn = vi
     .spyOn(exec, "runCommandWithTimeout")
     .mockImplementation(async (argv, options) => {
-      expect(argv.slice(0, 2)).toEqual(["/selected/npm", "view"]);
+      if (argv.includes("registry")) {
+        return createCommandResult({ stdout: env.NPM_CONFIG_REGISTRY });
+      }
+      const view = argv.indexOf("view");
+      if (manager === "npm") {
+        expect(argv.slice(0, view)).toEqual(["/selected/npm"]);
+      }
       expect(typeof options === "number" ? undefined : options.env?.NPM_CONFIG_REGISTRY).toBe(
         env.NPM_CONFIG_REGISTRY,
       );
       return createCommandResult({
-        stdout: JSON.stringify(respond(argv[2]!.split("@").at(-1)!)),
+        stdout: JSON.stringify(respond(argv[view + 1]!.split("@").at(-1)!)),
       });
     });
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
@@ -182,8 +191,10 @@ it.each([
     }
     const result = override ? undefined : await pending;
     expect(requests).toEqual(entry.requests);
-    expect(spawn).toHaveBeenCalledTimes(manager === "npm" ? entry.requests.length : 0);
-    expect(fetch).toHaveBeenCalledTimes(manager === "pnpm" ? entry.requests.length : 0);
+    const exactLookups = entry.name === "moving override" ? 1 : 0;
+    const views = spawn.mock.calls.filter(([argv]) => argv.includes("view"));
+    expect(views).toHaveLength(entry.requests.length - exactLookups);
+    expect(fetch).toHaveBeenCalledTimes(exactLookups);
     if (override) {
       expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
     } else if (entry.name === "tarball") {
@@ -387,6 +398,17 @@ it.each([
   },
 );
 
+it.each(["stable", "beta"])("rejects --sha before looking up the %s package", async (channel) => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  await expect(
+    updateCommand({ dryRun: true, json: true, channel, sha: "a".repeat(40) }),
+  ).rejects.toThrow(`--sha cannot be used with --channel ${channel}`);
+  expect(updateCheck.resolveNpmChannelTag).not.toHaveBeenCalled();
+  expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+});
+
 it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
   await git(fixture.root, "init", "-q", "-b", "operator");
   await git(fixture.root, "add", "package.json");
@@ -401,12 +423,14 @@ it("previews a local SHA downgrade against the serving release on an untracked b
     root: fixture.root,
     version: "2026.10.1",
   });
-  await updateCommand({ dryRun: true, json: true, restart: false, sha });
-  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-    currentVersion: "2026.10.1",
-    targetVersion: "2026.9.3",
-    downgradeRisk: true,
-  });
+  for (const restart of [false, true]) {
+    await updateCommand({ dryRun: true, json: true, restart, sha });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+      currentVersion: "2026.10.1",
+      targetVersion: "2026.9.3",
+      downgradeRisk: true,
+    });
+  }
   const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
   await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
   const tag = await git(fixture.root, "rev-parse", "refs/tags/older");
