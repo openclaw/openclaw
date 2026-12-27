@@ -217,6 +217,12 @@ describe("plugin npm preflight evidence", () => {
         artifacts: mode === "ambiguous" ? [artifact, { ...artifact, id: 92 }] : [artifact],
       }),
     );
+    writeExecutable(join(cwd, "timeout"), [
+      "#!/bin/sh",
+      '[ "$1" -gt 0 ] && [ "$1" -le 8400 ] || exit 2',
+      "shift",
+      'exec "$@"',
+    ]);
     writeExecutable(join(cwd, "sleep"), ["#!/bin/sh", 'echo "sleep $1" >> calls']);
     writeExecutable(join(cwd, "gh"), [
       "#!/bin/sh",
