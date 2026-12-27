@@ -157,6 +157,7 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            checkpointTurnId: params.runId,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,

@@ -118,7 +118,11 @@ type FallbackNoticeState = {
 };
 
 type MemoryFlushState =
-  | { kind: "succeeded"; compactionCount: number }
+  | {
+      kind: "succeeded";
+      compactionCount: number;
+      confirmed?: true;
+    }
   | {
       kind: "failed";
       compactionCount?: number;

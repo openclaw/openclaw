@@ -254,17 +254,21 @@ it.each([
           await waitForSessionMaintenance(sessionKey);
           expect(loadSessionEntry(target)?.memoryFlush?.kind).toBe("succeeded");
         } else {
-          const result = await runMemoryFlushIfNeeded({
+          const params = {
             cfg: config,
-            ...(arm === "overflow" ? { recoveryContextTokenBudget: 64_000 } : {}),
             defaultModel: provider + "/" + model,
             sessionEntry: entry,
             sessionStore: { [sessionKey]: entry },
             sessionKey,
             storePath: target.storePath,
-            resolvedVerboseLevel: "off",
+            resolvedVerboseLevel: "off" as const,
             followupRun,
-          });
+          };
+          const result = await runMemoryFlushIfNeeded(
+            arm === "overflow"
+              ? { ...params, recoveryContextTokenBudget: 64_000, checkpointTurnId: "turn" }
+              : params,
+          );
           expect(result.outcome).toBe("completed");
         }
         const [, source, flush, refusal] = requests;

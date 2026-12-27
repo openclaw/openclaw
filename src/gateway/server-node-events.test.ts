@@ -954,6 +954,17 @@ describe("agent request events", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it("gives each agent request on a session its own checkpoint turn ID", async () => {
+    const { request } = nodeFixture("node-turns");
+    await request();
+    await request();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    const [first, second] = dispatch.mock.calls.map(([opts]) => opts);
+    expect(first).toMatchObject({ checkpointTurnId: expect.any(String) });
+    expect(second).toMatchObject({ checkpointTurnId: expect.any(String) });
+    expect(first?.checkpointTurnId).not.toBe(second?.checkpointTurnId);
+  });
+
   it.each([false, true])(
     "uses the complete stored route and Gateway receipt despite node overrides (available: %s)",
     async (available) => {

@@ -76,19 +76,25 @@ type FlushOverrides = Required<
 
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
-  return await runMemoryFlushIfNeeded({
+  const { recoveryContextTokenBudget, checkpointTurnId = "turn", ...rest } = overrides;
+  const params = {
     defaultModel,
-    resolvedVerboseLevel: "off",
+    resolvedVerboseLevel: "off" as const,
     sessionEntry,
     sessionStore: { [overrides.sessionKey]: sessionEntry },
-    ...overrides,
+    ...rest,
     cfg: withTestModelContextTokens({
       cfg: overrides.cfg ?? {},
       followupRun: overrides.followupRun,
       defaultModel,
       contextTokens: 100_000,
     }),
-  });
+  };
+  return await runMemoryFlushIfNeeded(
+    recoveryContextTokenBudget === undefined
+      ? params
+      : { ...params, recoveryContextTokenBudget, checkpointTurnId },
+  );
 }
 
 describe("provider-owned memory flush", () => {
@@ -384,6 +390,37 @@ describe("provider-owned memory flush", () => {
     expect(requireEmbeddedAgentCall(2).memoryFlushTools?.flushId).toBe(firstId);
     expect(requireEmbeddedAgentCall(2).sessionKey).not.toBe(requireEmbeddedAgentCall(0).sessionKey);
     expect(requireEmbeddedAgentCall(3).memoryFlushTools?.flushId).not.toBe(firstId);
+  });
+
+  it("keys checkpoints after an after-reply flush by source turn", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    runEmbeddedAgentMock.mockImplementation(persist);
+    const afterReply = await runDefaultMemoryFlush(entry, overrides);
+    expect(afterReply.outcome).toBe("completed");
+    const checkpoint = {
+      ...overrides,
+      recoveryContextTokenBudget: 8_192,
+      checkpointTurnId: "jumping-turn",
+    };
+    runEmbeddedAgentMock.mockRejectedValueOnce(new Error("model unavailable"));
+    expect((await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint)).outcome).toBe(
+      "failed",
+    );
+    runEmbeddedAgentMock.mockImplementation(persist);
+    const retried = await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint);
+    expect(retried.outcome).toBe("completed");
+    const laterCheckpoint = { ...checkpoint, checkpointTurnId: "later-turn" };
+    expect((await runDefaultMemoryFlush(retried.sessionEntry!, laterCheckpoint)).outcome).toBe(
+      "completed",
+    );
+
+    const afterReplyId = requireEmbeddedAgentCall(0).memoryFlushTools?.flushId;
+    const checkpointId = requireEmbeddedAgentCall(1).memoryFlushTools?.flushId;
+    expect(checkpointId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(checkpointId).not.toBe(afterReplyId);
+    expect(requireEmbeddedAgentCall(2).memoryFlushTools?.flushId).toBe(checkpointId);
+    const laterId = requireEmbeddedAgentCall(3).memoryFlushTools?.flushId;
+    expect([afterReplyId, checkpointId]).not.toContain(laterId);
   });
 
   it.each([

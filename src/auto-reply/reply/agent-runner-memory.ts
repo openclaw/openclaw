@@ -57,6 +57,7 @@ import {
 import {
   estimatePromptTokensForMemoryFlush,
   hasAlreadyFlushedForCurrentCompaction,
+  isCheckpointBlockedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
   shouldRunPreflightCompaction,
@@ -125,7 +126,12 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+  if (
+    !entry ||
+    (params.recoveryContextTokenBudget === undefined
+      ? hasAlreadyFlushedForCurrentCompaction(entry)
+      : isCheckpointBlockedForCurrentCompaction(entry))
+  ) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }

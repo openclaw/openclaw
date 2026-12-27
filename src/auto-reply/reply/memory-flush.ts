@@ -49,3 +49,13 @@ export function hasAlreadyFlushedForCurrentCompaction(
   const compactionCount = entry.compactionCount ?? 0;
   return entry.memoryFlush?.compactionCount === compactionCount;
 }
+
+export function isCheckpointBlockedForCurrentCompaction(
+  entry: Pick<SessionEntry, "compactionCount" | "memoryFlush">,
+): boolean {
+  return (
+    hasAlreadyFlushedForCurrentCompaction(entry) &&
+    entry.memoryFlush?.kind === "succeeded" &&
+    !entry.memoryFlush.confirmed
+  );
+}
