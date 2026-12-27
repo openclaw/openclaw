@@ -284,9 +284,9 @@ Retire it when the unpatched release passes the cut-short body case in
 The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
 ships in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
 Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
-socket acknowledges an empty status and delivers the next message. Keep the
-directory-only check in `extensions/whatsapp/src/session.test.ts`, which
-verifies that the listener is removed.
+socket acknowledges an empty status and delivers the next message, both live
+and after reconnecting. The directory-only check in
+`extensions/whatsapp/src/session.test.ts` verifies that the listener is removed.
 
 Before upgrading, check that the candidate connects to the
 [Crabline test server](https://github.com/openclaw/crabline/pull/410#issuecomment-7904250535).

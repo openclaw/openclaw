@@ -4,12 +4,12 @@ import {
   initAuthCreds,
   makeWASocket,
   proto,
-  type WAMessage,
+  type BaileysEventMap,
 } from "baileys";
 import { WebSocketClient } from "baileys/lib/Socket/Client/index.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 
-it("acknowledges an empty WhatsApp status and delivers the next message", async () => {
+it.each(["live", "queued"])("acks an empty status before the next %s message", async (mode) => {
   onTestFinished(() => {
     vi.restoreAllMocks();
   });
@@ -25,19 +25,29 @@ it("acknowledges an empty WhatsApp status and delivers the next message", async 
   const socket = makeWASocket({
     waWebSocketUrl: "wss://example.invalid",
     auth: {
-      creds: { ...initAuthCreds(), me: { id: "1:1@s.whatsapp.net", name: "Test" } },
+      creds: {
+        ...initAuthCreds(),
+        me: { id: "1:1@s.whatsapp.net", name: "Test" },
+        accountSyncCounter: 1,
+      },
       keys: { get: () => ({}), set: () => {} },
     },
   });
   onTestFinished(() => socket.end(undefined));
 
-  const delivered = Promise.withResolvers<WAMessage[]>();
-  socket.ev.on("messages.upsert", ({ messages }) => delivered.resolve(messages));
+  await socket.waitForConnectionUpdate(({ connection }) =>
+    Promise.resolve(connection === "connecting"),
+  );
+  const delivered = Promise.withResolvers<BaileysEventMap["messages.upsert"]>();
+  socket.ev.on("messages.upsert", delivered.resolve);
+
+  const queued = mode === "queued";
+  const attrs = queued ? { type: "text", offline: "1" } : { type: "text" };
 
   const participant = "2@lid";
   const handled = socket.ws.emit("CB:status", {
     tag: "status",
-    attrs: { id: "STATUS", from: "status@broadcast", participant, type: "text", t: "1" },
+    attrs: { ...attrs, id: "STATUS", from: "status@broadcast", participant, t: "1" },
     content: [],
   });
   expect(handled).toBe(true);
@@ -54,7 +64,7 @@ it("acknowledges an empty WhatsApp status and delivers the next message", async 
 
   socket.ws.emit("CB:message", {
     tag: "message",
-    attrs: { id: "NEXT", from: participant, type: "text", t: "2" },
+    attrs: { ...attrs, id: "NEXT", from: participant, t: "2" },
     content: [
       {
         tag: "plaintext",
@@ -63,7 +73,16 @@ it("acknowledges an empty WhatsApp status and delivers the next message", async 
       },
     ],
   });
-  expect(await delivered.promise).toMatchObject([
-    { key: { id: "NEXT", remoteJid: participant }, message: { conversation: "hi" } },
-  ]);
+  if (queued) {
+    // On reconnect Baileys buffers upserts until the server marks offline delivery complete.
+    socket.ws.emit("CB:ib,,offline", {
+      tag: "ib",
+      attrs: {},
+      content: [{ tag: "offline", attrs: { count: "2" } }],
+    });
+  }
+  expect(await delivered.promise).toMatchObject({
+    type: queued ? "append" : "notify",
+    messages: [{ key: { id: "NEXT", remoteJid: participant }, message: { conversation: "hi" } }],
+  });
 });
