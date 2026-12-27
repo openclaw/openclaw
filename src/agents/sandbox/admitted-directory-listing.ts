@@ -30,7 +30,7 @@ def list_fd(fd):
     return entries
 
 def list_directory():
-    if o_path is not None:
+    if o_path is not None and os.path.exists("/proc/self/fd"):
         parent = None
         try:
             if segments:
@@ -45,10 +45,9 @@ def list_directory():
             else:
                 fd = os.open(root, dir_flags)
             try:
-                if os.path.exists("/proc/self/fd"):
-                    entered = os.path.realpath("/proc/self/fd/%d" % fd)
-                    if entered != expected:
-                        raise OSError(errno.ENOTDIR, "directory changed")
+                entered = os.path.realpath("/proc/self/fd/%d" % fd)
+                if entered != expected:
+                    raise OSError(errno.ENOTDIR, "directory changed")
                 return list_fd(fd)
             finally:
                 os.close(fd)
@@ -73,6 +72,9 @@ try:
     entries = list_directory()
     print(json.dumps(entries))
 except OSError as error:
+    if error.errno == errno.ENOENT:
+        print("directory-missing", file=sys.stderr)
+        sys.exit(43)
     if error.errno in (errno.ENOTDIR, errno.ELOOP):
         print("directory-changed", file=sys.stderr)
         sys.exit(41)
@@ -99,6 +101,9 @@ export function admittedDirectoryListingErrorMessage(code: number, sourcePath: s
   }
   if (code === 42) {
     return `Cannot copy sandbox directory ${sourcePath}: directory is not readable by the sandbox guest; check directory permissions and retry.`;
+  }
+  if (code === 43) {
+    return `Cannot copy sandbox directory ${sourcePath}: source directory no longer exists or changed; select the current source path and retry.`;
   }
   return `Cannot copy sandbox directory ${sourcePath}: directory listing failed; verify the source directory and retry.`;
 }

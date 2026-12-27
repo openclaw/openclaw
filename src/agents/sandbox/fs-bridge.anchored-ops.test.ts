@@ -182,6 +182,7 @@ describe("sandbox fs bridge anchored ops", () => {
     { code: 127, reason: "interpreter is missing" },
     { code: 41, reason: "directory changed after authorization" },
     { code: 42, reason: "directory is not readable" },
+    { code: 43, reason: "no longer exists or changed" },
     { code: 1, reason: "directory listing failed" },
   ])("sanitizes admitted directory listing failure $code", async ({ code, reason }) => {
     await fs.mkdir(path.join(workspaceDir, "nested"), { recursive: true });
