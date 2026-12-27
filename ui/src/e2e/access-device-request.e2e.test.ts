@@ -31,6 +31,7 @@ suite.define(() => {
             expiresAtMs: now + 240_000,
           };
           let pending: typeof device | null = null;
+          let reads = 0;
           const row = { peerKey: "current", label: "Chrome on Linux", enrolledAtMs: now - 9000 };
           const inventory = {
             clawId: "synthetic-v2",
@@ -99,19 +100,37 @@ suite.define(() => {
                 "openclawId.membership": inventory,
               },
             },
-            { requestHandlers: { "openclawId.enrollment.pending": async () => ({ pending }) } },
+            {
+              requestHandlers: {
+                "openclawId.enrollment.pending": async () => {
+                  reads++;
+                  return { pending };
+                },
+              },
+            },
           );
           await page.goto(new URL("access", suite.server.baseUrl).href);
           const surface = page.locator(".ocid-access");
           await surface.getByText("Chrome on Linux", { exact: true }).waitFor();
           const section = surface.getByRole("heading", { name: "Waiting for your approval" });
           expect(await section.count()).toBe(0);
+          // Someone reading further down keeps their place and their keyboard focus.
+          await page.setViewportSize({ width: 400, height: 260 });
+          const kept = surface.getByRole("button").last();
+          await kept.focus();
+          await kept.scrollIntoViewIfNeeded();
+          const top = async () => (await kept.boundingBox())!.y;
+          const place = await top();
+          const focused = () => kept.evaluate((el) => el === document.activeElement);
+          expect(await focused()).toBe(true);
           pending = device;
           if (!member) {
             await gateway.emitGatewayEvent("openclawId.people.changed", {});
           }
           // A member's page looks every 10 seconds.
           await section.waitFor({ timeout: 20_000 });
+          expect(await focused()).toBe(true);
+          await expect.poll(async () => Math.abs((await top()) - place)).toBeLessThan(2);
           for (const width of [400, 820, 1280]) {
             await page.setViewportSize({ width, height: 900 });
             expect(await surface.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -123,12 +142,13 @@ suite.define(() => {
           await surface.getByRole("button", { name: "Review request" }).click();
           const dialog = page.getByRole("dialog", { name: "Approve another device" });
           await dialog.getByText(device.code).waitFor();
+          const readsBeforeClosing = reads;
           await dialog.getByRole("button", { name: "Close", exact: true }).click();
           await dialog.waitFor({ state: "hidden" });
           await section.waitFor();
           // Another request took its place: the button must not open that one's code instead.
           // The refresh after closing has to finish first, or the row already names the new request.
-          await page.waitForTimeout(1_000);
+          await expect.poll(() => reads).toBeGreaterThan(readsBeforeClosing);
           pending = { ...device, operationId: "another-operation", code: "WXYZ-6789" };
           await surface.getByRole("button", { name: "Review request" }).click();
           await dialog.getByText("That request has changed", { exact: false }).waitFor();

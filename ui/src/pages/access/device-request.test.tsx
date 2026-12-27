@@ -73,6 +73,8 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0,
     container,
     reviewDevice,
     settle,
+    inventories: () =>
+      harness.request.mock.calls.filter(([method]) => method === "openclawId.membership").length,
     reads: () =>
       harness.request.mock.calls.filter(([method]) => method === "openclawId.enrollment.pending")
         .length,
@@ -117,12 +119,15 @@ it("shows and drops an owner's requests when people change, without polling", as
 it("checks for a member's own requests while the page is visible, even over a slow connection", async () => {
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const view = await setup("member", null, 12_000);
+  const inventories = view.inventories();
   view.set(waiting("member", "acct-river"));
   await view.settle(40_000);
+  expect(view.inventories()).toBe(inventories);
   expect(view.container.textContent).toContain("A new device wants to use your account");
   view.set(null);
   await view.settle(40_000);
   expect(view.container.textContent).not.toContain(title);
+  expect(view.inventories()).toBe(inventories + 1);
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   await view.settle(30_000);

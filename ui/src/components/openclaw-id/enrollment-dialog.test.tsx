@@ -166,11 +166,21 @@ it("does not ask to approve again when a different request replaced the expired 
 });
 
 it("retires a request that expires while it is open", async () => {
-  const pending = { ...device(), expiresAtMs: Date.now() + 50 };
-  open(pending);
-  await shows("request expired");
-  expect(document.body.textContent).not.toContain(pending.code);
-  expect(button("Approve device")).toBeUndefined();
+  vi.useFakeTimers();
+  try {
+    const pending = device();
+    open(pending);
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(document.body.textContent).toContain(pending.code);
+    await vi.advanceTimersByTimeAsync(60_000);
+    flush();
+    expect(document.body.textContent).toContain("request expired");
+    expect(document.body.textContent).not.toContain(pending.code);
+    expect(button("Approve device")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("asks to check the clock when a live request already looks expired here", async () => {

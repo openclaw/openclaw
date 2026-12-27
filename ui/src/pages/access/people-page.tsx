@@ -102,6 +102,15 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
+  const checkPendingDevice = async (gateway: AccessRequest, isCurrent: () => boolean) => {
+    const lookup = ++pendingLookups;
+    const device = await readPendingDevice(gateway);
+    if (isCurrent() && lookup > pendingShown) {
+      pendingShown = lookup;
+      setPendingDevice(device);
+    }
+  };
+
   const read = async (isCurrent: () => boolean) => {
     try {
       const gateway = host().bindRequest();
@@ -118,13 +127,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           summary.connection?.kind === "owner")
       ) {
         // Kept apart from the inventory, so a slow answer here never delays the device list.
-        const lookup = ++pendingLookups;
-        void readPendingDevice(gateway).then((device) => {
-          if (isCurrent() && lookup > pendingShown) {
-            pendingShown = lookup;
-            setPendingDevice(device);
-          }
-        });
+        void checkPendingDevice(gateway, isCurrent);
         const inventory = await readMembership(
           gateway,
           summary.link,
@@ -198,9 +201,19 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   });
 
   // The Gateway tells only owners when people or requests change.
-  useVisiblePoll(MEMBER_REFRESH_MS, () => void observer?.refresh(), {
-    enabled: () => latest(state)?.inventory?.role === "member",
-  });
+  useVisiblePoll(
+    MEMBER_REFRESH_MS,
+    () => {
+      const waiting = pendingDevice();
+      void checkPendingDevice(host().bindRequest(), () => !disposed).then(() => {
+        // An approved device is listed only once the inventory is read again.
+        if (!disposed && waiting && !latest(pendingDevice)) {
+          void observer?.refresh();
+        }
+      });
+    },
+    { enabled: () => latest(state)?.inventory?.role === "member" },
+  );
 
   const run = async <T,>(
     target: PeopleOperationError["target"],
