@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
-import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { resolveGlobalMap, resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { PreparedGitHubToolEnvironment } from "../github-tool-identity.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
@@ -64,8 +65,23 @@ type SandboxBackendRegistrationEntry = {
   registration: RegisteredSandboxBackend;
 };
 
-function getSandboxBackendFactories(): Map<SandboxBackendId, SandboxBackendRegistrationEntry[]> {
-  return resolveGlobalMap(SANDBOX_BACKEND_FACTORIES_STATE_KEY);
+type SandboxBackendFactories = Map<SandboxBackendId, SandboxBackendRegistrationEntry[]>;
+const scopedFactories = resolveGlobalSingleton(
+  Symbol.for("openclaw.scopedSandboxBackendFactories"),
+  () => new AsyncLocalStorage<SandboxBackendFactories>(),
+);
+
+function getSandboxBackendFactories(): SandboxBackendFactories {
+  return scopedFactories.getStore() ?? resolveGlobalMap(SANDBOX_BACKEND_FACTORIES_STATE_KEY);
+}
+
+export async function withOneShotSandboxBackendFactories<T>(run: () => Promise<T>): Promise<T> {
+  const factories: SandboxBackendFactories = new Map();
+  try {
+    return await scopedFactories.run(factories, run);
+  } finally {
+    factories.clear();
+  }
 }
 
 function normalizeSandboxBackendId(id: string): SandboxBackendId {

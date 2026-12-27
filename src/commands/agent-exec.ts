@@ -274,10 +274,23 @@ export async function agentExecCommand(
         silentRuntime,
       );
     };
+    const invokeWithSandboxBackend = async () => {
+      if (!inheritInstalledPlugins) {
+        return invoke();
+      }
+      const { resolveSandboxConfigForAgent } = await import("../agents/sandbox/config.js");
+      const { mode, backend } = resolveSandboxConfigForAgent(runConfig, execAgentId);
+      const { CORE_SANDBOX_BACKEND_IDS } = await import("../agents/sandbox/config-contract.js");
+      if (mode === "off" || CORE_SANDBOX_BACKEND_IDS.has(backend)) {
+        return invoke();
+      }
+      const { withAgentExecSandboxBackend } = await import("./agent-exec-sandbox-backend.js");
+      return withAgentExecSandboxBackend({ config: runConfig, workspaceDir: cwd, backend }, invoke);
+    };
     const runWithPluginInstallRoots = () =>
       pluginInstallContext && pluginInstallRoots
-        ? pluginInstallContext.withPluginInstallRoots(pluginInstallRoots, invoke)
-        : invoke();
+        ? pluginInstallContext.withPluginInstallRoots(pluginInstallRoots, invokeWithSandboxBackend)
+        : invokeWithSandboxBackend();
     const runWithAuthScope = () =>
       opts.authEnvOnly === true
         ? withEnvOnlyAuthProfileStore(runWithPluginInstallRoots)
