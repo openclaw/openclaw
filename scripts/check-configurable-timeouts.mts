@@ -1231,6 +1231,13 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         );
     return supported ? value : undefined;
   }
+  function functionOwner(node: ts.Node) {
+    let current = node;
+    while (!ts.isSourceFile(current) && !ts.isFunctionLikeDeclaration(current)) {
+      current = current.parent;
+    }
+    return current;
+  }
   const listeners = new Map<ts.Expression, ts.CallExpression[]>();
   function isPromiseSettlement(name: ts.Identifier) {
     const parameter = checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
@@ -1313,7 +1320,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           Number(duration.text) === 0);
       if (!direct) {
         uncertain = true;
-        if (!removal || registration.end > node.pos) {
+        if (!removal || functionOwner(registration) !== functionOwner(node)) {
           continue;
         }
       }
