@@ -278,7 +278,7 @@ it.each([
       const fixture = await createAdminIngressFixture(state, "role", "discord");
       using _ = { [Symbol.dispose]: () => fixture.unregister() };
       const catalog = await prepareUserProfileCatalog();
-      using _catalog = { [Symbol.dispose]: () => catalog.release() };
+      using catalogLease = { [Symbol.dispose]: () => catalog.release() };
       registerSessionBindingAdapterV2({
         version: 2,
         channel: "discord",
