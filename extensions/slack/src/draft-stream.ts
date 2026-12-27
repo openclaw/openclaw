@@ -50,6 +50,7 @@ export function createSlackDraftStream(params: {
   resolveThreadTs?: () => string | undefined;
   replyRootSessionKey?: string;
   metadata?: MessageMetadata;
+  serializeDelete?: <T>(write: () => Promise<T>) => Promise<T>;
   warn?: (message: string) => void;
 }) {
   const maxChars = Math.min(params.maxChars ?? SLACK_TEXT_LIMIT, SLACK_TEXT_LIMIT);
@@ -187,11 +188,13 @@ export function createSlackDraftStream(params: {
     deleteMessage: async (message) => {
       message.stopTracking?.();
       if (!message.retained && !(preserveHumanReplies && message.detachedByHuman)) {
-        await deleteSlackMessage(message.channelId, message.messageId, {
-          token: params.token,
-          accountId: params.accountId,
-          ...(params.eventScope ? { client: params.eventScope.client } : {}),
-        });
+        const remove = () =>
+          deleteSlackMessage(message.channelId, message.messageId, {
+            token: params.token,
+            accountId: params.accountId,
+            ...(params.eventScope ? { client: params.eventScope.client } : {}),
+          });
+        await (params.serializeDelete ? params.serializeDelete(remove) : remove());
       }
       return true;
     },
