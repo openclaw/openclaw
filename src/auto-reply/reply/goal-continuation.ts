@@ -479,15 +479,16 @@ function matchesOwner({ turn }: ParkedGoal, owner: GoalOwner) {
   );
 }
 
+function commandRunKey(sessionKey: string, runId: string) {
+  return JSON.stringify([sessionKey, runId]);
+}
+
 function hasCommandRun(parked: ParkedGoal, runId: string, owner?: GoalOwner) {
-  const commands = resultRuns.get(parked.turn.sessionKey);
+  const commands = resultRuns.get(commandRunKey(parked.turn.sessionKey, runId));
   if (!commands) {
     return false;
   }
   for (const command of commands) {
-    if (command.runId !== runId) {
-      continue;
-    }
     const target = command.input?.target;
     const physical = target?.physicalStorePath;
     if (
@@ -768,10 +769,11 @@ export async function deliverGoalCommandResult<T>(
   command: GoalCommand,
   deliver: () => Promise<T>,
 ): Promise<T> {
-  const commands = resultRuns.get(command.sessionKey) ?? new Set<GoalCommand>();
-  if (command.runId) {
+  const key = command.runId && commandRunKey(command.sessionKey, command.runId);
+  if (key) {
+    const commands = resultRuns.get(key) ?? new Set<GoalCommand>();
     commands.add(command);
-    resultRuns.set(command.sessionKey, commands);
+    resultRuns.set(key, commands);
   }
   if (command.input) {
     commandInputs.add(command.input);
@@ -779,8 +781,11 @@ export async function deliverGoalCommandResult<T>(
   try {
     return await deliver();
   } finally {
-    if (commands.delete(command) && !commands.size) {
-      resultRuns.delete(command.sessionKey);
+    if (key) {
+      const commands = resultRuns.get(key);
+      if (commands?.delete(command) && !commands.size) {
+        resultRuns.delete(key);
+      }
     }
     if (command.input) {
       commandInputs.delete(command.input);
