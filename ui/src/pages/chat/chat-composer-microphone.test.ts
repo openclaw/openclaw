@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createApplicationTheme } from "../../app/bootstrap-theme.ts";
-import { createGatewayMetadataObserver } from "../../app/gateway-observers.ts";
 import { createGatewayStoreTestStore } from "../../app/gateway-store.test-support.ts";
+import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -386,17 +386,11 @@ function scopedVoice() {
   const client = createTestGatewayClient(request);
   const auth = { role: "operator", scopes: ["operator.admin"], recoveryScope: "first" };
   vi.spyOn(client, "auth", "get").mockReturnValue(auth);
-  const { gateway: contextGateway } = createGatewayStoreTestStore();
+  const { gateway: contextGateway, emitEvent: emit } = createGatewayHarness(client);
   const listen = vi.spyOn(contextGateway, "subscribeEvents");
-  const observer = createGatewayMetadataObserver(() => true);
-  const change = (agentId: string) => {
-    const payload = { agentId, authChanged: true };
-    const event = { type: "event", event: "chat.metadata.changed", payload } as const;
-    observer.receive(event, { client, hello: null });
-    listen.mock.lastCall?.[0](event);
-  };
+  const change = (agentId: string) => emit("chat.metadata.changed", { agentId, authChanged: true });
   const props = { gatewayClient: client, sessionKey: "agent:main:test", contextGateway };
-  return { props, request, change, focus: () => window.dispatchEvent(new Event("focus")) };
+  return { props, request, change, listen, focus: () => window.dispatchEvent(new Event("focus")) };
 }
 
 async function reconnect(v: Awaited<ReturnType<typeof mountPicker>>) {
@@ -407,14 +401,14 @@ async function reconnect(v: Awaited<ReturnType<typeof mountPicker>>) {
   }
 }
 
-it("does not discover voice over a draft on return or reconnect, but opens the picker on demand", async () => {
+it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", async (sendState) => {
   discover.mockResolvedValue(emptyDevices);
   const { props, focus, request, change } = scopedVoice();
   const v = await mountPicker({ ...props, draft: "Ready to send" });
   const item = { id: "first", text: v.props.draft, createdAt: 1, sessionKey: props.sessionKey };
   v.props.onSend = () => {
     v.props.draft = "";
-    v.props.queue = [{ ...item, sendState: "submitting" }];
+    v.props.queue = [{ ...item, sendState }];
     v.draw();
   };
   change("main");
@@ -423,49 +417,53 @@ it("does not discover voice over a draft on return or reconnect, but opens the p
   focus();
   expect(request).not.toHaveBeenCalled();
   await v.open();
+  focus();
+  await Promise.resolve();
   expect(request.mock.calls.map(([method]) => method)).toEqual(["talk.catalog", "talk.config"]);
   await v.escape();
   change("main");
   button(v.root, t("chat.runControls.sendMessage")).click();
   await waitForSolid(() => expect(v.props.draft).toBe(""));
   focus();
+  await Promise.resolve();
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it.each(["event", "reconnect"])("rechecks idle voice credentials on %s", async (via) => {
-  const { props, focus, request, change } = scopedVoice();
-  const v = await mountPicker(props);
-  const refresh = () => (via === "event" ? change("main") : reconnect(v));
-  const waveform = () => v.root.querySelector(`[aria-label="${copy("realtimeTalkCapability")}"]`);
-  await waitForSolid(() => expect(waveform()).not.toBeNull());
-  request.mockClear();
-  change("other");
-  focus();
-  focus();
-  expect(request).not.toHaveBeenCalled();
-  request.mockImplementation(catalogClient(false, false).request);
-  await refresh();
-  focus();
-  focus();
-  await waitForSolid(() => expect(waveform()).toBeNull());
-  expect(request).toHaveBeenCalledTimes(2);
-  request.mockImplementation(catalogClient(true, true).request);
-  await refresh();
-  focus();
-  await waitForSolid(() => expect(waveform()).not.toBeNull());
-  expect(request).toHaveBeenCalledTimes(4);
-});
-
-it("coalesces changes during discovery without adopting the stale answer", async () => {
-  const { props, request, change } = scopedVoice();
-  const pending = createDeferred();
-  const stale = catalogClient(false, false);
-  request.mockImplementationOnce(() => pending.promise.then(() => stale.request("talk.catalog")));
+it.each(["event", "reconnect"])("refreshes idle Talk on %s", async (via) => {
+  discover.mockResolvedValue(emptyDevices);
+  const { props, request, change, focus, listen } = scopedVoice();
+  const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
+  request.mockReturnValueOnce(pending.promise);
   const v = await mountPicker(props);
   for (let i = 0; i < 17; i++) {
     change("main");
   }
-  pending.resolve();
-  await waitForSolid(() => expect(button(v.root, copy("realtimeTalkCapability"))).toBeDefined());
+  pending.resolve(await catalogClient(false, false).request("talk.catalog"));
+  const waveform = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
+  await expectEventually(waveform, 1);
+  expect(listen).toHaveBeenCalledOnce();
   expect(request).toHaveBeenCalledTimes(4);
+  change("other");
+  focus();
+  focus();
+  await Promise.resolve();
+  expect(waveform()).toBe(1);
+  expect(request).toHaveBeenCalledTimes(4);
+  for (const ready of [false, true]) {
+    request.mockImplementation(catalogClient(ready, ready).request);
+    await (via === "event" ? change("main") : reconnect(v));
+    focus();
+    focus();
+    await expectEventually(waveform, ready ? 1 : 0);
+    expect(request).toHaveBeenCalledTimes(ready ? 8 : 6);
+  }
+  const ready = catalogClient(true, true).request;
+  request.mockImplementationOnce(ready).mockRejectedValueOnce(new Error("Offline"));
+  await v.open();
+  await v.escape();
+  expect(request).toHaveBeenCalledTimes(10);
+  expect(waveform()).toBe(1);
+  focus();
+  await expectEventually(() => request.mock.calls.length, 12);
+  expect(waveform()).toBe(1);
 });

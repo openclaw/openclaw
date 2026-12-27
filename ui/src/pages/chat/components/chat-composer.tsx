@@ -200,18 +200,19 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       const controls = current.runControlsProps;
       const idle =
         presented &&
-        Boolean(sessionKey && controls.onToggleVoice) &&
+        Boolean(sessionKey && current.canCompose && controls.onToggleVoice) &&
         !controls.voiceActive &&
         !controls.isBusy &&
         !controls.canStop &&
         !controls.submissionLabel &&
-        current.canCompose &&
         !controls.preparingAttachments &&
         !voice.dictation.locksComposer &&
         !controls.draft &&
         !controls.hasAttachments &&
-        !controls.submitPending &&
-        !controls.submitDisabledReason;
+        !current.submitQueued &&
+        (controls.submitPending
+          ? application?.placementStartup?.hasPendingTurn(sessionKey) === false
+          : !controls.submitDisabledReason);
       if (previous && (previous.gateway !== gateway || previous.auth !== auth)) {
         voice.picker.syncCatalog(null, false, sessionKey);
       }
