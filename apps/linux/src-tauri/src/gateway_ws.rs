@@ -1036,8 +1036,8 @@ impl GatewayClient {
         generation: GatewayGeneration,
         timeout_ms: u64,
     ) -> Result<Value, String> {
-        let budget = (timeout_ms != 0)
-            .then(|| terminal_receipt_budget(Duration::from_millis(timeout_ms)));
+        let budget =
+            (timeout_ms != 0).then(|| terminal_receipt_budget(Duration::from_millis(timeout_ms)));
         let receipt: Value = self
             .request_with_budget(
                 GatewayRequest::AgentWait {
