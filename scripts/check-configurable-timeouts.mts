@@ -367,15 +367,36 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     " ".repeat(continuation.length),
   );
   const instructions = /^.+$/gmu;
-  const shell = /^(?:\/[^\s]+\/)?(?:ba|da|k|z)?sh$/u;
+  function runsShell(args: string[], command: boolean) {
+    const [name, ...flags] = args;
+    if (!name || !/^(?:.*\/)?(?:a|ba|da|k|z)?sh$/u.test(name)) {
+      return false;
+    }
+    return (
+      flags.every((flag) => /^-[ceux]+$/u.test(flag)) &&
+      flags.some((flag) => flag.includes("c")) === command
+    );
+  }
+  const stages = new Map<string, boolean>();
+  let stage: string | undefined;
   let shellForm = true;
   for (let match; (match = instructions.exec(logicalLines));) {
     const [line] = match;
-    if (/^\s*FROM\s/iu.test(line)) {
-      shellForm = true;
+    const from = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+as\s+(\S+))?/iu.exec(line);
+    if (from) {
+      shellForm = stages.get(from[1]!.toLowerCase()) ?? true;
+      stage = from[2]?.toLowerCase();
     } else if (/^\s*SHELL\s/iu.test(line)) {
-      const executable = /^\s*SHELL\s+\[\s*"([^"\\]+)"\s*,/iu.exec(line)?.[1];
-      shellForm = executable !== undefined && shell.test(executable);
+      const vector = line.slice(line.indexOf("["));
+      shellForm =
+        /^\[\s*(?:"[^"\\]*"\s*,\s*)*"[^"\\]*"\s*\]\s*$/u.test(vector) &&
+        runsShell(
+          Array.from(vector.matchAll(/"([^"]*)"/gu), ([, word]) => word!),
+          true,
+        );
+    }
+    if (stage) {
+      stages.set(stage, shellForm);
     }
     if (/^[ \t]*#[ \t]*escape[ \t]*=[ \t]*`/iu.test(line)) {
       break;
@@ -387,7 +408,7 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
       const script =
         instruction?.toUpperCase() === "RUN" &&
         operands.filter((word) => word.startsWith("<<")).length === 1 &&
-        (command.length === 0 || (command.length === 1 && shell.test(command[0]!)));
+        (command.length === 0 || runsShell(command, false));
       for (const word of operands) {
         const marker = /^\d*<<(-?)([^<]+)$/u.exec(word);
         if (!marker) {
@@ -404,8 +425,14 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
         if (script) {
           const body = text.slice(bodyStart, terminator.index);
           const first = marker[1] ? body.replace(/^\t+/u, "") : body;
-          const shebang = /^#![ \t]*(?:\/usr\/bin\/env[ \t]+)?([^\s]+)/u.exec(first)?.[1];
-          const executable = command.length ? shellForm : shebang ? shell.test(shebang) : shellForm;
+          const shebang = /^#![ \t]*([^\r\n]*)/u.exec(first)?.[1];
+          const executable =
+            command.length || shebang === undefined
+              ? shellForm
+              : runsShell(
+                  splitPromptArgs(shebang.replace(/^\/usr\/bin\/env\s+(?:-S\s+)?/u, "")),
+                  false,
+                );
           if (executable) {
             for (const offset of scan(body)) {
               offsets.add(bodyStart + offset);
