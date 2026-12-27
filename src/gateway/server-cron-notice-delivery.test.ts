@@ -206,6 +206,45 @@ it.each(["unavailable", "not delivered"] as const)(
   },
 );
 
+it("keeps the one-time channel renewal instructions without a model turn if posting fails", async () => {
+  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+  const { context, job, resolver } = await createNoticeFixture({
+    runIsolatedAgentJob: async () => ({
+      status: "error",
+      error: "missing creator channel",
+      errorClassification: { kind: "missing-creator-channel" },
+      failureNotificationDetail: { kind: "missing-creator-channel" },
+    }),
+    enqueueSessionEvent: enqueue,
+  });
+  await context.cron.update(job.id, {
+    schedule: { kind: "at", at: new Date().toISOString() },
+    failureAlert: { after: 1 },
+  });
+  enqueue.mockImplementation(resolver.enqueueSessionEvent);
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "failed", stage: "transcript", error: "synthetic post failure" });
+  using handoff = vi
+    .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+    .mockImplementation(() => {
+      throw new Error("Renewing a creator channel requires its owner");
+    });
+  try {
+    expect(await context.cron.run(job.id, "due")).toEqual({ ok: true, ran: true });
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+    await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+    expect(post).toHaveBeenCalledOnce();
+    expect(handoff).not.toHaveBeenCalled();
+    const text = enqueue.mock.calls[0]?.[0];
+    expect(text).toContain('toolsAllowMode to "exact"');
+    expect(text).toContain("enable this one-time automation again");
+    expect(peekSystemEvents(SESSION)).toEqual([text]);
+  } finally {
+    drainSystemEvents(SESSION);
+  }
+});
+
 it("preserves the sign-in repair handoff when direct posting fails", async () => {
   const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const { context, job, resolver } = await createNoticeFixture({

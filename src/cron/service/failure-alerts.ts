@@ -1137,7 +1137,8 @@ function maybeEmitFailureAlert(
   if (ownerConversation && needsOwnerAction && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
-      skipRepairAfterPost: true,
+      // Only the creator can renew a channel. A failed post must not start a repair turn.
+      ...(missingCreatorChannel ? { plainOnly: true } : { skipRepairAfterPost: true }),
       job,
       text: alert.payload.text ?? "",
     });
