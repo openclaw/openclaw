@@ -143,40 +143,71 @@ export function getCommandPositionalsWithRootOptions(argv, options) {
 
 // The loader-free launcher and the command parser must consume agent's parent
 // options identically before deciding who owns signal delivery for an exec.
+const AGENT_PARENT_OPTIONS = {
+  booleanFlags: ["--local", "--deliver", "--json"],
+  valueFlags: [
+    "-m",
+    "--message",
+    "--message-file",
+    "-t",
+    "--to",
+    "--session-key",
+    "--session-id",
+    "--agent",
+    "--model",
+    "--thinking",
+    "--verbose",
+    "--channel",
+    "--reply-to",
+    "--reply-channel",
+    "--reply-account",
+    "--timeout",
+  ],
+  mode: "command-path",
+};
+// The standalone launcher runs before Commander loads. A required exec option
+// consumes its next token even when that token is --help or the terminator.
+const AGENT_EXEC_VALUE_FLAGS = new Set([
+  "--message-file",
+  "--cwd",
+  "--state-dir",
+  "--config",
+  "--config-override",
+  "--model",
+  "--code-mode",
+  "--thinking",
+  "--fallback",
+  "--timeout",
+]);
+
 export function getAgentSubcommand(argv) {
   return getCommandPositionalsWithRootOptions(argv, {
+    ...AGENT_PARENT_OPTIONS,
     commandPath: ["agent"],
-    booleanFlags: ["--local", "--deliver", "--json"],
-    valueFlags: [
-      "-m",
-      "--message",
-      "--message-file",
-      "-t",
-      "--to",
-      "--session-key",
-      "--session-id",
-      "--agent",
-      "--model",
-      "--thinking",
-      "--verbose",
-      "--channel",
-      "--reply-to",
-      "--reply-channel",
-      "--reply-account",
-      "--timeout",
-    ],
     maxPositionals: 1,
-    mode: "command-path",
   })?.[0];
 }
 
 export function isAgentExecCommandArgv(argv) {
-  if (getAgentSubcommand(argv) !== "exec") {
+  const tail = getCommandArgsWithRootOptions(argv, {
+    ...AGENT_PARENT_OPTIONS,
+    commandPath: ["agent", "exec"],
+  });
+  if (!tail) {
     return false;
   }
-  const end = argv.indexOf(FLAG_TERMINATOR, 2);
-  const options = argv.slice(2, end < 0 ? undefined : end);
-  return !options.includes("-h") && !options.includes("--help");
+  for (let index = 0; index < tail.length; index++) {
+    const token = tail[index];
+    if (token === FLAG_TERMINATOR) {
+      break;
+    }
+    if (AGENT_EXEC_VALUE_FLAGS.has(token)) {
+      index++;
+    } else if (token === "-h" || token === "--help") {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Preserve the leaf's raw arguments after consuming its root and parent options. */
