@@ -111,6 +111,7 @@ export type ToolStreamHost = {
   agentsList?: UiSessionDefaultsHost["agentsList"];
   hello?: UiSessionDefaultsHost["hello"];
   chatRunId: string | null;
+  chatExpectedModel?: { runId: string; model: string };
   chatQueue?: readonly ChatQueueItem[];
   chatMessages?: unknown[];
   chatRunUsageById?: Map<string, RunOutputUsage>;

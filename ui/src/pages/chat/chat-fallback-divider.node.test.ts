@@ -181,19 +181,6 @@ describe("model fallback transcript dividers", () => {
       timestamp,
       __openclaw: { id: `reply-${timestamp}`, ...(contextHandoff ? { contextHandoff } : {}) },
     });
-    const switchTo = (model: string, previous: string, timestamp: number) => ({
-      role: "user",
-      content: "Keep going",
-      timestamp,
-      __openclaw: {
-        id: `input-${timestamp}`,
-        modelSelection: {
-          provider: "fixture",
-          model,
-          previous: { provider: "fixture", model: previous },
-        },
-      },
-    });
     const fallback = (timestamp: number, fromModel: string, toModel: string) => ({
       ...notice,
       timestamp,
@@ -375,7 +362,7 @@ describe("model fallback transcript dividers", () => {
     it("shows the prompt shrinking across a handoff inline and on hover", () => {
       const items = transitions([
         prompt(reply("a", 1000), 182_400),
-        switchTo("b", "a", 2000),
+        userTurn(2000),
         prompt(
           reply("b", 3000, {
             previousModel: "fixture/a",
@@ -450,22 +437,15 @@ describe("model fallback transcript dividers", () => {
         buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
           item.kind === "notice" || item.kind === "divider" ? [item] : [],
         );
-      const running = [prompt(reply("a", 1000), 182_400), switchTo("b", "a", 2000)];
+      const running = [prompt(reply("a", 1000), 182_400), userTurn(2000)];
       expect(build(running, "run-live")).toEqual([
         expect.objectContaining({
           label: "Context handoff fixture/a → fixture/b",
           handoffDetail: "Context handoff sent",
         }),
       ]);
-      expect(build(running, "run-other")).toEqual([
-        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
-      ]);
-      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
-        expect.objectContaining({
-          label: "Context handoff fixture/a → fixture/b",
-          handoffDetail: "Context handoff sent",
-        }),
-      ]);
+      expect(build(running, "run-other")).toEqual([]);
+
       const saved = [
         ...running,
         prompt(
@@ -489,7 +469,7 @@ describe("model fallback transcript dividers", () => {
       // A bounded view after a short chat plus a long new request can be larger than before.
       const items = transitions([
         prompt(reply("a", 1000), 20_000),
-        switchTo("b", "a", 2000),
+        userTurn(2000),
         prompt(
           reply("b", 3000, { previousModel: "fixture/a", omitted: 2, promptTokensBefore: 20_000 }),
           30_000,
@@ -515,14 +495,12 @@ describe("model fallback transcript dividers", () => {
         });
       const items = transitions([
         reply("a", 1000),
-        switchTo("b", "a", 2000),
+        userTurn(2000),
         reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }),
         // A warm return replays the whole history and records nothing.
-        switchTo("a", "b", 4000),
+        userTurn(4000),
         reply("a", 5000),
-        // The failed model's error reply records its view too; the fallback after the answer that
-        // records the next view takes one divider with its reason still shown.
-        switchTo("b", "a", 6000),
+        userTurn(6000),
         reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
         reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
         fallback(8000, "fixture/b", "fixture/c"),
@@ -540,7 +518,7 @@ describe("model fallback transcript dividers", () => {
         userTurn(14_000),
         reply("d", 15_000),
         // The model that last answered, not the previous selection, handed the context off.
-        switchTo("c", "b", 16_000),
+        userTurn(16_000),
         reply("c", 17_000, { previousModel: "fixture/d", omitted: 5 }),
       ]);
       expect(items).toEqual([

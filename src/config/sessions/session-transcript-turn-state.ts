@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -73,31 +72,6 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
   touchSessionEntry?: boolean;
 }): Partial<SessionEntry> {
-  let lastSubmittedModel: SessionEntry["lastSubmittedModel"];
-  for (const append of params.appendedMessages) {
-    const message = append.appended ? asOptionalRecord(append.message) : undefined;
-    if (
-      message?.role !== "user" ||
-      message.display === false ||
-      message.excludeFromContext === true ||
-      (message.provenance && asOptionalRecord(message.provenance)?.kind !== "external_user")
-    ) {
-      continue;
-    }
-    const metadata = asOptionalRecord(message["__openclaw"]);
-    if (metadata?.lateMedia === true || metadata?.beforeAgentRunBlocked !== undefined) {
-      continue;
-    }
-    const selection = asOptionalRecord(metadata?.modelSelection);
-    if (
-      typeof selection?.provider === "string" &&
-      selection.provider &&
-      typeof selection.model === "string" &&
-      selection.model
-    ) {
-      lastSubmittedModel = { provider: selection.provider, model: selection.model };
-    }
-  }
   const hasAppendedMessage = params.appendedMessages.some((message) => message.appended);
   const acceptedMessage =
     hasAppendedMessage ||
@@ -106,11 +80,6 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   const touchUpdatedAt = params.touchSessionEntry === true && hasAppendedMessage ? Date.now() : 0;
   return {
     ...(acceptedMessage ? params.sessionLifecyclePatch : undefined),
-    ...(lastSubmittedModel &&
-    (lastSubmittedModel.provider !== params.currentEntry.lastSubmittedModel?.provider ||
-      lastSubmittedModel.model !== params.currentEntry.lastSubmittedModel?.model)
-      ? { lastSubmittedModel }
-      : {}),
     ...(touchUpdatedAt > 0
       ? {
           updatedAt: Math.max(

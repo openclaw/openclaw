@@ -142,7 +142,6 @@ export function createExpectedAcpUserTurn(params: {
     idempotencyKey: params.idempotencyKey,
     __openclaw: {
       chatRequestIdentity: expect.stringMatching(/^[a-f0-9]{64}$/u),
-      modelSelection: { provider: "openai", model: "gpt-6-astra" },
       requesterOrigin: {
         sessionKey: "agent:main:main",
         messageProvider: "webchat",

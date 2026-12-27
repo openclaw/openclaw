@@ -133,7 +133,6 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "usageFamilySessionIds",
   "providerOverride",
   "modelOverride",
-  "lastSubmittedModel",
   "agentRuntimeOverride",
   "agentRuntimeOverrideSource",
   "modelOverrideSource",
@@ -234,6 +233,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEYS = new Set<SessionEntryReservedSlotSetValu
   SESSION_ENTRY_RESERVED_SLOT_KEY_LIST,
 );
 const RETIRED_SESSION_SLOT_KEYS = new Set<string>([
+  "lastSubmittedModel",
   "pendingExecNotifications",
   "restartRecoveryOperatorSource",
   "restartRecoveryRequesterSource",

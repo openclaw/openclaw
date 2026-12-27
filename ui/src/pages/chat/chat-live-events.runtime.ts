@@ -413,12 +413,20 @@ function applyPageGatewayEvent(
       payload?.stream === "lifecycle" &&
       payload.data.phase === "end" &&
       asNullableRecord(payload.data.terminalReply)?.disposition === "silent";
-    const handled = handleAgentEvent(
-      state,
-      payload,
-      "live",
-      silentCandidate ? () => (acceptedSilent = true) : undefined,
-    );
+    const handled = handleAgentEvent(state, payload, "live", () => {
+      acceptedSilent = silentCandidate;
+      if (
+        payload?.stream === "lifecycle" &&
+        payload.data.phase === "start" &&
+        state.chatExpectedModel?.runId !== payload.runId
+      ) {
+        const row = selectedChatSessionRow(state);
+        state.chatExpectedModel =
+          row?.modelProvider && row.model
+            ? { runId: payload.runId, model: row.modelProvider + "/" + row.model }
+            : undefined;
+      }
+    });
     if (handled && !knownToolActivity) {
       chatRunPresentation(state).publish("animation-frame");
     }

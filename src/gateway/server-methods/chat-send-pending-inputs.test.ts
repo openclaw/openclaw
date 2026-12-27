@@ -321,10 +321,6 @@ describe("ordinary chat input admission", () => {
         expect(patchResponse.mock.calls[0]?.[0]).toBe(true);
         expect(loadSessionEntry(fixture.scope)).not.toHaveProperty("model");
       }
-      const modelSelection = {
-        ...selected,
-        previous: { provider: "openai", model: autoFallback ? "selected-model" : "previous-model" },
-      };
       const { scope, params, context, approvedContent, activeTranscript } = fixture;
       // A real subscriber needs the projection that owns the private row. Without it the
       // Gateway can only invalidate the list, which carries no session or send event.
@@ -371,7 +367,7 @@ describe("ordinary chat input admission", () => {
             role: "user",
             content: approvedContent,
             idempotencyKey: `${params.idempotencyKey}:user`,
-            __openclaw: { senderId: profile.id, ...provenance, modelSelection },
+            __openclaw: { senderId: profile.id, ...provenance },
           },
         };
         expect(await pendingAtAck).toMatchObject({
@@ -381,12 +377,9 @@ describe("ordinary chat input admission", () => {
         await flushPendingSessionsChangedEvents(context);
         expect(await pendingAtNotification).toEqual(await pendingAtAck);
         const recorder = await fixture.dispatchedRecorder;
-        expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(
-          autoFallback ? undefined : modelSelection.previous,
-        );
         const committed = await recorder.persistApproved();
-        expect(committed?.message["__openclaw"]).toMatchObject({ ...provenance, modelSelection });
-        expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(selected);
+        expect(committed?.message["__openclaw"]).toMatchObject(provenance);
+        expect(committed?.message["__openclaw"]).not.toHaveProperty("modelSelection");
         expect(
           clone.mock.calls.filter(
             ([entry]) => isRecord(entry) && entry.sessionId === "unrelated-browser-session",
@@ -399,7 +392,7 @@ describe("ordinary chat input admission", () => {
     },
   );
 
-  it("stamps a typed message with the model the session inherits from its parent", async () => {
+  it("keeps an inherited model out of the submitted message", async () => {
     await using fixture = await createBrowserFollowupFixture({
       sessionKey: "agent:main:dashboard:inherit-child",
     });
@@ -422,9 +415,7 @@ describe("ordinary chat input admission", () => {
     const recorder = await fixture.dispatchedRecorder;
     const committed = await recorder.persistApproved();
 
-    const inherited = { provider: "openai", model: "parent-pick" };
-    expect(committed?.message["__openclaw"]).toMatchObject({ modelSelection: inherited });
-    expect(loadSessionEntry(fixture.scope)?.lastSubmittedModel).toEqual(inherited);
+    expect(committed?.message["__openclaw"]).not.toHaveProperty("modelSelection");
     expect(loadSessionEntry(fixture.scope)).not.toHaveProperty("modelOverride");
   });
 
@@ -706,8 +697,6 @@ describe("ordinary chat input admission", () => {
     "revalidates %s after message approval before committing custody",
     async (change) => {
       await using fixture = await createBrowserFollowupFixture();
-      const baseline = { provider: "openai", model: "previous-model" };
-      await patchSessionEntryCore(fixture.scope, () => ({ lastSubmittedModel: baseline }));
       fixture.beforeApprove.mockImplementation(() => {
         if (change === "lifecycle rotation") {
           rotateAgentEventLifecycleGeneration();
@@ -740,9 +729,6 @@ describe("ordinary chat input admission", () => {
       expectNotStarted(respond);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       await expectUncommitted(fixture);
-      if (change !== "session replacement") {
-        expect(loadSessionEntry(fixture.scope)?.lastSubmittedModel).toEqual(baseline);
-      }
       if (change === "session replacement") {
         expect(loadSessionEntry(fixture.scope)?.sessionId).toBe("successor-session");
         expect(

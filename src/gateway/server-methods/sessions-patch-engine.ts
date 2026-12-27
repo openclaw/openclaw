@@ -4,10 +4,7 @@ import type {
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
-import {
-  resolveSessionModelRef,
-  resolveSessionSubmittedModelRef,
-} from "../../agents/session-model-ref.js";
+import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
@@ -354,10 +351,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         store: workingStore,
                         ...(target.requestedAgentId ? { agentId: target.requestedAgentId } : {}),
                       });
-                      const submittedModel =
-                        target.fullPatch.model !== undefined
-                          ? resolveSessionSubmittedModelRef(existingEntry)
-                          : undefined;
                       const accessError = targetAccessError(
                         existingEntry,
                         target.targetAgentId,
@@ -599,14 +592,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       }
                       if (runtimeSelection.validate) {
                         commitGuards.add(runtimeSelection.validate);
-                      }
-                      if (
-                        submittedModel &&
-                        !projected.entry.lastSubmittedModel &&
-                        (submittedModel.provider !== projected.entry.modelProvider ||
-                          submittedModel.model !== projected.entry.model)
-                      ) {
-                        projected.entry.lastSubmittedModel = submittedModel;
                       }
                       const replacement = prepareSessionPatchReplacement({
                         existingEntry,
