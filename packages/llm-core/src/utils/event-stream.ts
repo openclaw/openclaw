@@ -35,6 +35,15 @@ type AssistantEventTiming = {
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 
+function markBuffered(event: object): void {
+  Object.defineProperty(event, "buffered", {
+    value: true,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+}
+
 function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   return {
     first: times.last,
@@ -68,7 +77,7 @@ export function updateAssistantTextPrefix(event: Record<string, unknown>, length
     return;
   }
   if (length === 0) {
-    event.buffered = true;
+    markBuffered(event);
     assistantEventTimes.set(event, replayTiming(times));
   } else {
     assistantEventTimes.set(event, { ...times, firstTextLength: length });
@@ -81,8 +90,15 @@ export function copyAssistantEventTimes(
   replayed = false,
 ): void {
   const buffered = replayed && typeof target.delta === "string";
-  if (buffered) {
-    target.buffered = true;
+  if (
+    buffered ||
+    target.buffered === true ||
+    ("buffered" in source &&
+      source.buffered === true &&
+      "type" in source &&
+      source.type === target.type)
+  ) {
+    markBuffered(target);
   }
   const times = assistantEventTimes.get(source);
   if (times) {
@@ -224,9 +240,18 @@ export class AssistantMessageEventStream
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
   override push(
-    event: AssistantMessageEvent,
+    input: AssistantMessageEvent,
     timing?: number | { snapshotAt: number; provisional?: true },
   ): void {
+    let event = input;
+    if (
+      "buffered" in input &&
+      input.buffered === true &&
+      Object.prototype.propertyIsEnumerable.call(input, "buffered")
+    ) {
+      event = { ...input };
+      copyAssistantEventTimes(input, event);
+    }
     if (!this.done && !assistantEventTimes.has(event)) {
       const now = typeof timing === "number" ? timing : Date.now();
       const snapshot = typeof timing === "object" ? timing : undefined;
@@ -246,6 +271,9 @@ export class AssistantMessageEventStream
       ) {
         const first = previous.delta ? previous : event;
         const combined = { ...first, delta: previous.delta + event.delta };
+        if (first.buffered) {
+          markBuffered(combined);
+        }
         const start = assistantEventTimes.get(first);
         const end = assistantEventTimes.get(event);
         if (start && end) {

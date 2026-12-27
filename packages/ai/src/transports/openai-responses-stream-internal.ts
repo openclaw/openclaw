@@ -87,27 +87,25 @@ function snapshotText(part: unknown): string {
   return typeof text === "string" ? text : "";
 }
 
-function hasSeededReasoning(part: unknown): boolean {
-  return isRecord(part) && typeof part.text === "string" && part.text.trim().length > 0;
+function seededReasoning(part: unknown): string | undefined {
+  return isRecord(part) && typeof part.text === "string" && part.text.trim()
+    ? part.text
+    : undefined;
 }
 
-function hasSeededParts(parts: unknown, hasOutput: (part: unknown) => boolean): boolean {
-  return Array.isArray(parts) && parts.some(hasOutput);
-}
-
-function reasoningSnapshot(event: OpenAIResponsesStreamEvent): boolean {
+function reasoningSnapshot(event: OpenAIResponsesStreamEvent): string | undefined {
   switch (event.type) {
     case "response.content_part.added":
     case "response.content_part.done":
-      return event.part?.type === "reasoning_text" && hasSeededReasoning(event.part);
+      return event.part?.type === "reasoning_text" ? seededReasoning(event.part) : undefined;
     case "response.reasoning_summary_part.added":
     case "response.reasoning_summary_part.done":
-      return hasSeededReasoning(event.part);
+      return seededReasoning(event.part);
     case "response.reasoning_summary_text.done":
     case "response.reasoning_text.done":
-      return hasSeededReasoning(event);
+      return seededReasoning(event);
     default:
-      return false;
+      return undefined;
   }
 }
 
@@ -375,8 +373,12 @@ export async function processResponsesStream<TApi extends Api>(
       if (rejectedToolCall && !isResponsesTerminalEventType(event.type) && event.type !== "error") {
         continue;
       }
-      if (reasoningSnapshot(event) && outputSlots.resolve(event, "thinking")) {
-        outputs.observeSnapshot();
+      const reasoning = reasoningSnapshot(event);
+      if (reasoning) {
+        const slot = outputSlots.resolve(event, "thinking");
+        if (slot) {
+          outputs.observeSnapshot(slot.item, reasoning);
+        }
       } else if (
         event.type === "response.content_part.done" ||
         event.type === "response.output_text.done" ||
@@ -406,12 +408,12 @@ export async function processResponsesStream<TApi extends Api>(
           if (item.content.length) {
             outputs.observeTextSnapshot(item, item.content, snapshotText);
           }
-        } else if (
-          (item.type === "reasoning" &&
-            (hasSeededParts(item.summary, hasSeededReasoning) ||
-              hasSeededParts(item.content, hasSeededReasoning))) ||
-          (item.type === "function_call" && item.arguments)
-        ) {
+        } else if (item.type === "reasoning") {
+          const seed = item.summary?.find(seededReasoning) ?? item.content?.find(seededReasoning);
+          if (seed) {
+            outputs.observeSnapshot(item, seed.text);
+          }
+        } else if (item.type === "function_call" && item.arguments) {
           outputs.observeSnapshot();
         }
         if (item.type !== "message") {
@@ -588,6 +590,11 @@ export async function processResponsesStream<TApi extends Api>(
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
           const contentText = item.content?.map((c) => c.text).join("\n\n") || "";
           outputSlot.block.thinking = summaryText || contentText || outputSlot.block.thinking;
+          outputs.completeSnapshot(
+            outputSlot.item,
+            item,
+            outputSlot.block.thinking.trim() ? outputSlot.block.thinking : "",
+          );
           outputSlot.block.thinkingSignature = JSON.stringify(
             normalizeOpenAIResponsesReasoningReplayItem(item, model.api),
           );
@@ -617,7 +624,7 @@ export async function processResponsesStream<TApi extends Api>(
           const rendered = renderResponsesMessageText(
             item.content ?? outputSlot.item.content ?? [{ type: "text", text: streamedText }],
           );
-          outputs.completeTextSnapshot(outputSlot.item, item, rendered.text);
+          outputs.completeSnapshot(outputSlot.item, item, rendered.text);
           const phase = item.phase ?? undefined;
           const collapse =
             outputSlot.pendingText !== null
@@ -790,7 +797,7 @@ export async function processResponsesStream<TApi extends Api>(
     if (!terminalResult) {
       throw new Error("OpenAI Responses stream ended before a terminal response event");
     }
-    outputs.settleTextSnapshots();
+    outputs.settleSnapshots();
     return terminalResult;
   } finally {
     for (const block of output.content) {

@@ -215,6 +215,7 @@ it.each([false, true])(
 
 it.each([
   { source: "item", text: "\n", buffered: false },
+  { source: "item", text: "plan", buffered: true },
   { source: "response.reasoning_summary_part.added", text: " \n", buffered: false },
   { source: "response.reasoning_summary_part.added", text: "plan", buffered: true },
   { source: "response.reasoning_summary_part.done", text: "plan", buffered: true },
@@ -226,28 +227,36 @@ it.each([
 ])(
   "classifies reasoning $source before live text (buffered=$buffered)",
   async ({ source, text, buffered }) => {
-    const summary = { type: "summary_text", text };
-    const item = {
-      type: "reasoning",
-      id: "reasoning",
-      summary: source === "item" ? [summary] : [],
-    };
-    const part = source.includes("content_part") ? { type: "reasoning_text", text } : summary;
-    const snapshot = {
-      type: source,
-      output_index: 0,
-      ...(source.includes("_part.") ? { part } : { text }),
-    };
-    const { snapshot: observed } = await runResponses([
-      outputItem("added", item),
-      ...(source === "item" ? [] : [snapshot]),
-      outputItem("done", item),
-      outputItem("added", { type: "message", id: "answer", content: [] }, 1),
-      { type: "response.output_text.delta", output_index: 1, item_id: "answer", delta: "live" },
-      outputItem("done", wireMessage("answer", "live"), 1),
-      completedResponse("resp", []),
-    ]);
-    expect(observed?.kind === "initial").toBe(buffered);
+    for (const retained of [true, false]) {
+      const summary = { type: "summary_text", text };
+      const item = {
+        type: "reasoning",
+        id: "reasoning",
+        summary: source === "item" ? [summary] : [],
+      };
+      const part = source.includes("content_part") ? { type: "reasoning_text", text } : summary;
+      const snapshot = {
+        type: source,
+        output_index: 0,
+        ...(source.includes("_part.") ? { part } : { text }),
+      };
+      const { output, snapshot: observed } = await runResponses([
+        outputItem("added", item),
+        ...(source === "item" ? [] : [snapshot]),
+        outputItem("done", { ...item, summary: retained ? [{ type: "summary_text", text }] : [] }),
+        outputItem("added", { type: "message", id: "answer", content: [] }, 1),
+        { type: "response.output_text.delta", output_index: 1, item_id: "answer", delta: "live" },
+        outputItem("done", wireMessage("answer", "live"), 1),
+        completedResponse("resp", []),
+      ]);
+      const reasoning = output.content[0];
+      expect(reasoning?.type).toBe("thinking");
+      expect(reasoning?.type === "thinking" && reasoning.thinking.trim()).toBe(
+        retained ? text.trim() : "",
+      );
+      expect(output.content[1]).toMatchObject({ type: "text", text: "live" });
+      expect(observed?.kind === "initial").toBe(retained && buffered);
+    }
   },
 );
 

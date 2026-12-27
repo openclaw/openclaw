@@ -15,6 +15,50 @@ function fixture() {
 }
 
 describe("queued assistant text appends", () => {
+  it("delivers replay events to an exact-shape consumer without exposing timing keys", async () => {
+    const { message, stream } = fixture();
+    const strict = (event: AssistantMessageEvent, keys: string[]) => {
+      expect(Object.keys(event).toSorted()).toEqual(keys);
+      expect(Object.keys({ ...event }).toSorted()).toEqual(keys);
+      expect(JSON.stringify(event)).not.toContain('"buffered"');
+    };
+    stream.push({ type: "text_delta", contentIndex: 0, delta: "Hello", buffered: true });
+    stream.push({ type: "text_delta", contentIndex: 0, delta: " world" });
+    stream.push({
+      type: "thinking_delta",
+      contentIndex: 0,
+      delta: "plan",
+      partial: message,
+      buffered: true,
+    });
+    stream.push({ type: "toolcall_start", contentIndex: 0, partial: message, buffered: true });
+    stream.push({
+      type: "toolcall_delta",
+      contentIndex: 0,
+      delta: "{}",
+      partial: message,
+      buffered: true,
+    });
+    stream.end(message);
+    const seen = [];
+    for await (const event of stream) {
+      const keys = [
+        "contentIndex",
+        ...("delta" in event ? ["delta"] : []),
+        ...(event.type === "text_delta" ? [] : ["partial"]),
+        "type",
+      ];
+      strict(event, keys);
+      const copy = { ...event };
+      copyAssistantEventTimes(event, copy);
+      strict(copy, keys);
+      expect(copy).toHaveProperty("buffered", true);
+      seen.push("delta" in copy ? copy.delta : copy.type);
+    }
+    expect(seen).toEqual(["Hello world", "plan", "toolcall_start", "{}"]);
+    expect(await stream.result()).toBe(message);
+  });
+
   it("bounds an unknown replayed slice at the last contributing append", async () => {
     const { stream, append, message } = fixture();
     const clock = vi.spyOn(Date, "now");

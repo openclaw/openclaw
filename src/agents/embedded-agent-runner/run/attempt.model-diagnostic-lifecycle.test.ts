@@ -1199,11 +1199,13 @@ describe("model diagnostic lifecycle", () => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const model = responsesModel();
-      for (const [original, final, bound] of [
-        ["original", "replacement", 100],
-        ["original", "original", 20],
-        ["original", undefined, 20],
-        [undefined, "original", 20],
+      for (const [original, final, delivered, bound] of [
+        ["original", "replacement", "new", 100],
+        ["original", "original", "seed", 20],
+        ["original", undefined, "seed", 20],
+        [undefined, "original", "seed", 20],
+        ["m", "m", "final", 100],
+        ["m", "m", "prefix draft suffix", 20],
       ] as const) {
         const events = await collect(async () => {
           const source = createAssistantMessageEventStream();
@@ -1213,24 +1215,30 @@ describe("model diagnostic lifecycle", () => {
             return source;
           })(model, { messages: [] });
           const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-          const item = (id: string | undefined) => ({
+          const item = (id: string | undefined, text: string) => ({
             type: "message",
             id,
             role: "assistant",
-            content: [
-              { type: "output_text", text: id === "replacement" ? "new" : "seed", annotations: [] },
-            ],
+            content: [{ type: "output_text", text, annotations: [] }],
           });
           async function* wire() {
             now += 20;
-            yield { type: "response.output_item.added", output_index: 0, item: item(original) };
+            yield {
+              type: "response.output_item.added",
+              output_index: 0,
+              item: item(original, original === "m" ? "draft" : "seed"),
+            };
             now += 80;
             if (completion === "item") {
-              yield { type: "response.output_item.done", output_index: 0, item: item(final) };
+              yield {
+                type: "response.output_item.done",
+                output_index: 0,
+                item: item(final, delivered),
+              };
             }
             yield {
               type: "response.completed",
-              response: { id: "resp", status: "completed", output: [item(final)] },
+              response: { id: "resp", status: "completed", output: [item(final, delivered)] },
             };
           }
           await processResponsesStream(wire(), message, source, model, { requestObservation });
@@ -1239,12 +1247,85 @@ describe("model diagnostic lifecycle", () => {
           await drain(stream);
           expect((await stream.result()).content[0]).toMatchObject({
             type: "text",
-            text: final === "replacement" ? "new" : "seed",
+            text: delivered,
           });
         });
         expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", bound);
         expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+    },
+  );
+
+  it.each(["empty", "live", "retained", "early", "terminal-only"] as const)(
+    "only times provisional Responses reasoning retained by the caller (%s)",
+    async (scenario) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const model = responsesModel();
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        let requestObservation: ProviderRequestObservation | undefined;
+        const stream = await wrap((_model, _context, options) => {
+          requestObservation = requireRequestObservation(options);
+          return source;
+        })(model, { messages: [] });
+        const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+        const seeded = {
+          type: "reasoning",
+          id: "thought",
+          summary: [{ type: "summary_text", text: "draft" }],
+        };
+        const finished = scenario === "retained" ? seeded : { ...seeded, summary: [] };
+        async function* wire() {
+          now += 20;
+          yield { type: "response.output_item.added", output_index: 0, item: seeded };
+          if (scenario === "early") {
+            const reader = stream[Symbol.asyncIterator]();
+            expect((await reader.next()).value).toMatchObject({ type: "thinking_start" });
+            await reader.return?.();
+          }
+          now += 40;
+          if (scenario === "live") {
+            yield {
+              type: "response.output_item.added",
+              output_index: 1,
+              item: { type: "message", id: "answer", content: [] },
+            };
+            yield { type: "response.output_text.delta", output_index: 1, delta: "live" };
+          }
+          now += 20;
+          if (scenario !== "terminal-only") {
+            yield { type: "response.output_item.done", output_index: 0, item: finished };
+          }
+          now += 20;
+          yield {
+            type: "response.completed",
+            response: { id: "resp", status: "completed", output: [finished] },
+          };
+        }
+        await processResponsesStream(wire(), message, source, model, { requestObservation });
+        source.push({ type: "done", reason: "stop", message });
+        source.end(message);
+        if (scenario !== "early") {
+          await drain(stream);
+          const result = await stream.result();
+          expect(result.content).toMatchObject([
+            { type: "thinking", thinking: scenario === "retained" ? "draft" : "" },
+            ...(scenario === "live" ? [{ type: "text", text: "live" }] : []),
+          ]);
+        }
+      });
+      if (scenario === "live") {
+        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, generationDurationMs: 40 });
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+      if (scenario === "retained" || scenario === "early") {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 20);
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
       }
     },
   );

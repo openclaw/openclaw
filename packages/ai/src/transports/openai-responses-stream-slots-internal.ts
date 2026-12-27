@@ -83,6 +83,7 @@ export function createResponsesOutputTracker(
     timestamp: number;
     kind: "initial" | "subsequent";
     confirmed: boolean;
+    seed?: string;
     completedPart?: boolean;
   };
   let snapshot: Snapshot | undefined;
@@ -164,6 +165,10 @@ export function createResponsesOutputTracker(
       ) {
         return;
       }
+      const seed = update?.text ?? content.map(partText).join("");
+      if (!seed) {
+        return;
+      }
       if (options?.projectSnapshotText) {
         const completed = completionParts?.get(item);
         const parts = content.map(partText);
@@ -189,25 +194,24 @@ export function createResponsesOutputTracker(
           }
           return;
         }
-      } else if (!update && !content.some(partText)) {
-        return;
       }
       if (!candidates?.has(item)) {
-        this.observeSnapshot(item);
+        this.observeSnapshot(item, seed);
       }
       const candidate = candidates?.get(item);
       if (candidate && update?.completed) {
         candidate.completedPart = true;
       }
     },
-    observeSnapshot(item?: object) {
-      if (hasConfirmedSnapshot) {
+    observeSnapshot(item?: object, seed?: string) {
+      if (hasConfirmedSnapshot || candidates?.has(item)) {
         return;
       }
       const candidate: Snapshot = {
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
+        seed,
       };
       hasConfirmedSnapshot = candidate.confirmed;
       if (item || candidates) {
@@ -217,7 +221,7 @@ export function createResponsesOutputTracker(
         selectSnapshot(candidate);
       }
     },
-    completeTextSnapshot(
+    completeSnapshot(
       item: ResponsesOutputIdentityItem,
       completed: ResponsesOutputIdentityItem,
       text: string,
@@ -227,7 +231,13 @@ export function createResponsesOutputTracker(
         return;
       }
       const sameMessage = !item.id || !completed.id || item.id === completed.id;
-      if (sameMessage && text && options?.projectSnapshotText?.(text) !== "") {
+      const retained = candidate.seed === undefined || text.includes(candidate.seed);
+      if (
+        sameMessage &&
+        retained &&
+        text &&
+        (item.type !== "message" || options?.projectSnapshotText?.(text) !== "")
+      ) {
         candidate.confirmed = true;
         hasConfirmedSnapshot = true;
       } else {
@@ -237,7 +247,7 @@ export function createResponsesOutputTracker(
         selectSnapshot(candidates.values().next().value);
       }
     },
-    settleTextSnapshots() {
+    settleSnapshots() {
       if (candidates) {
         selectSnapshot(
           [...candidates.values()].find(
