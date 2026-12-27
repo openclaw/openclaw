@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import * as command from "../../../process/exec.js";
 import { runWithSpawnBroker } from "../../../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../../../process/spawn-broker/host.js";
+import { restoreMocksAndEnvs } from "../../../test-utils/mock-cleanup.js";
 import { readLocalFile } from "./read-file.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -27,10 +28,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("reads ordinary files in-process even when child spawning is unavailable", async () => {
   vi.mocked(command.runCommandBuffered).mockRejectedValue(new Error("spawning unavailable"));

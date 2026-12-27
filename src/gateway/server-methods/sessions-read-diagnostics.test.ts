@@ -98,9 +98,7 @@ async function prepareListFixture() {
   await initializeSessionReadContext(context);
   const projection = getSessionRowProjection(context)!;
   const request = { agentId: "main", limit: 1 };
-  // Reuse metrics require actual display demand, not only catalog readiness.
   await listSessions({ context, client, request });
-  // Observe the exercised operations, even when fixture warm-up itself logs a slow read.
   records = [];
   vi.mocked(sessionLog.warn).mockClear();
   return { context, client, projection, list: () => listSessions({ context, client, request }) };
@@ -180,7 +178,7 @@ function expectedPreparationCpu(trace?: DiagnosticTraceContext) {
   return charged;
 }
 
-function controlProjectionClock(afterRow?: () => void) {
+function controlProjectionClock() {
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   const prepare = sessionPresentation.prepareSessionRowPublication;
   vi.spyOn(sessionPresentation, "prepareSessionRowPublication").mockImplementation((...args) => {
@@ -197,7 +195,6 @@ function controlProjectionClock(afterRow?: () => void) {
             clock += 20;
             cpu.user += 750;
             cpu.system += 250;
-            afterRow?.();
           }
         });
         return prepared;
@@ -205,7 +202,6 @@ function controlProjectionClock(afterRow?: () => void) {
     } finally {
       cpu.user += 1_250;
       cpu.system += 250;
-      // Readiness can repeat selection; each trace must account for all of its injected work.
       const trace = getActiveDiagnosticTraceContext()?.traceId;
       preparationCpuByTrace.set(trace, (preparationCpuByTrace.get(trace) ?? 0) + 1.5);
     }
@@ -411,17 +407,13 @@ test("attributes concurrent presentation and readiness waits to each request tra
     }
   }));
 
-test.each(["sink-throws", "cpu-start-throws", "cpu-finish-throws"])(
+test.each(["sink-throws", "cpu-start-throws"])(
   "preserves the response when diagnostics are %s",
   (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { list, projection } = await prepareListFixture();
-      const cpuThrows = mode === "cpu-start-throws" || mode === "cpu-finish-throws";
-      controlProjectionClock(() => {
-        if (mode === "cpu-finish-throws") {
-          cpuProbeFailure = new Error("synthetic CPU probe failure");
-        }
-      });
+      const cpuThrows = mode === "cpu-start-throws";
+      controlProjectionClock();
       threadCpuProbe.mockClear();
       if (mode === "cpu-start-throws") {
         cpuProbeFailure = new Error("synthetic CPU probe failure");

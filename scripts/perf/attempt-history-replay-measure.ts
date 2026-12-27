@@ -1,12 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-history-replay-measure.ts
- *   --api openai-responses [--baseline-dir <git-show tree> [--baseline-owner <path>]]
- *   [--rotate-freeze-memo] [--wire [--wire-dir <dir>] | --allocation]
- * Five interleaved A1/A2/B rounds. The timed path starts with hydrated rows and
- * stops before provider serialization. --wire runs the real request builders without I/O.
- * Pass --fixture-db <disposable synthetic clone> --workspace <synthetic workspace>
- * with --seed once to persist the workload, then hydrate it on each fresh run.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -106,7 +97,6 @@ const policy: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: anthropic,
   repairToolUseResultPairing: true,
   preserveSignatures: anthropic,
-  appendOnlyRuntimeContext: anthropic,
   dropThinkingBlocks: false,
   applyGoogleTurnOrdering: false,
   validateGeminiTurns: false,
@@ -334,7 +324,6 @@ function createPipeline(history: AgentMessage[]) {
       const prompt = await prepareEmbeddedAttemptPromptContext({
         attempt: { ...attempt, operation: "settled-tool-finalization" },
         sessionVersion: 4,
-        appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
         capabilityToolNames: toolNames,
         boundaryTimezone: "UTC",
         includeBoundaryTimestamp: true,
@@ -365,7 +354,6 @@ function createPipeline(history: AgentMessage[]) {
       const messages = convertToLlm(
         normalize([...projected.messages, runtimeUser], {
           sessionVersion: 4,
-          appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
           userTranscriptContexts,
           currentUserTimestampOverride: prompt.currentUserTimestampOverride,
         }),
@@ -480,8 +468,6 @@ if (values.seed) {
   for (const sample of Object.values(pipeline.samples)) {
     sample.length = 0;
   }
-  // Two unrelated graphs each exceed the generic memo's limit. Alternate them
-  // so the retained admission after each rotation cannot satisfy the next one.
   const churn = values["rotate-freeze-memo"]
     ? Array.from({ length: 2 }, () => Array.from({ length: 300_000 }, () => ({})))
     : [];

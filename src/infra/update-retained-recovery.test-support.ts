@@ -6,7 +6,6 @@ import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-co
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { decodeUpdateRecovery, type UpdateRecoveryRecord } from "./update-run-recovery-schema.js";
 
-/** Synthetic stored bytes, not capture, claim, replay, or runtime publication. */
 export function storeRetainedUpdateRecovery(
   record: UpdateRecoveryRecord,
   options: OpenClawStateDatabaseOptions,
@@ -51,7 +50,6 @@ export function createRetainedUpdateRecovery(
   );
 }
 
-/** A static historical receipt, deliberately not a proof producer. */
 export function retainedReadinessRecord(
   record: UpdateRecoveryRecord,
   runtime: "candidate" | "previous" = "candidate",
@@ -94,7 +92,6 @@ export function retainedReadinessRecord(
   };
 }
 
-/** Exact old serialized package roles for inspection/refusal fixtures. Never a live owner. */
 export function retainedTerminalRecord(
   record: UpdateRecoveryRecord,
   rollback = false,

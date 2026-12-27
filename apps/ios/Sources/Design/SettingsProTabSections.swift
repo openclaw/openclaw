@@ -1,6 +1,12 @@
 import OpenClawKit
 import SwiftUI
 
+extension GatewaySessionInfo {
+    var offersPairingUpgrade: Bool {
+        !self.hasAdminScope && self.roleAllowsAdmin != false
+    }
+}
+
 extension SettingsProTab {
     func destination(for route: SettingsRoute) -> some View {
         Group {
@@ -11,7 +17,7 @@ extension SettingsProTab {
             } else {
                 List {
                     switch route {
-                    case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
+                    case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories,
                          .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
@@ -33,7 +39,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
+                .sheet(item: self.$systemReview) { ApprovalReviewSheet(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -249,6 +255,16 @@ extension SettingsProTab {
             Section {
                 ForEach(self.approvalItems, id: \.id) { item in
                     SettingsApprovalRow(item: item)
+                }
+                if let scope = pendingApproval.scope {
+                    Text(verbatim: scope.summary)
+                        .font(SettingsType.description)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let command = scope.command {
+                        Text(verbatim: command)
+                            .font(OpenClawType.mono)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if let warningText = pendingApproval.warningText {
                     Text(warningText)
@@ -498,9 +514,16 @@ extension SettingsProTab {
     }
 
     var gatewaySetupCard: some View {
-        let limited = appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope
+        let session = self.appModel.connection.operator.connectedInfo
         return Section {
-            if self.stagedGatewaySetupLink != nil {
+            if let link = self.stagedGatewaySetupLink {
+                if let destination = GatewayProxyLoginDestination(link: link) {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination)
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                }
                 self.gatewayActionButton(
                     title: "Connect",
                     isBusy: self.setupAttemptID != nil,
@@ -510,9 +533,10 @@ extension SettingsProTab {
                 }
             } else {
                 Button {
-                    self.openGatewayQRScanner()
+                    self.showPairingCode()
+                    self.showGatewayPairing = true
                 } label: {
-                    Text(limited ? "Upgrade access" : "Add Gateway")
+                    Text(session?.offersPairingUpgrade == true ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)
                 }
                 .disabled(self.connectingGateway != nil)
@@ -521,8 +545,17 @@ extension SettingsProTab {
         } footer: {
             if let status = self.setupStatusLine, self.setupStatusText != nil {
                 SettingsFootnote(verbatim: status)
-            } else if limited {
-                SettingsFootnote("Pair again with a full-access setup code.")
+            }
+            if let session, !session.hasAdminScope, self.stagedGatewaySetupLink == nil {
+                switch session.roleAllowsAdmin {
+                case false?:
+                    SettingsFootnote("Your role limits access. Ask an administrator to change your role.")
+                case true?:
+                    SettingsFootnote("Pair again with a full-access setup code.")
+                case nil:
+                    SettingsFootnote(
+                        "Pair again with a full-access setup code, or ask an administrator to check your role.")
+                }
             }
         }
     }
@@ -536,11 +569,24 @@ extension SettingsProTab {
             } else {
                 ForEach(self.gatewayRegistry.entries) { entry in
                     self.pairedGatewayRow(entry)
+                    if self.appModel.hasHeldWatchMessages(for: entry.stableID) {
+                        NavigationLink {
+                            WatchMessageJournalView(recoveringFor: entry.stableID)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Recover Watch messages").font(SettingsType.label)
+                                Text("Review older Watch data before forgetting this connection.")
+                                    .font(SettingsType.description)
+                                    .foregroundStyle(SettingsInk.secondary)
+                            }
+                        }
+                    }
                 }
             }
         } header: {
             SettingsSectionTitle("Saved connections")
         }
+        .task { _ = try? await self.appModel.watchMessageJournal() }
     }
 
     /// Offered for the selected Gateway when it is reached through Tailscale Serve.
@@ -638,6 +684,7 @@ extension SettingsProTab {
                 } label: {
                     Label { Text("Forget").font(OpenClawType.body) } icon: { Image(systemName: "trash") }
                 }
+                .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(SettingsType.label.weight(.semibold))
@@ -662,6 +709,7 @@ extension SettingsProTab {
                     Image(systemName: "trash")
                 }
             }
+            .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
         }
     }
 
@@ -742,6 +790,16 @@ extension SettingsProTab {
             if !self.appModel.isLocalGatewayFixtureEnabled {
                 self.gatewaySecureField("Gateway Auth Token", text: self.gatewayCredentialBinding(\.token))
                 self.gatewaySecureField("Gateway Password", text: self.gatewayCredentialBinding(\.password))
+                if let destination = self.gatewayProxyLoginDestination {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination) {
+                            Task { await self.reconnectGateway() }
+                        }
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                    .accessibilityIdentifier("GatewaySettings.ProxyLogin")
+                }
                 if let headersStableID = self.gatewayCustomHeadersTargetStableID {
                     NavigationLink {
                         GatewayCustomHeadersSettingsView(gatewayStableID: headersStableID)

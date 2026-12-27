@@ -4,7 +4,6 @@ import type {
   PreparedModelRuntimeOwner,
 } from "./prepared-model-runtime.types.js";
 
-/** Configured owners that own an agent's catalog identity, independent of the run's workspace. */
 export function findConfiguredOwnerCandidates(
   owners: Map<string, PreparedModelRuntimeOwner>,
   input: PreparedModelRuntimeInput,
@@ -18,8 +17,6 @@ export function findConfiguredOwnerCandidates(
     (owner) => owner.input.agentDir === input.agentDir,
   );
   const directoryCandidates = configured.filter((owner) => owner.input.agentDir === input.agentDir);
-  // Unbound inputs and reserved setup identities derive ownership from the configured directory.
-  // Ordinary agent runs stay bound to their explicit identity, even when handed a stale directory.
   const canRebindByDirectory =
     input.agentId === undefined || isReservedSystemAgentId(input.agentId);
   return exactCandidates.length > 0

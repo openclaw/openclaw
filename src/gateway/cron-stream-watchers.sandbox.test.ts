@@ -1,4 +1,12 @@
 import { expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -111,7 +119,6 @@ it("retains failed sandbox extinction, reports the error, and blocks replacement
     await watchers.start(streamJob);
     failed.reject(new Error("sandbox transport failed"));
     await extinctionAttempted.promise;
-    // This start joins exit handling through the actual owner queue.
     await expect(watchers.start(streamJob)).rejects.toThrow(extinctionError.message);
     expect(watchers.inspect(streamJob.id)).toMatchObject({
       state: "stopping",

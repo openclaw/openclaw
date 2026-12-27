@@ -1,4 +1,3 @@
-// Frozen pre-optimization SQL: an independent byte oracle for the PostgreSQL read rewrite.
 import { sql, type Expression, type RawBuilder } from "kysely";
 import {
   LEGACY_MISSING_TOOL_RESULT_TEXT,
@@ -34,8 +33,6 @@ export function legacyModelContextEventSql(
   );
   const modelEvent = /* kysely-allow-raw: tool result details are not model input; other details can be runtime context. */ sql<string>`CASE WHEN ${role} = 'toolResult'
     THEN ${jsonRemovePaths(db, projected, [sql.lit("$.message.details")])} ELSE ${projected} END`;
-  // The context owner classifies invalidated prefix checkpoints using the transport
-  // contract. Other replay state must survive, including checkpoints after the cut.
   return /* kysely-allow-raw: exclude invalidated replay before hydrating a retained prefix. */ sql<string>`CASE WHEN ${omitCheckpoint} = 1
     THEN ${jsonRemovePaths(db, modelEvent, [sql.lit("$.message.providerReplay")])} ELSE ${modelEvent} END`;
 }

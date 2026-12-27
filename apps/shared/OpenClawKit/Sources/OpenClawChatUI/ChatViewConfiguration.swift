@@ -1,6 +1,9 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    #if os(iOS)
+    @Entry public var openClawChatPluginTile: (@MainActor (String, String) -> AnyView)?
+    #endif
     @Entry public var openClawChatIsObscured: Bool = false
     @Entry public var openClawChatWrapCodeLines: Bool = false
     @Entry public var openClawChatUsesFloatingComposer = false
@@ -11,7 +14,6 @@ extension EnvironmentValues {
     @Entry public var openClawChatInteractionsDisabled = false
     @Entry public var openClawChatDraftIdentity: AnyView?
     @Entry public var openClawChatShowsDisconnectNotice = true
-    @Entry public var openClawChatNewSessionOptionsPresented: Binding<Bool>?
     /// Pulling the transcript past its end opens this; nil turns the pull off.
     @Entry public var openClawChatEndPull: OpenClawChatEndPull?
 }
@@ -40,6 +42,38 @@ final class ChatTranscriptRoom {
 }
 
 #if os(iOS)
+struct ChatSlashPanelAnchor: PreferenceKey {
+    struct Presentation {
+        let editor: Anchor<CGRect>
+        let composer: OpenClawChatComposer
+    }
+
+    static var defaultValue: Presentation? {
+        nil
+    }
+
+    static func reduce(value: inout Presentation?, nextValue: () -> Presentation?) {
+        value = nextValue() ?? value
+    }
+}
+
+struct ChatKeyboardDismissArea: UIViewRepresentable {
+    final class Area: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            self.keyboardLayoutGuide.keyboardDismissPadding = self.bounds.height
+        }
+    }
+
+    func makeUIView(context: Context) -> Area {
+        let area = Area()
+        area.isUserInteractionEnabled = false
+        return area
+    }
+
+    func updateUIView(_ uiView: Area, context: Context) {}
+}
+
 struct ChatSafeAreaBar<Bar: View>: ViewModifier {
     var edge: VerticalEdge
     @ViewBuilder let bar: () -> Bar
@@ -75,34 +109,16 @@ struct ChatNewDraftFocus: ViewModifier {
         }
     }
 }
-
-struct ChatDraftIdentityPlacement: ViewModifier {
-    @Environment(\.openClawChatDraftIdentity) private var identity
-
-    func body(content: Content) -> some View {
-        content.overlay {
-            if let identity {
-                GeometryReader { geometry in
-                    let available = geometry.size.height
-                    // Balance the focal point against the composer below in the actual transcript viewport.
-                    let fraction = available < 250 ? 0.5 : 0.4
-                    identity.position(x: geometry.size.width / 2, y: available * fraction)
-                }
-            }
-        }
-    }
-}
 #endif
 
 struct ChatTranscriptNoticeInset<Banner: View>: ViewModifier {
-    let error: String?
+    let error: () -> String?
     @ViewBuilder let banner: (String) -> Banner
 
     func body(content: Content) -> some View {
-        if let error = self.error {
-            content.safeAreaInset(edge: .top, spacing: 0) { self.banner(error) }
-        } else {
-            content
+        // Keep the transcript and its reading position alive as a notice appears or clears.
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if let error = self.error() { self.banner(error) }
         }
     }
 }
@@ -181,8 +197,45 @@ func chatErrorPresentation(
     return ("Something went wrong", error, "exclamationmark.triangle.fill", .orange)
 }
 
+/// A failed history read, kept with the text it put in `errorText` so the empty chat can tell it from a later
+/// error, and with the reason the app recognized while it still had the error itself.
+struct ChatLoadFailure: Equatable {
+    enum Reason: Equatable {
+        case timedOut
+        case unrecognized
+    }
+
+    let errorText: String
+    let reason: Reason
+
+    init(errorText: String, error: any Error) {
+        self.errorText = errorText
+        self.reason = Self.timedOut(error) ? .timedOut : .unrecognized
+    }
+
+    private static func timedOut(_ error: any Error) -> Bool {
+        let native = error as NSError
+        if native.domain == NSURLErrorDomain, native.code == URLError.timedOut.rawValue { return true }
+        return native.localizedDescription.lowercased().contains("timed out")
+    }
+}
+
+/// What an empty iPhone chat says when its history couldn't load: the title names what failed, and the line
+/// under it is a reason the app recognizes, in words. An unrecognized error has no line; its raw text never shows.
+func chatLoadFailurePresentation(
+    for reason: ChatLoadFailure.Reason) -> (title: String, message: String?, systemImage: String)
+{
+    let title = String(localized: "Couldn’t load this chat")
+    switch reason {
+    case .timedOut:
+        return (title, String(localized: "The gateway took too long to respond."), "exclamationmark.bubble")
+    case .unrecognized:
+        return (title, nil, "exclamationmark.bubble")
+    }
+}
+
 /// What a toast says for the chat's failure text, or nil when it belongs somewhere else: an empty
-/// transcript shows it in place with Refresh, a lost connection has its own notice, and an outdated
+/// transcript shows it in place with its own action, a lost connection has its own notice, and an outdated
 /// Gateway's missing plans are not something the person just did.
 func chatErrorToastText(_ errorText: String?, transcriptHasContent: Bool) -> String? {
     guard transcriptHasContent,
@@ -193,8 +246,6 @@ func chatErrorToastText(_ errorText: String?, transcriptHasContent: Bool) -> Str
     return text
 }
 
-/// The one width rule of the chat pane: a margin and a centred reading column derived from the
-/// measured pane width, shared by transcript rows, cards and the composer.
 struct ChatColumnLayout: Equatable {
     static let maxColumnWidth: CGFloat = 768
     private static let compactMargin: CGFloat = 16
@@ -212,6 +263,13 @@ struct ChatColumnLayout: Equatable {
 
     let margin: CGFloat
     let columnWidth: CGFloat
+
+    @MainActor var composerMargin: CGFloat {
+        #if os(iOS)
+        if self.margin == Self.compactMargin, UIDevice.current.userInterfaceIdiom == .phone { return 8 }
+        #endif
+        return self.margin
+    }
 
     /// An unmeasured pane (width 0, before its first layout) assumes the widest column.
     init(paneWidth: CGFloat) {
@@ -231,13 +289,13 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Centres content on the reading column. `inset` widens the frame for chrome that draws its
-    /// visible surface that far inside it (the composer), so the surface itself spans the column.
-    /// Padding by the margin, rather than framing to the measured column, never collapses the
-    /// column while the pane is still unmeasured.
-    func chatColumn(_ layout: ChatColumnLayout, inset: CGFloat = 0) -> some View {
+    func chatColumn(_ layout: ChatColumnLayout) -> some View {
+        self.chatColumn(margin: layout.margin)
+    }
+
+    func chatColumn(margin: CGFloat, inset: CGFloat = 0) -> some View {
         self.frame(maxWidth: ChatColumnLayout.maxColumnWidth + 2 * inset)
-            .padding(.horizontal, layout.margin - inset)
+            .padding(.horizontal, margin - inset)
             .frame(maxWidth: .infinity)
     }
 }

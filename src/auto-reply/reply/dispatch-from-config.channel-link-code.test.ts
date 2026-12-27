@@ -35,7 +35,6 @@ describe("dispatchReplyFromConfig link codes", () => {
       SessionKey: "agent:main:telegram:direct:peer",
     });
 
-    // Message-tool-only visibility has no agent turn to answer, so the link reply still goes out.
     await dispatchReplyFromConfig({
       ctx,
       cfg: { messages: { visibleReplies: "message_tool" } } as OpenClawConfig,

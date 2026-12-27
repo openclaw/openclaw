@@ -24,7 +24,6 @@ const snapshots = new WeakMap<
   >
 >();
 
-/** Read through the existing shared-state owner, retaining the originally selected store. */
 export async function readRemoteModelCatalogAsync(
   context: OpenClawStateWorkerContext,
 ): Promise<RemoteModelCatalogStoreRow | undefined> {
@@ -52,7 +51,6 @@ export async function readRemoteModelCatalogAsync(
     : read());
   const row = result?.row;
   if (receipt) {
-    // An overtaking write retires this captured receipt; the next read reloads.
     const selected = snapshots.get(receipt) ?? new Map();
     selected.set(context.databaseEngineSelection, { row: row && { ...row } });
     snapshots.set(receipt, selected);

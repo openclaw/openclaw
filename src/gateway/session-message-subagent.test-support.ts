@@ -65,6 +65,7 @@ export function registerTerminalSubagentSessionEventTest({
       emitSubagentProgressEndedForRun,
       notifyContextEngineSubagentEnded: vi.fn(async () => {}),
       retireSupersededRun: vi.fn(async () => {}),
+      adoptDescendantReview: vi.fn(async () => {}),
       resumeSubagentRun: vi.fn(),
       confirmProvisionalKill: vi.fn(),
       callGateway: async <T = Record<string, unknown>>() => ({}) as T,
@@ -82,7 +83,6 @@ export function registerTerminalSubagentSessionEventTest({
     } satisfies Parameters<typeof controller.completeSubagentRun>[0];
 
     await withOperatorSessionSubscriber(async (ws) => {
-      // Establish the seeded row before testing its terminal update rather than discovery.
       expect(
         await rpcReq(ws, "sessions.describe", { key: entry.childSessionKey, agentId: "main" }),
       ).toMatchObject({

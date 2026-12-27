@@ -81,7 +81,6 @@ export async function prepareCrabboxWorkerRuntime(params: {
           ...params.context,
           phase: "node runtime preparation",
           deferCleanup: params.deferCleanup,
-          // Node clears its own environment; scrub must also inherit no shell credentials.
           setup: scrubScript
             ? `${setup.command}\nunset ${Object.keys(setup.forwardedEnv).join(" ")}\n${scrubScript}`
             : setup.command,
@@ -93,7 +92,6 @@ export async function prepareCrabboxWorkerRuntime(params: {
               : (params.preparationSignal ?? runtime.signal),
         });
       } catch (error) {
-        // The command owner stops on failure; callers must not stop the lease twice.
         params.onSetupFailure();
         throw error;
       }
@@ -109,16 +107,14 @@ type CrabboxProjectFilesOptions = {
   timeoutMs: () => number;
   signal?: AbortSignal;
   inspectPrepared?: true;
-  allowMissingPrepared?: true;
   recordRecipePreparation?: (metadata: RecipePreparation) => Promise<void>;
   setupSecrets?: Readonly<Record<string, SecretRef>>;
   assertCurrent?: () => void;
 };
 
-/** Core owns Git contents; this adapter owns only the existing lease's transport. */
 export function prepareCrabboxProjectFiles(
   params: CrabboxProjectFilesOptions & { inspectPrepared: true },
-): Promise<false | undefined>;
+): Promise<undefined>;
 export function prepareCrabboxProjectFiles(
   params: CrabboxProjectFilesOptions & { inspectPrepared?: never },
 ): ReturnType<ProjectPreparation["prepare"]>;
@@ -166,10 +162,10 @@ export async function prepareCrabboxProjectFiles(params: CrabboxProjectFilesOpti
       recordRecipePreparation: params.recordRecipePreparation,
       runScript: (input, signal) => run(leaseRunArgs(params), signal, () => input),
     });
-    if (completed === false && !params.allowMissingPrepared) {
+    if (completed === false) {
       throw new Error("Enrolled project has no matching completed workspace");
     }
-    return completed === false ? false : undefined;
+    return undefined;
   }
   return await params.project.prepare({
     ...(params.recordRecipePreparation

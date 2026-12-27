@@ -52,8 +52,7 @@ export function AsyncQuestionSummary(props: {
   });
   return (
     <div class="chat-question-summary chat-question-summary--async">
-      {/* The announcement region holds text only: focusable controls inside a live region
-          get re-announced and interrupt the reader, so the action buttons stay outside it. */}
+      {}
       <div class="chat-question-summary__announcement" role="status" aria-live="polite">
         <Show
           when={state().unparsedText}
@@ -86,9 +85,7 @@ export function AsyncQuestionSummary(props: {
       <Show when={state().deliveryLabel}>
         {(label) => (
           <div class="chat-question-summary__delivery">
-            {/* Each delivery text keeps its own live region so the label and the error stay
-                announced, while the Retry control between them stays outside every region and
-                keeps the inline placement it has always had. */}
+            {}
             <span role="status" aria-live="polite">
               {label()}
             </span>
@@ -117,13 +114,9 @@ export function AsyncQuestionSummary(props: {
         )}
       </Show>
       <Show when={state().archived || state().dismissed}>
-        <div>
-          {t(
-            state().dismissed
-              ? "chat.asyncQuestions.dismissedReason"
-              : "chat.asyncQuestions.archivedReason",
-          )}
-        </div>
+        <Show when={!state().dismissed}>
+          <div>{t("chat.asyncQuestions.archivedReason")}</div>
+        </Show>
         <Show when={state().dismissed && props.presentation.storageError}>
           {(error) => <div role="alert">{error()}</div>}
         </Show>

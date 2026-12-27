@@ -38,7 +38,7 @@ type AgentDeleteRecoveryHarness = {
   mocks: {
     loadConfigReturn: Record<string, unknown>;
     sharedAuthStoreOwnership: { location: "legacy-main" | "state-db" };
-    findAgentEntryIndex: Mock<(list?: unknown, agentId?: string) => number>;
+    findAgentEntryIndex: Mock<typeof import("../../commands/agents.config.js").findAgentEntryIndex>;
     readAgentDeletionJournal: Mock<() => Record<string, unknown> | undefined>;
     listPendingAgentDeletionJournals: Mock<() => Record<string, unknown>[]>;
     beginAgentDeletionRetire: Mock<() => void>;

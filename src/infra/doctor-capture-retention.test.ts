@@ -20,7 +20,6 @@ import { createUpdateRun } from "./update-run-ledger.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeOpenClawStateDatabaseForTest());
-// Ages are relative to the real clock: the retention owner reads no injected time.
 const now = Date.now();
 
 function retire(f: ReturnType<typeof fixture>, keepRunId = "", assertCurrent = vi.fn()) {
@@ -53,7 +52,6 @@ function fixture() {
 
 it.each([
   { ages: [5, 4, 3, 2, 1], retained: [false, false, false, false, true] },
-  // An install that kept three under the former limit converges on one.
   { ages: [3, 2, 1], retained: [false, false, true] },
   { ages: [40, 31], retained: [false, true] },
 ])("keeps only the newest sealed capture, whatever its age: $ages", async ({ ages, retained }) => {
@@ -97,7 +95,6 @@ it("retires superseded sealed standalone Doctor captures and preserves the curre
   const f = fixture();
   const store = resolveUpdateCaptureRoot(f.stateDir);
   const older = f.seal(31);
-  // The caller's own capture stays even when a newer one exists.
   const current = f.seal(2);
   const recent = f.seal(1);
   const incomplete = path.join(store, `doctor-${randomUUID()}`);

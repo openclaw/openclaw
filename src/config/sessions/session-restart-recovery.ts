@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   applySessionEntryOperation,
@@ -13,11 +14,11 @@ import {
   selectRestartResumeOperatorSource,
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
+import { derivePersistedSessionLifecyclePatch } from "./session-run-lifecycle-projection.js";
 import type { InternalSessionEntry } from "./types.js";
 type Target = { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
 type Marker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
-/** Check whether restart recovery has custody of the interrupted reply. */
 export async function hasSessionRestartResume(
   target: Target & { sessionId: string },
   runId: string | undefined,
@@ -39,21 +40,58 @@ export async function hasSessionRestartResume(
   );
 }
 
+export function isRestartRecoveryPending(
+  entry:
+    | Pick<InternalSessionEntry, "sessionId" | "lifecycleRunId" | "status" | "endedAt">
+    | undefined,
+  run: { runId: string; sessionId?: string },
+): boolean {
+  return (
+    entry !== undefined &&
+    (run.sessionId === undefined || entry.sessionId === run.sessionId) &&
+    entry.lifecycleRunId === run.runId &&
+    entry.status === undefined &&
+    entry.endedAt === undefined
+  );
+}
+
 export async function acknowledgeRestartResumeMarker(
   target: Target,
   entry: InternalSessionEntry,
   marker: Marker,
   assertCurrent: () => void,
+  refused: boolean,
 ) {
-  // A second shutdown can replace custody without rotating the chat or changing the original run.
   await patchSessionEntryCore(
     target,
-    (current) =>
-      current.sessionId === entry.sessionId &&
-      current.lifecycleRevision === entry.lifecycleRevision &&
-      isDeepStrictEqual(current.resumeAfterRestart, marker)
-        ? { resumeAfterRestart: undefined }
-        : null,
+    (current) => {
+      if (
+        current.sessionId !== entry.sessionId ||
+        current.lifecycleRevision !== entry.lifecycleRevision ||
+        !isDeepStrictEqual(current.resumeAfterRestart, marker)
+      ) {
+        return null;
+      }
+      const runId = current.lifecycleRunId;
+      return {
+        resumeAfterRestart: undefined,
+        ...(refused &&
+          runId &&
+          current.status === undefined &&
+          runId === entry.lifecycleRunId &&
+          current.activeWriterRunId === entry.activeWriterRunId &&
+          restartResumeMarkerMatchesRun(marker, runId) &&
+          derivePersistedSessionLifecyclePatch({
+            entry: current,
+            currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+            event: {
+              runId,
+              ts: Date.now(),
+              data: { phase: "end", aborted: true, stopReason: "restart" },
+            },
+          })),
+      };
+    },
     { requireWriteSuccess: true, skipMaintenance: true, assertCommitAllowed: assertCurrent },
   );
 }
@@ -65,7 +103,6 @@ type InterruptedShellTarget = {
   assertCurrent: () => void;
 };
 
-/** The writer checks accepted terminal results before the Gateway continues the turn. */
 export async function reconcileInterruptedShellCalls({
   target,
   entry,
@@ -117,15 +154,15 @@ export async function recordInterruptedShellNotice(
     text: string;
     deliver?: (
       route: NonNullable<PendingSessionShellCalls["notice"]>,
-      idempotencyKey: string,
+      idempotencyKey: `main-session-restart-recovery:${string}`,
       check: () => void,
     ) => Promise<void>;
   },
-): Promise<boolean> {
+): Promise<number> {
   const { target, entry, marker, assertCurrent } = params;
   const checked = await reconcileInterruptedShellCalls(params);
   if (!checked?.pendingShellCalls?.calls.length) {
-    return false;
+    return 0;
   }
   const pending = checked.pendingShellCalls;
   const { runId } = pending;
@@ -133,7 +170,7 @@ export async function recordInterruptedShellNotice(
   const scope = sha256Base64Url(
     JSON.stringify([target.agentId, target.sessionKey, entry.sessionId, runId]),
   );
-  const idempotencyKey = `main-session-restart-recovery:shell-uncertain:${scope}`;
+  const idempotencyKey = `main-session-restart-recovery:shell-uncertain:${scope}` as const;
   const prepared = await captureSessionEntrySourceAssertion({
     scope: target,
     expected: checked,
@@ -167,7 +204,6 @@ export async function recordInterruptedShellNotice(
       await params.deliver?.(route, idempotencyKey, check);
     }
     check();
-    // Revalidate the exact pending set and marker in the acknowledgement transaction.
     const acknowledged = await applySessionEntryOperation(
       target,
       { kind: "shell-call", runId, expected, acknowledged: { marker, pending } },
@@ -187,7 +223,7 @@ export async function recordInterruptedShellNotice(
     ) {
       throw new Error("The interrupted turn no longer owns its acknowledgement");
     }
-    return true;
+    return pending.calls.length;
   } finally {
     await prepared.release?.();
   }

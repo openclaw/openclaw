@@ -1,4 +1,8 @@
 import path from "node:path";
+import {
+  notifyProviderStreamOpened,
+  withProviderAcceptanceObserver,
+} from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
@@ -6,8 +10,16 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import { memorySessionActorOwners } from "../../../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import type { Context } from "../../../llm/types.js";
+import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
+import { excludeUnsentRecording } from "../../../sessions/user-turn-transcript-updates.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../../sessions/user-turn-transcript.test-support.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -48,7 +60,7 @@ registerAgentSessionLoopTestLifecycle();
 
 afterEach(() => clearEmbeddedSessionPromptStates([sessionId]));
 
-it("keeps the request prefix when bounded reload omits an existing compaction", async () => {
+it("keeps the request prefix when bounded reload truncates earlier history", async () => {
   const env = { OPENCLAW_STATE_DIR: "/synthetic/prompt-prefix-bounded-reload" };
   const scope = {
     agentId: "main",
@@ -98,6 +110,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       maxEvents: 100,
     });
     expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+    expect(JSON.stringify(sessionManager.getBranch())).toContain("Earlier turn");
     const { session } = await createTestSession({
       sessionManager,
       systemPrompt: refreshedPrompt,
@@ -121,7 +134,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       });
     installAttemptPermissionPrompt({
       activeSession: session,
-      attempt: { model: { api: "openai-responses" } },
+      attempt: {},
       runAbortSignal: new AbortController().signal,
       setActiveSessionSystemPrompt: (prompt) => {
         session.setBaseSystemPrompt(prompt);
@@ -135,7 +148,6 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         return;
       }
       reloaded = true;
-      // A pending background result takes precedence over the summary on bounded reload.
       const pending = {
         ...createAssistant(
           { ...testModel, provider: "openclaw", id: "automation-result" },
@@ -148,6 +160,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       await sessionManager.reloadPersistedTranscriptAsync();
       expect(sessionManager.getBoundaryCount()).toBe(1);
       expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+      expect(JSON.stringify(sessionManager.getBranch())).not.toContain("Earlier turn");
     });
     const requests: string[] = [];
     streamMocks.streamSimple.mockImplementation((model, context) => {
@@ -217,7 +230,7 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       });
     const setPreparation = installAttemptPermissionPrompt({
       activeSession: session,
-      attempt: { model: { api: "anthropic-messages" } },
+      attempt: {},
       runAbortSignal: new AbortController().signal,
       setActiveSessionSystemPrompt: (prompt) => {
         session.setBaseSystemPrompt(prompt);
@@ -281,8 +294,6 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
     session.agent.convertToLlm = (messages) =>
       baseConvert(
         normalizeMessagesForLlmBoundary(messages, {
-          inHistorySystemUpdates: true,
-          appendOnlyRuntimeContext: true,
           includeTimestamp: false,
         }),
       );
@@ -305,9 +316,8 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       activeSession: session,
       prependContext: undefined,
       appendContext: undefined,
-      appendOnlyRuntimeContext: initial,
       runtimeContextMessage: initial
-        ? buildRuntimeContextCustomMessage("Runtime at initial admission.", undefined, true)
+        ? buildRuntimeContextCustomMessage("Runtime at initial admission.")
         : undefined,
       persistToolResultProjections: persistPrompt,
       promptActiveSession: (prompt, options) => session.prompt(prompt, options),
@@ -322,7 +332,7 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       expect(updates).toHaveLength(0);
     } else {
       const expectedRequests = continuation === "steer-backlog" ? 3 : 2;
-      expect(updates).toHaveLength(initial ? 2 : 1);
+      expect(updates).toHaveLength(1);
       expect(requests.map((request) => request.systemPrompt)).toEqual(
         Array.from({ length: expectedRequests }, () => pinnedPrompt),
       );
@@ -335,18 +345,21 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       if (continuation === "tool") {
         expect(messages.at(-2)?.role).toBe("toolResult");
       } else {
-        expect(JSON.stringify(messages.at(extension || initial ? -3 : -2))).toContain(
-          queuedUser.content,
+        expect(messages.slice(0, -1)).toContainEqual(
+          expect.objectContaining({ role: "user", content: queuedUser.content }),
         );
       }
       if (extension) {
         expect(JSON.stringify(messages.at(-2))).toContain("Queued extension context.");
       }
       if (initial) {
-        expect(messages.at(-2)).toMatchObject({
-          role: "user",
-          operatorMessage: { turnScoped: true },
-        });
+        expect(messages.slice(0, -1)).toContainEqual(
+          expect.objectContaining({
+            role: "user",
+            runtimeContextCarrier: true,
+            content: expect.stringContaining("Runtime at initial admission."),
+          }),
+        );
       }
       if (backlog) {
         const first = initial ? 0 : 1;
@@ -384,6 +397,123 @@ it("rechecks authority after awaiting persistence, before dispatch", async () =>
   }
 });
 
+it.each(["none", "http", "stream", "omitted"])(
+  "keeps a recording bound until the foreground provider responds (%s)",
+  async (response) => {
+    const confirmed = response === "http" || response === "stream";
+    await withOpenClawTestState({ label: "recording-dispatch" }, async ({ workspaceDir }) => {
+      const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
+      const message: PersistedUserTurnMessage = {
+        role: "user",
+        content: "transcript prompt",
+        timestamp: 1,
+        idempotencyKey: "recording:user",
+        __openclaw: {
+          media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+          chatSendRuntime: { recordingRevision: "selected" },
+        },
+      };
+      const recorder = createUserTurnTranscriptRecorder({ target, message });
+      await recorder.persistApproved();
+      expect(await readTranscriptMessages(target)).toMatchObject([
+        { excludeFromContext: true, __openclaw: { media: message["__openclaw"]?.media } },
+      ]);
+      const { activeSession } = createSession();
+      const onResponse = vi.fn();
+      const onAcceptance = vi.fn();
+      const failure = new Error(response !== "none" ? "Rate limited" : "connect ECONNREFUSED");
+      activeSession.agent.streamFn = async (model, _context, options) => {
+        if (response === "stream") {
+          await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+        } else if (response !== "none") {
+          await options?.onResponse?.({ status: 429, headers: {} }, model);
+        }
+        throw failure;
+      };
+      await expect(
+        submitEmbeddedAttemptPrompt({
+          ...createBaseInput(),
+          attempt: { sessionId, userTurnTranscriptRecorder: recorder },
+          activeSession,
+          promptActiveSession: async (_prompt, options) => {
+            options?.preflightResult?.(true);
+            await activeSession.agent.streamFn(
+              testModel,
+              { messages: response === "omitted" ? [] : [message] },
+              withProviderAcceptanceObserver({ onResponse }, onAcceptance),
+            );
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(onResponse).toHaveBeenCalledTimes(
+        response === "http" || response === "omitted" ? 1 : 0,
+      );
+      expect(onAcceptance).toHaveBeenCalledTimes(response === "stream" ? 1 : 0);
+      const recording = readUnsentRecording(recorder);
+      expect(recording?.revision).toBe(confirmed ? undefined : "selected");
+      if (recording) {
+        await excludeUnsentRecording(recorder, recording.revision, () => {});
+      }
+      const [saved] = await readTranscriptMessages(target);
+      expect(saved?.excludeFromContext).toBe(confirmed ? undefined : true);
+    });
+  },
+);
+
+it("only confirms steered recordings carried by the responding request", async () => {
+  await withOpenClawTestState({ label: "recording-steer" }, async ({ workspaceDir }) => {
+    const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
+    const replyOperation = createReplyOperation({
+      sessionId,
+      sessionKey: target.sessionKey,
+      resetTriggered: false,
+    });
+    const makeClip = async (idempotencyKey: string) => {
+      const message = {
+        ...makeUserMessage("listen", 1),
+        idempotencyKey,
+        __openclaw: {
+          media: [{ url: "media://inbound/clip.wav", nativeAudio: true as const }],
+          chatSendRuntime: { recordingRevision: "selected" },
+        },
+      };
+      const recorder = createUserTurnTranscriptRecorder({ target, message });
+      await recorder.persistApproved();
+      trackSteeredRecording(replyOperation, recorder);
+      return { message, recorder };
+    };
+    try {
+      const sent = await makeClip("steer:sent");
+      const waiting = await makeClip("steer:waiting");
+      const { activeSession } = createSession();
+      const failure = new Error("stream interrupted");
+      activeSession.agent.streamFn = async (_model, _context, options) => {
+        await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+        throw failure;
+      };
+      const attempt = { sessionId, replyOperation };
+      await expect(
+        submitEmbeddedAttemptPrompt({
+          ...createBaseInput(),
+          activeSession,
+          attempt,
+          promptActiveSession: async (_prompt, options) => {
+            options?.preflightResult?.(true);
+            await activeSession.agent.streamFn(testModel, { messages: [{ ...sent.message }] }, {});
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(readUnsentRecording(sent.recorder)).toBeUndefined();
+      expect(readUnsentRecording(waiting.recorder)?.revision).toBe("selected");
+      const [first, second] = await readTranscriptMessages(target);
+      expect(first?.excludeFromContext).toBeUndefined();
+      expect(second?.excludeFromContext).toBe(true);
+    } finally {
+      replyOperation.complete();
+    }
+  });
+});
+
 describe("provider retry and cold history", () => {
   const provider = { id: "fixture", label: "Fixture", auth: [] };
   it.each([
@@ -414,8 +544,6 @@ describe("provider retry and cold history", () => {
         const model = { ...testModel, api };
         const policy = {
           ...resolveTranscriptPolicy({ modelApi: api }),
-          appendOnlyRuntimeContext: false,
-          inHistorySystemUpdates: false,
         };
         const requests: Context["messages"][] = [];
         streamMocks.streamSimple.mockImplementation((activeModel, context) => {
@@ -463,7 +591,6 @@ describe("provider retry and cold history", () => {
           });
           const boundary = await prepareEmbeddedAttemptSessionBoundary({
             activeSession: session,
-            appendOnlyRuntimeContext: false,
             attempt: {
               sessionId,
               prompt: text,
@@ -483,6 +610,7 @@ describe("provider retry and cold history", () => {
               attempt: { sessionId, model, modelId: model.id, prompt: text },
               isRawModelRun: false,
               prepared: {
+                systemPrompt: { systemPromptText: "Test session prompt" },
                 sessionRuntime: {
                   agentSession: {
                     activeSession: session,
@@ -546,8 +674,8 @@ describe("provider retry and cold history", () => {
           expect(serialized.match(/CURRENT: what is the codeword\?/g)).toHaveLength(1);
           expect(serialized).toContain("2024-06-05 07:00");
           expect(serialized).toContain("2024-06-05 07:01");
-          expect(request.filter((message) => message.role === "user")).toHaveLength(
-            request === requests[2] ? 2 : 1,
+          expect(serialized.match(/NEXT: keep going/g) ?? []).toHaveLength(
+            request === requests[2] ? 1 : 0,
           );
         }
         const prefix = (messages: Context["messages"]) =>
@@ -557,24 +685,11 @@ describe("provider retry and cold history", () => {
       });
     },
   );
-  it.each([
-    {
-      name: "transient override",
-      api: "openai-completions",
-      override: false,
-      retained: false,
-    },
-    {
-      name: "retained override",
-      api: "openai-completions",
-      override: true,
-      retained: true,
-    },
-  ])(
-    "preserves hidden runtime input across provider retry and cold session reopen: $name",
-    async ({ api, override, retained }) => {
-      const { appendOnlyRuntimeContext } = resolveTranscriptPolicy({
-        modelApi: api,
+  it.each([false, true])(
+    "preserves hidden runtime input across retry and cold reopen despite deprecated override %s",
+    async (override) => {
+      const policy = resolveTranscriptPolicy({
+        modelApi: "openai-completions",
         runtimeHandle: {
           provider: "fixture",
           plugin: {
@@ -614,7 +729,7 @@ describe("provider retry and cold history", () => {
           const { session } = await createTestSession({ sessionManager, settingsManager });
           await prepareEmbeddedAttemptSessionBoundary({
             activeSession: session,
-            appendOnlyRuntimeContext,
+            ...policy,
             attempt: {
               sessionId,
               prompt: "",
@@ -632,7 +747,7 @@ describe("provider retry and cold history", () => {
               ...baseInput,
               attempt: { ...baseInput.attempt, suppressNextUserMessagePersistence: false },
               activeSession: session,
-              appendOnlyRuntimeContext,
+              ...policy,
               runtimeOnly,
               setNextUserMessagePersistence: sessionManager.setNextUserMessagePersistence,
               appendContext: undefined,
@@ -647,12 +762,10 @@ describe("provider retry and cold history", () => {
           return { session, sessionManager, submit };
         };
         const first = await createPersistedSession();
-        if (retained) {
-          await first.session.sendCustomMessage(
-            { customType: "test.extension-context", content: "extension context", display: false },
-            { deliverAs: "nextTurn" },
-          );
-        }
+        await first.session.sendCustomMessage(
+          { customType: "test.extension-context", content: "extension context", display: false },
+          { deliverAs: "nextTurn" },
+        );
         await first.submit(RUNTIME_EVENT_USER_PROMPT, true);
         expect(requests).toHaveLength(2);
         expect(requests[1]).toEqual(requests[0]);
@@ -667,14 +780,11 @@ describe("provider retry and cold history", () => {
         const reopened = await createPersistedSession();
         await reopened.submit("second");
         expect(requests).toHaveLength(3);
-        if (retained) {
-          // Boundary timestamp text and content before retained responses must replay byte-for-byte.
-          const providerPrefix = (messages: Context["messages"]) =>
-            JSON.stringify(messages.map(({ role, content }) => ({ role, content })));
-          expect(providerPrefix(requests[2]!.slice(0, requests[0]!.length))).toBe(
-            providerPrefix(requests[0]!),
-          );
-        }
+        const providerPrefix = (messages: Context["messages"]) =>
+          JSON.stringify(messages.map(({ role, content }) => ({ role, content })));
+        expect(providerPrefix(requests[2]!.slice(0, requests[0]!.length))).toBe(
+          providerPrefix(requests[0]!),
+        );
         const entries = reopened.sessionManager.getEntries();
         const users = entries.flatMap((entry) =>
           entry.type === "message" && entry.message.role === "user" ? [entry.message] : [],
@@ -693,19 +803,13 @@ describe("provider retry and cold history", () => {
           (entry) =>
             entry.type === "custom_message" && entry.customType === "openclaw.runtime-context",
         );
-        expect(carriers).toHaveLength(retained ? 2 : 0);
-        if (retained) {
-          for (const carrier of carriers) {
-            expect(carrier).toMatchObject({ display: false });
-            const previous = entries[entries.indexOf(carrier) - 1];
-            expect(previous).toMatchObject({ type: "message", message: { role: "user" } });
-          }
-          expect(requests[0]![1]).toMatchObject({ role: "user", runtimeContext: {} });
-        } else {
-          expect(JSON.stringify(requests[2])).not.toContain(
-            `context for ${RUNTIME_EVENT_USER_PROMPT}`,
-          );
+        expect(carriers).toHaveLength(2);
+        for (const carrier of carriers) {
+          expect(carrier).toMatchObject({ display: false });
+          const previous = entries[entries.indexOf(carrier) - 1];
+          expect(previous).toMatchObject({ type: "message", message: { role: "user" } });
         }
+        expect(requests[0]![1]).toMatchObject({ role: "user", runtimeContext: {} });
 
         reopened.sessionManager.appendResetBoundary("new");
         const reset = await createPersistedSession();

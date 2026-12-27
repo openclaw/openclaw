@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { foldSearchCase } from "../../shared/search-case.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -28,7 +29,6 @@ import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
 import { captureCronJobMutationSource, ensureLoaded } from "./store.js";
 
-/** Called under the read lock, after loading passive or newly committed state. */
 async function readSnapshot(
   state: CronServiceState,
 ): Promise<NonNullable<CronServiceState["readSnapshot"]>> {
@@ -61,12 +61,10 @@ async function readSnapshot(
   });
 }
 
-/** Returns the current scheduler generation's immutable aggregate status. */
 export async function status(state: CronServiceState) {
   return await locked(state, async () => (await readSnapshot(state)).status);
 }
 
-/** Lists cron jobs sorted by next run time, excluding disabled jobs unless requested. */
 export async function list(state: CronServiceState, opts?: { includeDisabled?: boolean }) {
   return await locked(state, async () => {
     await ensureLoadedForRead(state);
@@ -76,7 +74,6 @@ export async function list(state: CronServiceState, opts?: { includeDisabled?: b
   });
 }
 
-/** Reads one cron job by id without advancing due schedules. */
 export async function readJob(state: CronServiceState, id: string) {
   return await locked(state, async () => {
     await ensureLoadedForRead(state);
@@ -84,7 +81,6 @@ export async function readJob(state: CronServiceState, id: string) {
   });
 }
 
-/** Reads one job's private scratch state after proving the job exists in this store. */
 export async function readScratch(
   state: CronServiceState,
   id: string,
@@ -117,7 +113,6 @@ export async function readScratch(
     );
     assertCurrent();
     if (!snapshot || snapshot.configRevision !== revision) {
-      // A foreign owner change cannot lend private content to the earlier authorized job.
       noteCronJobsStoreCommit(source.storeKey);
       throw new CronJobsStoreChangedError(source.storeKey);
     }
@@ -125,7 +120,6 @@ export async function readScratch(
   });
 }
 
-/** Writes or clears one job's private scratch under the cron mutation lock. */
 export async function writeScratch(
   state: CronServiceState,
   id: string,
@@ -179,7 +173,6 @@ export async function writeScratch(
 const SLOW_LIST_PAGE_MS = 1_000;
 const MAX_LIST_SNAPSHOTS = 4;
 
-/** Lists a filtered, sorted, bounded page of cron jobs for CLI/RPC callers. */
 export async function listPage(
   state: CronServiceState,
   opts?: CronListPageOptions,
@@ -195,8 +188,7 @@ export async function listPage(
       enteredAt = performance.now();
       try {
         const read = await readSnapshot(state);
-        // Normalize comparison text only; stored cron job fields stay original.
-        const query = normalizeLowercaseStringOrEmpty(opts?.query).normalize("NFC");
+        const query = foldSearchCase(normalizeLowercaseStringOrEmpty(opts?.query)).normalize("NFC");
         const enabledFilter = opts?.enabled ?? (opts?.includeDisabled ? "all" : "enabled");
         const scheduleKindFilter = opts?.scheduleKind ?? "all";
         const lastRunStatusFilter = opts?.lastRunStatus ?? "all";
@@ -238,7 +230,7 @@ export async function listPage(
           if (query) {
             let haystack = read.searchText.get(job);
             if (haystack === undefined) {
-              haystack = normalizeLowercaseStringOrEmpty(
+              const text = normalizeLowercaseStringOrEmpty(
                 [
                   job.id,
                   job.name,
@@ -246,17 +238,16 @@ export async function listPage(
                   job.agentId ?? "",
                   ...(job.displayName ? [job.displayName] : []),
                 ].join(" "),
-              ).normalize("NFC");
+              );
+              haystack = foldSearchCase(text).normalize("NFC");
               read.searchText.set(job, haystack);
             }
             if (!haystack.includes(query)) {
               return false;
             }
           }
-          // In-process visibility must share the sorted snapshot and its revision.
           return !matchesJob || matchesJob(job);
         });
-        // Recheck visibility before sharing work across interleaved list variants.
         let snapshot = read.lists.find(
           (candidate) =>
             candidate.sortBy === sortBy &&
@@ -265,9 +256,12 @@ export async function listPage(
             candidate.filteredJobs.every((job, index) => job === filtered[index]),
         );
         if (!snapshot) {
-          // A list miss also covers row replacements inside the same source array.
-          const readJobs = resolveCronListSnapshotRows(source, state.listSnapshotRows);
-          state.listSnapshotRows = readJobs;
+          const readJobs = resolveCronListSnapshotRows(
+            source,
+            state.listSnapshotRows,
+            read.rows !== undefined,
+          );
+          state.listSnapshotRows = read.rows = readJobs;
           const jobs = sortCronJobs(
             filtered.map((job) => readJobs.get(job.id)!.job),
             sortBy,
@@ -280,7 +274,6 @@ export async function listPage(
             jobs,
             snapshotRevision: resolveCronListSnapshotRevision(jobs, readJobs),
           };
-          // Empty visibility prepasses must not evict prepared nonempty lists.
           if (jobs.length > 0 || read.lists.length === 0) {
             read.lists.push(snapshot);
             if (read.lists.length > MAX_LIST_SNAPSHOTS) {
@@ -312,8 +305,6 @@ export async function listPage(
     const completedAt = performance.now();
     const elapsedMs = completedAt - startedAt;
     if (elapsedMs >= SLOW_LIST_PAGE_MS) {
-      // These are wall times: waiting includes scheduling, and callback awaits
-      // include unrelated work. Keep queue completion delay separate from both.
       try {
         state.deps.log.warn(
           {
@@ -338,9 +329,7 @@ export async function listPage(
           },
           "cron: slow list page",
         );
-      } catch {
-        // Diagnostics must not replace the operation result or original error.
-      }
+      } catch {}
     }
   }
 }

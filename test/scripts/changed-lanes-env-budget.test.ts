@@ -16,7 +16,6 @@ it.each([false, true])(
       base: "HEAD",
     });
 
-    // This entry owns both global source counting and the shrink-only budget check.
     expect(commands).toContainEqual(
       expect.objectContaining({ args: ["check:env-var-count", "--base", "HEAD"] }),
     );

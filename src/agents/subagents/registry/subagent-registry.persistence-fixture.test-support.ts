@@ -41,6 +41,10 @@ export function createSubagentPersistenceRuntime(
         timeoutMs: options?.timeoutMs,
         signal: options?.signal,
         assertDispatchCurrent: options?.assertCurrent,
+        onDispatch: options?.onDispatch,
+        ...(options?.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: options.expectedSessionMutationTarget }
+          : {}),
       }),
     dispatchAgent: (params, timeoutMs) => call({ method: "agent", params, timeoutMs }),
     waitForAgent: (params, timeoutMs) => call({ method: "agent.wait", params, timeoutMs }),
@@ -70,8 +74,6 @@ export async function closeSubagentPersistenceFixtureDatabases(params: {
   listAgentDatabases: typeof listOpenClawAgentDatabasesForTest;
   closeStateDatabase: typeof closeOpenClawStateDatabaseForTest;
 }) {
-  // The resumed registry owns a separate agent-DB cache after resetModules.
-  // Agent cleanup releases leases through state DB writes, so close state DBs last.
   await params.cleanupSessionState({ stateDir: params.stateDir });
   for (const [label, listDatabases] of [
     ["seed", listOpenClawAgentDatabasesForTest],
@@ -94,7 +96,6 @@ export function useSubagentPersistenceFixture() {
     settleSubagentRegistryPersistenceWork(() => settleRootWork(keepObserving));
 
   beforeEach(() => {
-    // Failed cleanup retains this case's stores and capture until its work retires.
     expect(tempStateDir, "Previous persistence fixture cleanup is incomplete").toBeNull();
     setRuntimeConfigSnapshot({});
     announceSpy.mockReset().mockResolvedValue("delivered");
@@ -110,13 +111,11 @@ export function useSubagentPersistenceFixture() {
     await settle(false).catch((error: unknown) => {
       failures.push(error);
     });
-    // Delivery results can settle before their tracked cleanup tails release the stores.
     if (getActiveGatewayRootWorkCount() === 0) {
       try {
         await resetSubagentRegistryForTests({ persist: false });
         if (tempStateDir) {
           await cleanupSessionStateForTest({ stateDir: tempStateDir });
-          // Resource cleanup finished; removal failure must not retain a retired owner.
           await fs
             .rm(tempStateDir, {
               recursive: true,

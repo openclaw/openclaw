@@ -72,7 +72,8 @@ if [ -n "$author_email" ]; then git config user.email "$author_email"; fi
 `;
 
 export const WORKSPACE_MANIFEST_PROGRAM = String.raw`const crypto = require("node:crypto");
-const fs = require("node:fs");
+const fs = manifestFilesystem;
+const captureDiagnostics = require("node:diagnostics_channel").channel("openclaw.workspace.capture.step");
 const path = require("node:path");
 ${WORKSPACE_PATH_EXCLUSIONS_JS}
 ${WORKSPACE_HASH_MEMO_JS}
@@ -234,6 +235,11 @@ function recordNode(relative, absolute, stats) {
 }
 function addWithParents(relative) {
   if (isExcludedWorkspacePath(relative)) return;
+  // Git lists a nested checkout as a directory marker without its contents.
+  if (relative.endsWith("/")) {
+    fail("Cannot capture nested Git repository " + JSON.stringify(relative.slice(0, -1)) +
+      ". Move it outside the synchronized workspace and retry.");
+  }
   const segments = relative.split("/");
   for (let index = 1; index < segments.length; index += 1) {
     addEntry(segments.slice(0, index).join("/"));
@@ -567,7 +573,9 @@ async function main() {
   }
   const entries = [...entriesByPath.values()];
   assertSerializedManifestBudget(requestedBaseCommit, entries);
+  const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
   await hashFiles(entries);
+  if (captureDiagnostics.hasSubscribers) captureDiagnostics.publish({ step: "content hash pass", elapsedMs: performance.now() - hashStartedAt, contentHashCount: metrics.contentHashCount, memoHitCount: metrics.memoHitCount });
   preserveWindowsFileModes(entries, manifestRoot);
   const manifest = serializeManifest(requestedBaseCommit, entries);
   assertManifestCurrent();
@@ -610,6 +618,7 @@ export function createRemoteWorkspaceManifestScript(
 ): string {
   return String.raw`const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = ${maxHashMemoBytes};
+const manifestFilesystem = require("node:fs");
 ${WORKSPACE_MANIFEST_PROGRAM}
 function readManifestInput() { return fs.readFileSync(0, "utf8"); }
 function assertManifestCurrent() {}

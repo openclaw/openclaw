@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
@@ -55,9 +56,6 @@ export function parseInspectedSandboxMounts(
   if (tmpfs != null && !isRecord(tmpfs)) {
     throw new Error("Container inspect returned invalid tmpfs destinations.");
   }
-  // Docker --tmpfs is stored separately and hides any bind at the same target.
-  // Include it so neither source translation nor retained-container checks see
-  // the obscured host files instead of the Gateway's effective filesystem.
   for (const [destination, options] of Object.entries(tmpfs ?? {})) {
     if (!path.posix.isAbsolute(destination) || typeof options !== "string") {
       throw new Error("Container inspect returned an invalid tmpfs destination.");
@@ -91,8 +89,6 @@ async function discoverSourceNamespace(
       ids.push(id);
     }
   }
-  // Host mount tables also contain other containers' IDs. Only Docker's mounts
-  // of this process's own hostname/resolver files identify a self candidate.
   for (const line of readOptionalProcFile("/proc/self/mountinfo").split("\n")) {
     const fields = line.split(" ");
     if (!/^\/etc\/(?:hosts|hostname|resolv\.conf)$/.test(fields[4] ?? "")) {
@@ -116,9 +112,6 @@ async function discoverSourceNamespace(
       fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
       fs.readlinkSync("/proc/self/ns/mnt"),
     ]);
-    // A hostname or cgroup ID is only a candidate. Prove the selected daemon's
-    // container shares this process's kernel and mount namespace before trusting
-    // its host paths; private cgroup-v2 namespaces often contain no container ID.
     for (const candidate of candidates) {
       try {
         const result = await execContainer(
@@ -128,8 +121,6 @@ async function discoverSourceNamespace(
             "--type",
             "container",
             "--format",
-            // Docker templates use the Go field ID. The JSON spelling Id forces
-            // raw-map fallback, where an omitted Tmpfs field fails inspection.
             '{"Id":{{json .ID}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
             candidate,
           ],
@@ -145,9 +136,17 @@ async function discoverSourceNamespace(
         ) {
           throw new Error("Container inspect did not return a full container ID.");
         }
+        const { BUN_BE_BUN } = resolveRuntimeScriptEnv({});
         const probe = await execContainer(
           engine,
-          ["exec", container.Id, process.execPath, "-e", SELF_IDENTITY_PROBE],
+          [
+            "exec",
+            ...(BUN_BE_BUN ? ["--env", `BUN_BE_BUN=${BUN_BE_BUN}`] : []),
+            container.Id,
+            process.execPath,
+            "-e",
+            SELF_IDENTITY_PROBE,
+          ],
           { signal },
         );
         if (probe.stdout !== identity) {
@@ -185,7 +184,6 @@ export async function resolveDockerSourceNamespace(
   try {
     return await pending.mounts;
   } catch (error) {
-    // A temporary daemon failure must not become a permanent identity mapping.
     if (sourceNamespace === pending) {
       sourceNamespace = undefined;
     }
@@ -221,15 +219,11 @@ export function translateSandboxMountSources(params: {
   const containerPath = normalizeMountContainerPath(params.containerPath);
   const translated = [
     {
-      // Only the Gateway namespace is locally resolvable. Inspect's Source is
-      // authoritative; local realpath/stat would check an unrelated host path.
       hostPath: path.posix.join(mount.source, path.posix.relative(mount.destination, source)),
       containerPath,
       readOnly: params.readOnly,
     },
   ];
-  // Gateway-only submounts do not propagate through a sibling's host bind.
-  // Project visible children too, except where another final mount takes over.
   for (const child of params.mounts.toSorted((a, b) =>
     a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0,
   )) {

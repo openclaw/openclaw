@@ -11,7 +11,6 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import type { ChannelsProps } from "./view.types.ts";
 
-/** The page owns mutation feedback; only the open setup may resume a scan after reconnecting. */
 export function createWhatsAppSetupActions(
   channels: ChannelCapability,
   getWizard: () => ChannelsProps["wizardHost"],
@@ -19,7 +18,6 @@ export function createWhatsAppSetupActions(
   syncDetails: () => void,
 ) {
   const present = (pending: Promise<void>) => {
-    // Plugin views receive an imperative snapshot after saving settles.
     void showMutation(pending).then(() => onSettled(syncDetails));
     return pending;
   };
@@ -48,18 +46,14 @@ export function createWhatsAppSetupActions(
   };
 }
 
-// Fast enough that the first message shows up while the phone is still in hand.
 const FIRST_MESSAGE_POLL_MS = 2_000;
 
-// Numbers sit inside sentences here, so they carry no country name.
 function formatPhone(value: unknown): string | null {
   return typeof value === "string" && value
     ? (formatInternationalPhoneNumber(value) ?? value)
     : null;
 }
 
-// An account-wide assignment identifies one main chat. Sender-specific or competing routes
-// need the actual sender: in those setups the dialog keeps the user in WhatsApp instead.
 function whatsAppSetupChat(
   config: Record<string, unknown> | null,
   accountId: string,
@@ -91,7 +85,6 @@ function whatsAppSetupChat(
   return { agentId: agent };
 }
 
-/** Links WhatsApp by QR, then waits with the user for the first message to reach the agent. */
 export function WhatsAppSetup(props: { controls: ChannelsProps; accountId: string }) {
   return (
     <Show
@@ -107,7 +100,6 @@ function WhatsAppLink(props: { controls: ChannelsProps }) {
   const channels = () => props.controls.channels;
   const qr = () => channels().whatsappLoginQrDataUrl;
   const busy = () => props.controls.mutationBusy?.whatsapp || channels().whatsappBusy;
-  // The login owner clears the code once it expires or fails and keeps the reason.
   const ended = () => !qr() && !busy() && Boolean(channels().whatsappLoginMessage);
   return (
     <>
@@ -190,7 +182,6 @@ function WhatsAppFirstMessage(props: { controls: ChannelsProps; accountId: strin
   const account = createMemo(() =>
     snapshot()?.channelAccounts.whatsapp?.find((row) => row.accountId === props.accountId),
   );
-  // The channel summary (including its phone number) describes the default account only.
   const summary = createMemo(() =>
     props.accountId === (snapshot()?.channelDefaultAccountId.whatsapp ?? "default")
       ? asRecord(snapshot()?.channels.whatsapp)
@@ -200,7 +191,6 @@ function WhatsAppFirstMessage(props: { controls: ChannelsProps; accountId: strin
   const config = createMemo(() =>
     resolveEditableSnapshotConfig(props.controls.config.configSnapshot),
   );
-  // Setup recorded whose phone this is; a separate number takes messages from other phones.
   const channel = createMemo(() => resolveChannelConfigValue(config(), "whatsapp"));
   const selectedConfig = createMemo(() =>
     asRecord(asRecord(channel()?.accounts)?.[props.accountId]),
@@ -211,16 +201,12 @@ function WhatsAppFirstMessage(props: { controls: ChannelsProps; accountId: strin
   const disabled = createMemo(
     () => (selectedConfig()?.dmPolicy ?? channel()?.dmPolicy) === "disabled",
   );
-  // With the default DM scope, WhatsApp chats continue the agent's main conversation.
   const chat = createMemo(() => whatsAppSetupChat(config(), props.accountId));
-  // Only a direct message the agent handled since this link connected counts; group traffic,
-  // filtered or failed messages, and messages from a past link do not.
   const received = createMemo(() => {
     if (disabled()) {
       return false;
     }
     const selected = account();
-    // The WhatsApp plugin publishes this beside the shared account fields.
     const at = (selected ? asRecord(selected) : summary())?.lastDirectDispatchAt;
     const connectedAt = selected ? selected.lastConnectedAt : summary()?.lastConnectedAt;
     return typeof at === "number" && (typeof connectedAt !== "number" || at >= connectedAt);
@@ -233,7 +219,6 @@ function WhatsAppFirstMessage(props: { controls: ChannelsProps; accountId: strin
       : [],
   );
   const [allowed, setAllowed] = createSignal<string | null>(null);
-  // The next pairing read clears the owner's error, so the dialog keeps the reason for its click.
   const [failure, setFailure] = createSignal<string | null>(null);
   async function allow(request: ChannelsPairingRequest) {
     setFailure(null);
@@ -334,7 +319,6 @@ function WhatsAppFirstMessage(props: { controls: ChannelsProps; accountId: strin
   );
 }
 
-/** Mounted only while waiting, so polling ends with the first message or the dialog. */
 function FirstMessagePoll(props: { controls: ChannelsProps; pairing: boolean }) {
   useVisiblePoll(
     FIRST_MESSAGE_POLL_MS,

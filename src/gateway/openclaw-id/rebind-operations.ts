@@ -1,8 +1,3 @@
-// Re-bind (enrollment.md, "Re-bind"): the owner root R signs a new ServerBinding at a
-// higher binding_seq naming new K_srv and K_gw, under the same root. These operations
-// run in the authority owner's serialized load/commit lane, so a re-bind, a link or a
-// membership write never interleave. Only the stored binding changes: owner devices,
-// members, nodes, invites and the membership seq all stay.
 import {
   parseStatement,
   ROOT_EPOCH,
@@ -14,10 +9,8 @@ import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js"
 import { verifyBinding } from "./binding-check.js";
 import type { StoredClaw } from "./claw-store.js";
 
-/** The machine keys a binding names. */
 type BoundKeys = { k_srv: IrohEndpointKey; k_gw: Ed25519PublicKey };
 
-/** What R signs for a re-bind, and the binding it replaces (for display). */
 export type RebindPreparation = BoundKeys & {
   claw_id: string;
   hostname: string;
@@ -29,15 +22,10 @@ export type RebindPreparation = BoundKeys & {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/**
- * The lowest binding_seq a re-bind may sign: one above the stored binding. The owner's CLI
- * signs above Discovery's verified published binding when that is higher (a restored backup).
- */
 function nextBindingSeq(record: StoredClaw & { binding: NonNullable<StoredClaw["binding"]> }) {
   return record.binding.body.binding_seq + 1;
 }
 
-// The linked record, or the refusal for a claw that cannot re-bind.
 function linkedRecord(record: StoredClaw | undefined) {
   if (!record?.authority || !record.binding || !record.hostname) {
     return { ok: false as const, code: "not_linked", detail: "this claw is not linked" };
@@ -53,7 +41,6 @@ function linkedRecord(record: StoredClaw | undefined) {
   };
 }
 
-// Both staged keys must differ from the bound ones: the ceremony always replaces both.
 function replacesBoth(
   record: StoredClaw & { binding: NonNullable<StoredClaw["binding"]> },
   keys: { kSrv: IrohEndpointKey; kGw: Ed25519PublicKey },
@@ -68,7 +55,6 @@ export function createRebindOperations(owner: {
 }) {
   const { serialize, load, commit } = owner;
   return {
-    /** The binding R signs to move this claw to the staged keys. Commits nothing. */
     prepareRebind(staged: {
       kSrv: IrohEndpointKey;
       kGw: Ed25519PublicKey;
@@ -96,16 +82,10 @@ export function createRebindOperations(owner: {
       });
     },
 
-    /**
-     * Replaces the stored binding with an R-signed one that names exactly the staged keys at a
-     * binding_seq above the stored one. Only over direct loopback. A reset or another re-bind
-     * committed since prepare fails here (wrong signer, or `rollback`).
-     */
     commitRebind(
       input: unknown,
       channel: Channel | undefined,
       staged: { kSrv: IrohEndpointKey; kGw: Ed25519PublicKey },
-      /** Service-owned lifetime, retained through verification and durable write admission. */
       isCurrent?: () => boolean,
     ): Promise<(AuthorityAccepted & { bindingSeq: number }) | AuthorityRefusal> {
       return serialize(async () => {
@@ -152,13 +132,11 @@ export function createRebindOperations(owner: {
           assertCurrent();
           await commit({ ...record, binding: binding.statement }, assertCurrent);
         } catch (error) {
-          // Storage wraps a refused host admission; uncertain outcomes remain errors.
           if (error === cancelled || (error instanceof Error && error.cause === cancelled)) {
             return { ok: false, code: "rebind_cancelled", detail: cancelled.message };
           }
           throw error;
         }
-        // Members' rows at Discovery follow the snapshot published for the new binding.
         return { ok: true, status: "applied", events: [{ type: "publish_snapshot" }], bindingSeq };
       });
     },

@@ -105,8 +105,6 @@ setupRunAttemptTestHooks();
 
 const MODEL = "gpt-5.6-luna";
 
-// Core harness/model selection and shared-client pool selection remain fixture inputs.
-// Native protocol, production host admission, source authority, and compaction are real.
 it(
   "compacts with a fresh host source after the setup host closes",
   { timeout: 150_000 },
@@ -147,7 +145,6 @@ it(
           "[feedback]",
           "enabled=false",
           "[model_providers.compaction-fixture]",
-          // Native provider identity selects Responses V2 compaction.
           'name="OpenAI"',
           'base_url="https://api.openai.com/v1"',
           'wire_api="responses"',
@@ -178,7 +175,6 @@ it(
             ...options,
             startOptions: {
               ...startOptions,
-              // User-scoped homes prefer an installed desktop app; prove the pinned package.
               managedCommandOrder: "package-only",
               transport: "stdio",
               args: startOptions.args ?? ["app-server"],

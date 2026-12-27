@@ -63,7 +63,6 @@ it("batch validation keeps closed, kind-specific inputs and names the failing it
   const emptyAttachments = structuredClone(page);
   emptyAttachments.input.attachments = [];
   expect(Check(BatchInput, batch([emptyAttachments]))).toBe(true);
-  // Each rejected shape is [item index, input path, replacement]; undefined deletes the field.
   for (const [index, field, value] of [
     [1, "claim_kind", undefined],
     [0, "owner", "@person"],

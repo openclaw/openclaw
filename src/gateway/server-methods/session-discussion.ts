@@ -58,8 +58,6 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
       agentId: resolved.target.agentId,
       entry,
       sessionId,
-      // Canonical key keeps metadata writes and request dedup consistent when
-      // the open request addresses the session through an alias key.
       sessionKey: resolved.canonicalKey,
       storePath: resolved.storePath,
       userMessage: "",
@@ -73,12 +71,10 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
       warn(error);
       return false;
     });
-    // Late titles remain owned by generation; discussion open bounds only its wait.
     await raceWithTimeout(observedTitleRequest, DISCUSSION_TITLE_TIMEOUT_MS, () => false, {
       ref: false,
     });
   } catch (error) {
-    // Titling is best-effort; provider open remains the authoritative operation.
     warn(error);
   }
 }
@@ -137,7 +133,6 @@ function sessionDiscussionHandler(operation: "info" | "open"): GatewayRequestHan
         }
         respond(true, result, undefined);
       } catch (error) {
-        // Only an absent provider means "none"; hiding a failed provider would suppress retries.
         respondError(
           respond,
           ErrorCodes.UNAVAILABLE,

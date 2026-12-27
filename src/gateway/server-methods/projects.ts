@@ -80,7 +80,6 @@ import {
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
-// Config republications are rare; repeated races mean the caller should try again later.
 const PROJECTS_LIST_ATTEMPTS = 3;
 
 function projectCheckoutError(error: unknown) {
@@ -149,7 +148,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
       return;
     }
     const diagnostics = startProjectsListDiagnostics(context);
-    // Each attempt binds one config publication; a race restarts the read instead of failing it.
     const list = async () => {
       const cfg = context.getRuntimeConfig();
       const defaultRepository = configuredDefaultRepository(cfg);
@@ -167,7 +165,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
       const memoryStores = readMemoryProjectStores(assertCurrent);
       const assertMemoryCurrent = (keys: ReadonlySet<string>) =>
         assertMemoryProjectStoresCurrent(memoryStores, keys, assertCurrent);
-      // Restricted roles only discover projects they could open (public-only by default).
       const registryProjects = await filterProjectsForRequester(
         cfg,
         await listProjectRegistry(cfg),
@@ -176,7 +173,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
       diagnostics?.mark("sessions");
       const githubHost = resolveConfiguredGitHubHost(cfg);
       const projects = registryProjects.map((project) => {
-        // The registry already owns discovery. Project identity never grants repository access.
         const repository = project.originUrl
           ? parseProjectGitUrl(project.originUrl, githubHost)
           : null;
@@ -253,8 +249,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
           ...(writable && observedProjects ? observedProjects.usedSessions : []),
         ]),
       );
-      // Read-safe identity describes only already discoverable projects. Host paths, origins,
-      // folders, and observed checkouts remain write-scoped placement details.
       respond(
         true,
         {
@@ -271,7 +265,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
                 return record;
               }),
           ...(canCreate ? { githubHost: resolveConfiguredGitHubHost(cfg) } : {}),
-          // The default repository opens through projectGitUrl, an operator.write capability.
           ...(defaultRepository && writable ? { defaultRepository } : {}),
           ...(recents
             ? {
@@ -289,7 +282,6 @@ export const projectsHandlers: GatewayRequestHandlers = {
           await list();
           return;
         } catch (error) {
-          // Profile merges fence recents the same way listing guards fence sessions.
           const changed =
             error instanceof ProjectListingChangedError ||
             error instanceof UserProfileDisclosureChangedError;

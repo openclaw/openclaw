@@ -20,7 +20,6 @@ type ChatPositionMarker = {
 export type ChatPositionIndex = Readonly<{
   markers: readonly Readonly<ChatPositionMarker>[];
   markerIdsByMessageId: ReadonlyMap<string, string>;
-  /** A mounted preview reads current text without invalidating marker membership. */
   resolveLiveMessage?: (message: unknown) => unknown;
 }>;
 
@@ -51,7 +50,6 @@ export function projectChatPositions(
   ) => {
     const marker = markers.get(id);
     if (marker) {
-      // Inline commentary must not replace a delivered answer in the position rail.
       if (
         role !== "assistant" ||
         resolveAssistantReplyPhase(message) !== "commentary" ||
@@ -89,8 +87,6 @@ export function projectChatPositions(
         continue;
       }
       const messageId = persistedMessageEntryId(source.message) ?? source.key;
-      // A run can span frames, search matches, or a history page missing its user boundary.
-      // Without run identity, retain the transcript's existing group boundary.
       const markerId =
         item.role === "user"
           ? messageId
@@ -112,7 +108,6 @@ export function projectChatPositions(
         group(part, rowKey);
       }
     } else if (item.kind === "work-group" && expandedWork.get(item.key)) {
-      // Folded work has no mounted bubble to reveal. Its visible final reply owns the anchor.
       for (const part of item.groups) {
         group(part, rowKey === item.key ? `${item.key}:${part.key}` : rowKey);
       }
@@ -137,6 +132,5 @@ export function projectChatPositions(
   for (const item of items) {
     visit(item, item.key);
   }
-  // Transcript order includes continuations after an intervening user steer.
   return { markers: [...markers.values()], markerIdsByMessageId };
 }

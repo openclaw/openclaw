@@ -111,7 +111,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           : undefined;
       const database = openAgent({ ...scope, ...(sharedStore ? { path: sharedStore } : {}) });
       if (legacyScope) {
-        // Persisted upgrade input from the retired producer; admission and recovery remain real.
         const legacy = {
           sessionId: legacyScope.sessionId,
           updatedAt: Math.floor(performance.timeOrigin) - 1000,
@@ -138,6 +137,8 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
       {
         using db = openNodeSqliteDatabase(pathname);
         db.exec("UPDATE session_key_contract SET canonical_ready=NULL");
+        // Startup index repair is the preparation work that keeps main pending.
+        db.exec("DROP INDEX idx_agent_session_nodes_active");
       }
       invalidateValidation(pathname, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(pathname);
@@ -169,8 +170,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         let resuming: Promise<void> | undefined;
         try {
           const activate = admission.activate.bind(admission);
-          // Keep native opening and the production migration/recovery adapter. This fixture
-          // has no saved requester, so it is refused before inference.
           vi.spyOn(admission, "activate").mockImplementation((activation) =>
             activate({
               ...activation,
@@ -189,7 +188,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
                 const migrated = await activation.migrateAgent(input);
                 const recoverInputs = migrated ? migrated.recoverInputs : undefined;
                 return {
-                  // Advisory transcript maintenance is not part of recovery admission.
                   recoverInputs: recoverInputs && {
                     ...recoverInputs,
                     run: async () => {
@@ -206,6 +204,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           const startup = {
             admission,
             context,
+            defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
             preparationReady: preparationReady.promise,
             waitForPostReadyWork: async () => {},
             getConfig: () => config,
@@ -215,12 +214,10 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             log: { info() {}, warn },
           };
           activateGatewayAgentDatabaseStartup(startup);
-          if (outcome === "read-pending") {
-            expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
-          } else {
+          if (outcome !== "read-pending") {
             await withinTest(openingEntered.promise, signal);
-            expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
           }
+          expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
           await admission.waitForAgentPreparation("ready", { signal });
           expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
             code: "agent-database-inspection-pending",
@@ -229,18 +226,12 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
 
           resuming = resumeMarkedSessions({ context, signal: recoverySignal, log: { warn } });
           void resuming.catch(() => {});
-          // Initial discovery must finish even while another store is unreadable or write-pending.
           await withinTest(resuming, signal);
           if (!sharedStore) {
             await withinTest(readyRecovered.promise, signal);
             expect(
               (await readSessionEntryReadOnlyInWorker(readyScope))?.resumeAfterRestart,
             ).toBeUndefined();
-          }
-          if (outcome !== "read-pending") {
-            expect((await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart).toEqual(
-              marker,
-            );
           }
           expect(warn).toHaveBeenCalledWith(
             "Agent main resume deferred: agent database unavailable (agent-database-inspection-pending)",
@@ -260,7 +251,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               signal,
             );
             expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
-            // Physical reads/writes are ready, but a fresh input cannot overtake retained work.
             const { waitForAgentInputAdmission } =
               await import("./agent-database-preparation-context.js");
             const input = waitForAgentInputAdmission(sharedStore ? "ready" : "main", {

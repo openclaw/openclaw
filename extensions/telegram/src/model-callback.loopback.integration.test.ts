@@ -53,7 +53,6 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
 }
 
 function sendJson(response: ServerResponse, result: unknown): void {
-  // Same-process model selection can stall past the loopback socket's idle timeout.
   response.writeHead(200, { "content-type": "application/json", connection: "close" });
   response.end(JSON.stringify({ ok: true, result }));
 }
@@ -208,6 +207,7 @@ function configureRouter(apiRoot: string, storePath: string, steps: string[] = [
     } as unknown as RegisterTelegramHandlerParams,
     message,
     authorization,
+    cancelPending: () => 0,
   });
   bot.on("callback_query", async (context) => {
     await router.route(context);
@@ -286,7 +286,6 @@ describe("Telegram model callback loopback", () => {
           { provider: "claude-cli", id: "claude-opus-4-6", name: "Claude Opus (CLI)" },
           { provider: PROVIDER, id: MODEL, name: MODEL, api: "ollama" as const },
         ];
-        // Fix external inventory/auth facts; grouping, callback routing, HTTP and persistence stay real.
         await mockPublishedModelRuntimeForTest({
           config,
           facts: {
@@ -379,7 +378,6 @@ describe("Telegram model callback loopback", () => {
           "sendMessage",
           ...Array.from({ length: 6 }, () => ["answerCallbackQuery", "editMessageText"]).flat(),
         ]);
-        // Compact callbacks cross generic-interactive and model auth; opaque refs skip generic dispatch.
         expect(callbackSteps).toEqual([
           ...Array.from({ length: 5 }, () => [
             "context",
@@ -403,6 +401,23 @@ describe("Telegram model callback loopback", () => {
         });
         expect(requests.at(-1)?.payload.text).toContain(
           `Model changed to <b>${PROVIDER}/${MODEL}</b>`,
+        );
+
+        config.channels = {
+          ...config.channels,
+          modelByChannel: { telegram: { "*": `${PROVIDER}/${MODEL}` } },
+        };
+        await tap("mdl_prov");
+        await selectButton((button) => button.text === "Anthropic (1)");
+        await selectButton((button) => button.text.includes("Claude Opus"));
+        expect(
+          (await listSessionEntriesAsync({ agentId: "main", storePath }))[0]?.entry,
+        ).toMatchObject({
+          modelOverride: "claude-opus-4-6",
+          modelOverrideSource: "user",
+        });
+        expect(requests.at(-1)?.payload.text).toContain(
+          "Model changed to <b>anthropic/claude-opus-4-6</b>",
         );
       },
     );
@@ -437,7 +452,6 @@ describe("Telegram model callback loopback", () => {
 
         await tapModel(bot, callbackData, mediaMessage, true);
 
-        // Retire the stale controls only after the replacement has been accepted.
         expect(requests.map(({ method }) => method)).toEqual([
           "answerCallbackQuery",
           "editMessageText",

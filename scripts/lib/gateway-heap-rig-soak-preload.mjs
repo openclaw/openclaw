@@ -1,5 +1,3 @@
-// Rig-only IPC. Keep the heap domain alive across native snapshots so object IDs
-// remain comparable. No allocation tracing or forced GC between checkpoints.
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";

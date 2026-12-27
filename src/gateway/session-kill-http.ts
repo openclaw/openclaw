@@ -1,5 +1,3 @@
-// Gateway HTTP session kill handler.
-// Stops subagent runs through the admin-scoped HTTP control surface.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { killSubagentRunAdmin } from "../agents/subagents/registry/subagent-control.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -64,8 +62,6 @@ export async function handleSessionKillHttpRequest(
   }
 
   const requestedScopes = resolveTrustedHttpOperatorScopes(req, requestAuth);
-  // Run kills stay admin-only: sessions.delete is dynamic (write may delete
-  // archived sessions via RPC), but this endpoint terminates live runs.
   const scopeAuth = authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, requestedScopes);
   if (!scopeAuth.allowed) {
     sendMissingScopeForbidden(res, scopeAuth.missingScope);

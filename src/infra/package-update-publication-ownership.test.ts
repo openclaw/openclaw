@@ -61,7 +61,6 @@ it.skipIf(process.platform === "win32").each(ownershipScenarios)(
       source: [source],
       launcher: [launcher],
     }[scenario.owner ?? "launcher"];
-    // CI cannot chown to another user; retain real filesystem/publication behavior.
     const lstat = fs.lstatSync;
     vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
       const stat = lstat(...args);

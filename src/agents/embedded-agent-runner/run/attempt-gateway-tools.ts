@@ -1,4 +1,5 @@
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
 import { agentHarnessExposesOpenClawTools } from "../../harness/tool-surface.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -6,7 +7,6 @@ import {
 } from "../../tools/gateway-caller-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-/** Prepare Gateway tools once at the shared dispatch boundary, including internal continuations. */
 export function withPreparedEmbeddedGatewayTools<T>(
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -21,6 +21,9 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "sessionId"
     | "userTurnTranscriptRecorder"
     | "suppressNextUserMessagePersistence"
+    | "fallbackActive"
+    | "modelRun"
+    | "promptMode"
     | "skipPreparedUserTurnMessage"
     | "trigger"
     | "sandboxSessionKey"
@@ -37,7 +40,10 @@ export function withPreparedEmbeddedGatewayTools<T>(
     sessionKey: attempt.sessionKey,
     userTurnEntryId:
       attempt.agentHarnessId === "openclaw" &&
-      !attempt.suppressNextUserMessagePersistence &&
+      (!attempt.suppressNextUserMessagePersistence ||
+        (attempt.modelRun !== true &&
+          attempt.promptMode !== "none" &&
+          isDispatchedUserTurnFallback(attempt))) &&
       !attempt.skipPreparedUserTurnMessage &&
       attempt.trigger !== "memory" &&
       recorder
@@ -64,8 +70,6 @@ export function withPreparedEmbeddedGatewayTools<T>(
       gateway &&
       !gateway.localEmbedded
     ) {
-      // This is a brokered request capability, not a credential or workspace grant.
-      // The publisher qualifies the current target and identity when invoked.
       attempt.githubPublicationAvailable = true;
     }
     return run();

@@ -1,12 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-// Resolves host-issued completion scopes for agent harness launches.
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 
-// Host-issued scopes prevent plugins from fabricating requester ownership for completions.
 const scopeRegistry = resolveGlobalSingleton(
   Symbol.for("openclaw.agentHarnessCompletionScope.registry"),
   () => ({
@@ -20,7 +18,6 @@ export type AgentHarnessCompletionScope = {
   readonly requesterOrigin?: DeliveryContext;
 };
 
-/** Creates a host-issued requester scope for agent harness completion. */
 export function createAgentHarnessCompletionScope(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -63,7 +60,6 @@ const sourceAdmissions = resolveGlobalSingleton(
   Symbol.for("openclaw.harnessCompletionSourceAdmission"),
   () => new AsyncLocalStorage<HarnessCompletionSourceAdmission>(),
 );
-/** The native source owner retains admission through ordinary completion delivery. */
 export async function withAgentHarnessCompletionAdmission<T>(
   params: {
     scope: AgentHarnessCompletionScope;

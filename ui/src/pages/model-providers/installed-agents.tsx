@@ -21,7 +21,6 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   RetryAction,
-  SettingsEmpty,
   SettingsSection,
   SettingsStatus,
   SettingsToggleRow,
@@ -45,6 +44,7 @@ import {
 } from "./config-mutation.ts";
 import type { ModelProviderCard } from "./data.ts";
 import { installedAgentStatus, type InstalledAgent } from "./installed-agent-status.ts";
+import { InstalledAgentsEmpty } from "./installed-agents-empty.tsx";
 
 const INSTALLED_AGENTS_METHOD = "acpx.agents.list";
 
@@ -79,7 +79,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     value: { agents: installed },
   };
   let finishListRead: ((outcome: InstalledInventory) => void) | undefined;
-  // A finished runtime setup can change what an app lists, such as after its own sign-in.
   let rediscoverCatalog: (() => void) | undefined;
   const currentList = () =>
     listClient !== null &&
@@ -103,7 +102,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       finishListRead = undefined;
     },
   });
-  // Admission stays synchronous; expected values belong to each row's presentation.
   const pending = new Set<string>();
   let presentationLifetime = Promise.withResolvers<void>();
   let presentationIdentity = {
@@ -219,7 +217,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
 
   function cancel(): void {
     listRequest.cancel();
-    // Retire the display even when the canceled transport never settles.
     finishListRead?.({ agents: installed });
     finishListRead = undefined;
     inventory = { value: { agents: installed } };
@@ -250,7 +247,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     });
   }
 
-  /** Writes from a previous connection cannot settle here, so their state goes too. */
   function reset(resetOptions: { preserveVisibleData?: boolean } = {}): void {
     closeEnablement();
     cancel();
@@ -265,7 +261,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     notify();
   }
 
-  /** An installed agent shows this provider on its own row, with its own status. */
   function owns(providerId: string): boolean {
     return Boolean(projection.read().agents?.some((agent) => agent.runtimeId === providerId));
   }
@@ -304,7 +299,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
   }
 
   function closeEnablement(): void {
-    // Retirement must precede publication; pending actions park reactive cleanup.
     presentationLifetime.resolve();
     presentationLifetime = Promise.withResolvers<void>();
     const target = enablement;
@@ -364,7 +358,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     }
     const retired = presentationLifetime.promise;
     const presentAdmitted = async (operation: Promise<unknown>, isCurrent: () => boolean) => {
-      // The owner publishes admission before Solid opens its presentation lane.
       await Promise.resolve();
       return present(operation, enabled, isCurrent, retired);
     };
@@ -393,7 +386,6 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       void presentAdmitted(operation, () => isCurrentEnablement(target));
       return true;
     }
-    // The post-write read retires any list request started before this mutation.
     pending.add(agent.id);
     const isCurrent = () => options.gateway.isCurrent(scope);
     const isCurrentAgent = () =>
@@ -446,12 +438,10 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       const entries = asRecord(asRecord(configObject?.plugins)?.entries);
       const nativeConfig = asRecord(asRecord(entries?.acpx)?.config);
       const configuredEnabled = asRecord(nativeConfig?.nativeAgents)?.[agent.id];
-      // The admitted wizard retains its enabled intent at human-input checkpoints.
       const enabling = snapshot.enablement?.agent.id === agent.id && snapshot.pending.has(agent.id);
       const enabled =
         enabling || (typeof configuredEnabled === "boolean" ? configuredEnabled : agent.enabled);
       const card = getCards().find((entry) => entry.id === agent.runtimeId);
-      // Rows render only for detected apps; missing ones share one line below the list.
       const row = installedAgentStatus({
         agent,
         enabled,
@@ -537,7 +527,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
             return setEnabled(props.agent, checked, (...args) => presentToggle(display, ...args));
           }}
         />
-        {/* An app whose own CLI sign-in OpenClaw can run signs in through the setup dialog. */}
+        {}
         <Show when={view().canSignIn && !busy()}>
           <button
             type="button"
@@ -623,16 +613,11 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       };
       const InventoryContent = () => {
         const read = createMemo(() => view().inventory);
-        // Refresh may retain rows, but must not hold scope retirement or live config updates.
         const displayedInventory = createDeferred(() => read().value);
         const checking = () => isPending(displayedInventory);
         const detected = createMemo(() =>
           (displayedInventory().agents ?? []).filter((agent) => agent.installation !== "missing"),
         );
-        const missingNames = () =>
-          (displayedInventory().agents ?? [])
-            .flatMap((agent) => (agent.installation === "missing" ? [agent.name] : []))
-            .join(", ");
         const outcome = createMemo(() => {
           const failure = displayedInventory().failure;
           if (failure) {
@@ -661,19 +646,11 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
               {outcome()}
             </Errored>
             <Show when={view().agents !== null}>
-              {/* Only detected apps get rows; the supported list helps only when none were found. */}
+              {}
               <For
                 each={detected()}
                 keyed={(agent) => agent.id}
-                fallback={
-                  <SettingsEmpty
-                    message={
-                      missingNames()
-                        ? t("modelProviders.installedAgents.notDetected", { names: missingNames() })
-                        : t("modelProviders.installedAgents.empty")
-                    }
-                  />
-                }
+                fallback={<InstalledAgentsEmpty apps={displayedInventory().agents ?? []} />}
               >
                 {(agent) => <AgentRow agent={agent()} />}
               </For>

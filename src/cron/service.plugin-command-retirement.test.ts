@@ -28,10 +28,6 @@ const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "openclaw-comm
 const nowMs = Date.parse("2025-12-13T00:00:00.000Z");
 const everyMs = 60_000;
 
-/**
- * The real service, queue worker and host timer drive a private command schedule. The occurrence
- * runner is a stub because retirement belongs to the scheduler, not to the command result.
- */
 async function runSchedule(
   overrides: Partial<PluginCommandSchedule>,
   ticks: number,
@@ -83,7 +79,6 @@ async function runSchedule(
     await cron.start();
     for (let tick = 1; tick <= ticks; tick += 1) {
       await clock.advanceTo(nowMs + tick * everyMs + 5);
-      // One real scheduler-worker tick and its launcher per elapsed interval.
       await onTimer(state);
       await waitForCronRunQueue(state);
     }
@@ -116,7 +111,6 @@ describe("private command schedules under the live scheduler", () => {
     expect(result.runSessionEvent).not.toHaveBeenCalled();
     expect(result.stored).toMatchObject({ enabled: false });
     expect(result.stored?.state.nextRunAtMs).toBeUndefined();
-    // Two launches and no skipped wake-ups after retirement.
     expect(result.history).toEqual([
       { status: "ok", error: undefined },
       { status: "ok", error: undefined },
@@ -150,8 +144,6 @@ describe("private command schedules under the live scheduler", () => {
   });
 
   it("leaves the parent session's pending automation notices to the parent", async () => {
-    // A command occurrence never prepares the session-event prompt route, so it must not lease,
-    // consume or fail on notices queued for its parent conversation.
     const queueKey = resolveSystemEventQueueKey("agent:main:parent", "main");
     const prepare = vi.fn(async () => {
       throw new Error("a command occurrence leased the parent's automation notice");

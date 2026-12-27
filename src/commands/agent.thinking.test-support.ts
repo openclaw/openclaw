@@ -111,7 +111,6 @@ export function registerAgentThinkingTests({
           compat: { supportedReasoningEfforts: ["high"] },
         }),
       ]);
-      // Talk consults pass their configured level as a preference, not a user command.
       await agentCommand(
         {
           message: "ping",

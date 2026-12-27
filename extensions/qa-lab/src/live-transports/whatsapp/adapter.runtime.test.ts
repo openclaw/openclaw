@@ -235,7 +235,6 @@ describe("WhatsApp QA adapter cleanup through the suite", () => {
     const mkdir = vi.spyOn(fs, "mkdir");
     await expect(createAdapter()).rejects.toThrow(/tar/);
     authRoot = await roots.mock.results[0]!.value;
-    // Sequential staging must never start a second writer after the first unpack fails.
     expect(mkdir.mock.calls.some(([dir]) => path.basename(String(dir)) === "sut-auth")).toBe(false);
     expect(mocks.startDriver).not.toHaveBeenCalled();
     await expectLeaseReleased();

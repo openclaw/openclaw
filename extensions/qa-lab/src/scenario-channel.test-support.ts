@@ -9,7 +9,6 @@ import { qaChannelPlugin } from "../../qa-channel/api.js";
 import { createQaBusState } from "./bus-state.js";
 import { createQaChannelTransport } from "./qa-channel-transport.js";
 
-// Both completion scenarios use the real channel/poller with only model execution injected.
 export function createScenarioChannel() {
   const state = createQaBusState();
   const transport = createQaChannelTransport(state);

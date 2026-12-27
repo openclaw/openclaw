@@ -104,7 +104,6 @@ it.each([
         },
       } as never,
     });
-    // Hybrid and restart modes leave restart-required changes to the config reloader.
     expect(result.payload.stats?.requiresRestart).toBe(true);
     expect(result.restart !== undefined).toBe(restart);
     expect(restartMocks.scheduleGatewayRestart).toHaveBeenCalledTimes(restart ? 1 : 0);

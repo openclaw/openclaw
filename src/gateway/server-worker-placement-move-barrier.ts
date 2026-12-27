@@ -82,14 +82,11 @@ export async function runWorkerPlacementHandoff<T>(
       }).queuedInputs;
       begun = await begin(resolved);
       if (action === "dispatch" && request.requiredProfile) {
-        // Initial required placement belongs to this held input; there is no local
-        // turn to revoke, and clearing its queues would discard the first message.
         return;
       }
       clearSessionQueues(lifecycleIdentities, "placement-move", controllerTarget, queuedInputs);
       params.revokeSessionAuthority({ sessionId, sessionKeys: lifecycleIdentities });
       if (request.sourceDisposition === "abandon") {
-        // Explicit abandonment cannot wait for an unreachable source's acknowledgement.
         startSessionControllerInterruption({ target: controllerTarget });
         return;
       }
@@ -134,8 +131,6 @@ export function createGatewayWorkerPlacementMoveBarrier(
         request.authorize?.();
         return await request.begin(async (runId) => {
           if (params.persistAbandonedPartial) {
-            // Persist before a new durable drain closes the exact worker run;
-            // joined decisions never invoke this mint-only callback.
             const { sessionId, sessionKey, agentId } = request;
             await params.persistAbandonedPartial({ sessionId, sessionKey, agentId, runId });
             request.authorize?.();

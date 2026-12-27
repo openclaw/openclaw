@@ -51,10 +51,6 @@ function install(postgres: { connection: string; ownership?: "installation" }) {
   return schemaPrefix;
 }
 
-/**
- * Each call is a separate host: its own state dir and lock dir, the same database. The
- * maintenance role skips state-store setup; the gateway role admits ordinary state work.
- */
 async function acquireOnHost(role: "maintenance" | "gateway" = "maintenance") {
   const stateDir = tempDirs.make("gateway-pg-owner-host-");
   const lock = await acquireGatewayLock({
@@ -86,7 +82,6 @@ function ownerBackends(schemaPrefix: string) {
 it("bounds connection startup and closes the failed attempt", async () => {
   const closed: Promise<void>[] = [];
   const silent = net.createServer((socket) => {
-    // Reading the socket lets the client's close surface here as "close".
     socket.resume();
     closed.push(
       new Promise((resolve) => {
@@ -120,8 +115,10 @@ it("bounds connection startup and closes the failed attempt", async () => {
 });
 
 describe.skipIf(!connection)("Gateway ownership with ownership installation", () => {
-  it("refuses a second Gateway on another host and names the holder", async () => {
-    const schemaPrefix = install({ connection: connection!, ownership: "installation" });
+  it("refuses a second Gateway and names the holder even with a DSN label", async () => {
+    const dsn = new URL(connection!);
+    dsn.searchParams.set("application_name", "gw-east");
+    const schemaPrefix = install({ connection: dsn.href, ownership: "installation" });
     const first = await acquireOnHost();
 
     const refused = acquireOnHost();
@@ -143,7 +140,6 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
     const schemaPrefix = install({ connection: connection!, ownership: "installation" });
     const former = await acquireOnHost("gateway");
     const owner = captureGatewayStateOwner(former.databasePath);
-    // Captured before the loss, as work queued in a worker would be.
     const queued = (await captureStateDatabaseAccess(former.databasePath)).processOwner;
     expect(owner?.signal.aborted).toBe(false);
     queued?.assertCurrent();
@@ -173,7 +169,6 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
     let silent = false;
     const proxy = net.createServer((inbound) => {
       const outbound = net.connect(upstream.port, upstream.host);
-      // A silent network drops bytes both ways without closing either socket.
       inbound.on("data", (chunk) => {
         if (!silent) {
           outbound.write(chunk);
@@ -224,7 +219,6 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
   it("refuses a cold CLI owner whose configured engine is resolved after its lock", async () => {
     const schemaPrefix = install({ connection: connection!, ownership: "installation" });
     const gateway = await acquireOnHost("gateway");
-    // A fresh CLI process has no engine selection until it reads its config under custody.
     resetDatabaseEngineSelectionForTest();
     const stateDir = tempDirs.make("gateway-pg-owner-cli-");
     const configPath = path.join(stateDir, "openclaw.json");
@@ -255,7 +249,6 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
     expect(runLocal).not.toHaveBeenCalled();
     expect(await ownerBackends(schemaPrefix)).toHaveLength(1);
 
-    // Once the Gateway stops, the CLI holds the lock for its own work and releases it after.
     await gateway.lock.release();
     runLocal.mockImplementation(async () => {
       expect(await ownerBackends(schemaPrefix)).toHaveLength(1);
@@ -268,7 +261,6 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
   it("keeps PostgreSQL custody while a retained lease keeps the process owner", async () => {
     const schemaPrefix = install({ connection: connection!, ownership: "installation" });
     const former = await acquireOnHost("gateway");
-    // Uncertain child cleanup borrows the owner before the lock is released.
     const retained = tryBorrowGatewayStateOwner(former.databasePath);
 
     await former.lock.release();

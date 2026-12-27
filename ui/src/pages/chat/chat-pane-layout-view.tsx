@@ -17,7 +17,6 @@ import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { PaneHeaderView } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderPresentation } from "./components/chat-pane-header.types.ts";
 import type { SidebarRegionViewProps } from "./components/chat-sidebar-region-types.ts";
-// Keep these styles in cascade order without making the child reader eager.
 import "../../styles/session-panel-rail.css";
 import "./components/chat-subagents-working.css";
 import "./components/chat-subagents-panel-desktop.css";
@@ -72,8 +71,6 @@ function PaneContent(props: {
   questions: ComposerQuestions;
 }) {
   const presented = usePanePresentation(() => props.data.overlays.presentation);
-  // A restored tool-only layout needs no conversation root until first revealed.
-  // Once mounted, keep its composer and transcript DOM through later panel changes.
   const [conversationMounted] = createSignal(
     (previous = false) =>
       previous || (presented() && isSidebarSlotVisible(props.data.region.layout, "conversation")),

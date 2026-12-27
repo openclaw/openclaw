@@ -1,16 +1,11 @@
-// Speech-to-text rows for the Talk page. The Talk row reports how Talk listens,
-// which the Gateway decides (talk.catalog `source`), and links to the setting
-// that chose it. The Voice notes row edits the shared media-understanding audio
-// config (`tools.media.models` + `tools.media.audio.preferredModel`), the same
-// keys the AI Agents → Tools schema editor exposes; Talk also uses that model
-// when nothing else chooses Talk's provider. Provider keys stay on
-// Settings → Models; a provider that is not ready links there.
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, createSignal, Show } from "solid-js";
+import type { ModelAuthStatusResult } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import {
   SettingsRow,
@@ -23,9 +18,8 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
-import { SettingsPickerRow } from "./settings-select-row.tsx";
 import { TalkInput, TalkSpeechLocale } from "./talk-curated-fields.tsx";
-import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
+import { talkProviderStatus } from "./talk-status.ts";
 
 const AUTOMATIC = "";
 
@@ -33,7 +27,6 @@ type TalkTranscriptionCatalog = TalkCatalogResult["transcription"];
 
 type AudioModelEntry = { provider: string; model: string };
 
-/** Audio-tagged `tools.media.models` entries plus the preferred pick, from the config draft. */
 function resolveTalkTranscriptionSelection(configObject: Record<string, unknown>) {
   const media = readRecord(readRecord(configObject.tools)?.media);
   const rawModels = Array.isArray(media?.models) ? media.models : [];
@@ -51,92 +44,236 @@ function resolveTalkTranscriptionSelection(configObject: Record<string, unknown>
     modelCount: rawModels.length,
     entries,
     preferredModel: readTrimmedString(readRecord(media?.audio)?.preferredModel),
-    talkAgentId: readTrimmedString(readRecord(configObject.talk)?.agentId),
   };
 }
 
-/** `provider/model`, split at the first slash (OpenRouter model ids contain slashes). */
 function splitModelRef(ref: string): AudioModelEntry | null {
   const match = /^([^\s/]+)\/(\S+)$/.exec(ref);
   return match ? { provider: match[1]!, model: match[2]! } : null;
 }
 
+function providerCapability(entries: ModelAuthStatusResult["providerCapabilities"], id: string) {
+  const canonical = canonicalModelAuthProviderId(id);
+  return entries?.find((entry) => canonicalModelAuthProviderId(entry.provider) === canonical);
+}
+
 type TranscriptionProps = {
   configObject: Record<string, unknown>;
   catalog: TalkTranscriptionCatalog | "loading" | "unavailable" | { failed: unknown };
-  /** Providers Settings → Models can add a key for; undefined when unknown. */
-  modelKeyProviders?: readonly string[];
+  modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
+  retrySetup?: () => void;
+  retryMediaSetup?: () => void;
+  mediaCapabilities?: ModelAuthStatusResult["providerCapabilities"];
   configBusy: boolean;
-  /** Provider and Speech locale: Talk's own listening, used in Speech to text + voice mode. */
   showTalkRows: boolean;
-  /** The voice notes model row; it applies in both modes. */
   showVoiceNotes: boolean;
-  /** The Gateway's config schema knows `talk.transcription.provider`. */
   providerWritable: boolean;
 };
 
 const MEDIA_UNDERSTANDING = "media-understanding";
 
-/**
- * Provider picker for `talk.transcription.provider`. Default clears the key, so Talk keeps the
- * Gateway's own selection order; the media option names the local audio models.
- */
+type TranscriptionOption = {
+  value: string;
+  label: string;
+  description: string;
+  badgeText?: string;
+  setup?: "plugins" | "models" | "retry";
+  setupProvider?: string;
+  selectionId?: string;
+  ready?: boolean;
+};
+
+function canonicalChoice(
+  catalog: TalkTranscriptionCatalog | undefined,
+  id: string,
+  committed?: string,
+) {
+  const providers =
+    catalog?.source === MEDIA_UNDERSTANDING ? catalog.streamingProviders : catalog?.providers;
+  const normalized = id.toLowerCase();
+  if (!normalized || normalized === MEDIA_UNDERSTANDING) {
+    return id;
+  }
+  if (id === committed && catalog?.source === "talk" && catalog.activeProvider) {
+    const active = providers?.find((item) => item.id === catalog.activeProvider);
+    if (active?.aliases?.some((alias) => alias.trim().toLowerCase() === normalized)) {
+      return active.id;
+    }
+  }
+  return (
+    providers?.find((item) => item.id.trim().toLowerCase() === normalized)?.id ??
+    providers?.find((item) =>
+      item.aliases?.some((alias) => alias.trim().toLowerCase() === normalized),
+    )?.id ??
+    id
+  );
+}
+
+function transcriptionOptions(
+  catalog: TalkTranscriptionCatalog | undefined,
+  saved: string,
+  modelCapabilities: ModelAuthStatusResult["providerCapabilities"],
+  setupFailed: boolean,
+  committed: string,
+): TranscriptionOption[] {
+  const hasKeyOwner = Boolean(catalog?.keyOwnerAgentId);
+  const media = catalog?.source === MEDIA_UNDERSTANDING;
+  const providers = media ? catalog.streamingProviders : catalog?.providers;
+  const selected = canonicalChoice(catalog, saved, committed);
+  const voiceNotesDescription =
+    !media || catalog.ready === undefined
+      ? t("talkPage.transcription.voiceNotesHint")
+      : !catalog.ready
+        ? t("talkPage.transcription.voiceNotesNotReady")
+        : catalog.activeProvider
+          ? t("talkPage.transcription.talkUses", {
+              provider: providerDisplayLabel(catalog.activeProvider),
+            })
+          : t("talkPage.transcription.readyWithoutProvider");
+  const automatic: TranscriptionOption = {
+    value: "",
+    label: t("talkPage.revamp.defaultValue"),
+    description: t("talkPage.transcription.automaticHint"),
+  };
+  const choices: TranscriptionOption[] = [
+    automatic,
+    {
+      value: MEDIA_UNDERSTANDING,
+      label: t("talkPage.transcription.useVoiceNotes"),
+      ready: media ? catalog.ready : undefined,
+      description: voiceNotesDescription,
+    },
+  ];
+  for (const provider of providers ?? []) {
+    const status = talkProviderStatus(media ? undefined : catalog, provider);
+    const option: TranscriptionOption = {
+      value: provider.id,
+      selectionId: provider.selectionId,
+      label: provider.label,
+      badgeText:
+        provider.local === undefined
+          ? undefined
+          : t(provider.local ? "talkPage.revamp.groupLocal" : "talkPage.revamp.groupCloud"),
+      ready: status === "configured" ? undefined : status === "ready",
+      description: t(
+        status === "ready" ? "talkPage.status.ready" : "talkPage.transcription.untested",
+      ),
+    };
+    if (status === "notConfigured" || status === "notReady") {
+      const capability = providerCapability(modelCapabilities, provider.id);
+      const hasLogin = Boolean(capability?.loginOptions?.length);
+      const quickKey = Boolean(capability?.quickApiKeySetup);
+      if (
+        !modelCapabilities &&
+        (!provider.local || provider.authRoute === "api-key" || provider.apiKeyRequired)
+      ) {
+        option.description = t(
+          setupFailed
+            ? "talkPage.transcription.setupFailed"
+            : "talkPage.transcription.checkingSetup",
+        );
+        option.setup = setupFailed ? "retry" : undefined;
+      } else if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
+        option.description = t(
+          quickKey && !hasKeyOwner
+            ? "talkPage.transcription.noKeyOwner"
+            : quickKey
+              ? "talkPage.transcription.checkKey"
+              : "talkPage.transcription.checkEnvironment",
+        );
+        option.setup = hasKeyOwner && quickKey ? "models" : undefined;
+      } else if (!provider.local && (hasLogin || quickKey)) {
+        option.description = t(
+          hasKeyOwner ? "talkPage.transcription.checkAuth" : "talkPage.transcription.noKeyOwner",
+        );
+        if (hasKeyOwner) {
+          option.setup = "models";
+        }
+      } else {
+        option.description = t(
+          provider.local
+            ? "talkPage.transcription.localSetup"
+            : "talkPage.transcription.checkSetup",
+        );
+        option.setup = "plugins";
+      }
+    }
+    choices.push(option);
+  }
+  if (!selected && !committed && media) {
+    automatic.description = voiceNotesDescription;
+  } else if (!selected && !committed && catalog?.source && catalog.source !== "talk") {
+    const active = choices.find((choice) => choice.value === catalog.activeProvider);
+    if (catalog.ready === false) {
+      automatic.description = catalog.activeProvider
+        ? t("talkPage.transcription.inheritedNotReady", {
+            provider: active?.label ?? providerDisplayLabel(catalog.activeProvider),
+            guidance: active?.description ?? t("talkPage.transcription.unavailableProvider"),
+          })
+        : t("talkPage.transcription.noneReady");
+      automatic.setup = active?.setup;
+      automatic.setupProvider = active?.value;
+    } else if (catalog.activeProvider) {
+      automatic.description = talkRowState(catalog, undefined).description;
+    }
+  }
+  if (!choices.some((choice) => choice.value === selected)) {
+    choices.push({
+      value: selected,
+      label: selected,
+      description: t("talkPage.transcription.unavailableProvider"),
+      setup: "plugins",
+    });
+  }
+  const rank = (option: TranscriptionOption) =>
+    option.value === selected ? 0 : option.ready ? 1 : option.ready === false ? 3 : 2;
+  return choices.toSorted((a, b) => rank(a) - rank(b));
+}
+
 function TalkProviderPicker(props: {
   catalog: CatalogState;
   configObject: Record<string, unknown>;
   disabled: boolean;
+  modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
+  retrySetup?: () => void;
 }) {
   const context = useApplication();
   const loaded = () => loadedCatalog(props.catalog);
-  const value = () =>
-    readTrimmedString(readRecord(readRecord(props.configObject.talk)?.transcription)?.provider) ??
+  const providerId = (config: unknown) =>
+    readTrimmedString(readRecord(readRecord(readRecord(config)?.talk)?.transcription)?.provider) ??
     "";
-  const active = () => {
-    const catalog = loaded();
-    if (!catalog?.activeProvider) {
-      return undefined;
+  const committed = () => providerId(context.runtimeConfig.state.configSnapshot?.config);
+  const keyOwner = () => loaded()?.keyOwnerAgentId;
+  const options = createMemo(() =>
+    transcriptionOptions(
+      loaded(),
+      providerId(props.configObject),
+      props.modelCapabilities,
+      Boolean(props.retrySetup),
+      committed(),
+    ),
+  );
+  const selected = () => options()[0]!;
+  const changeProvider = (next: string) => {
+    if (next && next === selected().value) {
+      return;
     }
-    return catalog.source === "media-understanding"
-      ? t("talkPage.transcription.localModels")
-      : providerDisplayLabel(catalog.activeProvider);
+    if (next) {
+      const original = committed();
+      const evaluated = options().find((option) => option.value === next)?.selectionId;
+      context.runtimeConfig.patchForm(
+        ["talk", "transcription", "provider"],
+        canonicalChoice(loaded(), original, original) === next
+          ? original
+          : evaluated && canonicalChoice(loaded(), evaluated) === next
+            ? evaluated
+            : next,
+      );
+    } else {
+      context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
+    }
   };
-  const streaming = () => {
-    const catalog = loaded();
-    return catalog?.source === "media-understanding"
-      ? (catalog.streamingProviders ?? [])
-      : (catalog?.providers ?? []);
-  };
-  const options = createMemo(() => {
-    const known = new Set([MEDIA_UNDERSTANDING, ...streaming().map(({ id }) => id)]);
-    return [
-      {
-        value: "",
-        label: t("talkPage.revamp.defaultValue"),
-        description: active(),
-      },
-      ...streaming().map((provider) => ({
-        value: provider.id,
-        label: provider.label,
-        description: talkProviderStatusLabel(
-          talkProviderStatus(
-            loaded()?.source === "media-understanding" ? undefined : loaded(),
-            provider,
-          ),
-        ),
-        group: t("talkPage.revamp.groupCloud"),
-      })),
-      {
-        value: MEDIA_UNDERSTANDING,
-        label: t("talkPage.transcription.localModels"),
-        group: t("talkPage.revamp.groupConfigured"),
-      },
-      ...(value() && !known.has(value())
-        ? [{ value: value(), label: value(), group: t("talkPage.revamp.groupConfigured") }]
-        : []),
-    ];
-  });
   return (
-    // Without a catalog there is no provider list; keep the saved id editable as text.
     <Show
       when={loaded()}
       fallback={
@@ -148,32 +285,61 @@ function TalkProviderPicker(props: {
         />
       }
     >
-      <SettingsPickerRow
+      <SettingsRow
         setting={configSettingId(["talk", "transcription", "provider"])}
         title={t("talkPage.provider.title")}
-        value={value()}
-        options={options()}
-        disabled={props.disabled}
-        onChange={(next) => {
-          if (next) {
-            context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
-          } else {
-            context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
-          }
-        }}
+        description={selected().description}
+        control={
+          <>
+            <Picker<TranscriptionOption>
+              params={{
+                label: t("talkPage.provider.title"),
+                value: selected().value,
+                options: options(),
+                disabled: props.disabled,
+                onChange: changeProvider,
+              }}
+            />
+            <Show when={selected().setup}>
+              {(setup) => (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={props.disabled}
+                  onClick={() => {
+                    if (setup() === "retry") {
+                      props.retrySetup?.();
+                    } else if (setup() === "models") {
+                      navigateToModelProvider(
+                        context,
+                        keyOwner() ?? null,
+                        selected().setupProvider ?? selected().value,
+                        {
+                          connect: true,
+                        },
+                      );
+                    } else {
+                      context.navigate("plugin-settings");
+                    }
+                  }}
+                >
+                  {t(
+                    setup() === "retry"
+                      ? "talkPage.transcription.retrySetup"
+                      : setup() === "models"
+                        ? "talkPage.transcription.openModels"
+                        : "talkPage.transcription.openPlugins",
+                  )}
+                </button>
+              )}
+            </Show>
+          </>
+        }
       />
     </Show>
   );
 }
 
-/**
- * Picking a model makes it the preferred audio entry; a `provider/model` ref
- * with no matching entry is appended as an audio-tagged entry first, so the
- * runtime can resolve it. Automatic clears only the preference: the entries
- * stay and the runtime tries them in configured order. A ref that is not
- * `provider/model` is rejected without touching the saved preference, since
- * the runtime could never match it. Returns whether the value was accepted.
- */
 function changeTranscriptionModel(
   runtimeConfig: ReturnType<typeof useApplication>["runtimeConfig"],
   configObject: Record<string, unknown>,
@@ -212,15 +378,8 @@ function loadedCatalog(catalog: CatalogState) {
   return typeof catalog === "object" && !("failed" in catalog) ? catalog : undefined;
 }
 
-// Every streaming transcription provider reads its key from the Voice Call
-// streaming config; only some also accept a Models key, so Talk's setup and
-// change links go there rather than to Models.
 type TalkLink = "voice-call" | "voice-model";
 
-/**
- * How Talk listens, in user terms, plus the one place a user changes it.
- * `preferredProviderId` is the provider of the picked voice-notes model.
- */
 function talkRowState(
   catalog: CatalogState,
   preferredProviderId: string | undefined,
@@ -249,8 +408,6 @@ function talkRowState(
   };
   const provider = loaded.activeProvider ? providerDisplayLabel(loaded.activeProvider) : null;
   if (loaded.source === "media-understanding") {
-    // Another audio model can serve Talk while the picked one is not ready:
-    // name the provider in use rather than point at the picked model.
     const fallback =
       provider && preferredProviderId && loaded.activeProvider !== preferredProviderId;
     return {
@@ -275,8 +432,6 @@ function talkRowState(
         };
   }
   if (!loaded.source || loaded.source === "talk") {
-    // Callers without operator.read are not told which setting chose the provider;
-    // a Talk-named provider is changed in the Talk transcription setting itself.
     return {
       ...status,
       description: t("talkPage.transcription.talkUses", { provider }),
@@ -343,14 +498,6 @@ function TalkRow(props: { catalog: CatalogState; preferredProviderId: string | u
   );
 }
 
-/**
- * The catalog entry for the preferred model's provider, whose `configured`
- * flag is the picked model's readiness. `configured: false` covers a missing
- * credential and a provider with no transcription support alike, so the hint
- * names both causes. When Talk uses another path, the picked model still
- * serves voice notes, so it is looked up in `mediaProviders` rather than that
- * path's providers.
- */
 function preferredProviderEntry(catalog: CatalogState, preferredModel: string | null) {
   const loaded = loadedCatalog(catalog);
   if (!loaded || !preferredModel) {
@@ -369,26 +516,42 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
   const preferredProvider = createMemo(() =>
     preferredProviderEntry(props.catalog, selection().preferredModel),
   );
-  // Media-only providers keep their key in the Gateway's environment or
-  // config, which Models cannot edit, so only listed providers link there.
-  const keyInModels = () => {
-    const provider = preferredProvider();
-    return (
-      provider !== undefined &&
-      (props.modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id)) ?? true)
-    );
-  };
-  const voiceNotesDescription = () => {
+  const preferredProviderId = () =>
+    preferredProvider()?.id ?? splitModelRef(selection().preferredModel ?? "")?.provider;
+  const voiceSetup = createMemo(() => {
     const provider = preferredProvider();
     if (!provider || provider.configured) {
       return undefined;
     }
-    return t(
-      keyInModels()
-        ? "talkPage.transcription.providerNotReadyDescription"
-        : "talkPage.transcription.providerKeyOutsideModels",
-      { provider: providerDisplayLabel(provider.id) },
-    );
+    if (!props.mediaCapabilities) {
+      return props.retryMediaSetup ? "retry" : "loading";
+    }
+    const capability = providerCapability(props.mediaCapabilities, provider.id);
+    if (capability?.quickApiKeySetup) {
+      return "key";
+    }
+    if (
+      capability?.loginOptions?.length &&
+      provider.authRoute !== "api-key" &&
+      !provider.apiKeyRequired
+    ) {
+      return "login";
+    }
+    return "external";
+  });
+  const voiceNotesDescription = () => {
+    const setup = voiceSetup();
+    if (!setup) {
+      return undefined;
+    }
+    const keys = {
+      loading: "talkPage.transcription.checkingSetup",
+      retry: "talkPage.transcription.setupFailed",
+      key: "talkPage.transcription.providerNotReadyDescription",
+      login: "talkPage.transcription.providerSignIn",
+      external: "talkPage.transcription.providerKeyOutsideModels",
+    } as const;
+    return t(keys[setup], { provider: providerDisplayLabel(preferredProvider()!.id) });
   };
   const options = createMemo(() => {
     const { entries, preferredModel } = selection();
@@ -410,16 +573,11 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
       <Show when={props.showTalkRows}>
         <Show
           when={props.providerWritable}
-          fallback={
-            <TalkRow
-              catalog={props.catalog}
-              preferredProviderId={
-                preferredProvider()?.id ?? splitModelRef(selection().preferredModel ?? "")?.provider
-              }
-            />
-          }
+          fallback={<TalkRow catalog={props.catalog} preferredProviderId={preferredProviderId()} />}
         >
           <TalkProviderPicker
+            modelCapabilities={props.modelCapabilities}
+            retrySetup={props.retrySetup}
             catalog={props.catalog}
             configObject={props.configObject}
             disabled={props.configBusy}
@@ -470,17 +628,32 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
                   )
                 }
               />
+              <Show when={voiceSetup() === "retry"}>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={props.configBusy}
+                  onClick={() => props.retryMediaSetup?.()}
+                >
+                  {t("talkPage.transcription.retryVoiceNotes")}
+                </button>
+              </Show>
               <Show
-                when={
-                  preferredProvider()?.configured === false && keyInModels() && preferredProvider()
-                }
+                when={(voiceSetup() === "key" || voiceSetup() === "login") && preferredProvider()}
               >
                 {(provider) => (
                   <button
                     type="button"
                     class="btn"
                     onClick={() =>
-                      navigateToModelProvider(context, selection().talkAgentId, provider().id)
+                      navigateToModelProvider(
+                        context,
+                        loadedCatalog(props.catalog)?.mediaOwnerAgentId ?? null,
+                        provider().id,
+                        {
+                          connect: true,
+                        },
+                      )
                     }
                   >
                     {t("talkPage.transcription.openModels")}

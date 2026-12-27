@@ -1,4 +1,3 @@
-// Retains catalog-row menu state and its focus anchor while the action view loads.
 import { Show, type Component } from "solid-js";
 import { projectSource } from "../lib/reactive/projection.ts";
 import type { CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
@@ -8,7 +7,7 @@ import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 
 export type SidebarCatalogSessionMenuState = CatalogSessionMenuRequest & { x: number; y: number };
 
-export type SidebarCatalogMenuHost = Pick<
+type SidebarCatalogMenuHost = Pick<
   SidebarMenusOwner,
   | "activeRouteId"
   | "basePath"
@@ -67,7 +66,6 @@ export function createSidebarCatalogMenu(host: SidebarCatalogMenuHost, beforeOpe
     if (!(element instanceof HTMLElement) || !isOpenFor(key)) {
       return;
     }
-    // Catalog adoption replaces the trigger while popup focus is elsewhere.
     queueMicrotask(() => {
       if (state && element.isConnected && !state.trigger?.isConnected && isOpenFor(key)) {
         state.trigger = element;

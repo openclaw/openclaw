@@ -34,7 +34,6 @@ import {
   verifyGitUpdateRecovery,
 } from "./update-git-runtime.js";
 
-/** A new release directory; its worktree is built at `releaseRoot`, where it serves. */
 export async function createGitReleaseDirs(prefix: string) {
   const releasePrefix = await createPackageReleasePrefix(prefix, "git");
   return { releasePrefix, releaseRoot: path.join(releasePrefix, "openclaw") };
@@ -43,26 +42,13 @@ export async function createGitReleaseDirs(prefix: string) {
 const gitReleaseTrialFile = (prefix: string) =>
   path.join(prefix, PACKAGE_RELEASES_DIR, GIT_RELEASE_TRIAL);
 
-/** The ID of the release holding `releaseRoot` (`releases/<id>/openclaw`, or the earlier
- * `releases/<id>/lib/node_modules/openclaw`). */
 export const gitReleaseId = (releaseRoot: string) =>
   path.basename(packageReleasePrefixOfRoot(releaseRoot) ?? releaseRoot);
 
-/**
- * Select `releaseRoot` with one rename. With `trial`, the launcher switches back
- * after two failed starts and the Gateway clears the record once it is ready.
- *
- * The link text is computed between real paths, because the filesystem resolves it from
- * the link's real directory (a state directory under macOS `/tmp` is really under
- * `/private/tmp`), and it must resolve to `releaseRoot` before the old link is replaced.
- * Arming a trial for the release the link already names changes nothing: its trial, if
- * any, keeps its own fallback, and a trial never falls back to its own target.
- */
 export async function publishGitRelease(params: {
   prefix: string;
   releaseRoot: string;
   trial: boolean;
-  /** Leave the link to the next service start, which selects the release on trial. */
   pending?: boolean;
   assertCurrent?: () => void;
 }): Promise<{ previous: string | null; target: string }> {
@@ -79,8 +65,6 @@ export async function publishGitRelease(params: {
     );
   }
   const trialFile = gitReleaseTrialFile(params.prefix);
-  // The launcher is written once the link it starts exists: a legacy service already names this
-  // file, so a launcher written first would start a missing link if the publisher died between.
   const existing = await fs.lstat(slot).catch(ignoreMissingPath);
   let previous: string | null = null;
   if (existing) {
@@ -95,7 +79,6 @@ export async function publishGitRelease(params: {
       return { previous: null, target };
     }
     previous = capture.target;
-    // A stale trial must not switch the next release back.
     await fs.rm(trialFile, { force: true });
     if (!params.pending) {
       await switchPackageReleaseLink({
@@ -108,7 +91,6 @@ export async function publishGitRelease(params: {
   } else {
     await sweepPackageReleaseTemporaryLinks(globalRoot);
     const temporary = path.join(globalRoot, `.openclaw.release-link-${process.pid}-${Date.now()}`);
-    // POSIX ignores the type; on Windows a junction needs no administrator rights.
     await fs.symlink(target, temporary, "junction");
     params.assertCurrent?.();
     await fs.rename(temporary, slot);
@@ -122,7 +104,6 @@ export async function publishGitRelease(params: {
       previous,
       version: (await readPackageVersion(releaseRoot)) ?? "unknown",
       ...(buildId ? { buildId } : {}),
-      // The update admits only a service whose config selection matches this process.
       config: resolveConfigPath(process.env),
       ...(params.pending ? { pending: true } : {}),
       createdAt: Date.now(),
@@ -141,14 +122,12 @@ async function readGitReleaseTrial(prefix: string): Promise<GitReleaseTrial | nu
   return raw ? (JSON.parse(raw) as GitReleaseTrial) : null;
 }
 
-/** A ready Gateway ends the trial of the release it runs. */
 export async function settleGitReleaseTrial(runningRoot: string | null): Promise<void> {
   const slot = runningRoot ? readPackageReleaseSlotSync(runningRoot) : null;
   if (!slot) {
     return;
   }
   const trial = await readGitReleaseTrial(slot.prefix);
-  // A Windows junction stores absolute text; compare the releases the texts name.
   const linked = (target: string) => path.resolve(path.dirname(slot.slot), target);
   if (trial && linked(trial.target) === linked(slot.target)) {
     await fs.rm(gitReleaseTrialFile(slot.prefix), { force: true });
@@ -156,25 +135,12 @@ export async function settleGitReleaseTrial(runningRoot: string | null): Promise
 }
 
 export type GitReleasePlacement = {
-  /** What serves: the link's release, unless it is a never-started placed release. */
   serving: string;
-  /** The release that last served and passed its trial: the next trial's fallback. */
   fallback: string;
-  /**
-   * A release an earlier update placed that never started: the launcher counted no start
-   * and no process holds it. A started trial stays under the launcher's control, which
-   * owns its state rollback, so it is never reported here.
-   */
   unserved?: {
     root: string;
-    /** The link names it (the update failed after the switch), rather than a deferred trial. */
     selected: boolean;
   };
-  /**
-   * The trial's fallback (link text) is missing, has no evidence that its commit serves, or
-   * its build does not verify. `commit` is set only when the commit serves: a release
-   * rebuilt from it is a safe fallback. Without it there is none, and nothing is repaired.
-   */
   unsafeFallback?: {
     previous: string;
     reason: "missing" | "unverified" | "unproven";
@@ -182,7 +148,6 @@ export type GitReleasePlacement = {
   };
 };
 
-/** A release worktree's checked-out commit, read from its Git metadata without running Git. */
 async function readReleaseHead(root: string): Promise<string | null> {
   const dotGit = await fs.readFile(path.join(root, ".git"), "utf8").catch(() => "");
   const gitDir = /^gitdir: (.+)$/mu.exec(dotGit)?.[1]?.trim();
@@ -192,17 +157,6 @@ async function readReleaseHead(root: string): Promise<string | null> {
   return /^[0-9a-f]{40,64}$/u.test(head) ? head : null;
 }
 
-/**
- * The only evidence on disk that a fallback's commit is what the Gateway serves: no
- * Gateway has ever run from a release, so the service still runs the checkout, and the
- * checkout's own build reports that commit. That is the state a conversion leaves before
- * its first restart. Every Gateway that runs from a release takes a lease there first, and
- * its lease directory stays, so any lease directory means the checkout may not serve.
- * Nothing on disk records that a release's trial passed (settling deletes the record),
- * and a lease is taken before the Gateway is ready, so neither shows what serves. A
- * publisher before this change recorded whatever the link named, which can be a release
- * that never started.
- */
 async function isCheckoutServingCommit(
   prefix: string,
   checkout: string | undefined,
@@ -212,22 +166,15 @@ async function isCheckoutServingCommit(
   if (!checkout || (await fs.readdir(leases).catch((): string[] => [])).length > 0) {
     return false;
   }
-  // The install's own checkout, named by the caller: when it is a linked worktree, the
-  // releases' common Git directory belongs to another repository with its own build.
   return (await readBuiltRuntimeCommit(checkout)) === commit;
 }
 
-/**
- * Present and intact: its runtime artifacts verify against the commit it was built from,
- * and the entry the launcher imports (`dist/index.js`) is there.
- */
 export async function verifiesAsGitRelease(root: string): Promise<boolean> {
   const verified = await verifyGitUpdateRecovery({ root, sha: await readReleaseHead(root) });
   const entry = await fs.stat(path.join(root, "dist", "index.js")).catch(() => null);
   return verified.serviceRestartSafe && entry?.isFile() === true;
 }
 
-/** A verified release built from `commit`, other than `exclude`, if one is on disk. */
 export async function findVerifiedGitRelease(params: {
   prefix: string;
   commit: string;
@@ -256,17 +203,8 @@ export async function findVerifiedGitRelease(params: {
   return null;
 }
 
-/**
- * What the trial record says about the link. The link alone is not evidence of what
- * serves: an update that fails after the switch but before any Gateway starts the new
- * release leaves the link on a release that never served, with its trial still armed.
- * A recorded package fallback outside this install's releases stays in place; its dist
- * entries must still exist. A Git fallback needs evidence that its commit serves (see
- * `isCheckoutServingCommit`) and a verified build; otherwise `unsafeFallback` says why.
- */
 export async function readGitReleasePlacement(
   slot: PackageReleaseSlot,
-  /** The install's own checkout, whose build is the only evidence of what serves. */
   checkout?: string,
 ): Promise<GitReleasePlacement> {
   const current = { serving: slot.releaseRoot, fallback: slot.releaseRoot };
@@ -281,7 +219,6 @@ export async function readGitReleasePlacement(
       ? { ...current, unserved: { root, selected: false } }
       : current;
   }
-  // The launcher counts every start of the release the link names on trial.
   if (
     !trial ||
     trial.pending ||
@@ -296,8 +233,6 @@ export async function readGitReleasePlacement(
     return current;
   }
   const unserved = { root: slot.releaseRoot, selected: true };
-  // npm-to-Git records the package that served, not a rebuilt copy of the clone's HEAD.
-  // It has no worktree metadata or Git build stamps, and retention never owns its path.
   if (previous && !isPathStrictlyInside(path.join(slot.prefix, PACKAGE_RELEASES_DIR), previous)) {
     const entries = await Promise.all(
       ["index.js", "entry.js"].map((entry) =>
@@ -314,7 +249,6 @@ export async function readGitReleasePlacement(
     };
   }
   const commit = previous ? await readReleaseHead(previous) : null;
-  // A fallback is used, or its commit rebuilt, only on evidence that the commit serves.
   const served = Boolean(
     previous && commit && (await isCheckoutServingCommit(slot.prefix, checkout, commit)),
   );
@@ -334,14 +268,6 @@ export async function readGitReleasePlacement(
   };
 }
 
-/**
- * Put the link back on the fallback, deselecting the placed release, which never started.
- * A reread right before the switch must still find it never started and on its trial;
- * otherwise the launcher or a ready Gateway has taken over and nothing is touched. A
- * failed switch throws. The placed release is not removed here: an updater started
- * through the link runs from it, so only `collectGitReleases` retires it, with the
- * collector's checks and its 24 hour grace from this deselection.
- */
 export async function supersedeUnservedGitRelease(params: {
   prefix: string;
   placement: GitReleasePlacement;
@@ -352,7 +278,6 @@ export async function supersedeUnservedGitRelease(params: {
   if (!placed || fresh?.root !== placed) {
     return false;
   }
-  // Also clears a deferred trial, so no start selects the deselected release.
   await publishGitRelease({
     prefix: params.prefix,
     releaseRoot: params.placement.fallback,
@@ -361,26 +286,17 @@ export async function supersedeUnservedGitRelease(params: {
   return true;
 }
 
-/**
- * Remove releases the link does not name that are past the 24 hour minimum age
- * and unleased, never the one this updater runs from, then let Git
- * forget their worktrees.
- */
 export async function collectGitReleases(params: {
   prefix: string;
   keep: readonly string[];
   prune: () => Promise<unknown>;
-  /** The package root this updater runs from; tests name a release instead. */
   runningRoot?: string | null;
 }): Promise<{ removed: string[]; warnings: string[] }> {
   const slot = gitReleaseSlot(params.prefix);
-  // An updater started through the link runs from the release the link named then.
   const running =
     params.runningRoot === undefined
       ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
       : params.runningRoot;
-  // The shared collector compares real paths in the link's resolved prefix (a state dir
-  // can be a symlink).
   const keep = await Promise.all(
     [...params.keep, ...(running ? [running] : [])].map((root) =>
       fs.realpath(root).catch(() => root),
@@ -397,8 +313,6 @@ export async function collectGitReleases(params: {
   return collected;
 }
 
-/** Wait for this release's resident to leave, not merely for delivery of SIGUSR2.
- * Only the resident can say whether its running policy admitted a deferred restart. */
 export async function waitForGitReleaseSuccessor(params: {
   serviceEnv: NodeJS.ProcessEnv;
   gatewayPort: number;
@@ -413,7 +327,7 @@ export async function waitForGitReleaseSuccessor(params: {
     try {
       return readGatewayOwnerLease({ env: params.serviceEnv, current: true });
     } catch {
-      return null; // Unreadable is not the same as a confirmed absent lease.
+      return null;
     }
   };
   const start = performance.now();
@@ -425,8 +339,8 @@ export async function waitForGitReleaseSuccessor(params: {
   if (incumbent && incumbent.port !== params.gatewayPort) {
     return { status: "unverified" };
   }
-  const signalAt = start + 35_000; // The watcher normally checks the installation every 30s.
-  let until = start + 90_000; // Old residents do not publish a receipt.
+  const signalAt = start + 35_000;
+  let until = start + 90_000;
   let sentAt: number | undefined;
   let previousReceipt: string | undefined;
   let maySignal = params.allowGitReleaseRestartSignal === true;
@@ -434,8 +348,6 @@ export async function waitForGitReleaseSuccessor(params: {
     await sleep(Math.min(1_000, until - performance.now()), signal);
     const current = readOwner();
     if (current === undefined || current?.state === "dead") {
-      // Supervised replacement normally has a gap between leases. Never nudge the
-      // departed owner, but keep looking for its successor within the same budget.
       maySignal = false;
       continue;
     }
@@ -443,8 +355,6 @@ export async function waitForGitReleaseSuccessor(params: {
       continue;
     }
     if (!incumbent) {
-      // After an unreadable first poll, only a lease that demonstrably predates
-      // the wait can identify the incumbent. A new arrival is not ours to signal.
       const predatesWait = [current.listeningAt, current.heartbeatAt].some(
         (at) => at !== undefined && at < waitStartedAtMs,
       );
@@ -470,8 +380,6 @@ export async function waitForGitReleaseSuccessor(params: {
       current.owner !== incumbent.owner ||
       (incumbent.startedAt !== null && current.startedAt !== incumbent.startedAt)
     ) {
-      // A transient inconclusive poll at the watcher boundary must not signal an
-      // unknown owner. A subsequent fresh live match may still receive our one request.
       continue;
     }
     if (maySignal && sentAt === undefined && now >= signalAt) {
@@ -480,8 +388,6 @@ export async function waitForGitReleaseSuccessor(params: {
       try {
         process.kill(incumbent.pid, "SIGUSR2");
       } catch {
-        // Undelivered is not accepted: don't retry or extend the deadline. The watcher
-        // can still replace the incumbent independently within the original budget.
         maySignal = false;
         continue;
       }
@@ -491,8 +397,6 @@ export async function waitForGitReleaseSuccessor(params: {
       current.externalRestartReceipt &&
       current.externalRestartReceipt !== previousReceipt
     ) {
-      // A receipt is evidence to wait, never permission to signal or evidence of readiness.
-      // Anchor the budget to our single request, even if other signals arrive later.
       until =
         sentAt + resolveGatewayRestartDeferralTimeoutMs() + GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS;
     }

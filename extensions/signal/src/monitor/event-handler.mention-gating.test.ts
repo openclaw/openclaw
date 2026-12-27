@@ -89,7 +89,6 @@ function createMentionHandler(
         groupHistories,
         ...deps,
       },
-      // Mention and media gating read the real context builder's fields.
       createPluginRuntimeMock({
         channel: { inbound: { buildContext: buildChannelInboundEventContext } },
       }),

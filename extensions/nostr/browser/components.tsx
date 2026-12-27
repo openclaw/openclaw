@@ -2,11 +2,8 @@
 import type { JSX } from "@solidjs/web";
 import { children, Show } from "solid-js";
 
-// Plugin-owned native markup consumes the host's existing Settings stylesheet.
 export function SettingsRow(props: {
-  /** A setting ID declared in openclaw.plugin.json; a link to it marks this row. */
   setting?: string;
-  /** The row shows a fact, a status or an action, not a setting. */
   info?: true;
   title: JSX.Element;
   description?: JSX.Element;

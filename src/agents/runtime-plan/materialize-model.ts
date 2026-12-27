@@ -15,7 +15,6 @@ import {
 } from "../provider-model-route.js";
 import type { AgentRuntimeAuthPlan } from "./types.js";
 
-// Routed configless calls recompute enablement rather than using captured index state.
 const emptyRoutedConfig: OpenClawConfig = {};
 
 export type RuntimeRouteModel = {
@@ -75,7 +74,6 @@ function validatePreparedTarget(params: PreparedRuntimeModelTarget): void {
   }
 }
 
-/** Validates supplied final metadata without preparing credentials or resolving another model. */
 export function validatePreparedRuntimeModel<Model extends RuntimeRouteModel>(
   params: PreparedRuntimeModelTarget & { model: Model },
 ): Model {
@@ -112,7 +110,6 @@ function validateModelRetirement<Model extends RuntimeRouteModel>(
   return model;
 }
 
-/** Resolves the exact model tuple selected by a prepared runtime auth plan. */
 export async function materializePreparedRuntimeModel<Model extends RuntimeRouteModel>(params: {
   plan: AgentRuntimeAuthPlan;
   provider: string;
@@ -121,7 +118,6 @@ export async function materializePreparedRuntimeModel<Model extends RuntimeRoute
   workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
   model?: Model;
-  /** Re-resolve when a later auth candidate changes credential-scoped model metadata. */
   forceResolve?: boolean;
   rejectMismatchedModel?: boolean;
   resolveModel(
@@ -169,8 +165,6 @@ export async function materializePreparedRuntimeModel<Model extends RuntimeRoute
           : `Unable to rematerialize ${params.provider}/${params.modelId} for its resolved auth profile.`),
     );
   }
-  // Resolution may await a provider; the shared route must still name this target.
   validatePreparedTarget(target);
-  // Validate only the final route: an API credential may replace retired subscription metadata.
   return validateFinalModel(resolved.model);
 }

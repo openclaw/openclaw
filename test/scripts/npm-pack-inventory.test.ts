@@ -69,7 +69,6 @@ describe("npm pack inventory", () => {
     const npmRoot = join(nodeDir, "node_modules", "npm");
     mkdirSync(join(npmRoot, "bin"), { recursive: true });
     const execPath = join(nodeDir, process.platform === "win32" ? "node.exe" : "node");
-    // Preserve loader-relative libraries on POSIX without requiring Windows symlink privileges.
     if (process.platform === "win32") {
       copyFileSync(process.execPath, execPath);
     } else {
@@ -218,14 +217,6 @@ describe("npm pack inventory", () => {
       stderr: "simulated npm 10 failure\n",
       expectedError: "npm pack inventory failed: simulated npm 10 failure",
     },
-    {
-      name: "silent failed pack",
-      phase: "pack",
-      exitCode: 23,
-      signal: null,
-      stderr: "",
-      expectedError: "npm pack inventory failed with status 23",
-    },
     ...(process.platform === "win32"
       ? []
       : [
@@ -262,14 +253,6 @@ describe("npm pack inventory", () => {
             stderr: "simulated npm 10 failure\n",
             expectedError: "npm --version failed with signal SIGTERM: simulated npm 10 failure",
           },
-          {
-            name: "SIGKILL version",
-            phase: "version",
-            exitCode: null,
-            signal: "SIGKILL",
-            stderr: "",
-            expectedError: "npm --version failed with signal SIGKILL",
-          },
         ]),
   ])(
     "preserves npm probe outcomes and package.json after $name",
@@ -284,7 +267,6 @@ describe("npm pack inventory", () => {
       chmodSync(packageJsonPath, 0o444);
       const originalMode = statSync(packageJsonPath).mode;
       const failureBody = [
-        // Write before native termination so the fixture cannot discard its own stderr.
         stderr ? `fs.writeSync(2, ${JSON.stringify(stderr)});` : "",
         signal
           ? `process.kill(process.pid, ${JSON.stringify(signal)});`

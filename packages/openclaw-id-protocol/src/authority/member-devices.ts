@@ -1,4 +1,3 @@
-// Member browser additions and offline recovery-device registration.
 import {
   fingerprint,
   formatIrohEndpointKey,
@@ -142,8 +141,6 @@ export async function addMemberDevice(
   return admitVerifiedMemberDevice(state, target, approvedBy, now);
 }
 
-// The recovery admission decision: a verified kit currently takes effect immediately.
-// Owner notification and durable Gateway evidence accompany the ordinary admission effects.
 async function admitRecoveredMemberDevice(
   state: AuthorityState,
   target: Parameters<typeof addMemberDevice>[1],

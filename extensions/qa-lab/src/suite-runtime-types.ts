@@ -13,6 +13,7 @@ type QaRuntimeGatewayClient = Pick<
     Pick<
       QaGatewayChild,
       | "acceptedUpdateRunIds"
+      | "readUpdateTrial"
       | "evidenceIdentity"
       | "getProcessCpuMs"
       | "getProcessRssBytes"
@@ -32,7 +33,6 @@ type QaRuntimeGatewayClient = Pick<
   };
 
 export type QaSuiteRuntimeEnv = {
-  // Suite execution cells supply this identity; standalone helpers may have no cell.
   runtimeId?: RuntimeId;
   runtimeSelection?: QaRuntimeSelection;
   gateway: QaRuntimeGatewayClient;
@@ -56,21 +56,6 @@ export type QaSkillStatusEntry = {
 export type QaConfigSnapshot = {
   hash?: string;
   config?: Record<string, unknown>;
-};
-
-export type QaDreamingStatus = {
-  enabled?: boolean;
-  shortTermCount?: number;
-  promotedTotal?: number;
-  phaseSignalCount?: number;
-  lightPhaseHitCount?: number;
-  remPhaseHitCount?: number;
-  phases?: {
-    deep?: {
-      managedCronPresent?: boolean;
-      nextRunAtMs?: number;
-    };
-  };
 };
 
 export type QaRuntimeActionHandlerEnv = Pick<QaSuiteRuntimeEnv, "cfg" | "transport">;

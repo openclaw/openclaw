@@ -11,12 +11,10 @@ type ChannelLinkCodeResult = { handled: false } | { handled: true; reply: ReplyP
 
 const reply = (text: string): ChannelLinkCodeResult => ({ handled: true, reply: { text } });
 
-/** Redeem a Control UI link code sent in a direct message; it never reaches the agent. */
 export async function tryRedeemChannelLinkCode(
   ctx: FinalizedRuntimeMsgContext,
 ): Promise<ChannelLinkCodeResult> {
   const target = takeChannelLinkCode(ctx.commandText);
-  // A code posted anywhere but a direct message is spent above and gets no special handling.
   if (ctx.ChatType !== "direct") {
     return { handled: false };
   }

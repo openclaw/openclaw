@@ -21,7 +21,6 @@ function windowsArgvIdentity(argv: readonly string[]): string | null {
   return WINDOWS_ARGV_IDENTITY_PREFIX + sha256Hex(JSON.stringify(normalized));
 }
 
-/** Process facts shared by lease admission, live ownership, and cleanup. */
 export function createManagedHandoffProcessIdentityReader(options: {
   env: NodeJS.ProcessEnv;
   onWarning?: (pid: number, message: string) => void;
@@ -41,11 +40,8 @@ export function createManagedHandoffProcessIdentityReader(options: {
         pid,
         `Native Windows creation-time queries returned no identity for PID ${pid}; ${continuation}.`,
       );
-    } catch {
-      // Diagnostic persistence cannot interrupt an attributed update process.
-    }
+    } catch {}
   }
-  // Lease reclamation needs ESRCH evidence; other probe errors cannot prove absence.
   const isPidAlive = (pid: number) => !isPidDefinitelyDead(pid);
 
   function observeBirth(pid: number) {
@@ -99,7 +95,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
     ) {
       return false;
     }
-    // One synchronous snapshot supplies both ancestry and the released seconds-based identity.
     const observed = new Map(ancestry.chain.map((identity) => [identity.pid, identity]));
     return validate(new Set(observed.keys()), (value) => {
       const facts = observed.get(value.pid);
@@ -118,7 +113,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
       return argv ? windowsArgvIdentity(argv) : null;
     }
     if (selfLauncherIdentity === undefined) {
-      // Node retains startup argv even after the CLI removes root profile options.
       const report = process.report.getReport();
       const argv = isRecord(report) && isRecord(report.header) ? report.header.commandLine : null;
       selfLauncherIdentity = isStringArray(argv) ? windowsArgvIdentity(argv) : null;
@@ -148,7 +142,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
   }
   function processState(value: HandoffProcessIdentity): "live" | "dead" | "unknown" {
     const state = inspectProcessIdentity(value);
-    // Launcher disagreement revokes attribution; it cannot prove process death.
     if (state === "mismatch") {
       return process.platform === "win32" && WINDOWS_ARGV_IDENTITY_PATTERN.test(value.startIdentity)
         ? "unknown"
@@ -176,8 +169,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
     ) {
       return false;
     }
-    // The caller verified the live parent and its current receiver admission.
-    // A process cannot outlive its own start identity; foreign probes stay fresh.
     parentStartIdentity = value.startIdentity;
     selfIdentity ??= { ...value };
     warn(value.pid, "continuing with the creation identity established by the live parent");
@@ -185,7 +176,6 @@ export function createManagedHandoffProcessIdentityReader(options: {
   }
   function processIdentity(pid = process.pid, argv?: readonly string[]): HandoffProcessIdentity {
     if (pid === process.pid && selfIdentity) {
-      // A running process cannot reuse its own PID or change its birth identity.
       return { ...selfIdentity };
     }
     const startIdentity = readProcessStartIdentity(pid);

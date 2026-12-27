@@ -16,8 +16,6 @@ const loadParallelWebSearchRuntime = createLazyRuntimeModule(
   () => import("./parallel-web-search-provider.runtime.js"),
 );
 
-// Mirrors Parallel's recommended search tool schema:
-// https://docs.parallel.ai/search/best-practices#search-tool-definition
 export const ParallelSearchSchema = {
   type: "object",
   properties: {

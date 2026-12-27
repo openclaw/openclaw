@@ -13,7 +13,6 @@ function othersLabel(definition: RoleDefinition) {
   return t("rolesOptions.others." + definition.sessions.others + ".label");
 }
 
-/** One line for the role list: session reach, sandbox, agents and admin. */
 export function roleFacts(definition: RoleDefinition, agentCount: number): string {
   const { others, maxInvitedAccess } = definition.sessions;
   const parts = [
@@ -41,7 +40,6 @@ export function roleFacts(definition: RoleDefinition, agentCount: number): strin
   return parts.join(" · ");
 }
 
-/** What someone with the role can do, split into their own sessions and other people's. */
 export function RoleSummary(props: {
   definition: RoleDefinition;
   agentName: (id: string) => string;

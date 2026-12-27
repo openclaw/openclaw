@@ -1,6 +1,3 @@
-// Resolves the git branch of a source-checkout (non-release) install so
-// surfaces like the Control UI footer can flag dev gateways. Release installs
-// (npm/package) and mainline checkouts resolve to null.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -8,8 +5,6 @@ import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
 import { pathEntryExists } from "./path-existence.js";
 
 const GIT_TIMEOUT_MS = 3000;
-// Mainline branches read as release-shaped state; the badge exists to flag
-// checkouts that drifted off the mainline. "HEAD" is git's detached marker.
 const HIDDEN_BRANCHES = new Set(["main", "master", "HEAD"]);
 
 async function detectDevInstallGitBranch(packageRoot: string | null): Promise<string | null> {
@@ -17,7 +12,6 @@ async function detectDevInstallGitBranch(packageRoot: string | null): Promise<st
   if (!root) {
     return null;
   }
-  // A package install is not a checkout. Do not invoke macOS’s Git shim just to find that out.
   if (
     !process.env.GIT_DIR &&
     !process.env.GIT_WORK_TREE &&
@@ -32,9 +26,6 @@ async function detectDevInstallGitBranch(packageRoot: string | null): Promise<st
   if (topRes.code !== 0) {
     return null;
   }
-  // Same rule as update-check's installKind: only a package root that is
-  // itself a git toplevel counts as a source checkout. A package install
-  // nested inside an unrelated repo must not surface that repo's branch.
   const rootReal = await fs.realpath(root).catch(() => root);
   const top = topRes.stdout.trim();
   if (!top || path.resolve(top) !== path.resolve(rootReal)) {
@@ -54,8 +45,6 @@ async function detectDevInstallGitBranch(packageRoot: string | null): Promise<st
   return branch && !HIDDEN_BRANCHES.has(branch) ? branch : null;
 }
 
-// Install metadata is process-stable (checkout switches require a restart),
-// so a single-slot promise cache keeps git out of the request hot path.
 let cached: Promise<string | null> | null = null;
 
 export function resolveDevInstallGitBranch(): Promise<string | null> {

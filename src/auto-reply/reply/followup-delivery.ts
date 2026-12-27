@@ -5,7 +5,6 @@ import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleCommittedMessagingToolDeliveryEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
@@ -13,7 +12,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
@@ -21,6 +19,7 @@ import { buildAgentRuntimeDeliveryPlan } from "../../agents/runtime-plan/build.j
 import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
@@ -39,10 +38,12 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import {
   markPostCompactionModelFailurePayload,
   renderPostCompactionModelFailurePayload,
+  shouldAppendRefusalToMediaOnlyReply,
 } from "./agent-runner-failure-reply.js";
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
+  canCompleteMessagingToolDuplicate,
   resolveAutomationReplyState,
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
@@ -55,12 +56,14 @@ import {
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
+import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-payload.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
+import { omitRewrittenSentMedia } from "./reply-payloads-dedupe.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
   resolveFollowupReplyExpectation,
@@ -72,9 +75,11 @@ import {
 } from "./stalled-turn-recovery.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { createTypingSignaler } from "./typing-mode.js";
-import { buildWaitingStatusPayload } from "./waiting-status.js";
+import {
+  attachWaitingStatusProgressContinuation,
+  buildWaitingStatusPayload,
+} from "./waiting-status.js";
 
-/** Resolves one final queued delivery action without performing transport I/O. */
 export async function resolveFollowupDeliveryDecision(params: {
   turn: AdmittedFollowupTurn;
   execution: AgentTurnExecutionResult;
@@ -132,10 +137,11 @@ export async function resolveFollowupDeliveryDecision(params: {
         turn.queued.queuedFollowupReplyDisposition?.kind === "deliver",
       ));
   const deliveryContext = resolveFollowupPayloadContext(turn);
-  const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
+  const preparePayloads = createFollowupPayloadPreparer({
+    ...deliveryContext,
+    hasRepliedRef: opts?.hasRepliedRef,
+  });
   if (execution.outcome.kind === "aborted") {
-    // The one recovery run for a stalled turn stalled too: the notice is the last resort.
-    // Like the dispatch-owned notice it replaces, it bypasses message-tool-only suppression.
     if (
       turn.queued.stalledTurnRecovery === true &&
       isReplyOperationStalledBeforeOutput(turn.operation)
@@ -154,11 +160,11 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   const postCompactionModelFailure = execution.outcome.postCompactionModelFailure;
   const renderFailurePayloads = (payloads: ReplyPayload[]) =>
-    payloads.map((payload) =>
-      renderPostCompactionModelFailurePayload(
-        markPostCompactionModelFailurePayload(postCompactionModelFailure, payload),
-      ),
-    );
+    payloads.map((payload) => {
+      const marked = markPostCompactionModelFailurePayload(postCompactionModelFailure, payload);
+      // A typed failure's text will be rendered when the follow-up chooses its sink.
+      return marked.failure ? marked : renderPostCompactionModelFailurePayload(marked);
+    });
   if (execution.outcome.kind === "rejected") {
     if (!isInteractive) {
       return { kind: "suppress" as const, reason: "silent" as const };
@@ -202,6 +208,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     currentInboundEventKind: turn.queued.currentInboundEventKind,
   });
   const {
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -220,20 +227,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       sourceReplyDeliveryState: result.sourceReplyDeliveryState,
     }),
   );
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, result.meta),
-    result.meta?.error?.kind === "hook_block" || result.didSendDeterministicApprovalPrompt === true
-      ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -245,32 +239,32 @@ export async function resolveFollowupDeliveryDecision(params: {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
-  // A terminal payload can confirm an earlier progress send as its final answer.
-  // Explicit delivery custody and unfinished/failed turns remain authoritative.
-  const canCompleteFromMessagingToolDuplicate =
-    result.sourceReplyDeliveryState === undefined &&
-    (resolveExplicitFinalSourceReplyDeliveryEvidence(result) === undefined ||
-      (successfulTerminal &&
-        !pendingContinuation &&
-        sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only"));
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
+  const unchangedSent = await omitRewrittenSentMedia(result);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
-    sentMediaUrls: result.messagingToolSentMediaUrls,
-    sentTargets: result.messagingToolSentTargets,
+    sentMediaUrls: unchangedSent.sentMediaUrls,
+    sentTargets: unchangedSent.messagingToolSentTargets,
     sentTexts: result.messagingToolSentTexts,
-    onDeliveredTerminalDuplicate: canCompleteFromMessagingToolDuplicate
-      ? () => {
-          if (completion.outcome !== "blocked") {
-            completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          }
-        }
-      : undefined,
+    onDeliveredTerminalDuplicate: () => {
+      if (
+        canCompleteMessagingToolDuplicate({
+          result,
+          completion,
+          successfulTerminal,
+          pendingContinuation,
+          sourceReplyDeliveryMode: sourcePolicy.sourceReplyDeliveryMode,
+          steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+        })
+      ) {
+        completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      }
+    },
   });
-  if (!completedSourceDelivery && completion.outcome === "delivered") {
+  if (successfulTerminal && !completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
@@ -304,15 +298,14 @@ export async function resolveFollowupDeliveryDecision(params: {
       ? { kind: "deliver" as const, payloads: [payload], resolved: runtimeResolved }
       : { kind: "suppress" as const, reason: "silent" as const };
   }
-  const hasTerminalPayload = payloads.some(
+  const terminalPayloads = payloads.filter(
     (payload) =>
       isReplyPayloadTerminalContent(payload) &&
-      // Private terminal content is not an empty result. Source visibility is
-      // enforced below; genuine failures and yield acknowledgments still win.
       ((!terminalRunFailed && !pendingContinuation) ||
         sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only" ||
         getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
   );
+  const hasTerminalPayload = terminalPayloads.length > 0;
   if (!hasTerminalPayload && completion.outcome === "missing" && !turn.operation.result) {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
@@ -325,16 +318,22 @@ export async function resolveFollowupDeliveryDecision(params: {
       !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
     yielded: result.meta?.yielded === true,
     yieldAcknowledgment: result.meta?.yieldAcknowledgment,
-    // Child spawns are side effects, not user-visible messages. They must not
-    // suppress the explicit waiting reply for the parent turn.
     hasVisibleMessageDelivery:
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
       result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
   };
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
+  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&
       isInteractive &&
@@ -349,7 +348,10 @@ export async function resolveFollowupDeliveryDecision(params: {
       (missingReplyNoticeAllowed && completion.outcome === "missing"
         ? createMissingReplyNotice()
         : undefined));
-  if (!hasTerminalPayload && fallbackPayload) {
+  if (
+    fallbackPayload &&
+    (!hasTerminalPayload || shouldAppendRefusalToMediaOnlyReply(fallbackPayload, terminalPayloads))
+  ) {
     payloads.push(...preparePayloads([fallbackPayload]));
   }
   if (accounting.compactionNotice) {
@@ -413,7 +415,7 @@ export async function deliverFollowupDecision(params: {
   runId: string;
   runFollowup: (run: FollowupRun) => Promise<void>;
   kind?: ReplyDispatchKind;
-  onObservedReplyDelivery?: () => Promise<void> | void;
+  onObservedReplyDelivery?: (terminal: boolean) => Promise<void> | void;
 }) {
   const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
@@ -441,8 +443,6 @@ export async function deliverFollowupDecision(params: {
       retrySourceDisposition?.kind === "deliver"
         ? retrySourceDisposition.deliver.createSourceRetry?.()
         : undefined;
-    // A sanctioned stranded-final retry is a new input, not replay of the
-    // consumed source or its already-released controller claim.
     const retryRun = {
       ...decision.run,
       controllerInput: undefined,
@@ -476,7 +476,6 @@ export async function deliverFollowupDecision(params: {
   } else {
     payloads = decision.payloads;
   }
-  // Neither progress blocks nor a failed retry's notice went through terminal preparation.
   if (params.kind === "block" || decision.kind === "retry-source-delivery") {
     payloads = resolveFollowupDeliveryPayloads({
       ...resolveFollowupPayloadContext(turn),
@@ -485,6 +484,10 @@ export async function deliverFollowupDecision(params: {
   }
   const runId = params.runId;
   const kind = params.kind ?? "final";
+  const observe = (payload: ReplyPayload) =>
+    onObservedReplyDelivery?.(
+      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+    );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
@@ -508,6 +511,35 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   const deliverQueuedBatch = sourceDisposition?.deliver;
+  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
+    resolveFollowupReplyOrigin(turn.queued);
+  const prepareFailureForChannel = (
+    payload: ReplyPayload,
+    channel: string | undefined,
+    toOrigin = false,
+  ) => {
+    if (!payload.failure && !getReplyPayloadMetadata(payload)?.genericRunFailure) {
+      return payload;
+    }
+    const prepared = prepareProviderFailurePayload(payload, {
+      cfg: turn.config,
+      channel,
+      canViewLogs:
+        toOrigin &&
+        sameChannelOrigin &&
+        kind === "final" &&
+        originatingTo === turn.queued.originatingTo &&
+        !turn.queued.run.scheduledAutomation &&
+        (!turn.queued.run.inputProvenance ||
+          turn.queued.run.inputProvenance.kind === "external_user") &&
+        canOfferLogs(turn.queued.operatorAuthority, turn.queued.originatingChatType),
+    });
+    return payload.failure ? renderPostCompactionModelFailurePayload(prepared) : prepared;
+  };
+  const progressCompletion =
+    kind === "tool"
+      ? { kind: "progress" as const, toolResult: true as const }
+      : { kind: "progress" as const };
   if (
     turn.queued.run.internalEventExecution ||
     deliverQueuedBatch?.ownsCompletion?.(originatingChannel)
@@ -515,13 +547,14 @@ export async function deliverFollowupDecision(params: {
     if (!deliverQueuedBatch) {
       throw new Error("Internal event lost its originating delivery owner");
     }
+    payloads = payloads.map((payload) => prepareFailureForChannel(payload, originatingChannel));
     if (kind !== "final") {
       await deliverQueuedBatch({
         kind: "queued-followup",
         runId,
         originatingChannel,
         payloads,
-        completion: { kind: "progress" },
+        completion: progressCompletion,
       });
     }
     return { kind: "completed" as const, payloads };
@@ -552,19 +585,12 @@ export async function deliverFollowupDecision(params: {
         !delivery.pending &&
         (!originRoutable || sameChannelOrigin)
       ) {
-        await onObservedReplyDelivery?.();
+        await observe(payload);
       }
     }
   };
   let deliveredCrossChannelOrigin = false;
-  const provider = resolveOriginMessageProvider({
-    provider: turn.queued.run.messageProvider,
-  });
-  const origin = resolveOriginMessageProvider({ originatingChannel });
-  const sameChannelOrigin = Boolean(origin && origin === provider);
-  const crossChannelOrigin = Boolean(origin && provider && origin !== provider);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
-  // Queued sends follow the chat by key; a deleted chat drops them.
   const sessionGeneration: ChatRef | undefined =
     turn.session.kind === "session" && turn.session.storePath && turn.session.current()
       ? chatRef({
@@ -580,6 +606,7 @@ export async function deliverFollowupDecision(params: {
   const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   const finalSourceId = kind === "final" ? currentMessageId : undefined;
   let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
+  const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -599,9 +626,16 @@ export async function deliverFollowupDecision(params: {
           : originRoutable
             ? "origin"
             : "dispatcher";
+    payload = prepareFailureForChannel(
+      payload,
+      route === "origin"
+        ? originatingChannel
+        : deliverQueuedBatch
+          ? undefined
+          : defaults.opts?.providerNoticeDeliveryChannel,
+      route === "origin",
+    );
     if (route === "origin") {
-      // Retain every collected source's policy: an explicit request must not be
-      // silenced by a passive message sharing the same follow-up batch.
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
         correlation.shouldSuppressReply ? [correlation.shouldSuppressReply(payload)] : [],
       );
@@ -609,9 +643,21 @@ export async function deliverFollowupDecision(params: {
         logVerbose("followup queue: origin reply suppressed by source policy");
         continue;
       }
+      const progressContinuation =
+        kind === "final" ? getReplyPayloadMetadata(payload)?.progressContinuation : undefined;
+      if (
+        progressContinuation &&
+        adoptQueuedProgressDraft &&
+        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt))
+      ) {
+        for (const correlation of turn.queued.deliveryCorrelations ?? []) {
+          correlation.onReplyDelivered?.(payload);
+        }
+        await observe(payload);
+        continue;
+      }
     }
     await typing.signalTextDelta(payload.text);
-    // The stalled recovery owner delivers its terminal notice after the operation aborts.
     if (
       turn.queued.stalledTurnRecovery !== true ||
       !isReplyOperationStalledBeforeOutput(turn.operation)
@@ -642,7 +688,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId,
+        currentMessageId: transportCurrentMessageId,
         implicitReply: answerReply,
         cfg: turn.config,
         mirror:
@@ -678,8 +724,11 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await onObservedReplyDelivery?.();
-        if (!result.ok) {
+        if (result.ok) {
+          await observe(payload);
+        } else {
+          pending = true;
+          await onObservedReplyDelivery?.(false);
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${
               result.error ?? "unknown error"
@@ -690,8 +739,6 @@ export async function deliverFollowupDecision(params: {
       }
     }
   }
-  // A delivered supplement cannot settle missing terminal content, while a
-  // delivered terminal reply does settle failures of later supplements.
   const terminalFailure = crossChannelFailures.some(isReplyPayloadTerminalContent);
   if (
     (terminalFailure || (crossChannelFailures.length > 0 && !deliveredCrossChannelOrigin)) &&
@@ -710,7 +757,7 @@ export async function deliverFollowupDecision(params: {
       runId,
       originatingChannel,
       payloads: queuedPayloads,
-      completion: { kind: "progress" },
+      completion: progressCompletion,
     });
   }
   return {

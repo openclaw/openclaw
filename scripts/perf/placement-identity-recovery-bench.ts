@@ -1,36 +1,14 @@
-/**
- * Session identity deletion wakes through the real Gateway placement runtime owner.
- * Run the same script with each owner revision, alternating base/candidate order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-identity-recovery-bench.ts \
- *   --state-dir "$PWD/.local/recovery-base" \
- *   --retained 10000 --active 16 --iterations 3200 --warmup 128
- * Repeat separately with --allocations; sampled timings are not CPU evidence.
- * --trigger sweep --active 200 --retained 5000 --iterations 30 --warmup 5 measures
- * minute sweeps through the real scheduler. --environment-changes commits one
- * synthetic provider diagnostic per sweep to exercise identity invalidation.
- * --nodes 32 --environments 5000 includes node retention publication in each sweep.
- * --compare-inventory alternates the former display-list/filter route with the
- * node record reader on the same prepared inventory; iterations counts pairs.
- * --owner may select a historical startup module copied beside the original so
- * its relative imports keep resolving against the same dependency revision.
- * Each iteration emits one unrelated deletion, waits for retirement and any recovery,
- * then yields. Provider inspection is synthetic; placement and session reads are real.
- * Fixture creation and unchanged-state checks are outside measurement. Main-thread
- * allocation is sampled including collected objects; process CPU includes workers.
- * No Gateway RPC, model, provider network, or remote worker runs. The freshly created
- * state directory is removed after all database readers close, including on failure.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { hostname, loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { WorkerEnvironmentRecord } from "../../src/gateway/worker-environments/environment-record.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -124,7 +102,6 @@ try {
     sessionKey: `agent:main:synthetic-${index}`,
     agentId: "main",
   });
-  // Bulk fixture preparation precedes all measured readers and owner publications.
   state.runOpenClawStateWriteTransaction(
     ({ db }) => {
       ensureLocal(db, identity(0), 1000);
@@ -234,7 +211,6 @@ try {
     projectionReads++;
     return readProjection(...args);
   };
-  // Seed the matching durable session identities before runtime readers are admitted.
   const agent = borrowOpenClawAgentDatabase({ agentId: "main" });
   try {
     agent.db.exec("BEGIN");
@@ -439,7 +415,6 @@ try {
         if (nodes) {
           await retentionSettled.promise;
         }
-        // Release the runtime's tracked operation before publishing the next event.
         await nextTurn();
         if (measured) {
           const mainCpu = process.threadCpuUsage(mainCpuStart);
@@ -489,9 +464,7 @@ try {
   const profile = values.allocations
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
-  const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-  const allocatedBytes = profile ? allocated(profile.head) : undefined;
+  const allocatedBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   assert.deepEqual(warnings, []);
   assert.deepEqual(await placements.listAsync(), before);
   assert.deepEqual(await readProjection(activeIds, { current: true }), projectionBefore);

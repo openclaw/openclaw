@@ -47,14 +47,12 @@ const ResourcePreview = lazy(() => import("../../../components/mcp-app-view.tsx"
   export: "McpAppView",
 });
 
-/** Local presentation only; the pending question and MCP view own all resource grants. */
 export function ChatQuestionResource(props: ResourceProps) {
   let host!: HTMLElement;
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
   const [isBusy, setBusy] = createOptimistic(false);
   const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
-  // Outcome observation must not hold the controls presenting the admitted operation.
   const outcome = createMemo(() => attempt()?.result.then(() => null), { loadingValue: undefined });
   const [uploaded, setUploaded] = createStore<Array<{ uri: string; name: string }>>([]);
   const [preview, setPreview] = createSignal<{
@@ -165,7 +163,6 @@ export function ChatQuestionResource(props: ResourceProps) {
           dispatchSelection([...values]);
         } else if ("preview" in result) {
           if (result.preview.viewId) {
-            // Keep the previous preview and operation busy until its renderer is ready.
             await ResourcePreview.preload();
             if (!current()) {
               return;
@@ -195,7 +192,6 @@ export function ChatQuestionResource(props: ResourceProps) {
         }
       }
     })();
-    // The scoped boundary may retire before it observes this attempt's rejection.
     void pending.catch(() => {});
     setAttempt({ result: pending });
     await Promise.resolve();
@@ -243,7 +239,7 @@ export function ChatQuestionResource(props: ResourceProps) {
         host = element;
       }}
     >
-      {/* Request scope owns uploads; disabled transitions retire only operation state. */}
+      {}
       <For each={[identity()]}>
         {() => {
           onSettled(() => {

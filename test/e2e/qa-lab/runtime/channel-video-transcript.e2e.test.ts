@@ -69,6 +69,26 @@ it(
           .soft(messages.filter((m) => messageRole(m) === "user").map(messageText), channel)
           .toEqual([caption]);
       }
+      await gw.call(
+        fixtureId + ".receive",
+        { channel: "whatsapp", kind: "image" },
+        { timeoutMs: 60_000 },
+      );
+      const { sessions } = await client.request<{ sessions: { key: string }[] }>(
+        "sessions.list",
+        {},
+      );
+      const key = sessions.find((session) => session.key.includes(":whatsapp:"))?.key;
+      expect(key).toBeDefined();
+      const { messages } = await client.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey: key,
+        limit: 8,
+      });
+      expect(
+        messages.find((m) => messageRole(m) === "user" && messageText(m) === "Portrait photo"),
+      ).toMatchObject({
+        __openclaw: { media: [{ width: 296, height: 640 }] },
+      });
     } finally {
       client?.stop();
       try {

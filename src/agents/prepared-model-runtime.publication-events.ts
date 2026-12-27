@@ -17,7 +17,6 @@ type PreparedModelRuntimePublicationEvent =
   | { phase: "failed"; error: Error }
   | { phase: "catalog-status"; modelFactsChanged: false }
   | { phase: "catalog-observation"; modelFactsChanged: false; agentId: string }
-  // Publication owners alone can prove that model facts stayed unchanged.
   | {
       phase: "catalog-published";
       modelFactsChanged?: boolean;
@@ -32,9 +31,9 @@ type CatalogPublicationChange = {
   previous: CatalogPublication;
   current: CatalogPublication;
   staticCatalog: ModelCatalogSnapshot;
+  readinessChanged?: boolean;
 };
 
-/** Reports model changes only after the catalog owner commits its complete publication. */
 export function notifyPreparedModelCatalogPublication(
   change: CatalogPublicationChange | undefined,
   refreshStatusChanged = false,
@@ -43,20 +42,22 @@ export function notifyPreparedModelCatalogPublication(
     phase: "catalog-published",
     modelFactsChanged:
       change !== undefined &&
-      (change.previous.catalog ?? change.staticCatalog) !==
-        (change.current.catalog ?? change.staticCatalog),
+      (change.readinessChanged === true ||
+        (change.previous.catalog ?? change.staticCatalog) !==
+          (change.current.catalog ?? change.staticCatalog)),
     ...(refreshStatusChanged ? { refreshStatusChanged: true } : {}),
   });
 }
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
+let modelFactsRevision = 0;
+
+export const getPreparedModelFactsRevision = () => modelFactsRevision;
 
 type PendingCatalogProviders = Partial<
   Record<PreparedModelCatalogAcquisitionKind | "replay", readonly string[]>
 >;
 
-// Catalog views can outlive acquisition. Keep their status getters separate from
-// the reporter that owns the prior runtime and its authority callbacks.
 function createPendingProvidersReader(pending: PendingCatalogProviders) {
   return () => {
     const { provider, native, replay } = pending;
@@ -87,8 +88,6 @@ function withCatalogRefreshStatus(
     });
     return failures.length ? failures : undefined;
   };
-  // Auth rejection leaves inventory incomplete without making its refresh fail.
-  // Provider renewal does not retry a failed native inventory.
   if (failed.native.size > 0 || nativeOutcomes.some((outcome) => outcome.status !== "ready")) {
     catalog.authoritative = false;
   }
@@ -97,14 +96,11 @@ function withCatalogRefreshStatus(
     configurable: true,
     get: readPendingProviders,
   });
-  // Acquisition failure is independent of retained inventory and auth outcomes.
-  // Keep unknown scopes explicit and follow the owning acquisition through recovery.
   Object.defineProperty(catalog, "refreshFailures", {
     enumerable: true,
     configurable: true,
     get: readRefreshFailures,
   });
-  // Keep the status live on retained inventory without copying an error into its successor.
   Object.defineProperty(catalog, "refreshFailed", {
     enumerable: true,
     configurable: true,
@@ -113,13 +109,11 @@ function withCatalogRefreshStatus(
   return catalog;
 }
 
-/** Completes catalog attempts without withdrawing their prepared turn runtime. */
 export function createCatalogAttemptReporter(
   owner: Pick<PreparedModelRuntimeOwner, "catalogAttempt">,
   source: PreparedModelCatalogAttempt["source"],
   isCurrent: () => boolean,
 ) {
-  // Compatible reloads share live status; replacement sources start without the old error.
   const attempt: PreparedModelCatalogAttempt =
     owner.catalogAttempt && isDeepStrictEqual(owner.catalogAttempt.source, source)
       ? owner.catalogAttempt
@@ -130,14 +124,17 @@ export function createCatalogAttemptReporter(
     error: unknown,
     providers?: readonly string[],
     kind: PreparedModelCatalogAcquisitionKind = "provider",
+    publishedNativeCatalog?: ModelCatalogSnapshot,
   ) => {
     if (isCurrent() && !(error instanceof PreparedModelRuntimePublicationSupersededError)) {
       const pending = pendingProviders[kind];
       const scope = providers ?? pending ?? [];
       const failedScope = scope.length ? scope : [undefined];
-      // Empty scopes are admitted work too. Only idle, already-recorded failures are duplicates.
+      const readinessChanged =
+        publishedNativeCatalog !== undefined && publishedNativeCatalog.authoritative !== false;
       if (
         pending === undefined &&
+        !readinessChanged &&
         failedScope.every((provider) => attempt.failedProviders[kind].has(provider))
       ) {
         return;
@@ -147,9 +144,12 @@ export function createCatalogAttemptReporter(
       }
       pendingProviders[kind] = undefined;
       owner.catalogAttempt = attempt;
+      if (readinessChanged) {
+        publishedNativeCatalog.authoritative = false;
+      }
       notifyPreparedModelRuntimePublication({
         phase: "catalog-failed",
-        modelFactsChanged: false,
+        modelFactsChanged: readinessChanged,
       });
     }
   };
@@ -210,7 +210,6 @@ export function createCatalogAttemptReporter(
   };
 }
 
-/** Observes committed prepared model/auth generations without starting discovery. */
 export function registerPreparedModelRuntimePublicationListener(
   listener: (event: PreparedModelRuntimePublicationEvent) => void,
 ): () => void {
@@ -220,6 +219,9 @@ export function registerPreparedModelRuntimePublicationListener(
 export function notifyPreparedModelRuntimePublication(
   event: PreparedModelRuntimePublicationEvent,
 ): void {
+  if (event.phase === "failed" || event.modelFactsChanged !== false) {
+    modelFactsRevision++;
+  }
   notifyListeners(publicationListeners, event, (error) => {
     log.warn(`prepared model runtime publication listener failed: ${String(error)}`);
   });

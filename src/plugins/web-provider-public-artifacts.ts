@@ -27,8 +27,6 @@ function filterAllowlistedBundledPluginIds(
   pluginIds: readonly string[],
   env?: NodeJS.ProcessEnv,
 ) {
-  // Deprecated shipped compat marker: old allowlist configs used this to keep
-  // bundled web provider discovery available while plugin IDs were tightened.
   if (readBundledDiscoveryModeMemoized(env) === "compat") {
     return [...pluginIds];
   }
@@ -94,7 +92,6 @@ function resolveBundledWebProvidersFromPublicArtifacts<TProvider>(params: {
     env: params.resolution.env,
     manifestRecords,
   };
-  // Prepared owners retain their selected roots; only an unprepared named miss needs discovery.
   const explicitProviders = params.loadExplicit(explicit);
   if (explicitProviders || manifestRecords) {
     return explicitProviders;

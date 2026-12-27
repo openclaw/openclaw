@@ -44,6 +44,11 @@ const loadInteractionsStream = createLazyRuntimeSurface(
   (runtime) => runtime.createGoogleInteractionsTransportStreamFn(),
 );
 
+const loadPlanUsage = createLazyRuntimeSurface(
+  () => import("./plan-usage.js"),
+  (runtime) => runtime.fetchGooglePlanUsage,
+);
+
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -86,7 +91,6 @@ export function buildGoogleProvider(): ProviderPlugin {
         if (!auth.apiKey) {
           return null;
         }
-        // Plan tokens cannot call models.list; Google publishes the plan's fixed model list.
         if (auth.mode === "oauth") {
           const catalog = buildGoogleStaticCatalogProvider();
           return {
@@ -143,8 +147,6 @@ export function buildGoogleProvider(): ProviderPlugin {
         baseUrl: ctx.model.baseUrl,
         providerConfig: resolveMergedModelProviderConfig(ctx.config, ctx.provider),
       });
-      // Cold auth-route materialization can precede normalized catalog publication.
-      // Code Mode is a model preference, not transport compat to copy between APIs.
       const codeMode =
         ctx.model.compat?.codeMode === undefined &&
         ctx.provider === "google" &&
@@ -176,6 +178,25 @@ export function buildGoogleProvider(): ProviderPlugin {
         ? `Thinking level is a separate setting, not part of the model id. Use google/${suffixed.baseModelId} and set thinking to ${suffixed.thinkingLevel} (for example \`/think ${suffixed.thinkingLevel}\`).`
         : undefined;
     },
+    supportsSystemPromptCacheBoundary: true,
+    async resolveRequestOutputTokens(model, options) {
+      if (model.api === "google-interactions") {
+        return options.maxTokens;
+      }
+      if (
+        !options.maxTokens ||
+        (model.api !== "google-generative-ai" && model.api !== "google-vertex")
+      ) {
+        return undefined;
+      }
+      const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
+        await import("openclaw/plugin-sdk/provider-transport-runtime");
+      return buildGoogleGenerationConfig(
+        model,
+        buildGoogleSimpleThinking(model, options),
+        options.maxTokens,
+      ).maxOutputTokens;
+    },
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||
@@ -193,19 +214,21 @@ export function buildGoogleProvider(): ProviderPlugin {
       return undefined;
     },
     ...GOOGLE_GEMINI_PROVIDER_HOOKS,
-    // Google AI Ultra plan sign-in: an OAuth credential always runs on the plan route.
     formatApiKey: formatGoogleOauthApiKey,
     refreshOAuth: refreshGooglePlanCredential,
-    // Google publishes no usage endpoint for either the plan or API keys.
-    resolveUsageAuth: ({ provider }) => (provider === "google" ? { handled: true } : undefined),
+    resolveUsageAuth: async (ctx) => {
+      if (ctx.provider !== "google") {
+        return undefined;
+      }
+      const auth = await ctx.resolveOAuthToken();
+      return auth?.subscriptionType === "google-ai-ultra" ? auth : { handled: true };
+    },
+    fetchUsageSnapshot: async (ctx) =>
+      ctx.provider === "google" ? await (await loadPlanUsage())(ctx) : undefined,
     classifyFailoverReason: (ctx) =>
       classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
     formatUserFacingError: formatGooglePlanError,
     resolveFastModeSupport: resolveGoogleFastModeSupport,
-    // Gemini 2.5+ delivers reasoning via native thinkingParts (thinkingConfig.includeThoughts).
-    // Tagged mode simultaneously injects <think>/<final> which the model opens before a tool
-    // call, never closes, leaving the post-tool turn empty (payloads=0). The CLI backend keeps
-    // tagged mode because it emits JSON text, not native thought parts.
     resolveReasoningOutputMode: (ctx): "native" | "tagged" => {
       if (
         ctx.provider === "google" ||

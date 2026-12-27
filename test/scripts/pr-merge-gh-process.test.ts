@@ -31,8 +31,6 @@ it.each([0, 7])("drains CLI response pipes before exiting with status %s", (stat
 
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(status);
-  expect(result.stdout.length).toBe(stdout.length);
-  expect(result.stderr.length).toBe(stderr.length);
   expect(result.stdout).toBe(stdout);
   expect(result.stderr).toBe(stderr);
 });

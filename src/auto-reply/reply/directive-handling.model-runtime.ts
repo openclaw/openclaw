@@ -13,7 +13,6 @@ type ModelRuntimeDirectiveResolution =
   | { kind: "set"; runtime: string; source?: "user"; replace?: true }
   | { kind: "invalid"; runtime: string; errorText: string };
 
-/** Keeps a compatible pin within its provider and validates explicit runtime selections. */
 export function resolveModelRuntimeDirective(params: {
   rawRuntime?: string;
   provider: string;
@@ -52,7 +51,6 @@ export function resolveModelRuntimeDirective(params: {
   }
 
   if (!requestedRuntime) {
-    // A stored pin can outlive changes to the runtime's provider support.
     return { kind: "clear" };
   }
 
@@ -63,7 +61,6 @@ export function resolveModelRuntimeDirective(params: {
   };
 }
 
-/** Applies a validated runtime choice, clearing consent with an incompatible or reset pin. */
 export function applyModelRuntimeDirective(
   entry: Pick<
     SessionEntry,

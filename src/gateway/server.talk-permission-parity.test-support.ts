@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { createExecTool } from "../agents/bash-tools.js";
 import { createAgentHarnessHostCapabilities } from "../agents/harness/host-capability.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
@@ -85,8 +86,6 @@ export async function runTalkNodePermissionParity({
   const { captureGatewayDeviceRevocation, invalidateGatewayDeviceRevocation } =
     await import("./device-revocation.js");
   const { validateConnectParams } = await import("../../packages/gateway-protocol/src/index.js");
-  // Minimal Gateway suites omit normal process-identity bootstrap. Approved node
-  // dispatch must reuse a real persisted identity, never manufacture one after approval.
   const { loadOrCreateDeviceIdentityAsync } = await import("../infra/device-identity-async.js");
   await loadOrCreateDeviceIdentityAsync();
   const identity = loadDeviceIdentity("talk-parity-reviewer");
@@ -151,8 +150,6 @@ export async function runTalkNodePermissionParity({
   context.getClientConnIds = (filter) => new Set(!filter || filter(client) ? [connectionId] : []);
   const { closeTalkClientGatewayControlSession } = await import("./talk/client-gateway-control.js");
   const workspace = expectDefined(config.agents?.defaults?.workspace, "fixture workspace");
-  // Keep workspace content independent of the effect marker: removing the only
-  // file after a consult attests the workspace correctly looks like data loss.
   await fs.mkdir(workspace, { recursive: true });
   await fs.writeFile(path.join(workspace, "README.md"), "Synthetic Talk permission workspace.\n");
   const marker = path.join(workspace, "node-parity-effects");
@@ -258,7 +255,7 @@ export async function runTalkNodePermissionParity({
         const policy = projectEffectiveExecPolicy({
           base: config.tools.exec,
           overrides: params.execOverrides,
-          permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+          permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
         });
         observed.push({
           principal: admission.readOperatorAuthority?.()?.profileId,
@@ -293,7 +290,6 @@ export async function runTalkNodePermissionParity({
           const result = await expectDefined(tool, "bound native exec").execute(
             "same-native-action",
             {
-              // The relative effect proves native execution in the selected cwd.
               command: "/usr/bin/touch node-parity-effects",
               workdir: workspace,
               yieldMs: 10000,
@@ -351,7 +347,6 @@ export async function runTalkNodePermissionParity({
           task = dispatch(method, params);
         }
         void task.catch((error: unknown) => finished.resolve({ error: String(error) }));
-        // Direct callbacks settle with execution, unlike RPC dispatch acknowledgments.
         const runId =
           ingress === "direct"
             ? await Promise.race([
@@ -446,7 +441,6 @@ export async function runTalkNodePermissionParity({
       } finally {
         diagnostic.cleanup = "source-revoke";
         invalidateGatewayDeviceRevocation(context, identity.identity.deviceId, "operator");
-        // Device revocation does not cancel admitted work, including a failed test's pending approval.
         if (activeRunId && activeSignal?.aborted === false) {
           await rpc("chat.abort", { sessionKey, runId: activeRunId });
         }

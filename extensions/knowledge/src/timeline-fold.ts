@@ -1,7 +1,5 @@
-/** Rendered notes keep this many Timeline entries open; older ones fold by month. */
 const RECENT_TIMELINE_ENTRIES = 5;
 
-// A leading bold date such as **2026-09-01** or **2026-09-01 09:00 PDT — Standup:**.
 const entryDate = (item: Element) =>
   /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(
     item
@@ -9,25 +7,17 @@ const entryDate = (item: Element) =>
       ?.textContent?.trim() ?? "",
   );
 
-// Month heading for a folded group, in the reader's locale.
 const monthLabel = (year: string, month: string) =>
   new Date(Number(year), Number(month) - 1, 1).toLocaleDateString(undefined, {
     month: "long",
     year: "numeric",
   });
 
-/**
- * Fold a long `Timeline` section of rendered notes: the newest entries stay visible and
- * older ones collapse into one disclosure per month. Entries are ordered by their leading
- * date when every entry has one; otherwise authored order is kept and older entries fold
- * into a single group. Content is moved, never rewritten.
- */
 export function foldTimeline(root: HTMLElement) {
   for (const heading of root.querySelectorAll("h2")) {
     if (heading.textContent?.trim().toLowerCase() !== "timeline") {
       continue;
     }
-    // The section's entries are the list items of its lists, up to the next h2.
     const lists: HTMLUListElement[] = [];
     for (
       let node = heading.nextElementSibling;
@@ -43,7 +33,6 @@ export function foldTimeline(root: HTMLElement) {
     if (items.length <= RECENT_TIMELINE_ENTRIES + 2) {
       continue;
     }
-    // Sort newest first only when every entry is dated; the sort is stable for equal dates.
     const dates = items.map(entryDate);
     const dated = dates.every(Boolean);
     const order = items.map((item, index) => ({ item, date: dates[index] }));
@@ -54,7 +43,6 @@ export function foldTimeline(root: HTMLElement) {
           .localeCompare([a.date![1], a.date![2], a.date![3] ?? "00"].join("")),
       );
     }
-    // Recent entries stay in the first list; the remaining lists are replaced by month groups.
     const [first, ...rest] = lists;
     for (const list of rest) {
       list.remove();
@@ -77,7 +65,6 @@ export function foldTimeline(root: HTMLElement) {
       }
       group.append(item);
     }
-    // Counts are known only after grouping, so label each summary last.
     for (const details of root.querySelectorAll<HTMLDetailsElement>(".knowledge-timeline-group")) {
       const list = details.querySelector("ul")!,
         sample = list.firstElementChild!,

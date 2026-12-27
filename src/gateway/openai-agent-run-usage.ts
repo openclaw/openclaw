@@ -10,7 +10,6 @@ type AgentRunUsageMeta = {
   lastCallUsage?: UsageLike;
 };
 
-/** An explicit aggregate report owns completeness; legacy counters may use the last call. */
 export function resolveAgentRunUsage(result: unknown): NormalizedUsage | undefined {
   const agentMeta = (result as { meta?: { agentMeta?: AgentRunUsageMeta } } | null)?.meta
     ?.agentMeta;

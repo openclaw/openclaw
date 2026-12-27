@@ -214,6 +214,17 @@ internal interface ChatCacheDao {
     sessionKey: String,
   )
 
+  @Query(
+    "DELETE FROM cached_messages WHERE gatewayId = :gatewayId AND agentId = :agentId " +
+      "AND sessionKey = :sessionKey AND rowOrder >= :firstRowOrder",
+  )
+  suspend fun deleteTranscriptTail(
+    gatewayId: String,
+    agentId: String,
+    sessionKey: String,
+    firstRowOrder: Int,
+  )
+
   @Query("SELECT COALESCE(MAX(rowOrder), -1) + 1 FROM cached_sessions WHERE gatewayId = :gatewayId AND agentId = :agentId")
   suspend fun nextSessionRowOrder(
     gatewayId: String,
@@ -421,6 +432,8 @@ class RoomChatTranscriptCache internal constructor(
     // even though their short-lived download capability must be reacquired after reconnecting.
     val rows =
       messages
+        .asReversed()
+        .asSequence()
         .mapNotNull { message ->
           val role = normalizeVisibleChatMessageRole(message.role) ?: return@mapNotNull null
           val content =
@@ -485,7 +498,9 @@ class RoomChatTranscriptCache internal constructor(
               isError = message.isError,
             )
           Triple(message, role, payload)
-        }.takeLast(MAX_CACHED_MESSAGES_PER_SESSION)
+        }.take(MAX_CACHED_MESSAGES_PER_SESSION)
+        .toList()
+        .asReversed()
         .mapIndexed { index, (message, role, payload) ->
           CachedMessageEntity(
             gatewayId = gateway,
@@ -500,8 +515,31 @@ class RoomChatTranscriptCache internal constructor(
         }
     val dao = database.dao()
     database.withWriteTransaction {
-      dao.deleteTranscript(gateway, agent, key)
-      dao.insertMessages(rows)
+      dao.deleteTranscriptTail(gateway, agent, key, rows.size)
+      if (rows.isNotEmpty()) {
+        usePrepared(
+          "INSERT INTO cached_messages (gatewayId, agentId, sessionKey, rowOrder, role, textPartsJson, timestampMs, idempotencyKey) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT (gatewayId, agentId, sessionKey, rowOrder) DO UPDATE SET " +
+            "role = excluded.role, textPartsJson = excluded.textPartsJson, " +
+            "timestampMs = excluded.timestampMs, idempotencyKey = excluded.idempotencyKey " +
+            "WHERE role IS NOT excluded.role OR textPartsJson IS NOT excluded.textPartsJson " +
+            "OR timestampMs IS NOT excluded.timestampMs OR idempotencyKey IS NOT excluded.idempotencyKey",
+        ) { statement ->
+          for (row in rows) {
+            statement.bindText(1, row.gatewayId)
+            statement.bindText(2, row.agentId)
+            statement.bindText(3, row.sessionKey)
+            statement.bindLong(4, row.rowOrder.toLong())
+            statement.bindText(5, row.role)
+            statement.bindText(6, row.textPartsJson)
+            row.timestampMs?.let { statement.bindLong(7, it) } ?: statement.bindNull(7)
+            row.idempotencyKey?.let { statement.bindText(8, it) } ?: statement.bindNull(8)
+            statement.step()
+            statement.reset()
+          }
+        }
+      }
       // A transcript may arrive for a session missing from the cached list (e.g. deep session
       // switch); keep a stub row so the transcript stays reachable, then re-apply the bounds.
       val currentSession = dao.session(gateway, agent, key)

@@ -1,3 +1,4 @@
+import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { ROW, type createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import {
   addColumn,
@@ -47,28 +48,18 @@ import {
   type SessionUsageToolRow as UsageToolRow,
 } from "./session-cost-usage-rows.js";
 
-/**
- * Folds quarter rows into packed overview rows: matrices indexed by report day,
- * call-wide model id and call-wide tool id, reset per family.
- */
-
-// The per-day vector matches the packed day row after its date id.
 const DAY_MESSAGES = TOTALS_WIDTH;
 const DAY_LATENCY = DAY_MESSAGES + MESSAGE_FIELDS.length;
 const DAY_WIDTH = ROW.DAY_WIDTH - 1;
 const LATENCY_SUM_FIELDS = [0, 1, 5, 6, 7] as const;
-// Per-model vector: totals and call count.
 const MODEL_COUNT = TOTALS_WIDTH;
 const MODEL_WIDTH = TOTALS_WIDTH + 1;
-// Per day and model: tokens, cost, count.
 const DM_WIDTH = 3;
-// Offsets into the hour facet values.
 const HOUR_TOKENS = 0;
 const WEEKDAY_TOKENS = 24;
 const HOUR_MESSAGES = 31;
 const HOUR_ERRORS = 55;
 
-/** Call-wide ids for model pairs and tool names, so per-row sums index typed vectors. */
 function createIds() {
   const providers = new Map<string | null, Map<string | null, number>>();
   const models: Array<readonly [string | null, string | null]> = [];
@@ -103,7 +94,6 @@ function createIds() {
   };
 }
 
-/** Tracks touched entries of a zero-initialized vector so a reset clears only them. */
 class TouchedSet {
   marks = new Uint8Array(64);
   list: number[] = [];
@@ -128,12 +118,8 @@ class TouchedSet {
   }
 }
 
-/**
- * Folds the quarter rows of each family (one or more session instances) into one packed
- * overview row. One fold serves a whole worker call; `finishInto` resets it.
- */
 export function createUsageOverviewFold(range: UsageQuarterRange) {
-  const ids = createIds();
+  let ids = createIds();
   let dayCapacity = 32;
   let modelCapacity = 8;
   let toolCapacity = 32;
@@ -145,7 +131,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
   const touchedModels = new TouchedSet();
   let touchedDayModels = new TouchedSet();
   const touchedTools = new TouchedSet();
-  // Untimestamped usage has no report day; it adds to row totals only.
   const extraTotals = new Float64Array(TOTALS_WIDTH);
   const extraMessages = new Float64Array(MESSAGE_FIELDS.length);
   const hours = new Float64Array(ROW.HOUR_VALUES);
@@ -162,13 +147,15 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
   };
   let missing: FamilyMissing | undefined;
 
-  // Day and model counts grow while a call discovers dates and models.
   function reserve() {
     const dayCount = range.dates.length;
     const modelCount = ids.models.length;
     if (dayCount > dayCapacity || modelCount > modelCapacity) {
       const nextDays = Math.max(dayCapacity, dayCount > dayCapacity ? dayCount * 2 : 0);
       const nextModels = Math.max(modelCapacity, modelCount > modelCapacity ? modelCount * 2 : 0);
+      if (nextDays * nextModels * DM_WIDTH * Float64Array.BYTES_PER_ELEMENT > 32 * 1024 * 1024) {
+        throw new UsageMemoryLimitError();
+      }
       const grownDays = new Float64Array(nextDays * DAY_WIDTH);
       grownDays.set(days);
       days = grownDays;
@@ -243,7 +230,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         ownedDaySlot[ownedCount] = key;
         ownedCount += 1;
       } else if (day >= 0) {
-        // A shared row repeats its quarter's totals; a quarter has at most one.
         quarterModel[row] = model;
         quarterModelDay[row] = key;
         shared = true;
@@ -397,7 +383,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
           }
         }
       }
-      // Report-local hour facets.
       const tokens = readColumn(block, quarterColumn(Q_TOTALS + TOKENS), rows, scratch.columns[0]!);
       const messages = readColumn(block, quarterColumn(Q_MESSAGES), rows, scratch.columns[1]!);
       const errors = readColumn(block, quarterColumn(Q_MESSAGES + 5), rows, scratch.columns[2]!);
@@ -418,7 +403,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         hours[HOUR_MESSAGES + hour] = hours[HOUR_MESSAGES + hour]! + messages[row]!;
         hours[HOUR_ERRORS + hour] = hours[HOUR_ERRORS + hour]! + errors[row]!;
       }
-      // Rows ascend in time and offsets stay inside their quarter.
       const quarterStart = (row: number) =>
         block.monthStartMs + valueAt(block, quarterColumn(0), row) * QUARTER_MS;
       const firstAt = quarterStart(first) + valueAt(block, quarterColumn(Q_FIRST), first);
@@ -433,11 +417,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       addTools(block, rows);
       addBlockMissing(block, first, last);
     },
-    /**
-     * Fold one source's report table rows. `quarters` holds the source's timed quarters inside
-     * the report calendar with their slot; split or outside quarters are left out by the caller.
-     * Models and tools follow their quarter; the untimestamped row adds to row totals only.
-     */
     addSourceRows(source: {
       quarters: ReadonlyArray<{ row: UsageQuarterRow; slot: number }>;
       untimestamped?: UsageQuarterRow;
@@ -505,7 +484,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         }
         missingOfQuarter.set(UNTIMESTAMPED_USAGE_QUARTER, untimed.missing_cost_entries);
       }
-      // Missing prices: per model, and usage without provider and model as unknown/unknown.
       const quarterMissing = new Map<number, Array<readonly [string, number]>>();
       for (const model of source.models) {
         const day = dayOfQuarter.get(model.quarter_time);
@@ -599,7 +577,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         }
       }
     },
-    /** Pack the family row and reset the fold for the next family. */
     finishInto(batch: ReturnType<typeof createUsageOverviewBatchBuilder>): void {
       const dayOrder = touchedDays.list.toSorted((a, b) =>
         range.dates[a]! < range.dates[b]! ? -1 : 1,
@@ -651,7 +628,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         dayModels: dayModelOrder.length,
         hours: quarters > 0,
       });
-      // Row totals: days in date order, then untimestamped usage.
       const latency = base + ROW.LATENCY;
       values[latency + 2] = Number.POSITIVE_INFINITY;
       let cursor = base + ROW.HEADER;
@@ -734,7 +710,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
           }
         }
       }
-      // Reset for the next family.
       for (const day of touchedDays.list) {
         days.fill(0, day * DAY_WIDTH, (day + 1) * DAY_WIDTH);
       }
@@ -751,6 +726,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       touchedModels.clear();
       touchedDayModels.clear();
       touchedTools.clear();
+      ids = createIds();
       extraTotals.fill(0);
       extraMessages.fill(0);
       hours.fill(0);

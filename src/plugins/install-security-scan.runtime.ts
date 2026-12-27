@@ -1,4 +1,3 @@
-// Runtime bridge for plugin install security scanning.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
@@ -396,8 +395,9 @@ function resolvePolicySource(params: {
       case "openclaw-bundled":
         return { kind: "bundled", authority: "openclaw", mutable: false, network: false };
       case "openclaw-managed":
+        return { kind: "managed", authority: "user", mutable: true, network: false };
       case "openclaw-extra":
-        return { kind: "managed", authority: "openclaw", mutable: false, network: false };
+        return { kind: "local-path", authority: "user", mutable: true, network: false };
       default:
         return { kind: "workspace", authority: "user", mutable: true, network: false };
     }
@@ -528,7 +528,6 @@ async function runOperatorInstallPolicy(
       reason: result.warning.reason,
       ...(result.findings?.length ? { findings: result.findings } : {}),
     };
-    // Approval admits only the warning just reviewed; a changed second result is terminal.
     if (approvedWarning && approvedWarning.fingerprint === result.warning.fingerprint) {
       return undefined;
     }

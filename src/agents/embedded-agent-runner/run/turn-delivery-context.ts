@@ -19,10 +19,6 @@ type TurnDeliveryFacts = {
   messageToolFinalByDefault?: boolean;
 };
 
-/**
- * Delivery facts the cached system prompt is built from. They depend only on the
- * session and config, so every turn kind shares one prompt prefix.
- */
 export function resolveSessionPromptDelivery(facts: TurnDeliveryFacts): {
   sourceReplyDeliveryMode: SourceReplyDeliveryMode;
   requireExplicitMessageTarget: boolean;
@@ -38,7 +34,6 @@ export function resolveSessionPromptDelivery(facts: TurnDeliveryFacts): {
   };
 }
 
-/** States this turn's delivery rules where they differ from the session's cached prompt. */
 export function buildTurnDeliveryContextFragments(
   facts: TurnDeliveryFacts & { messageToolAvailable: boolean },
 ): RuntimeContextFragment[] {

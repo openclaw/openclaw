@@ -1,4 +1,3 @@
-// Auto-reply trigger harness builds trigger handling scenarios for tests.
 import { rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -8,9 +7,9 @@ import { clearRuntimeAuthProfileStoreSnapshots } from "../../../src/agents/auth-
 import { withFastReplyConfig } from "../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../src/state/openclaw-state-db-cache.js";
 import { captureEnv } from "../../../src/test-utils/env.js";
 
-// Avoid exporting vitest mock types (TS2742 under pnpm + d.ts emit).
 type AnyMock = any;
 type AnyMocks = Record<string, any>;
 
@@ -221,11 +220,10 @@ afterAll(async () => {
     return;
   }
   await closeOpenClawAgentDatabasesAsync(suiteTempHomeRoot);
+  await closeOpenClawStateDatabaseAsync();
   try {
     rmSync(suiteTempHomeRoot, { recursive: true, force: true });
-  } catch {
-    // Best-effort temp cleanup only.
-  }
+  } catch {}
   suiteTempHomeRoot = "";
   suiteTempHomeId = 0;
 });
@@ -244,7 +242,6 @@ export async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise
   setTempHomeEnv(home);
 
   try {
-    // Hard reset shared mocks so non-isolated runs don't inherit prior behavior.
     embeddedAgentMocks.runEmbeddedAgent.mockReset();
     embeddedAgentMocks.abortEmbeddedAgentRun.mockReset().mockReturnValue(false);
     embeddedAgentMocks.compactEmbeddedAgentSession.mockReset();
@@ -265,14 +262,11 @@ export function makeCfg(home: string): OpenClawConfig {
         models: {
           "anthropic/claude-haiku-4-5-20251001": {},
           "anthropic/claude-opus-4-7": {},
-          // Model selections execute through this harness's embedded runner.
           "openai/gpt-4.1-mini": { agentRuntime: { id: "openclaw" } },
           "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } },
         },
         workspace: join(home, "openclaw"),
-        // Test harness: avoid 1s coalescer idle sleeps that dominate trigger suites.
         blockStreamingCoalesce: { idleMs: 1 },
-        // Trigger tests assert routing/authorization behavior, not delivery pacing.
         humanDelay: { mode: "off" },
       },
       entries: { main: {} },

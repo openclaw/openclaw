@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { GatewayStoredSessionTarget } from "../../config/sessions/combined-store-gateway.js";
-import { pendingSessionFailure } from "../../config/sessions/session-entry-view.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import type { SessionRowDatabaseFacts } from "../../config/sessions/session-row-facts.types.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -29,7 +29,6 @@ import type { WorkerEnvironmentServiceContract } from "../worker-environments/se
 import { canRedispatchFailedWorkerPlacement } from "../worker-environments/session-placement-lifecycle.js";
 import type { GatewayContextResolver } from "./types.js";
 
-/** Acquire row facts once; selected rows refresh placement facts after owner publications. */
 export function readSessionRowFacts(params: {
   cfg: OpenClawConfig;
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
@@ -62,7 +61,6 @@ export function readSessionRowFacts(params: {
   const matchesRuntimeOwnership = (next: typeof preparedRuntimeOwnership) =>
     isDeepStrictEqual(preparedRuntimeOwnership, next);
   const context = sourceContext ?? {};
-  // Source cleanup can outlive execution. The receipt names its exact RPC run; no liveness scan.
   const pendingFailure = (runId = entry.lastRunId) => {
     if (!runId || !hasRpcSource(runId)) {
       return undefined;
@@ -72,7 +70,7 @@ export function readSessionRowFacts(params: {
       { sessionKey: key, agentId },
     );
     const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
-    return pendingSessionFailure(source?.adapter.chatFailurePresentation?.event, entry.sessionId);
+    return selectBySessionId(source?.adapter.chatFailurePresentation?.event, entry.sessionId);
   };
   const hasBoard = params.databaseFacts.hasBoard;
   let placementSource = placementFactsReader?.getProjectionFacts(entry.sessionId);

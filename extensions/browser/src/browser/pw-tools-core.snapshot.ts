@@ -17,6 +17,7 @@ import {
   type BrowserNavigationPolicyOptions,
   withBrowserNavigationPolicy,
 } from "./navigation-guard.js";
+import { withPageDocumentRead } from "./pw-document-policy.js";
 import { createDownloadCaptureForPage } from "./pw-download-capture.js";
 import type { RoleRefMap } from "./pw-role-snapshot.js";
 import { closeResolvedPageViaPlaywright } from "./pw-session-actions.js";
@@ -50,6 +51,7 @@ import {
 } from "./pw-tools-core.interactions.navigation.js";
 import { runPageEmulationTransition, setViewportSizeOnPage } from "./pw-tools-core.state.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
+import type { AssignSnapshotRef } from "./snapshot-refs.js";
 export { snapshotRoleViaPlaywright } from "./pw-role-snapshot-capture.js";
 
 type StoredSnapshotRef = RoleRefs[string] & { backendDOMNodeId?: number };
@@ -80,7 +82,6 @@ function buildStoredAriaRefs(nodes: AriaSnapshotNode[]): Record<string, StoredSn
     refs[node.ref] = {
       role,
       name,
-      // Keep index zero for duplicates; only singleton groups can omit nth.
       nth,
       ...(typeof node.backendDOMNodeId === "number"
         ? { backendDOMNodeId: node.backendDOMNodeId }
@@ -88,7 +89,6 @@ function buildStoredAriaRefs(nodes: AriaSnapshotNode[]): Record<string, StoredSn
     };
   }
 
-  // Resolve by ref after grouping: later input nodes can overwrite the same ref.
   for (const { count, firstRef } of groups.values()) {
     if (count === 1 && firstRef) {
       delete refs[firstRef]?.nth;
@@ -98,7 +98,6 @@ function buildStoredAriaRefs(nodes: AriaSnapshotNode[]): Record<string, StoredSn
   return refs;
 }
 
-/** Publish raw or finalized snapshot refs into the Playwright action cache. */
 export async function storeSnapshotRefsViaPlaywright(opts: {
   cdpUrl: string;
   cdpPolicy: SsrFPolicy;
@@ -146,7 +145,6 @@ export async function storeSnapshotRefsViaPlaywright(opts: {
       const refs: RoleRefMap = Object.fromEntries(
         Object.entries(sourceRefs).map(([ref, info]) => {
           const { backendDOMNodeId, ...storedInfo } = info;
-          // A lost DOM binding must not retarget the ref by role/name order.
           if (typeof backendDOMNodeId === "number") {
             storedInfo.domMarker = true;
           }
@@ -164,7 +162,6 @@ export async function storeSnapshotRefsViaPlaywright(opts: {
   });
 }
 
-/** Captures a raw accessibility tree snapshot and stores matching role refs. */
 export async function snapshotAriaViaPlaywright(opts: {
   cdpUrl: string;
   cdpPolicy: SsrFPolicy;
@@ -173,6 +170,7 @@ export async function snapshotAriaViaPlaywright(opts: {
   timeoutMs?: number;
   signal?: AbortSignal;
   ssrfPolicy?: SsrFPolicy;
+  assignRef?: AssignSnapshotRef;
 }): Promise<{ nodes: AriaSnapshotNode[] }> {
   const limit = resolveIntegerOption(opts.limit, 500, { min: 1, max: 2000 });
   const page = await prepareSnapshotPageViaPlaywright({
@@ -200,7 +198,7 @@ export async function snapshotAriaViaPlaywright(opts: {
         },
       });
       assertCurrent();
-      const formatted = formatAriaSnapshot(nodes, limit);
+      const formatted = formatAriaSnapshot(nodes, limit, opts.assignRef);
       await storeSnapshotRefsViaPlaywright({
         cdpUrl: opts.cdpUrl,
         cdpPolicy: opts.cdpPolicy,
@@ -215,7 +213,6 @@ export async function snapshotAriaViaPlaywright(opts: {
   });
 }
 
-/** Navigates the target page while enforcing browser SSRF policy before and after load. */
 export async function navigateViaPlaywright(
   opts: {
     cdpUrl: string;
@@ -338,8 +335,6 @@ export async function navigateViaPlaywright(
     if (isConnectionScopedPage(page) || !isRetryableNavigateError(err)) {
       throw err;
     }
-    // Extension relays can briefly drop CDP during renderer swaps/navigation.
-    // Force a clean reconnect, then retry once on the refreshed page handle.
     if (opts.relayReference) {
       await closeRelayOperationConnection(opts.relayReference);
     } else {
@@ -351,7 +346,6 @@ export async function navigateViaPlaywright(
       }).catch(() => {});
     }
     if (opts.resolveOperationTarget) {
-      // Auto-attach completes during reconnect; only then can the same tab owner prove its new ID.
       await connectBrowser(opts.cdpUrl, opts.cdpPolicy, opts.relayReference);
       const replacementTargetId = await opts.resolveOperationTarget();
       if (!replacementTargetId) {
@@ -437,12 +431,10 @@ export async function closePageViaPlaywright(opts: InteractionTargetOptions): Pr
   });
 }
 
-export async function pdfViaPlaywright(opts: {
-  cdpUrl: string;
-  cdpPolicy: SsrFPolicy;
-  targetId?: string;
-}): Promise<{ buffer: Buffer }> {
+export async function pdfViaPlaywright(
+  opts: InteractionTargetOptions,
+): Promise<{ buffer: Buffer }> {
   const page = await getPageForTargetId(opts);
-  const buffer = await page.pdf({ printBackground: true });
+  const buffer = await withPageDocumentRead(page, opts, () => page.pdf({ printBackground: true }));
   return { buffer };
 }

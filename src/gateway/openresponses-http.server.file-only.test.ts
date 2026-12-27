@@ -106,7 +106,6 @@ describe("OpenResponses file-only input that renders to images", () => {
       },
     });
     const opts = await postInput([message([createInputFile("partial.pdf")])]);
-    expect(opts.extraSystemPrompt).toContain("[Partial document: 3 of 21 pages processed.]");
     expect(opts.extraSystemPrompt).toContain(
       "[Partial document: 3 of 21 pages processed.]\nvisible prefix",
     );

@@ -13,7 +13,6 @@ vi.mock("@openclaw/crabline", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@openclaw/crabline")>();
   return {
     ...actual,
-    // Capture the public observer while preserving the real server, arguments, and events.
     startOpenClawCrablineAdapter: vi.fn(actual.startOpenClawCrablineAdapter),
   };
 });
@@ -23,7 +22,6 @@ afterEach(vi.clearAllMocks);
 const CHAT_ID = "-1001234567890";
 const THREAD_ID = "42";
 const REJECTED_MARKER = "rejected lifecycle marker";
-// Crabline's Telegram text limit is 4096 UTF-16 code units without a parse mode.
 const REJECTED_TEXT = `${REJECTED_MARKER}${"x".repeat(4097)}`;
 const FINAL_TEXT = "accepted final marker";
 
@@ -197,7 +195,6 @@ describe("Crabline Telegram accepted lifecycle", () => {
           "timed out after 25ms",
         );
         expect(transport.state.searchMessages({ query: REJECTED_MARKER })).toEqual([]);
-        // The rejected candidate must not consume the pending send or steal its topic.
         await post("editMessageText", { message_id: messageId, text: FINAL_TEXT });
         expectAcceptedSequence(await wait(), messageId);
       });
@@ -206,7 +203,6 @@ describe("Crabline Telegram accepted lifecycle", () => {
 
   it("ignores delete observations unless acceptance is true", async () => {
     await withTelegramTransport(async ({ transport, observe, post, send, wait }) => {
-      // Inject observer events: the provider's delete API always succeeds.
       for (const acceptance of [{}, { accepted: false }, { accepted: "true" }]) {
         await transport.reset();
         const messageId = await send("accepted preview");
@@ -258,7 +254,6 @@ describe("Crabline Telegram accepted lifecycle", () => {
       ]);
       expect(replacement.final.threadId).toBe(THREAD_ID);
 
-      // Leave both bound and pending provider identities behind before resetting.
       await send("pending preview before reset");
       await transport.reset();
       expect(transport.state.getSnapshot().messages).toEqual([]);

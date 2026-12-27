@@ -47,7 +47,6 @@ it("admits both source claims when a sibling reclaimed their shared cleanup snap
           const entries = await real.entries();
           if (++observed === 2) {
             snapshots.resolve();
-            // Return the second stale snapshot after the first sweep reclaims its rows.
             await firstCleanup.promise;
           }
           await snapshots.promise;

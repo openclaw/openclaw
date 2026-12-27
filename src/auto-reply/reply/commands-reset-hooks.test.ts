@@ -7,6 +7,7 @@ import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/ses
 import { expectObjectFields, mockCall } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { MsgContext } from "../templating.js";
+import { markTranscriptCommand } from "../transcript-command.js";
 import { buildCommandContextForTest as buildCommandContext } from "./commands-context.test-support.js";
 import { maybeHandleResetCommand } from "./commands-reset.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
@@ -192,6 +193,15 @@ describe("handleCommands reset hooks", () => {
     if (native) {
       expectObjectFields(event.context, { workspaceDir: "/tmp/openclaw-commands" });
     }
+  });
+
+  it.each(["/new", "/reset soft"])("ignores spoken %s during inline dispatch", async (text) => {
+    const params = buildResetParams(text);
+    markTranscriptCommand(params.ctx, true);
+    expect(await maybeHandleResetCommand(params)).toBeNull();
+    expect(triggerInternalHookMock).not.toHaveBeenCalled();
+    expect(params.command.softResetTriggered).toBeUndefined();
+    expect(params.command.resetHookTriggered).toBe(false);
   });
 
   it.each(["/reset", "/reset soft"])(

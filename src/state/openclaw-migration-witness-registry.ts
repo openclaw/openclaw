@@ -1,7 +1,6 @@
 import type { OpenClawMigrationWitness } from "./openclaw-migration-witness.schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 
-/** Unrefreshed aliases retain the exact registry observations from the original backup. */
 export function assertMigrationWitnessRegistryPreserved(
   original: OpenClawMigrationWitness,
   current: OpenClawMigrationWitness,

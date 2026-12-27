@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import type {
   inspectGatewayCrashLoopBreakerAsync,
@@ -72,7 +73,7 @@ it.each([
 ])("invalidates suspended $phase recovery (close=$close)", async ({ phase, close }) => {
   const controller = new AbortController();
   const pending = createDeferred();
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const closed = new Error("Gateway close prelude");
   const pause = async <T>(result: T, signal?: AbortSignal) => {
     entered.resolve();
@@ -90,11 +91,7 @@ it.each([
     lifecycle.record.mockImplementationOnce(() => pause("old-recovered-boot"));
   }
   const recovery = recover(controller.signal);
-  await awaitGateBeforeSettlement(
-    entered.promise,
-    recovery,
-    `Recovery settled before the ${phase} boundary`,
-  );
+  await entered.waitBefore(recovery, `Recovery settled before the ${phase} boundary`);
   if (close) {
     const rejected = expect(recovery).rejects.toBe(closed);
     controller.abort(closed);

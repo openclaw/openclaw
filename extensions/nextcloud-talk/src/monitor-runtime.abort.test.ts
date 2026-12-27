@@ -216,7 +216,6 @@ describe("Nextcloud Talk monitor abort", () => {
         expect(res.getHeader("x-openclaw-delivery-accepted")).toBe("durable");
         expect(stopped).toBe(false);
         expect(registry.httpRoutes).toHaveLength(1);
-        // Without an attached transport, the test owns the response flush/close event.
         res.emit(terminalEvent);
         await stopping;
         expect(spoolStop).toHaveBeenCalledOnce();

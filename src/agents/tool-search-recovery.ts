@@ -64,7 +64,6 @@ export function formatUnknownToolIdError(
       (entry.name === "read" || entry.name === "skills_read"),
   );
   if (skill && canReadSkills) {
-    // Use admitted, mapped prompt locations; never load a skill as a side effect of recovery.
     const quotedLocation = JSON.stringify(skill.location);
     const location = quotedLocation.length <= 1_024 ? quotedLocation : "its listed location";
     return `This id names a skill, not a callable tool. Load its complete instructions from ${location} using the skill-loading guidance in your system prompt.`;
@@ -99,7 +98,6 @@ export function formatUnknownToolIdError(
 }
 
 const MAX_INPUT_ERROR_DETAILS = 5;
-// Far above the largest single schema of the measured MCP servers (1.7 KB).
 const MAX_INPUT_ERROR_SCHEMA_CHARS = 8_192;
 const SENSITIVE_INPUT_PATH =
   /(?:auth|card|code|cookie|credential|cvc|cvv|key|pass|pin|secret|session|signature|token)/iu;
@@ -114,8 +112,6 @@ function receivedInputHint(value: unknown, path: readonly string[]): string {
   const type = received === null ? "null" : Array.isArray(received) ? "array" : typeof received;
   let preview = "[redacted]";
   if (!path.some((segment) => SENSITIVE_INPUT_PATH.test(segment))) {
-    // Arbitrary text and container contents can carry secrets under innocuous names.
-    // Only short JSON scalar strings are useful enough to echo (notably quoted numbers).
     if (typeof received === "string") {
       if (received.length <= 64 && SCALAR_STRING.test(received)) {
         preview = JSON.stringify(received);
@@ -179,7 +175,6 @@ export function createCatalogInputError(
     details.push(`${errors.length - details.length} additional validation issues omitted`);
   }
   const hint = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
-  // The full schema lets the model retry in one step instead of calling tool_describe.
   const schemaText = recoverySurface !== "catalog" && schema ? JSON.stringify(schema) : undefined;
   const input = compactToolInputHint(schema);
   const signature = input === "unknown" ? "" : ` Expected input: ${input}.`;
@@ -192,7 +187,6 @@ export function createCatalogInputError(
       ? ` Input schema: ${schemaText}`
       : `${signature} ${recovery}`;
   const issue = errors[0];
-  // Follow declared properties only. Dictionary keys and additional properties are input content.
   let location = "";
   let owner: unknown = schema;
   let supplied: unknown = value;
@@ -210,9 +204,16 @@ export function createCatalogInputError(
     owner = owner.properties[key];
     supplied = isRecord(supplied) && Object.hasOwn(supplied, key) ? supplied[key] : undefined;
   }
+  const choiceGuidance =
+    issue?.allowedValues &&
+    location === issue.valuePath?.join(".") &&
+    isRecord(owner) &&
+    typeof owner.description === "string"
+      ? ` ${owner.description}`
+      : "";
   return markToolContractFailure(
     new ToolInputError(
-      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${hint}${guidance}`,
+      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${choiceGuidance}${hint}${guidance}`,
     ),
     "input_contract",
     {

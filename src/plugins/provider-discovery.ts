@@ -1,4 +1,3 @@
-/** Control-plane provider discovery helpers that keep runtime imports lazy until catalog hooks run. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { runProviderIsolated } from "../agents/provider-failure-isolation.js";
 import type { ModelProviderConfig } from "../config/types.js";
@@ -24,12 +23,10 @@ const providerRuntimeLoader = createLazyImportLoader(
 type PreparedProviderStaticCatalogEntry = Readonly<{
   provider: ProviderPlugin;
   providerConfigs: Readonly<Record<string, ModelProviderConfig>>;
-  /** The static run failed: its providers are unavailable, not empty. */
   failed?: true;
 }>;
 
 export type PreparedProviderStaticCatalog = Readonly<{
-  /** Provider handles captured for this config/workspace generation. */
   providers?: readonly ProviderPlugin[];
   runtimeProvenance?: Readonly<{
     registry: WeakRef<PluginRegistry>;
@@ -49,34 +46,53 @@ export type ResolveRuntimePluginDiscoveryProvidersParams = {
   includeManifestModelCatalogProviders?: boolean;
   includeSyntheticAuthProviders?: boolean;
   pluginMetadataSnapshot?: PluginMetadataRegistryView;
+  /** Set only by the async readers that retry after worker preparation. */
+  prepareDiscoveryEntries?: true;
 };
 
 export type ProviderDiscoveryPlan =
   | { kind: "entries"; providers: ProviderPlugin[] }
   | { kind: "runtime"; providers: ProviderPlugin[]; pluginIds: string[] | undefined };
 
+// Installed discovery entries are captured by the preparation worker, not on the caller's thread.
+async function readPreparedProviderDiscovery<T>(
+  params: ResolveRuntimePluginDiscoveryProvidersParams,
+  read: (
+    runtime: Awaited<ReturnType<typeof providerRuntimeLoader.load>>,
+    params: ResolveRuntimePluginDiscoveryProvidersParams,
+  ) => T,
+): Promise<T> {
+  const runtime = await providerRuntimeLoader.load();
+  const { withPreparedPluginSetupRead } = await import("./plugin-setup-module.js");
+  return withPreparedPluginSetupRead(() =>
+    read(runtime, { ...params, prepareDiscoveryEntries: true }),
+  );
+}
+
 export async function planRuntimePluginDiscovery(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): Promise<ProviderDiscoveryPlan> {
-  return (await providerRuntimeLoader.load()).planPluginDiscoveryRuntime(params);
+  return readPreparedProviderDiscovery(params, (runtime, read) =>
+    runtime.planPluginDiscoveryRuntime(read),
+  );
 }
 
-/** Loads provider runtime discovery and filters to providers that can produce catalog order entries. */
 export async function resolveRuntimePluginDiscoveryProviders(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): Promise<ProviderPlugin[]> {
-  return (await providerRuntimeLoader.load())
-    .resolvePluginDiscoveryProvidersRuntime(params)
-    .filter(
-      (provider) =>
-        (provider.catalog ?? provider.staticCatalog) ||
-        (params.includeSyntheticAuthProviders === true &&
-          (typeof provider.resolveSyntheticAuth === "function" ||
-            typeof provider.prepareSyntheticAuth === "function")),
-    );
+  return (
+    await readPreparedProviderDiscovery(params, (runtime, read) =>
+      runtime.resolvePluginDiscoveryProvidersRuntime(read),
+    )
+  ).filter(
+    (provider) =>
+      (provider.catalog ?? provider.staticCatalog) ||
+      (params.includeSyntheticAuthProviders === true &&
+        (typeof provider.resolveSyntheticAuth === "function" ||
+          typeof provider.prepareSyntheticAuth === "function")),
+  );
 }
 
-/** Groups plugin providers into stable discovery phases for catalog probing. */
 export function groupPluginDiscoveryProvidersByOrder(
   providers: readonly ProviderPlugin[],
 ): Record<ProviderCatalogOrder, ProviderPlugin[]> {
@@ -99,7 +115,6 @@ export function groupPluginDiscoveryProvidersByOrder(
   return grouped;
 }
 
-/** Normalizes a plugin discovery response into safe provider-config keys. */
 export function normalizePluginDiscoveryResult(params: {
   provider: ProviderPlugin;
   result:
@@ -132,7 +147,6 @@ export function normalizePluginDiscoveryResult(params: {
 export async function runProviderCatalog(params: {
   provider: ProviderPlugin;
   providerIds?: readonly string[];
-  /** Captured catalog identities; the hook still receives its original provider scope. */
   normalizeProviderForScope?: (provider: string) => string;
   config: OpenClawConfig;
   agentDir?: string;
@@ -200,14 +214,9 @@ export function runProviderStaticCatalog(params: {
   });
 }
 
-/**
- * Runs sterile provider catalogs once so lifecycle owners can reuse the immutable results.
- * Providers remain attached to their plugin identity for later agent-specific scope filtering.
- */
 export async function prepareProviderStaticCatalog(params: {
   providers: readonly ProviderPlugin[];
   signal?: AbortSignal;
-  /** Provider ids the caller will resolve from these catalogs; absent for unscoped validation. */
   providerIds?: readonly string[];
 }): Promise<Pick<PreparedProviderStaticCatalog, "entries">> {
   const entries: PreparedProviderStaticCatalogEntry[] = [];

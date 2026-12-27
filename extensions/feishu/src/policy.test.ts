@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FeishuConfigSchema } from "./config-schema.js";
 import {
   hasExplicitFeishuGroupConfig,
+  resolveFeishuDmIngressAccess,
   resolveFeishuGroupSenderActivationIngressAccess,
   resolveFeishuGroupToolPolicy,
   resolveFeishuReplyPolicy,
@@ -19,6 +20,30 @@ function createCfg(feishu: Record<string, unknown>): OpenClawConfig {
 }
 
 describe("Feishu policy", () => {
+  it.each([
+    ["ou_sender", "on_sender", "verified"],
+    ["", "ou_sender", "asserted"],
+    [" ", "ou_sender", "asserted"],
+  ] as const)(
+    "preserves legacy sender matching without verifying alternate IDs: %j",
+    async (senderOpenId, senderUserId, subjectAuthentication) => {
+      const access = await resolveFeishuDmIngressAccess({
+        cfg: createCfg({}),
+        accountId: "default",
+        dmPolicy: "allowlist",
+        allowFrom: ["ou_sender"],
+        senderOpenId,
+        senderUserId,
+        conversationId: "oc_dm",
+        mayPair: false,
+      });
+
+      expect(access.senderAccess.allowed).toBe(true);
+      expect(access.state.allowlists.dm.match.matchedPairs).toMatchObject([
+        { subjectAuthentication },
+      ]);
+    },
+  );
   it.each([
     [{}, false],
     [{ requireMention: true }, true],

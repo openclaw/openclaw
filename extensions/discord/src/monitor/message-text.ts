@@ -1,4 +1,10 @@
 import { ComponentType } from "discord-api-types/v10";
+import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  replaceChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import type { Message } from "../internal/discord.js";
@@ -16,11 +22,7 @@ export function resolveDiscordMessageText(
   message: Message,
   options?: { includeForwarded?: boolean },
 ): string {
-  const rawText =
-    resolveDiscordMessageMentionDocuments(message)
-      .map((text) => text.trim())
-      .join("\n") || "";
-  const baseText = resolveDiscordMentions(rawText, message);
+  const baseText = resolveDiscordMessageCommandSource(message).text;
   if (!options?.includeForwarded) {
     return baseText;
   }
@@ -56,14 +58,6 @@ export function resolveDiscordMessageBatchText(
     .join("\n");
 }
 
-/** Adds native media text only for history surfaces that cannot carry structured facts. */
-export function resolveDiscordMessageHistoryText(
-  message: Message,
-  options?: { includeForwarded?: boolean },
-): string {
-  return formatDiscordMessageHistoryText(message, resolveDiscordMessageText(message, options));
-}
-
 export function formatDiscordMessageHistoryText(message: Message, text: string): string {
   const mediaText = formatDiscordMediaText({
     attachments: message.attachments,
@@ -72,22 +66,33 @@ export function formatDiscordMessageHistoryText(message: Message, text: string):
   return [text, mediaText].filter(Boolean).join("\n");
 }
 
-function resolveDiscordMentions(text: string, message: Message): string {
-  if (!text.includes("<")) {
-    return text;
-  }
+function resolveDiscordMessageCommandSource(message: Message): ChannelCommandSource {
+  const text = resolveDiscordMessageMentionDocuments(message)
+    .map((part) => part.trim())
+    .join("\n");
+  const source = createChannelCommandSource(text);
   const mentions = message.mentionedUsers ?? [];
   if (!Array.isArray(mentions) || mentions.length === 0) {
-    return text;
+    return source;
   }
   const codeRegions = findCodeRegions(text);
-  return text.replace(/<@!?(\d+)>/g, (mention: string, id: string, offset: number) => {
-    if (isInsideCode(offset, codeRegions)) {
-      return mention;
+  return replaceChannelCommandSource(source, /<@!?(\d+)>/g, (match) => {
+    if (isInsideCode(match.index, codeRegions)) {
+      return match[0];
     }
-    const user = mentions.find((mentionedUser) => mentionedUser.id === id);
-    return user ? `@${user.globalName || user.username || user.id}` : mention;
+    const user = mentions.find((entry) => entry.id === match[1]);
+    const rendered = user ? `@${user.globalName || user.username || user.id}` : match[0];
+    return createChannelCommandSource(rendered, [{ start: 0, end: rendered.length }]);
   });
+}
+
+export function resolveDiscordMessageBatchCommandSource(
+  messages: readonly Message[],
+): ChannelCommandSource {
+  return joinChannelCommandSources(
+    messages.map(resolveDiscordMessageCommandSource).filter((source) => source.text),
+    "\n",
+  );
 }
 
 function resolveDiscordForwardedMessagesText(message: Message): string {
@@ -100,7 +105,10 @@ function resolveDiscordForwardedMessagesText(message: Message): string {
     return "";
   }
   return formatDiscordForwardedMessageBlock(
-    resolveDiscordMessageHistoryText(referencedForward),
+    formatDiscordMessageHistoryText(
+      referencedForward,
+      resolveDiscordMessageText(referencedForward),
+    ),
     referencedForward.author,
   );
 }
@@ -163,7 +171,6 @@ function formatDiscordForwardedMessageBlock(
   return `${heading}\n${text}`;
 }
 
-/** Single owner for raw Discord message payloads (REST fetches and forwarded snapshots). */
 export function resolveDiscordRawMessageText(
   message: DiscordSnapshotMessage & { message_snapshots?: unknown },
 ): string {

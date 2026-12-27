@@ -1,4 +1,3 @@
-// Doctor migrates model credentials before removing plaintext from generated catalogs.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -145,7 +144,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   for (const dir of tempDirs.splice(0)) {
-    // Physical admissions outlive native handles; retire them before deleting fixture files.
     const root = `${fs.realpathSync(dir)}${path.sep}`;
     closeAuthProfileReadPool({ kind: "root", rootPath: root });
     for (const { location } of captureSqliteDatabaseAdmissions()) {

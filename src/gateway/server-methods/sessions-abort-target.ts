@@ -11,7 +11,6 @@ import {
   resolveStoredSessionOwnerAgentId,
 } from "../session-store-key.js";
 
-/** `sources` are the chat's own (selected by its target); a visible one names the key it runs on. */
 export function resolveAbortSessionKey(params: {
   sources: Iterable<readonly [string, RpcSourceRef]>;
   requestedKey: string;

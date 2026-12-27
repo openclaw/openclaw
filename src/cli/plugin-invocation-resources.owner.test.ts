@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Command } from "commander";
 import { resolvePluginProviders } from "openclaw/plugin-sdk/provider-catalog-runtime";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRegisteredAgentHarness, registerAgentHarness } from "../agents/harness/registry.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -293,9 +293,9 @@ it("joins cleanup-held acquisition and its sibling work before native disposal",
   const fixture = nativeFixture();
   const resources = new CliPluginInvocationResources();
   const nested = new AsyncWorkScope();
-  const loadReady = createDeferredCore();
+  const loadReady = createTestCheckpoint();
   const finishLoad = createDeferredCore();
-  const cleanupReady = createDeferredCore();
+  const cleanupReady = createTestCheckpoint();
   const finishCleanup = createDeferredCore();
   resources.beginClose();
   const cleanup = resources.runCleanup(async () => {
@@ -313,15 +313,11 @@ it("joins cleanup-held acquisition and its sibling work before native disposal",
   });
   let closing: Promise<void> | undefined;
   try {
-    await awaitGateBeforeSettlement(loadReady.promise, cleanup, "cleanup acquisition was refused");
+    await loadReady.waitBefore(cleanup, "cleanup acquisition was refused");
     closing = resources.release();
     expectNative(fixture, true);
     finishLoad.resolve();
-    await awaitGateBeforeSettlement(
-      cleanupReady.promise,
-      cleanup,
-      "late cleanup acquisition was refused",
-    );
+    await cleanupReady.waitBefore(cleanup, "late cleanup acquisition was refused");
     expectNative(fixture, true);
   } finally {
     finishLoad.resolve();
@@ -336,27 +332,22 @@ it("joins cleanup-held acquisition and its sibling work before native disposal",
 
 it("seals acquisition before physical disposal even inside retained cleanup", async () => {
   const resources = new CliPluginInvocationResources();
-  const disposing = createDeferredCore();
-  const disposed = createDeferredCore();
-  const release = vi.fn(async () => {
-    disposing.resolve();
-    await disposed.promise;
-  });
+  const disposingGate = createEnteredGate();
+  const release = vi.fn(disposingGate.wait);
   const load = vi.fn(async () => {
     throw new Error("sealed load must not run");
   });
   resources.adopt({ release });
   const closing = resources.release();
   try {
-    await disposing.promise;
+    await disposingGate.entered;
     await resources.runCleanup(async () => {
-      // A repeated close cannot reopen admission after the disposal snapshot was taken.
       resources.beginClose();
       await expectClosed(resources.acquire(load));
     });
     expect(load).not.toHaveBeenCalled();
   } finally {
-    disposed.resolve();
+    disposingGate.release();
     await closing;
   }
   resources.beginClose();
@@ -405,7 +396,6 @@ it.each(["returned", "cooperating"] as const)(
     const fixture = nativeFixture({ sdkProvider: true });
     await withInvocation(async (resources, cleanup) => {
       const registry = await resources.acquire(fixture.load);
-      // Terminal cleanup consumes an admitted handle; it cannot acquire a retired provider.
       const providers = withPluginRuntimeRegistryScope(registry, fixture.resolveProviders);
       const entered = createDeferredCore();
       const resume = createDeferredCore();
@@ -437,14 +427,12 @@ it.each(["returned", "cooperating"] as const)(
           expect(getPendingCliDisposers()).toContain("agent-harness/native-cleanup");
           expect(stderr).toHaveBeenCalledWith(expect.stringContaining("native-cleanup"));
         } else {
-          // A completed disposer wrapper is not evidence that its admitted descendant finished.
           expect(getPendingCliDisposers()).not.toContain("agent-harness/native-cleanup");
         }
         release = resources.release();
         await vi.advanceTimersByTimeAsync(0);
         expectNative(fixture, true);
       } finally {
-        // Native worker shutdown joins through setImmediate; fake timers must end first.
         vi.useRealTimers();
         resume.resolve();
         await Promise.allSettled([closing, descendant]);
@@ -461,7 +449,6 @@ it.each(["returned", "cooperating"] as const)(
 it("releases the first native acquisition even when it is created only during cleanup", async () => {
   const fixture = nativeFixture();
   await withInvocation(async (resources, cleanup) => {
-    // The invocation captures its owner before any registry or command preparation exists.
     const dispose = async () => {
       await getCliPluginInvocationResources()!.acquire(fixture.load);
       fixture.state.afterCleanup = fixture.state.database!.prepare("SELECT 42 AS value").get();

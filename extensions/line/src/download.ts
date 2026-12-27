@@ -3,8 +3,6 @@ import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 
-// LINE prepares inbound media asynchronously. Poll the content endpoint itself
-// because the transcoding-status endpoint does not cover every media type.
 const CONTENT_READY_MAX_ATTEMPTS = 6;
 const CONTENT_READY_BASE_DELAY_MS = 500;
 const CONTENT_READY_MAX_DELAY_MS = 4000;
@@ -123,10 +121,6 @@ async function fetchLineContentWhenReady(
   );
 }
 
-// Retryable = a transient LINE content failure that a later attempt can resolve
-// (still-preparing 202, readiness-deadline abort, 408/429/5xx, network). The drain
-// retries the event when the download rejects before adoption; permanent failures
-// (missing/expired content, size limit, local persistence) fall through to degrade.
 export function isRetryableLineInboundMediaError(err: unknown): boolean {
   if (err instanceof RetryableLineMediaFetchError) {
     return true;
@@ -156,7 +150,6 @@ export async function downloadLineMedia(
   const signal = options?.signal
     ? AbortSignal.any([options.signal, deadlineAbort.signal])
     : deadlineAbort.signal;
-  // Header resolution does not finish the request; only EOF retires this deadline.
   const deadline = setTimeout(() => {
     deadlineAbort.abort(
       new RetryableLineMediaFetchError(

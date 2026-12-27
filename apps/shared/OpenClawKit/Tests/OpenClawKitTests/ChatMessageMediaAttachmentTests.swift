@@ -6,6 +6,37 @@ import Testing
 @Suite("Managed chat image attachments")
 struct ChatMessageMediaAttachmentTests {
     @Test(arguments: [
+        ("file-not-found", "File not found"),
+        ("file-too-large", "File too large"),
+        ("unsupported-format", "Unsupported format"),
+        ("invalid-reference", "Invalid path or URL"),
+        ("delivery-failed", "Not sent"),
+    ])
+    func `a failed reply attachment keeps its name and remains visible after cache reload`(
+        code: String,
+        reason: String) throws
+    {
+        let name = "Dear-OpenClaw-playback-with-captions-and-a-long-revision-name.mp4"
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"assistant","content":[{"type":"text","text":"Playback copy"},
+          {"type":"attachment_error","attachment":{
+            "kind":"video","label":"\(name)","code":"\(code)","mimeType":"video/mp4"}},
+          {"type":"text","text":"Learned"}]}
+        """.utf8))
+        let cached = try #require(OpenClawChatSQLiteTranscriptCache.cacheableMessages([message]).first)
+        let reloaded = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(cached))
+        for reply in [message, reloaded] {
+            let inlineAttachment = reply.content.first(where: \.isInlineAttachment)
+            let failure = try #require(inlineAttachment)
+            #expect(failure.fileName == name)
+            #expect(failure.attachmentErrorCode == code)
+            #expect(failure.attachmentFailureReason == reason)
+            #expect(failure.mediaKind == nil)
+            #expect(failure.artifactId == nil)
+        }
+    }
+
+    @Test(arguments: [
         ("document", "application/pdf", "report.pdf", OpenClawChatMediaKind.file),
         ("audio", "audio/mpeg", "recording.mp3", OpenClawChatMediaKind.audio),
         ("video", "video/mp4", "clip.mp4", OpenClawChatMediaKind.video),

@@ -18,11 +18,9 @@ type PinnedBunDeps = {
   arch: string;
   homedir: () => string;
   stage: (destination: string, platform: string, arch: string) => void;
-  /** Offline isolation rehashes admitted bytes without staging or cache writes. */
   preparedOnly?: boolean;
 };
 
-// Prepared worker copies still consume the checkout's pin and stager.
 const repoRoot = resolveRepoRoot(import.meta.url);
 const defaults: PinnedBunDeps = {
   fs,
@@ -66,9 +64,7 @@ export function resolvePinnedBun(
       if (deps.fs.statSync(command).isFile()) {
         return { command };
       }
-    } catch {
-      // An explicit override never silently selects a different Bun installation.
-    }
+    } catch {}
     return { reason: `OPENCLAW_BUN_PATH is not executable: ${command}` };
   }
   if (isCiEnvironment(env)) {
@@ -104,9 +100,7 @@ export function resolvePinnedBun(
       let stamp;
       try {
         stamp = JSON.parse(deps.fs.readFileSync(stampPath, "utf8"));
-      } catch {
-        // Old or interrupted caches are verified once before reuse.
-      }
+      } catch {}
       if (
         !deps.preparedOnly &&
         stamp?.executableSha256 === expected.executableSha256 &&
@@ -121,9 +115,7 @@ export function resolvePinnedBun(
         }
         return { command };
       }
-    } catch {
-      // A missing or damaged cache is repaired by the checksum-verifying stager.
-    }
+    } catch {}
     if (deps.preparedOnly) {
       return {
         reason: "prepared pinned Bun is missing or corrupt; offline invocation will not stage it",
@@ -134,7 +126,6 @@ export function resolvePinnedBun(
     try {
       console.error(`[openclaw] Staging pinned Bun fork ${pin.tag} (one-time download)…`);
       deps.stage(staging, deps.platform, deps.arch);
-      // Publish complete bytes so concurrent local launchers cannot execute a partial copy.
       deps.fs.renameSync(path.join(staging, "bin/bun"), command);
       deps.fs.writeFileSync(stampPath, JSON.stringify(stampFor(deps.fs.statSync(command))));
     } finally {

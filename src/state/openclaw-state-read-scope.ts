@@ -20,7 +20,6 @@ import type {
   RetainedReadScope,
 } from "./openclaw-state-read.types.js";
 
-/** Retain the selected reader until admission drains; live reads pin one transaction per operation. */
 export function readRetainedStateSnapshot<T>(
   scope: RetainedReadScope & { reader?: ReturnType<typeof openOpenClawStateReadOnlyLocation> },
   source: { location: string },
@@ -54,7 +53,6 @@ export function readRetainedStateSnapshot<T>(
   });
 }
 
-/** Normal drainage and explicit abort retain the selected callback's context. */
 export function bindRetainedReadScope(scope: RetainedReadScope) {
   const context = scope.work.run(() => AsyncLocalStorage.snapshot());
   return {
@@ -64,7 +62,6 @@ export function bindRetainedReadScope(scope: RetainedReadScope) {
   };
 }
 
-/** Closing retains custody for accepted readers, but never admits a new reader. */
 export function assertRetainedReadScopeAdmission(
   pathname: string,
   scopes: readonly (RetainedReadScope | undefined)[],
@@ -92,7 +89,6 @@ export function createRetainedReadScope(
       if (!scope.active) {
         return Promise.resolve();
       }
-      // The callback owns its private copy until settlement, even if live writers close.
       const ownedIdentity = typeof identity === "function" ? identity() : identity;
       if (ownedIdentity) {
         unregister ??= registerOpenClawStateDatabaseAsyncResource({
@@ -147,7 +143,6 @@ export async function runRetainedReadScope<T>(
   return result;
 }
 
-/** Leave synchronous admission before native cleanup can reenter a reader. */
 export function runSynchronousReadScope<T>(
   scope: { readers: Map<string, { close: () => boolean }>; leave: () => void },
   operation: () => T,

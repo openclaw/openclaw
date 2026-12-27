@@ -14,15 +14,11 @@ export function createMatrixDraftStream(params: {
   mode?: MatrixDraftPreviewMode;
   threadId?: string;
   replyToId?: string;
-  /** When true, reset() restores the original replyToId instead of clearing it. */
   preserveReplyId?: boolean;
   accountId?: string;
   log?: (message: string) => void;
 }) {
   const { roomId, client, cfg, threadId, accountId, log } = params;
-  // MSC4357 live markers are only useful for "partial" mode where users see
-  // the draft evolve. "quiet" mode uses m.notice for background previews
-  // where a streaming animation would be unexpected.
   const useLive = params.mode !== "quiet";
   const previewOptions = {
     client,
@@ -30,7 +26,6 @@ export function createMatrixDraftStream(params: {
     threadId,
     accountId,
     msgtype: useLive ? MsgType.Text : MsgType.Notice,
-    // Partial model text and tool-progress paths must not notify mentioned users.
     includeMentions: false,
   };
 
@@ -131,9 +126,6 @@ export function createMatrixDraftStream(params: {
   log?.(`draft-stream: ready (throttleMs=${DEFAULT_THROTTLE_MS})`);
 
   const finalizeLive = async (): Promise<boolean> => {
-    // Send a final edit without the MSC4357 live marker to signal that
-    // the stream is complete. Supporting clients will stop the streaming
-    // animation and display the final content.
     if (useLive && !liveFinalized && currentEventId && lastSentText) {
       liveFinalized = true;
       try {
@@ -145,10 +137,6 @@ export function createMatrixDraftStream(params: {
         return true;
       } catch (err) {
         log?.(`draft-stream: finalize edit failed: ${String(err)}`);
-        // If the finalize edit fails, the live marker remains on the last
-        // successful edit. Flag the stream so callers can fall back to
-        // normal final delivery or redaction instead of leaving the message
-        // stuck in a "still streaming" state for MSC4357 clients.
         finalizeInPlaceBlocked = true;
         return false;
       }
@@ -168,7 +156,6 @@ export function createMatrixDraftStream(params: {
     liveFinalized = false;
   };
   const reset = (): void => {
-    // A new block consumes the first-only reply reference; retraction does not.
     replyToId = params.preserveReplyId ? params.replyToId : undefined;
     streamState.stopped = false;
     streamState.final = false;

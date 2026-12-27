@@ -14,7 +14,6 @@ type UsageRefreshPolicyOptions = {
   onIncompleteUsageExhausted?: () => void;
 };
 
-/** Owns Usage's page-specific TTL, interruption, and refresh coalescing policy. */
 export class UsageRefreshPolicy {
   private sessionsLoadedAtMs: number | null = null;
   private providerLoadedAtMs: number | null = null;
@@ -46,6 +45,12 @@ export class UsageRefreshPolicy {
     }
   }
 
+  restartProviderRetries(): void {
+    this.pollPending = false;
+    this.resetRetryCycle();
+    this.markProviderLoaded(null);
+  }
+
   resetPayload(): void {
     this.sessionsLoadedAtMs = null;
     this.providerLoadedAtMs = null;
@@ -69,7 +74,6 @@ export class UsageRefreshPolicy {
       return;
     }
     this.retryAttempts += 1;
-    // Let the Gateway's 30s aggregate cache expire without increasing request volume.
     this.retryTimer = window.setTimeout(
       () => {
         this.retryTimer = null;
@@ -98,7 +102,6 @@ export class UsageRefreshPolicy {
 
   beginSessionsLoad(): void {
     this.reloadPending = false;
-    // This query starts after every publication received so far, but does not read provider plans.
     this.publicationPending = false;
   }
 

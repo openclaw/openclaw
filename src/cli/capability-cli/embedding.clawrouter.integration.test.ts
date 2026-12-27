@@ -101,7 +101,6 @@ it("uses the agent's configured and explicitly requested ClawRouter embeddings w
         expect(errors.mock.calls.at(-1)?.[0]).toContain(`HTTP ${status}`);
         expect(errors.mock.calls.at(-1)?.[0]).toContain(message);
       }
-      // A later call must still work after both terminal failures; no alternate account or batch route is tried.
       await run(embeddingModel);
       expect(output).toHaveBeenCalledTimes(2);
       expect(requests).toEqual(

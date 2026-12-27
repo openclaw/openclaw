@@ -1,6 +1,3 @@
-// What owner devices see about invites: the signed cap's public fields, the
-// pending request (with the sender details OpenClaw ID reported, display only)
-// and how each invite ended. Proof keys never leave the Gateway.
 import {
   base64urlToBytes,
   PENDING_REDEMPTION_TTL_SECONDS,
@@ -12,7 +9,6 @@ import type { AuthorityRefusal } from "./authority-result.js";
 import type { InviteReport, StoredClaw } from "./claw-store.js";
 import { isPendingExpired } from "./invite-expiry.js";
 
-/** Decodes unsigned local invite metadata at either Gateway transport boundary. */
 export function decodeInviteProfile(
   value: unknown,
   placeholder?: unknown,
@@ -35,7 +31,6 @@ export function decodeInviteProfile(
     : { ok: false, code: "malformed", detail: "existingProfileId must be a nonempty profile ID" };
 }
 
-/** One invite as listed to owners. */
 export type InviteView = {
   inviteId: string;
   label: string;
@@ -45,23 +40,18 @@ export type InviteView = {
   expiresAt: number;
   status: "open" | "pending" | "approved" | "denied" | "expired";
   existingProfile?: InviteReport["existingProfile"];
-  /** The redemption waiting for an owner decision. */
   pending:
     | {
         accountId: string;
         devicePub: string;
         peerKey: string;
         requestedAt: number;
-        /** When the request lapses without a decision (seven days). */
         decideBy: number;
-        /** Reported by OpenClaw ID; display only. */
         reported: { email: string | null; displayName: string | null; locationHint: string | null };
       }
     | undefined;
 };
 
-// The status an owner sees. A lapsed request reads as expired even before the
-// next write sweeps it; a consumed invite shows how it ended.
 function inviteStatus(invite: InviteRecord, report: InviteReport | undefined, now: number) {
   if (isPendingExpired(invite, now)) {
     return "expired";
@@ -75,7 +65,6 @@ function inviteStatus(invite: InviteRecord, report: InviteReport | undefined, no
   return invite.cap.expires_at <= now ? "expired" : "open";
 }
 
-// One invite as listed to owners.
 function describeInvite(
   inviteId: string,
   invite: InviteRecord,
@@ -110,7 +99,6 @@ function describeInvite(
   };
 }
 
-/** Lists every invite of a linked claw, newest first, with its status as of `now`. */
 export function listInviteViews(record: StoredClaw | undefined, now: number): InviteView[] {
   const state = record?.authority;
   if (!state) {
@@ -123,7 +111,6 @@ export function listInviteViews(record: StoredClaw | undefined, now: number): In
     .toSorted((a, b) => b.createdAt - a.createdAt);
 }
 
-/** Decodes a 32-byte base64url invite proof key, or undefined when malformed. */
 export function decodeInviteProofKey(value: unknown): Uint8Array | undefined {
   if (typeof value !== "string") {
     return undefined;

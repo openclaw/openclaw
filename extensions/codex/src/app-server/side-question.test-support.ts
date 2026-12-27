@@ -444,7 +444,6 @@ export async function runSideQuestionWithManagedWebSearchCall(
 
 export function createPendingClient({ interrupt = true, policyRelay = false } = {}) {
   if (policyRelay) {
-    // A pass-through before_tool_call policy is what installs the side thread's native hook relay.
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "before_tool_call", handler: vi.fn() }]),
     );

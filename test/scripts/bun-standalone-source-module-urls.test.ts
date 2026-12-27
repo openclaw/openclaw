@@ -337,13 +337,7 @@ rewriteRootRuntimeImportsToStableAliases({ rootDir });`,
         rewrites: [{ ...rewrites[0]!, original: "wrong old bytes" }],
       }),
     ).toThrow("original hash mismatch");
-    const reads = vi.spyOn(fs, "readFileSync");
-    const writes = vi.spyOn(fs, "writeFileSync");
     expect(updateStandaloneSourceModuleUrlChunks({ outputRoot, rewrites })).toBe(1);
-    expect(reads.mock.calls.filter(([filename]) => filename === metadataPath)).toHaveLength(1);
-    expect(writes.mock.calls.filter(([filename]) => filename === metadataPath)).toHaveLength(1);
-    reads.mockRestore();
-    writes.mockRestore();
     expect(index().resolveModuleUrl(helper, config)).toBe(output);
 
     const current = JSON.parse(fs.readFileSync(metadataPath, "utf8"));

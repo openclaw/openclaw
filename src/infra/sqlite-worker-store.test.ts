@@ -41,7 +41,6 @@ const { stores, tempDirs, databasePath, open } = useSqliteWorkerStoreFixture(
   "openclaw-sqlite-worker-store-",
 );
 type Store = SqliteWorkerStore<FixtureOperations>;
-// Capture before any interception; forwarding must retain the emitting worker.
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply below retains the receiver.
 const nativeEmit = Worker.prototype.emit;
 function emit(worker: Worker, event: string | symbol, reply: SqliteWorkerReply) {
@@ -299,7 +298,6 @@ describe("SQLite worker store", () => {
       const contents = (await listDirectoryTreeStrict(directory))
         .map((walkEntry) => walkEntry.relativePath)
         .toSorted();
-      // A regressed broker can create a file from a memory locator; its child owns that cwd.
       const result = await runNodeScript(
         createNodeEvalArgs(
           `import assert from "node:assert/strict";
@@ -476,7 +474,6 @@ describe("SQLite worker store", () => {
 
   poolIt("keeps a new database usable while another worker retires at capacity", async () => {
     const first = await open(databasePath());
-    // Give each worker one actor so closing the first actor starts native retirement.
     for (let index = 1; index < resolveSqliteBrokerWorkerCount(); index += 1) {
       await open(databasePath());
     }
@@ -504,7 +501,6 @@ describe("SQLite worker store", () => {
       spy.mockRestore();
       await closed;
       if (replacement) {
-        // The regressed broker loses this actor too; join its cleanup without masking the assertion.
         await Promise.allSettled([replacement.close()]);
         stores.delete(replacement);
       }
@@ -549,7 +545,6 @@ describe("SQLite worker store", () => {
       type: "replace",
       backupPath: path.join(path.dirname(file), "unused-backup.sqlite"),
     });
-    // The failing factory owns the last reservation before its asynchronous admission settles.
     const overflow = expectRejectedOpen(file, undefined, "overloaded");
     await Promise.all([expect(failed).rejects.toThrow(), overflow]);
     const recovered = await open(file);
@@ -617,7 +612,6 @@ describe("SQLite worker store", () => {
     } finally {
       releaseReplies();
       await outcomes;
-      // A regressed admission can lose a shared worker; preserve the write failure as the assertion.
       await Promise.allSettled(active.map((store) => store.close()));
       for (const store of active) {
         stores.delete(store);
@@ -628,7 +622,6 @@ describe("SQLite worker store", () => {
   it("waits at capacity, preserves FIFO, and drains accepted waiters on client close", async () => {
     const file = databasePath();
     const store = await open(file);
-    // One main-thread turn fills admission before worker replies can drain it.
     const accepted = Array.from({ length: 128 }, (_, index) => append(store, String(index)));
     let settled = false;
     const waiting = Promise.all([

@@ -7,7 +7,6 @@ import {
   readSharedRepositoryGitHubPublicationInDatabase,
 } from "../gateway/github-publication-shared-read.kernel.js";
 import {
-  listGitHubPublicationsForClaimInDatabase,
   listSharedGitHubPublicationsInDatabase,
   readGitHubPublicationRequest,
 } from "../gateway/github-publication-store.worker.js";
@@ -32,7 +31,6 @@ import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
-/** Both the publishing checkout and its recorded requester are needed to resume a handoff. */
 function unfinishedPublicationSessionKeys(db: EngineConnection): string[] {
   const keys = new Set<string>();
   const query = getNodeSqliteKysely<DB>(db);
@@ -123,16 +121,6 @@ export const publicationReadOperations = {
   ) => ({
     type: "githubPublications.sharedList" as const,
     rows: listSharedGitHubPublicationsInDatabase(db, input),
-  }),
-  "githubPublications.claimRequests": (
-    input: {
-      claim: Parameters<typeof listGitHubPublicationsForClaimInDatabase>[1];
-      pendingOnly?: boolean;
-    },
-    db,
-  ) => ({
-    type: "githubPublications.claimRequests" as const,
-    rows: listGitHubPublicationsForClaimInDatabase(db, input.claim, input),
   }),
   "githubPublications.personalRead": (
     input: {

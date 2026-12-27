@@ -91,7 +91,6 @@ async function openStream(timeoutMs = 100) {
       const observed = Promise.withResolvers<void>();
       onChunkActivity = observed.resolve;
       chunks.push(chunk);
-      // Advance the fake clock only after the real stream consumes this chunk.
       await observed.promise;
       onChunkActivity = undefined;
       await vi.advanceTimersByTimeAsync(0);

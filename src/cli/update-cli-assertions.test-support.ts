@@ -21,9 +21,6 @@ const commandCalls = () =>
 export const packageInstallCommandCall = () =>
   commandCalls().find(([argv]) => argv[0] === "npm" && argv[1] === "i" && argv[2] === "-g");
 
-const packagePackCommandCall = () =>
-  commandCalls().find(([argv]) => argv[0] === "npm" && argv[1] === "pack");
-
 export const freshRestartCalls = () =>
   vi
     .mocked(update.runCommandWithTimeout)
@@ -73,25 +70,4 @@ export const expectNoSideEffects = (...effects: unknown[]) => {
   for (const effect of effects) {
     expect(effect).not.toHaveBeenCalled();
   }
-};
-
-export const expectPackageInstallSpec = (spec: string) => {
-  expect(update.updateGitRelease).not.toHaveBeenCalled();
-  expect(packagePackCommandCall()).toBeUndefined();
-  const allowScriptsIdentity = spec.toLowerCase().startsWith("openclaw@") ? "openclaw" : spec;
-  const call = packageInstallCommandCall();
-  expect(call?.[0]).toEqual([
-    "npm",
-    "i",
-    "-g",
-    `--allow-scripts=${allowScriptsIdentity}`,
-    "--prefix",
-    expect.stringContaining(".openclaw.update-stage-"),
-    spec,
-    "--no-fund",
-    "--no-audit",
-    "--loglevel=error",
-    "--min-release-age=0",
-  ]);
-  requireValue(call?.[1], "package install command options");
 };

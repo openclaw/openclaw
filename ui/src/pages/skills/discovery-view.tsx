@@ -11,17 +11,12 @@ import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentine
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registryCategoryIcon } from "../../components/solid/registry-category-icon.tsx";
-import {
-  SettingsEmpty,
-  SettingsGroup,
-  SettingsStatus,
-} from "../../components/solid/settings-ui.tsx";
+import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui.tsx";
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatNumber } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { isSkillAvailable } from "../../lib/skills-shared.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
 import { renderCatalogGridSkeleton } from "../plugins/catalog-skeleton.tsx";
@@ -42,7 +37,6 @@ type SkillDiscoveryEntry = {
   name: string;
   description: string;
   attribution: string;
-  /** What the row shows after the name: the publisher handle when there is one. */
   byline: string;
   skill?: SkillStatusEntry;
   library?: SkillLibraryEntry;
@@ -52,7 +46,6 @@ type SkillDiscoveryEntry = {
 type SkillCategory = NonNullable<SkillsPresentation["clawhubCategory"]>;
 const OVERVIEW_PREVIEW_SIZE = 4;
 
-/** A shelf previews this page in feed order. Its action starts a separate category browse. */
 function groupOverview(rows: SkillDiscoveryEntry[], taxonomy: SkillCategory[]) {
   if (!taxonomy.length || !rows.length) {
     return { shelves: [], ungrouped: rows };
@@ -181,7 +174,6 @@ function DiscoveryRow(props: {
   );
 }
 
-/** Installed skills in one line: their marks, the section name and the first names. */
 function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => void }) {
   const marked = createMemo(() =>
     props.entries.toSorted(
@@ -200,20 +192,6 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
           {t("skillGroups.installed")} (
           <data value={props.entries.length}>{formatNumber(props.entries.length)}</data>)
         </strong>
-        <Show
-          when={
-            props.entries.filter(
-              ({ skill }) => skill?.missingFiles && !skill.disabled && isSkillAvailable(skill),
-            ).length
-          }
-        >
-          {(count) => (
-            <SettingsStatus
-              kind="warn"
-              label={t("skillsPage.missingFilesCount", { count: String(count()) })}
-            />
-          )}
-        </Show>
         <span class="skill-installed-shelf__names" aria-hidden="true">
           {props.entries
             .slice(0, 12)
@@ -235,75 +213,88 @@ export function SkillDiscovery(props: SkillsProps) {
   const pending = createMemo(() => isPending(props.readClawHubSearch), { loadingValue: true });
   const [scope, setScope] = createSignal<"all" | "installed">("all");
   const category = createMemo(() => props.state.clawhubCategory);
-  // The retained list does not change when a detail read publishes to the page snapshot.
   const results = createMemo(() => props.state.clawhubSearchResults);
   const catalog = createMemo(() => {
     const skills = props.mutationSkills;
     const libraries = props.libraryEntries ?? [];
-    const items: SkillDiscoveryEntry[] = libraries
-      .filter((entry) => !entry.removed)
-      .map((library) => ({
-        id: `library:${library.skillId}`,
-        name: library.slug,
-        description: library.description,
-        attribution: library.ownerLabel,
-        byline: library.ownerLabel,
-        library,
-        skill: skills.find(
-          (skill) => skill.source === "openclaw-library" && skill.name === library.name,
-        ),
-      }));
-    const libraryCommands = new Set(libraries.map((entry) => entry.name));
+    const libraryCommands = new Map<string, SkillStatusEntry | undefined>(
+      libraries.map((entry) => [entry.name, undefined]),
+    );
+    const local: SkillDiscoveryEntry[] = [];
     for (const skill of skills) {
-      // Library command names are persisted identities, unlike user-facing names/slugs.
-      if (skill.source === "openclaw-library" && libraryCommands.has(skill.name)) {
+      const source = skill.source;
+      if (source === "openclaw-library" && libraryCommands.has(skill.name)) {
+        if (!libraryCommands.get(skill.name)) {
+          libraryCommands.set(skill.name, skill);
+        }
         continue;
       }
-      items.push({
+      const attribution = installedReference(skill) ?? source;
+      local.push({
         id: `local:${skill.skillKey}`,
         name: skill.name,
         description: skill.description,
-        attribution: installedReference(skill) ?? skill.source,
-        byline: linkedOwner(skill) ?? installedReference(skill) ?? skill.source,
+        attribution,
+        byline: linkedOwner(skill) ?? attribution,
         skill,
       });
     }
+    const items = libraries.length
+      ? libraries
+          .filter((entry) => !entry.removed)
+          .map<SkillDiscoveryEntry>((library) => ({
+            id: `library:${library.skillId}`,
+            name: library.slug,
+            description: library.description,
+            attribution: library.ownerLabel,
+            byline: library.ownerLabel,
+            library,
+            skill: libraryCommands.get(library.name),
+          }))
+          .concat(local)
+      : local;
     const remoteRows: SkillDiscoveryEntry[] = [];
-    const remoteIds = new Set<string>();
+    const unmatched = new Map<string, number>();
     for (const remote of results() ?? []) {
       const reference = remote.installRef;
       const identity = `${remote.registry}\n${reference}`;
-      if (remoteIds.has(identity)) {
+      if (unmatched.has(identity)) {
         continue;
       }
-      remoteIds.add(identity);
-      // A name match is never installation proof. Match the registry and verified publisher/source.
-      const installed = items.find(
-        (entry) =>
-          entry.skill?.clawhub?.valid &&
-          entry.skill.clawhub.registry === remote.registry &&
-          installedReference(entry.skill) === reference,
-      );
-      if (installed) {
-        installed.remote = remote;
-        remoteRows.push(installed);
-      } else {
-        remoteRows.push({
-          id: `remote:${reference}`,
-          name: remote.displayName,
-          description: remote.summary ?? "",
-          attribution: reference,
-          byline: remote.ownerHandle ? `@${remote.ownerHandle}` : reference,
-          remote,
-        });
+      unmatched.set(identity, remoteRows.length);
+      remoteRows.push({
+        id: `remote:${reference}`,
+        name: remote.displayName,
+        description: remote.summary ?? "",
+        attribution: reference,
+        byline: remote.ownerHandle ? `@${remote.ownerHandle}` : reference,
+        remote,
+      });
+    }
+    for (const item of items) {
+      if (!unmatched.size) {
+        break;
+      }
+      const skill = item.skill;
+      if (!skill?.clawhub?.valid) {
+        continue;
+      }
+      const ref = installedReference(skill);
+      if (ref === null) {
+        continue;
+      }
+      const identity = `${skill.clawhub.registry}\n${ref}`;
+      const index = unmatched.get(identity);
+      if (index !== undefined) {
+        item.remote = remoteRows[index]!.remote;
+        remoteRows[index] = item;
+        unmatched.delete(identity);
       }
     }
     return { installed: items, remote: remoteRows };
   });
   const installed = createMemo(() => {
-    // Canonical-form comparison: a composed (NFC) query must match decomposed (NFD) copy.
     const filter = props.state.clawhubSearchQuery.trim().toLowerCase().normalize("NFC");
-    // Remote matches retain the registry's semantic ranking, even if their copy lacks the query.
     return catalog().installed.filter(
       (entry) =>
         entry.remote ||
@@ -315,12 +306,10 @@ export function SkillDiscovery(props: SkillsProps) {
     );
   });
   const hasInstalled = createMemo(() => catalog().installed.length > 0);
-  // Retried taxonomy can change overflow without resizing the retained strip.
   const chipsRevision = createMemo(() => ({
     categories: props.readCategories()?.categories,
     installed: hasInstalled(),
   }));
-  // During a search, installed matches that ClawHub also returned stay in the registry's ranking.
   const installedRows = createMemo(() =>
     scope() === "installed" ? installed() : installed().filter((entry) => !entry.remote),
   );
@@ -342,7 +331,6 @@ export function SkillDiscovery(props: SkillsProps) {
     if (category() || query().trim() || scope() !== "all") {
       return { shelves: [], ungrouped: remoteRows() };
     }
-    // An unavailable directory is empty; a pending directory has not placed any rows yet.
     const directory = props.readCategories();
     return directory && groupOverview(remoteRows(), directory.categories);
   });
@@ -376,7 +364,17 @@ export function SkillDiscovery(props: SkillsProps) {
           aria-label={t("skillDiscovery.search")}
           placeholder={t("skillDiscovery.search")}
           value={props.state.clawhubSearchQuery}
-          onInput={(event) => props.onClawHubQueryChange(event.currentTarget.value)}
+          onInput={(event) => {
+            props.onClawHubQueryChange(event.currentTarget.value);
+            if (event.inputType === "insertFromPaste") {
+              props.onClawHubQuerySubmit?.();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.isComposing) {
+              props.onClawHubQuerySubmit?.();
+            }
+          }}
         />
       </CatalogDiscoverySearch>
       {props.error && (
@@ -403,6 +401,7 @@ export function SkillDiscovery(props: SkillsProps) {
                       props.onLoadMore();
                     } else {
                       props.onClawHubQueryChange(query());
+                      props.onClawHubQuerySubmit?.();
                     }
                     reset();
                   }}
@@ -472,7 +471,7 @@ export function SkillDiscovery(props: SkillsProps) {
           </InlineAlert>
         )}
       </Show>
-      {/* Place the grouped overview after the wrapping strip settles. Installed and search stay independent. */}
+      {}
       <Show
         when={!groupingPending()}
         fallback={
@@ -508,10 +507,8 @@ export function SkillDiscovery(props: SkillsProps) {
                   id={"category-" + section().category.slug}
                   title={section().category.label}
                   viewAllLabel={t("skillsPage.viewAll")}
-                  // Previews have at most four rows; the next section must not paint below a provisional shelf.
                   eager
                   onViewAll={() => {
-                    // The shelf button leaves the DOM; keep keyboard navigation on its matching chip.
                     const next = section().category;
                     categoryChips.get(next.slug)?.focus();
                     selectCategory(next);

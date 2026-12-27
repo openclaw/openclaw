@@ -23,6 +23,7 @@ export type ChatComposerMenuSkill = {
   baseEnabled: boolean;
   missingDeps?: boolean;
   blocked?: boolean;
+  learned?: boolean;
 };
 
 export type ChatComposerCapabilityMenuProps = {

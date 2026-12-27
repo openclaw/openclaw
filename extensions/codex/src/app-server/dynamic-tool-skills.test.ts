@@ -24,9 +24,6 @@ beforeEach(async () => {
 
 afterEach(() => cleanupDynamicToolBuildFixture(tempDir, hostCapabilityClosers));
 
-// "attempt-budget": the attempt budget (16k tokens) is smaller than the model window. A ~12k
-// skill passed the per-result cap but not the context share, so it was later cut while
-// reported as a success.
 it.each(["allowed", "denied", "oversized", "oversized-multiline", "attempt-budget"])(
   "delivers whole skills or refuses %s reads through the dynamic tool bridge",
   async (mode) => {
@@ -92,7 +89,6 @@ it.each(["allowed", "denied", "oversized", "oversized-multiline", "attempt-budge
       expect(guidance).toContain("skills_search");
       expect(guidance).toContain("skills_read");
       expect(guidance).not.toContain("skills.read(");
-      // Name lookup and description search are callable, so the listed catalog is names only.
       const catalog = renderCodexSkillsInstructions({
         attempt: params,
         dynamicTools: bridge.availableSpecs,

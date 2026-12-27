@@ -52,7 +52,6 @@ function isPerRequesterServer(server: Record<string, unknown>): boolean {
   return server.enabled !== false && server.auth === "oauth" && oauth?.identity === "per-requester";
 }
 
-/** Completes requester and shared link redirects using durable state correlation. */
 export async function handleMcpOAuthCallback(
   req: IncomingMessage,
   res: ServerResponse,
@@ -121,7 +120,6 @@ export async function handleMcpOAuthCallback(
   const requesterServer = configuredServers.find(({ serverName, resolved }) =>
     storeKey.startsWith(requesterMcpOAuthStoreKeyPrefix(serverName, resolved.url)),
   );
-  // Settings attempts stay browser-bound to /oauth/provider/callback.
   const sharedServer =
     URL.parse(pending?.redirectUrl ?? "")?.pathname === MCP_OAUTH_LINK_CALLBACK_PATH
       ? sharedServers.find(

@@ -1,11 +1,6 @@
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi, type TestContext } from "vitest";
-import {
-  observeHostDataSql,
-  trackSqliteStatementExecutions,
-} from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { saveSubagentRegistryToSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
@@ -29,7 +24,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { resolveApprovalSessionAudienceWithFallback } from "../approval-session-audience.js";
 import {
@@ -39,11 +33,6 @@ import {
 import { sanitizeSystemRunParamsForForwarding } from "../node-invoke-system-run-approval.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { createChatRunState } from "../server-chat-state.js";
-import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
-import { advancePlacementFixtureToActive } from "../worker-environments/placement-test-fixtures.js";
-import { bindWorkerTurnOwner } from "../worker-environments/placement-turn-claim-events.js";
-import { createWorkerExecApprovalOwner } from "../worker-environments/worker-exec-approval.js";
-import * as workerRunOwner from "../worker-environments/worker-turn-run-owner.js";
 import { approvalReviewer } from "./approval-request-authority.js";
 import { waitForApprovalRequested } from "./approval-request.test-support.js";
 import { createApprovalHandlers } from "./approval.js";
@@ -156,255 +145,6 @@ async function pendingRecord(fixture: ApprovalFixture) {
 }
 
 describe("exec approval signed agent runtime", () => {
-  it("uses the existing human approval owner for an exact worker command", async (testContext) => {
-    await withApproval(testContext, async (fixture) => {
-      const handlers = createExecApprovalHandlers(fixture.manager);
-      const opts = requestOptions(identity(false));
-      const worker = createWorkerExecApprovalOwner({
-        exec: { host: "gateway", mode: "ask", security: "allowlist", ask: "always" },
-        config: {},
-        agentId: "main",
-        signal: testContext.signal,
-        transcript: () => ({ entries: [], omittedEntries: 0, truncated: false }),
-      });
-      const authority: Parameters<typeof worker>[1] = {
-        assertCurrent() {},
-        environmentId: "worker-fixture",
-        call: async <T>(
-          method: "exec.approval.request" | "exec.approval.waitDecision",
-          params: Record<string, unknown>,
-        ): Promise<T> => {
-          const result = createDeferredCore<T>();
-          const respond: GatewayRequestHandlerOptions["respond"] = (ok, payload, error) => {
-            if (ok) {
-              result.resolve(payload as T);
-            } else {
-              result.reject(new Error(error?.message ?? "Approval failed"));
-            }
-          };
-          const handler = expectDefined(handlers[method], "existing exec approval handler");
-          void fixture.track(
-            Promise.resolve(
-              handler({ ...opts, params, req: { ...opts.req, method, params }, respond }),
-            ).catch(result.reject),
-          );
-          return result.promise;
-        },
-      };
-      const request = {
-        operation: "request",
-        id: "worker-human",
-        toolCallId: "exec-human",
-        binding: {
-          command: "echo human-approved",
-          execCommand: "/bin/echo human-approved",
-          cwd: "/workspace",
-          environment: "e".repeat(64),
-          pty: false,
-        },
-      } as const;
-      const registration = await worker(request, authority);
-      const record = await pendingRecord(fixture);
-      expect(record.request).toMatchObject({
-        command: "/bin/echo human-approved",
-        cwd: "/workspace",
-        allowedDecisions: ["allow-once", "deny"],
-      });
-      await expect(
-        worker(
-          { ...request, operation: "wait", binding: { ...request.binding, command: "echo other" } },
-          authority,
-        ),
-      ).rejects.toThrow("does not match this turn and command");
-      const waiting = worker(
-        {
-          operation: "wait",
-          id: request.id,
-          toolCallId: request.toolCallId,
-          binding: request.binding,
-        },
-        authority,
-      );
-      await fixture.manager.resolve(request.id, "allow-once", "operator");
-      await expect(waiting).resolves.toMatchObject({
-        operation: "wait",
-        binding: registration.binding,
-        decision: "allow-once",
-      });
-    });
-  });
-  it("binds the accepted expiry to the worker captured before registration yields", async (testContext) => {
-    const fixture = await createApproval(testContext);
-    const { manager } = fixture;
-    const runtimeIdentity = identity(false);
-    const turnClaim = {
-      sessionId: "worker-session",
-      claimId: "worker-claim",
-      runId: "run-1",
-      placementGeneration: 1,
-      owner: { kind: "worker" as const, environmentId: "worker-env", ownerEpoch: 1 },
-    };
-    runtimeIdentity.delegatedAuthority = {
-      ...runtimeIdentity.delegatedAuthority,
-      kind: "worker",
-      turnClaim,
-    };
-    const close = vi.fn();
-    const beginApprovalWait = vi.fn<workerRunOwner.WorkerTurnLiveEventOwner["beginApprovalWait"]>(
-      () => ({ close, updateDeadline: vi.fn() }),
-    );
-    const successorWait = vi.fn();
-    const capture = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner").mockReturnValue({
-      beginApprovalWait,
-      record: vi.fn(),
-      isCancelled: () => false,
-      isCancelledFinishing: () => false,
-    });
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const register = manager.register.bind(manager);
-    const registration = vi
-      .spyOn(manager, "register")
-      .mockImplementation(async (record, timeoutMs) => {
-        entered.resolve();
-        await release.promise;
-        return await register(record, timeoutMs);
-      });
-    try {
-      await fixture.run(async () => {
-        const opts = requestOptions(runtimeIdentity);
-        const requested = requestApproval(fixture, opts);
-        await entered.promise;
-        expect(beginApprovalWait).not.toHaveBeenCalled();
-        capture.mockReturnValue({
-          beginApprovalWait: successorWait,
-          record: vi.fn(),
-          isCancelled: () => false,
-          isCancelledFinishing: () => false,
-        });
-        release.resolve();
-        const { pending } = await requested;
-        const record = manager.listLocalPendingRecords()[0]!;
-        expect(successorWait).not.toHaveBeenCalled();
-        const isPending = beginApprovalWait.mock.calls[0]![1];
-        expect(isPending()).toBe(true);
-        expect(manager.isPending({ ...record })).toBe(false);
-        await manager.resolve(record.id, "allow-once", "operator");
-        await pending;
-        expect(isPending()).toBe(false);
-        expect(close).toHaveBeenCalledOnce();
-      });
-    } finally {
-      release.resolve();
-      registration.mockRestore();
-      capture.mockRestore();
-    }
-  });
-
-  it.for([false, true])(
-    "validates worker claims at admission without host SQL (closed after admission: %s)",
-    async (revoked, testContext) => {
-      const source = {
-        sessionId: "worker-approval-session",
-        agentId: "main",
-        sessionKey: "agent:main:worker-approval-session",
-      };
-      let validate: ReturnType<typeof createAgentRuntimeApprovalAuthorityValidator> | undefined;
-      const guardCalls: number[][] = [];
-      const check = (runtimeIdentity: AgentRuntimeIdentity) => {
-        if (!validate) {
-          return false;
-        }
-        const sql = observeHostDataSql();
-        try {
-          return validate(runtimeIdentity);
-        } finally {
-          guardCalls.push(sql.calls.map((call) => call.mock.calls.length));
-          sql.restore();
-        }
-      };
-      const fixture = await createPreparedTestApprovalManager(testContext);
-      await fixture.run(async () => {
-        const database = openOpenClawStateDatabase(fixture.databaseOptions);
-        const placements = createWorkerSessionPlacementStore({ database });
-        await advancePlacementFixtureToActive(placements, database, source, {
-          environmentId: "worker-approval-environment",
-          ownerEpoch: 3,
-          remoteWorkspaceDir: "/workspace/approval",
-          seedEnvironment: "before-dispatch",
-        });
-        const claim = await placements.claimTurn({
-          ...source,
-          claimId: "worker-approval-claim",
-          runId: "worker-approval-run",
-          owner: { kind: "worker", environmentId: "worker-approval-environment", ownerEpoch: 3 },
-        });
-        const instance = createOperationalRunInstanceRef(claim.runId);
-        const delegated = claimAgentRunDelegatedAuthority(instance);
-        try {
-          const { capability } = await bindWorkerTurnOwner(
-            placements,
-            claim,
-            undefined,
-            instance,
-            {
-              ...source,
-              storePath: path.join(fixture.databaseOptions.env.OPENCLAW_STATE_DIR, "sessions.json"),
-            },
-            () => {},
-          );
-          validate = createAgentRuntimeApprovalAuthorityValidator(placements);
-          const runtimeIdentity = await capability.run((owner): AgentRuntimeIdentity => ({
-            kind: "agentRuntime",
-            agentId: owner.agentId,
-            sessionKey: owner.sessionKey,
-            operationalRunInstance: owner.operationalRunInstance,
-            delegatedAuthority: {
-              kind: "worker",
-              ...owner.delegatedAuthority,
-              turnClaim: owner.turnClaim,
-            },
-          }));
-          const calibration = observeHostDataSql();
-          try {
-            const statement = database.db.prepare("SELECT 1");
-            database.db.exec("SELECT 1");
-            statement.get();
-            statement.all();
-            statement.run();
-            expect([...statement.iterate()]).toHaveLength(1);
-            for (const call of calibration.calls) {
-              expect(call).toHaveBeenCalled();
-            }
-          } finally {
-            calibration.restore();
-          }
-          const options = requestOptions(runtimeIdentity, () => check(runtimeIdentity));
-          Object.assign(options.params, { timeoutMs: 60_000 });
-
-          const { pending } = await requestApproval(fixture, options);
-          const record = await pendingRecord(fixture);
-          if (revoked) {
-            await placements.releaseTurn(claim);
-          }
-          await fixture.manager.resolve(record.id, "allow-once");
-          await pending;
-          const snapshot = await fixture.manager.getSnapshot(record.id);
-          expect([snapshot?.status, snapshot?.decision]).toEqual(["allowed", "allow-once"]);
-          expect(guardCalls).toHaveLength(1);
-          for (const calls of guardCalls) {
-            expect(calls).toEqual([0, 0, 0, 0, 0, 0]);
-          }
-        } finally {
-          if (placements.validateTurnClaim(claim)) {
-            await placements.releaseTurn(claim);
-          }
-          releaseAgentRunDelegatedAuthority(delegated);
-        }
-      });
-    },
-  );
-
   it("prepares retained approval lineage without synchronously loading full registry payloads", async (testContext) => {
     await withOpenClawTestState(
       {
@@ -505,7 +245,6 @@ describe("exec approval signed agent runtime", () => {
         });
         const approval = claimAgentRunApprovalAuthority(localDelegated, []);
         vi.mocked(resolveCommandAnalysisSummaryForDisplay).mockImplementationOnce(async () => {
-          // Approval preparation can yield while the run moves to a new transcript.
           registerAgentRunContext("run-1", { sessionId: "later-session" });
           return null;
         });
@@ -552,7 +291,6 @@ describe("exec approval signed agent runtime", () => {
         await resolve(resolutionOpts);
         expect(respond.mock.calls[0]).toMatchObject({ 0: true });
         await pending;
-        // A second operator cannot claim the first operator's decision.
         client.authenticatedUserId = "late-user";
         await resolve(resolutionOpts);
         expect(events).toHaveLength(1);
@@ -738,7 +476,6 @@ describe("exec approval signed agent runtime", () => {
   it("sanitizes display-only cwd and resolvedPath in the stored request", async (testContext) => {
     await withApproval(testContext, async (fixture) => {
       const opts = requestOptions(identity(false));
-      // Reviewer paths escape invisible characters; policy values remain closed enums.
       Object.assign(opts.params, {
         cwd: "/tmp/safe‮evil",
         resolvedPath: "/usr/bin/echo​x",

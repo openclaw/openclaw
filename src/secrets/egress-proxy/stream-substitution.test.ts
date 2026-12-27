@@ -33,7 +33,6 @@ describe("secret egress binary scanner", () => {
       onSubstitution: () => substitutions++,
     });
     expect(output).toEqual(expected);
-    // The media memory contract forbids a second payload-sized allocation.
     expect(output.buffer).toBe(input.buffer);
     expect(substitutions).toBe(2);
   });

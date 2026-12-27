@@ -58,7 +58,6 @@ vi.mock("./components/chat-sidebar-region.runtime.tsx", () => {
 
 vi.mock("../../app/stale-chunk-reload.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../app/stale-chunk-reload.ts")>()),
-  // Vitest wraps rejected mock factories; the original error remains in their cause.
   isStaleChunkImportError: (error: unknown) =>
     formatUiError(error).includes("Failed to fetch dynamically imported module"),
   retryStaleChunkReloadWhenReachable: lazyMocks.retryDocument,

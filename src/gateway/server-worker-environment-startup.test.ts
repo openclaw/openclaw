@@ -25,6 +25,7 @@ import { withPreparedNodeAcknowledgement } from "./server-worker-environment-sta
 import {
   createWorkerStartupRuntime,
   createReadyStartupWorker,
+  provisionStartupWorker,
   workerStartupCredential,
 } from "./server-worker-environment-startup.runtime.test-support.js";
 import { withGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.state.test-support.js";
@@ -36,9 +37,16 @@ import { createWorkerInferenceStore } from "./worker-environments/inference-stor
 import { createNodeWorkerBundleTestNode } from "./worker-environments/node-worker-bundle.test-support.js";
 import * as workerServices from "./worker-environments/service.js";
 
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+
 const DEVICE_ID = "revoked-device";
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
+    switches.nodes = true;
     vi.restoreAllMocks();
     vi.useRealTimers();
     setActiveNodeContexts([]);
@@ -201,45 +209,181 @@ it("composes idle provider maintenance and drains it during shutdown", async () 
   });
 });
 
-it("binds device revocation to the persisted profile settings", async () => {
-  const stateDir = tempDirs.make("openclaw-worker-startup-");
-  await withGatewayWorkerEnvironmentStartupState(stateDir, async () => {
-    const startup = await loadGatewayWorkerEnvironmentStartupState();
-    await createReadyStartupWorker(startup, {
-      environmentId: "device-environment",
-      providerId: DEVICE_WORKER_PROVIDER_ID,
-      profileId: `device:${DEVICE_ID}`,
-      profileSnapshot: { install: "bundle", settings: { device: DEVICE_ID } },
-      ready: {
-        leaseId: "device-lease",
-        nodeDeviceId: DEVICE_ID,
-        credential: workerStartupCredential("device-credential"),
-      },
-    });
-
-    const registry = createEmptyPluginRegistry();
-    const runtime = await createWorkerStartupRuntime(startup, () => registry);
-    const service = runtime.workerEnvironmentService;
-    assert(service, "worker environment service was not created");
-    try {
-      await expect(reconcileDeviceWorker(service, DEVICE_ID)).resolves.toEqual([
-        "device-environment",
-      ]);
-      expect(startup.store.getCredential("device-environment")).toBeUndefined();
-      expect(startup.store.get("device-environment")).toMatchObject({
-        state: "failed",
-        leaseId: null,
-        nodeDeviceId: null,
-        attachedSessionIds: [],
-        destroyRequestedAtMs: expect.any(Number),
-        teardownTerminalState: "failed",
-        lastError: "Worker provider no longer recognizes the lease",
+it.each(["shutdown", "suspend"] as const)(
+  "handles %s with a persisted attached node owner and nodes off",
+  async (action) => {
+    switches.nodes = false;
+    const stateDir = tempDirs.make("openclaw-worker-attached-");
+    await withGatewayWorkerEnvironmentStartupState(stateDir, async () => {
+      const startup = await loadGatewayWorkerEnvironmentStartupState();
+      const providerId = "retained-provider";
+      const environmentId = "attached-node";
+      const leaseId = "lease-attached";
+      const sessionId = "attached-session";
+      const receipt = { version: 1 as const, leaseId, identity: { disk: "original" } };
+      const pending = await provisionStartupWorker(startup, {
+        environmentId,
+        providerId,
+        profileId: "development",
+        profileSnapshot: { settings: {}, executionMode: "worker-turn" },
+        retention: { version: 1, ownerBinding: "a".repeat(64), computeWindowSeconds: 600 },
       });
-    } finally {
-      await service.stop();
-    }
-  });
-});
+      await startup.store.recordResourceReceipt({
+        environmentId,
+        provisionOperationId: pending.provisionOperationId,
+        receipt,
+        assertCurrent: () => {},
+      });
+      await startup.store.transition({
+        environmentId,
+        from: "provisioning",
+        to: "ready",
+        patch: {
+          leaseId,
+          sharedHost: false,
+          nodeDeviceId: DEVICE_ID,
+          sshEndpoint: null,
+          bootstrapReceipt: {
+            bundleHash: "a".repeat(64),
+            openclawVersion: "test",
+            protocolFeatures: [],
+          },
+          credential: workerStartupCredential("ready"),
+        },
+      });
+      const attached = await startup.store.transition({
+        environmentId,
+        from: "ready",
+        to: "attached",
+        patch: {
+          attachedSessionIds: [sessionId],
+          credential: workerStartupCredential("attached", sessionId),
+        },
+      });
+      const registry = createEmptyPluginRegistry();
+      const owner = createPluginRecord({
+        id: "retained-owner",
+        source: "/synthetic/retained-owner/index.js",
+        origin: "bundled",
+        enabled: true,
+        configSchema: false,
+        contracts: { workerProviders: [providerId] },
+      });
+      registry.plugins.push(owner);
+      const pause = vi.fn<NonNullable<WorkerProvider["setRetainedState"]>>(
+        async ({ operation }) => ({
+          claimRevision: "paused",
+          state: "suspended",
+          computeExpiresAtMs: Date.now() + 600_000,
+          operation: { ...operation, phase: "observed" },
+        }),
+      );
+      registry.workerProviders.set(providerId, {
+        pluginId: owner.id,
+        source: owner.source,
+        provider: {
+          id: providerId,
+          requiresNodeEnrollment: true,
+          supportsResourceReceipts: true,
+          supportedExecutionModes: ["worker-turn"],
+          resolveAllocation: async () => ({ leaseId, sharedHost: false }),
+          provision: async () => {
+            throw new Error("unexpected allocation");
+          },
+          inspect: async () => ({
+            status: "active",
+            sharedHost: false,
+            resourceReceipt: receipt,
+            retention: {
+              claimRevision: "active",
+              state: "running",
+              computeExpiresAtMs: Date.now() + 600_000,
+            },
+          }),
+          setRetainedState: pause,
+          destroy: async () => {
+            throw new Error("unexpected destruction");
+          },
+        },
+      });
+      markPluginRegistryActive(registry);
+      const warn = vi.fn();
+      const runtime = await createWorkerStartupRuntime(startup, () => registry, {
+        log: { child: () => ({ info: () => {}, warn }) },
+      });
+      const service = runtime.workerEnvironmentService;
+      assert(service);
+      try {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("remote workspace cleanup"));
+        expect(runtime.bindNodeWorkspaceBindingResolver).toBeUndefined();
+        if (action === "suspend") {
+          await expect
+            .soft(
+              service.suspendRetained({
+                environmentId,
+                expectedOwnerEpoch: attached.ownerEpoch,
+                assertCurrent: () => {},
+              }),
+            )
+            .resolves.toBeUndefined();
+          expect(pause).toHaveBeenCalledOnce();
+          expect(startup.store.get(environmentId)?.retention?.observation?.state).toBe("suspended");
+        }
+      } finally {
+        await expect.soft(service.stop()).resolves.toBeUndefined();
+      }
+      expect(startup.store.get(environmentId)).toMatchObject({
+        leaseId,
+        state: "attached",
+        attachedSessionIds: [sessionId],
+      });
+    });
+  },
+);
+
+it.each([true, false])(
+  "binds device revocation to the persisted profile settings (nodes=%s)",
+  async (nodes) => {
+    switches.nodes = nodes;
+    const stateDir = tempDirs.make("openclaw-worker-startup-");
+    await withGatewayWorkerEnvironmentStartupState(stateDir, async () => {
+      const startup = await loadGatewayWorkerEnvironmentStartupState();
+      await createReadyStartupWorker(startup, {
+        environmentId: "device-environment",
+        providerId: DEVICE_WORKER_PROVIDER_ID,
+        profileId: `device:${DEVICE_ID}`,
+        profileSnapshot: { install: "bundle", settings: { device: DEVICE_ID } },
+        ready: {
+          leaseId: "device-lease",
+          nodeDeviceId: DEVICE_ID,
+          credential: workerStartupCredential("device-credential"),
+        },
+      });
+
+      const registry = createEmptyPluginRegistry();
+      const runtime = await createWorkerStartupRuntime(startup, () => registry);
+      const service = runtime.workerEnvironmentService;
+      assert(service, "worker environment service was not created");
+      try {
+        await expect(reconcileDeviceWorker(service, DEVICE_ID)).resolves.toEqual([
+          "device-environment",
+        ]);
+        expect(startup.store.getCredential("device-environment")).toBeUndefined();
+        expect(startup.store.get("device-environment")).toMatchObject({
+          state: "failed",
+          leaseId: null,
+          nodeDeviceId: null,
+          attachedSessionIds: [],
+          destroyRequestedAtMs: expect.any(Number),
+          teardownTerminalState: "failed",
+          lastError: "Worker provider no longer recognizes the lease",
+        });
+      } finally {
+        await service.stop();
+      }
+    });
+  },
+);
 
 it("composes node desktop control into the worker environment runtime", async () => {
   const stateDir = tempDirs.make("openclaw-worker-node-desktop-startup-");
@@ -308,9 +452,9 @@ it.each([false, true])(
   "verifies the actual checkout before adopting it (source changed: %s)",
   async (changed) => {
     await withPreparedNodeAcknowledgement(await preparedRoot("ack"), async (f) => {
+      await f.register();
       if (changed) {
         await fs.writeFile(path.join(f.prepared.workspaceDir, "source.txt"), "changed source\n");
-        await f.register();
         await f.attach();
         await expect(f.bind()).rejects.toThrow("source does not match its manifest");
         expect(await f.preparedStore.find(f.record.environmentId)).toMatchObject({
@@ -319,7 +463,6 @@ it.each([false, true])(
         });
         return;
       }
-      await f.register();
       await f.attach();
       await f.bind();
       expect(f.received.map((response) => response.ok)).toEqual([true, true]);
@@ -356,7 +499,6 @@ it.each([
     const entered = createDeferredCore();
     const release = createDeferredCore();
     let lookup = 0;
-    // Hold the invoke's lookup after node enumeration captured the original proof.
     f.holdPairing(async () => {
       if (++lookup === 2) {
         entered.resolve();

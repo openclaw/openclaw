@@ -21,7 +21,6 @@ function drawBanner(overrides: Partial<NonNullable<Banner>>) {
       ...overrides,
     },
   });
-  // A cached archived pane paints the banner in its first frame.
   const banner = view.container.querySelector(".agent-chat__disabled-banner")!;
   expect(banner).not.toBeNull();
   const update = (disabledBanner: Banner) =>

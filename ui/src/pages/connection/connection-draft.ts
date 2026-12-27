@@ -66,7 +66,6 @@ export class ConnectionDraft {
   statusHistory: readonly GatewayStatusSample[] = [];
   statusFailed = false;
   systemInfoRequest: DiagnosticRequest | null = null;
-  // Keep the accepted outcome readable through the next poll's pending phase.
   systemInfoRead: Promise<boolean | null> | null = null;
   private sessionKeyBaseline = "";
   private sessionGatewayUrl = "";
@@ -90,7 +89,6 @@ export class ConnectionDraft {
   }
 
   private get isActive() {
-    // Lazy routes can bind before DOM insertion; the binding owns their lifetime.
     return this.gateway.gateway === this.context.gateway;
   }
 
@@ -229,7 +227,6 @@ export class ConnectionDraft {
     const started = isPing ? performance.now() : 0;
     try {
       if (isPing) {
-        // This RPC reads in-memory state; discard its payload and measure only the round trip.
         await scope.client.request(
           "last-heartbeat",
           {},
@@ -273,8 +270,6 @@ export class ConnectionDraft {
       if (!isCurrent()) {
         return;
       }
-      // A denied read is settled, not a transient failure to retry on every poll.
-      // Retain it for this hello; reconnect or refreshed authority may admit it again.
       const denied = isMissingOperatorReadScopeError(error);
       if (denied) {
         this.deniedDiagnostics.add(kind);
@@ -337,7 +332,6 @@ export class ConnectionDraft {
       confirmLabel: t("connection.browser.confirmLabel"),
       danger: true,
     });
-    // A confirmation for one Gateway must never reset a newly selected Gateway.
     if (
       confirmed &&
       this.isActive &&
@@ -374,7 +368,6 @@ export class ConnectionDraft {
       phase: gateway.phase,
       hello: gateway.hello,
       settings: this.settings,
-      /** URL of the live connection; the draft in `settings` may differ until Connect. */
       liveGatewayUrl: live.gatewayUrl,
       secret: this.settings.token || this.password,
       lastError: gateway.lastError,
@@ -386,7 +379,6 @@ export class ConnectionDraft {
       pingSamples: this.pingSamples,
       statusHistory: this.statusHistory,
       statusFailed: this.statusFailed,
-      /** True when the draft differs from the live connection. */
       dirty,
       sessionDirty: this.settings.sessionKey.trim() !== gateway.sessionKey,
       sessionSaved: this.sessionSaved,

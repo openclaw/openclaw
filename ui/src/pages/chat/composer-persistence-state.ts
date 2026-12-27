@@ -16,7 +16,7 @@ import {
   storageTargetForComposer,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import type { DurableChatComposerSnapshot } from "./durable-composer-persistence.ts";
 import type { ChatDraftWithRecall } from "./input-history.ts";
 
@@ -103,8 +103,6 @@ export function isChatComposerOwnerCurrent(
   );
 }
 
-// A canonical create key can arrive before its Incognito roster metadata.
-// The captured privacy fact belongs to this account and conversation only.
 const createdPrivateScopes = new WeakMap<
   ChatComposerScope,
   {
@@ -120,7 +118,7 @@ export function retainCreatedIncognitoComposerScope(
   const owner = captureChatComposerOwner(state);
   createdPrivateScopes.set(state, {
     isCurrent: isCurrent ?? (() => isChatComposerOwnerCurrent(state, owner)),
-    key: storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+    key: storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey)),
   });
 }
 
@@ -129,15 +127,13 @@ export function isIncognitoComposerScope(
   scope: StoredChatOutboxScope,
 ): boolean {
   const created = createdPrivateScopes.get(state);
-  // Keys classify private sessions before roster metadata arrives. A selected
-  // session's metadata must never classify a delayed write to another scope.
   return (
     isIncognitoSessionKey(scope.sessionKey) ||
     Boolean(created && created.key === storedChatOutboxScopeKey(scope) && created.isCurrent()) ||
     Boolean(
       state.selectedChatSessionIncognito &&
       state.sessionKey &&
-      storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)) ===
+      storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey)) ===
         storedChatOutboxScopeKey(scope),
     )
   );
@@ -145,7 +141,7 @@ export function isIncognitoComposerScope(
 
 export function resolveChatComposerDurableScope(
   state: DurableChatComposerPersistenceState,
-  scope: StoredChatOutboxScope = resolveUiConversationIdentity(state, state.sessionKey),
+  scope: StoredChatOutboxScope = resolveStoredUiConversationIdentity(state, state.sessionKey),
 ) {
   const recoveryScope = readOfflineStorageScope(state);
   if (!recoveryScope) {

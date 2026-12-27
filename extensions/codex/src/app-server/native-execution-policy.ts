@@ -27,10 +27,8 @@ type ExecHostOverride = {
   node?: string;
 };
 
-/** Effective execution-host policy for the Codex app-server native tool surface. */
 export type CodexNativeExecutionPolicy = {
   nativeToolSurfaceAllowed: boolean;
-  /** Hidden-child scope resolved from the captured depth and the current configured cap. */
   subagentControlScope?: "children" | "none";
   sandboxed: boolean;
   requestedExecHost: ExecTarget;
@@ -67,7 +65,6 @@ function resolveRunPolicyParams(params: CodexRunAttemptParams, options: RunPolic
     agentId: options.agentId,
     sessionTarget: params.sessionTarget,
     execOverrides: params.execOverrides,
-    // A resolved null sandbox is absence; undefined still requests runtime discovery.
     sandboxAvailable: options.sandbox === null ? false : options.sandbox?.enabled,
     readRuntimeSessionEntry: true,
   };
@@ -80,7 +77,6 @@ export function prepareCodexNativeExecutionPolicyForRun(
   return prepareCodexNativeExecutionPolicy(resolveRunPolicyParams(params, options));
 }
 
-/** Prepare the selected row once; retained checks use its exact execution policy. */
 export async function prepareCodexNativeExecutionPolicy(
   params: Omit<Parameters<typeof resolveCodexNativeExecutionPolicy>[0], "sessionEntry"> & {
     sessionEntry?: SessionEntry | null;
@@ -156,7 +152,6 @@ export async function prepareCodexNativeExecutionPolicy(
     };
     await assertCurrent();
     let owners = 0;
-    // Late relay callbacks and the attempt share the same prepared policy.
     const retain = () => {
       owners++;
       let released = false;
@@ -197,7 +192,6 @@ export async function prepareCodexNativeExecutionPolicy(
   }
 }
 
-/** Projects node execution ownership into the runtime tool factory options. */
 export function resolveCodexNodeExecToolOverrides(
   policy: CodexNativeExecutionPolicy,
 ): { host: "node"; node?: string } | undefined {
@@ -208,10 +202,8 @@ export function resolveCodexNodeExecToolOverrides(
   return { host: "node", ...(node ? { node } : {}) };
 }
 
-/** Resolves node/gateway/sandbox execution ownership from overrides, session, agent, and config. */
 export function resolveCodexNativeExecutionPolicy(params: {
   config?: OpenClawConfig;
-  /** Null carries acknowledged absence from an already selected physical source. */
   sessionEntry: SessionEntry | null;
   sessionKey?: string;
   sessionId?: string;
@@ -226,7 +218,6 @@ export function resolveCodexNativeExecutionPolicy(params: {
   const { agentId, sessionKey } = resolveSessionSelection(params);
   const sessionEntry = params.sessionEntry;
   const sandboxAgentId = parseAgentSessionKey(sessionKey)?.agentId ?? agentId;
-  // Stored overrides follow the captured source; main/non-main classification keeps its run key.
   const sandboxed =
     params.sandboxAvailable === true ||
     (sessionKey && sandboxAgentId
@@ -298,7 +289,6 @@ function resolveSessionSelection(
   };
 }
 
-/** Formats the user-facing explanation shown when native tools are blocked by exec host=node. */
 export function formatCodexNativeNodeExecBlock(params: {
   surface: string;
   reason?: string;

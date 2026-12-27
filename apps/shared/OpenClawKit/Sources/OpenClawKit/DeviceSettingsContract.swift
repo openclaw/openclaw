@@ -71,7 +71,6 @@ public enum DeviceSettingKey: String, CaseIterable, Sendable {
             if self == .appearance, DeviceSettingsAppearance(rawValue: value) == nil { return nil }
             return .string(value)
         default:
-            // WKWebView bridges both numbers and booleans as NSNumber. A numeric 0/1 is not a toggle.
             guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
             return .boolean(number.boolValue)
         }
@@ -134,7 +133,6 @@ public enum DeviceSettingsRequest: Equatable, Sendable {
     case checkForUpdates
     case chromeExtensionSetup(ChromeExtensionSetupAction)
     case chromeExtensionStatus
-    /// Shipped contract-1 request; projects through the same canonical setup owner.
     case installChromeExtension
 
     public init?(body: Any) {
@@ -246,7 +244,6 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
             try values.encodeIfPresent(self.formFactor, forKey: .formFactor)
             try values.encode(self.appVersion, forKey: .appVersion)
             try values.encode(self.appBuild, forKey: .appBuild)
-            // The wire contract requires this key even when no profile is active.
             try values.encode(self.profileName, forKey: .profileName)
             try values.encodeIfPresent(self.modelName, forKey: .modelName)
             try values.encodeIfPresent(self.nodeId, forKey: .nodeId)
@@ -276,7 +273,6 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
         public let keepGatewayRunning: Bool?
         public let keepGatewayRunningAvailable: Bool?
         public let quickChatEnabled: Bool?
-        // The shortcut can be absent on iOS or explicitly unset on Mac.
         public let quickChatShortcut: String??
         public let debugPaneEnabled: Bool?
         public let appearance: DeviceSettingsAppearance?
@@ -455,15 +451,18 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
             public let id: DeviceSettingsPermission
             public let status: DeviceSettingsPermissionStatus
             public let state: OpenClawPermissionState?
+            public let limitedToApps: Bool?
 
             public init(
                 id: DeviceSettingsPermission,
                 status: DeviceSettingsPermissionStatus,
-                state: OpenClawPermissionState? = nil)
+                state: OpenClawPermissionState? = nil,
+                limitedToApps: Bool? = nil)
             {
                 self.id = id
                 self.status = status
                 self.state = state
+                self.limitedToApps = limitedToApps
             }
         }
 

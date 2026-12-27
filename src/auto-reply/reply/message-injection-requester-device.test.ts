@@ -103,14 +103,12 @@ it("withholds the run's device from hooks after another device steers into it", 
     { tool: undefined },
     { agent: undefined },
   ]);
-  // A device-less source is not the run's device either.
   await expect(steerAndObserve("run-steered-by-cli")).resolves.toEqual([
     { tool: undefined },
     { agent: undefined },
   ]);
 });
 
-// Device A starts a run that launches a background exec; its completion runs later as its own turn.
 async function completionOwnerDevice(steeringDevice: string) {
   const startRunId = `run-start-${steeringDevice}`;
   const sessionId = `session-${startRunId}`;

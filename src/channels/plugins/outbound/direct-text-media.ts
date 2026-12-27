@@ -99,8 +99,6 @@ export function createDirectTextMediaOutbound<
       const { mediaUrl, mediaAccess, mediaLocalRoots, mediaReadFile } = ctx;
       return sendDirect(ctx, params.buildMediaOptions, {
         mediaUrl,
-        // Older callers pass local media access as split roots/readFile fields;
-        // normalize them into the newer mediaAccess object before option building.
         mediaAccess:
           mediaAccess ??
           (mediaLocalRoots || mediaReadFile

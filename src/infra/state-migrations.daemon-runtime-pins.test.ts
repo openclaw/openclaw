@@ -5,10 +5,10 @@ import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { readDaemonRuntimePinMigrationPending } from "../daemon/runtime-pin-state.js";
 import {
   type DaemonRuntimePinDatabase,
-  resolveDaemonRuntimePinStorePath,
   withDaemonRuntimePinStore,
 } from "../daemon/runtime-pin-store.js";
 import {
@@ -71,10 +71,7 @@ function seedSource(rows: DaemonRuntimePinRow[]): void {
     }
   });
 }
-function seedTarget(
-  row: DaemonRuntimePinRow,
-  source: string | null = resolveOpenClawStateSqlitePath(env),
-) {
+function seedTarget(row: DaemonRuntimePinRow, source: string | null) {
   withDaemonRuntimePinStore(env, true, (db) => {
     db.prepare("INSERT INTO daemon_runtime_pins VALUES (?, ?, ?)").run(
       row.state_key,
@@ -360,7 +357,6 @@ describe("daemon runtime pin owner migration", () => {
       };
       const preceding = { ...pin, state_key: "daemon-runtime-pin:0" };
       seedSource([preceding, pin]);
-      // A target without a copy receipt has unknown provenance.
       seedTarget(conflicting, null);
       const originalReceipt = receipt();
       const result = await migrateDaemonRuntimePins(env);
@@ -373,7 +369,6 @@ describe("daemon runtime pin owner migration", () => {
   );
 
   it("keeps pins copied without custody authoritative and retires their source rows", async () => {
-    // The copy ran while an older Gateway served; a service rewrite then updated the pin.
     seedSource([pin]);
     copyDaemonRuntimePins(env);
     expectCustody([pin], [pin], "copied");
@@ -406,7 +401,6 @@ describe("daemon runtime pin owner migration", () => {
       expect(interrupted.changes).toEqual([]);
       expect(interrupted.warnings.join("\n")).toContain("interrupted pin retirement");
       expectCustody([pin], [pin], "copied");
-      // Reopening drops the interrupted connection's TEMP trigger, as a restart would.
       closeOpenClawStateDatabaseForTest();
       expect((await migrateDaemonRuntimePins(env)).warnings).toEqual([]);
       expectCustody([], [pin], "complete");

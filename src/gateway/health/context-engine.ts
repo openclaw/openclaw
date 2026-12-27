@@ -1,6 +1,5 @@
 import { listContextEngineQuarantines } from "../../context-engine/registry.js";
 
-/** Projects active context-engine quarantines into the public health shape. */
 export async function buildContextEngineHealthSummary() {
   const quarantined = (await listContextEngineQuarantines()).map((entry) => {
     const summary = {
