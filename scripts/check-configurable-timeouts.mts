@@ -209,12 +209,8 @@ function fixedTimeouts(source: ts.SourceFile) {
         collectOptions(first, keys, seen, properties, include, entries);
       } else if (first && method === (entries ? "entries" : "fromEntries")) {
         collectOptions(first, keys, seen, properties, include, !entries);
-      } else if (
-        entries &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === "filter"
-      ) {
-        const keep = entryFilter(first);
+      } else if (entries && ts.isPropertyAccessExpression(node.expression)) {
+        const keep = node.expression.name.text === "filter" ? entryFilter(first) : undefined;
         collectOptions(
           node.expression.expression,
           keep ? keys : new Set(keys),
