@@ -7716,7 +7716,7 @@ class ChatController internal constructor(
             if (terminal) {
               if (runId == null || activity != null || phase != "result" || awaitingToolHistory()) return
               val shown = selectedActiveRunPresentationState.value.tools ?: return
-              if (shown.owner != owner?.owner || shown.selectionGeneration != chatSelectionGeneration.value || shown.sessionId == null || shown.sessionId != _sessionId.value) return
+              if (shown.owner != owner.owner || shown.selectionGeneration != chatSelectionGeneration.value || shown.sessionId == null || shown.sessionId != _sessionId.value) return
               shown.calls.singleOrNull { it.runId == runId && it.toolCallId == toolCallId && it.isComplete && it.result == null && it.isError == null && !it.exitedNonzero } ?: return
             } else {
               null
