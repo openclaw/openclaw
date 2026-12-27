@@ -29,7 +29,7 @@ import {
   getAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
+import { isDiagnosticsEnabled, runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
@@ -212,13 +212,18 @@ async function runCronIsolatedAgentTurnInTrace(
     };
     const snapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(preparedRuntimeLease.snapshot);
     try {
+      const cronJob = { id: params.job.id, name: params.job.displayName };
+      const ownsHarness = (runId: string) =>
+        getAgentRunContext(runId)?.cronRunsByJobId?.has(cronJob.id) === true;
       const runTurn: typeof withPreparedModelRuntimePluginGenerationScope = (
         generation,
         run,
         borrow,
       ) =>
         preparedRuntimeLease.run(() =>
-          withPreparedModelRuntimePluginGenerationScope(generation, run, borrow),
+          runWithCronJobDiagnostics(cronJob, ownsHarness, () =>
+            withPreparedModelRuntimePluginGenerationScope(generation, run, borrow),
+          ),
         );
       return await runTurn(
         preparedRuntimeLease.pluginGeneration,

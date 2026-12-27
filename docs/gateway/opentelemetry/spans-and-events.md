@@ -53,6 +53,10 @@ WHERE state = 'active' AND query LIKE '/*traceparent=%';
 
 ### Agent and model spans
 
+For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+
+- `openclaw.session_observer.run`
+  - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`

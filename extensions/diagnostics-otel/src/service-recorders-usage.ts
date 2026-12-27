@@ -5,6 +5,7 @@ import type {
   DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
+import { cronJobSpanAttributes } from "./service-attributes.js";
 import { assignOtelContentAttr } from "./service-content-normalization.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import {
@@ -262,7 +263,10 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!runtime.tracesEnabled) {
         return;
       }
-      const spanAttrs: Record<string, string | number> = { ...attrs };
+      const spanAttrs: Record<string, string | number> = {
+        ...attrs,
+        ...cronJobSpanAttributes(privateData.cronJob),
+      };
       runtime.addRunAttrs(spanAttrs, evt);
       if (evt.reason) {
         spanAttrs["openclaw.reason"] = normalizeDiagnosticValue(evt.reason, "unknown");
