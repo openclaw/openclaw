@@ -16,6 +16,7 @@ import {
   modelProviderErrorMessage,
   runModelProviderApiKeyMutation,
   runModelProviderDefaultsMutation,
+  type DefaultsEdit,
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
@@ -306,7 +307,7 @@ export function createModelProviderConfigActions(deps: {
 
   let defaultsSaveLoopActive = false;
   let pendingDefaultsField: ModelDefaultsSaveField = "defaults";
-  let pendingPatches: Partial<DefaultsDraft>[] = [];
+  let pendingPatches: DefaultsEdit[] = [];
 
   function resetDefaultsQueue() {
     pendingPatches = [];
@@ -318,13 +319,10 @@ export function createModelProviderConfigActions(deps: {
     return pendingPatches.length > 0;
   }
 
-  function stageDefaults(
-    patch: Partial<DefaultsDraft>,
-    field: ModelDefaultsSaveField = "defaults",
-  ) {
+  function stageDefaults(edit: DefaultsEdit, field: ModelDefaultsSaveField = "defaults") {
     const current: DefaultsDraft = state.defaultsDraft ?? getConfirmedDefaults();
-    state.defaultsDraft = applyDefaultsPatches(current, [patch]);
-    pendingPatches.push(patch);
+    state.defaultsDraft = applyDefaultsPatches(current, [edit]);
+    pendingPatches.push(edit);
     pendingDefaultsField = field;
     setMessage("defaults", null);
     void saveDefaults(field);
@@ -391,14 +389,25 @@ export function createModelProviderConfigActions(deps: {
         );
         const stillCurrent =
           scope !== null && gateway.isCurrent(scope) && getAgentEpoch() === capturedAgentEpoch;
+        if (settled == null) {
+          if (scope !== null && gateway.client === scope.client) {
+            pendingPatches.unshift(...batchPatches);
+          }
+          break;
+        }
         if (!stillCurrent) {
-          if (pendingPatches.length === 0 && settled != null && state.defaultsDraft === defaults) {
+          if (pendingPatches.length === 0 && state.defaultsDraft === defaults) {
             state.defaultsDraft = null;
           }
           break;
         }
-        if (settled == null) {
-          pendingPatches.unshift(...batchPatches);
+        if (context.runtimeConfig.state.configRecoveryError !== null) {
+          if (pendingError) {
+            setMessage("defaults", pendingError);
+          }
+          if (state.defaultsDraft === defaults) {
+            state.defaultsDraft = null;
+          }
           break;
         }
         if (pendingPatches.length > 0) {

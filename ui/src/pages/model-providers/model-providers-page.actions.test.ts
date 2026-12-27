@@ -539,6 +539,92 @@ describe("ModelProvidersPage mutation presentation", () => {
     }
   });
 
+  it("preserves configRecoveryError for a partially published write even when a newer choice is queued", async () => {
+    const { context, request } = createHarness("main");
+    const { GatewayRequestError } = await import("../../api/gateway.ts");
+    const { createRuntimeConfigCapability } =
+      await import("../../lib/config/runtime-config-capability.ts");
+    const original = request.getMockImplementation()!;
+    const patchCalls: unknown[] = [];
+    const firstPatch = deferred<unknown>();
+    request.mockImplementation(async (method, params) => {
+      if (method === "models.list") {
+        return {
+          models: [
+            {
+              id: "synthetic-model",
+              provider: "openai",
+              name: "Synthetic",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            },
+          ],
+        };
+      }
+      if (method === "config.get") {
+        return {
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/synthetic-model",
+                thinkingDefault: "low",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+          hash: "hash-1",
+          valid: true,
+        };
+      }
+      if (method === "config.patch") {
+        patchCalls.push(params);
+        return firstPatch.promise;
+      }
+      return original(method);
+    });
+    const liveConfig = createRuntimeConfigCapability(context.gateway);
+    (context as { runtimeConfig: unknown }).runtimeConfig = liveConfig;
+
+    try {
+      const page = appendPage(context);
+      await waitForProviders(page);
+
+      const high = page.querySelector<HTMLInputElement>(
+        '.model-providers__defaults [role="radiogroup"] input[value="high"]',
+      )!;
+      const medium = page.querySelector<HTMLInputElement>(
+        '.model-providers__defaults [role="radiogroup"] input[value="medium"]',
+      )!;
+
+      high.click();
+      await waitForSolid(() => expect(patchCalls).toHaveLength(1));
+
+      medium.click();
+      flush();
+
+      firstPatch.reject(
+        new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Partial publication failed to roll back",
+          details: {
+            publication: "partial",
+            rollbackStatus: "not-restored",
+            configPath: "/tmp/openclaw.json",
+          },
+        }),
+      );
+
+      await waitForSolid(() => {
+        expect(liveConfig.state.configRecoveryError).not.toBeNull();
+        expect(liveConfig.state.lastError).not.toBeNull();
+      });
+      await drainPageUpdates(page);
+      expect(patchCalls).toHaveLength(1);
+    } finally {
+      liveConfig.dispose();
+    }
+  });
+
   it.each(["thinking", "fastMode"] as const)(
     "keeps %s controls editable and focused through rejection and retry",
     async (field) => {

@@ -23,22 +23,28 @@ import type {
 
 export type ModelDefaultsSaveField = "thinking" | "fastMode" | "defaults";
 export type ModelRuntimePick = { id: string; base: string };
+export type DefaultsEdit =
+  | Partial<DefaultsDraft>
+  | ((current: DefaultsDraft) => Partial<DefaultsDraft>);
 
 function replaceFirstFallback(fallbacks: string[], model: string | null): string[] {
   return model ? [model, ...fallbacks.slice(1).filter((fallback) => fallback !== model)] : [];
 }
 
 export function modelDefaultsActions(
-  getDefaults: () => DefaultModelSelection & {
+  _getDefaults: () => DefaultModelSelection & {
     runtimeEdits?: Record<string, ModelRuntimeEdit>;
   },
-  stageDefaults: (patch: Partial<DefaultsDraft>, field?: ModelDefaultsSaveField) => void,
+  stageDefaults: (edit: DefaultsEdit, field?: ModelDefaultsSaveField) => void,
 ) {
-  function runtimePatch(model: string, pick?: ModelRuntimePick): Partial<DefaultsDraft> {
+  function runtimePatch(
+    current: DefaultModelSelection & { runtimeEdits?: Record<string, ModelRuntimeEdit> },
+    model: string,
+    pick?: ModelRuntimePick,
+  ): Partial<DefaultsDraft> {
     if (!pick) {
       return {};
     }
-    const current = getDefaults();
     const runtimes = current.runtimes;
     const prior = runtimes?.[model];
     const previous = prior?.id ?? pick.base;
@@ -54,44 +60,49 @@ export function modelDefaultsActions(
       ...(effectivePickerRuntimes ? { pickerRuntimes: effectivePickerRuntimes } : {}),
     };
     return {
-      runtimes: { ...runtimes, [model]: { ...prior, ...changed } },
-      runtimeEdits: { ...current.runtimeEdits, [model]: changed },
+      runtimes: { [model]: { ...prior, ...changed } },
+      runtimeEdits: { [model]: changed },
     };
   }
   return {
     onPrimaryChange: (model: string, runtime?: ModelRuntimePick) => {
-      stageDefaults({
-        ...runtimePatch(model, runtime),
+      stageDefaults((current) => ({
+        ...runtimePatch(current, model, runtime),
         primary: model,
-        fallbacks: getDefaults().fallbacks.filter((fallback) => fallback !== model),
-      });
+        fallbacks: current.fallbacks.filter((fallback) => fallback !== model),
+      }));
     },
     onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => {
-      stageDefaults({
-        ...(model ? runtimePatch(model, runtime) : {}),
-        fallbacks: replaceFirstFallback(getDefaults().fallbacks, model),
-      });
+      stageDefaults((current) => ({
+        ...(model ? runtimePatch(current, model, runtime) : {}),
+        fallbacks: replaceFirstFallback(current.fallbacks, model),
+      }));
     },
     onUtilityChange: (model: string | null) =>
-      stageDefaults({ utilityModel: withModelSettingPrimary(getDefaults().utilityModel, model) }),
+      stageDefaults((current) => ({
+        utilityModel: withModelSettingPrimary(current.utilityModel, model),
+      })),
     onUtilityFallbackChange: (model: string | null) => {
-      const current = getDefaults().utilityModel;
-      const primary = modelSettingPrimary(current);
-      stageDefaults({
-        utilityModel: {
-          ...(primary !== undefined ? { primary } : {}),
-          fallbacks: replaceFirstFallback(modelSettingFallbacks(current), model),
-        },
+      stageDefaults((current) => {
+        const primary = modelSettingPrimary(current.utilityModel);
+        return {
+          utilityModel: {
+            ...(primary !== undefined ? { primary } : {}),
+            fallbacks: replaceFirstFallback(modelSettingFallbacks(current.utilityModel), model),
+          },
+        };
       });
     },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
     onSubagentChange: (model: string | null) => {
-      const current = getDefaults().subagentModel;
-      const fallbacks = typeof current === "object" ? current?.fallbacks : undefined;
-      stageDefaults({
-        subagentModel: fallbacks
-          ? { ...(model !== null ? { primary: model } : {}), fallbacks }
-          : model,
+      stageDefaults((current) => {
+        const subagent = current.subagentModel;
+        const fallbacks = typeof subagent === "object" ? subagent?.fallbacks : undefined;
+        return {
+          subagentModel: fallbacks
+            ? { ...(model !== null ? { primary: model } : {}), fallbacks }
+            : model,
+        };
       });
     },
     onThinkingChange: (level: string) =>
@@ -191,10 +202,11 @@ type ModelProviderConfigMutation = {
 
 export function applyDefaultsPatches(
   base: DefaultsDraft,
-  patches: readonly Partial<DefaultsDraft>[],
+  edits: readonly DefaultsEdit[],
 ): DefaultsDraft {
   const next: DefaultsDraft = { ...base };
-  for (const patch of patches) {
+  for (const edit of edits) {
+    const patch = typeof edit === "function" ? edit(next) : edit;
     const runtimes =
       patch.runtimes || next.runtimes ? { ...next.runtimes, ...patch.runtimes } : undefined;
     const runtimeEdits =

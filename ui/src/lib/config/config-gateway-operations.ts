@@ -728,11 +728,25 @@ export async function patchConfig(
         if (adoptedStatus === "conflict") {
           return "reported-failure";
         }
-      } else if (options.isSuperseded?.()) {
+      }
+      const hasPublicationOutcome =
+        err instanceof GatewayRequestError &&
+        isRecord(err.details) &&
+        (err.details.publication === "partial" || err.details.publication === "complete");
+      const outcome = configMutationFailure(state, err);
+      if (
+        !persisted &&
+        !hasPublicationOutcome &&
+        state.configRecoveryError === null &&
+        outcome.status !== "conflict" &&
+        options.isSuperseded?.()
+      ) {
+        if (outcome.status === "rejected") {
+          options.onValidationRejected?.();
+        }
         state.configAutoSaveStatus = "saving";
         return "superseded-failure";
       }
-      const outcome = configMutationFailure(state, err);
       state.lastError = outcome.message;
       state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
       if (outcome.status === "rejected") {

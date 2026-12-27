@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applyMergePatch } from "../../../../src/config/merge-patch.js";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import {
+  applyDefaultsPatches,
   runModelProviderDefaultsMutation,
   modelProviderErrorMessage,
   modelProviderConfigMutationBlockedReason,
@@ -99,8 +100,8 @@ describe("model provider config patches", () => {
         };
         const actions = modelDefaultsActions(
           () => draft,
-          (patch) => {
-            draft = { ...draft, ...patch };
+          (edit) => {
+            draft = applyDefaultsPatches(draft, [edit]);
           },
         );
         if (field === "primary") {
@@ -147,14 +148,8 @@ describe("model provider config patches", () => {
     };
     const actions = modelDefaultsActions(
       () => draft,
-      (patch) => {
-        draft = {
-          ...draft,
-          ...patch,
-          ...(patch.runtimeEdits || draft.runtimeEdits
-            ? { runtimeEdits: { ...draft.runtimeEdits, ...patch.runtimeEdits } }
-            : {}),
-        };
+      (edit) => {
+        draft = applyDefaultsPatches(draft, [edit]);
       },
     );
     actions.onPrimaryChange("openai/first", { id: "codex", base: "openclaw" });
@@ -190,17 +185,8 @@ describe("model provider config patches", () => {
     };
     const actions = modelDefaultsActions(
       () => draft,
-      (patch) => {
-        draft = {
-          ...draft,
-          ...patch,
-          ...(patch.runtimes || draft.runtimes
-            ? { runtimes: { ...draft.runtimes, ...patch.runtimes } }
-            : {}),
-          ...(patch.runtimeEdits || draft.runtimeEdits
-            ? { runtimeEdits: { ...draft.runtimeEdits, ...patch.runtimeEdits } }
-            : {}),
-        };
+      (edit) => {
+        draft = applyDefaultsPatches(draft, [edit]);
       },
     );
     actions.onFallbackChange("openai/second", { id: "codex", base: "openclaw" });
@@ -218,22 +204,74 @@ describe("model provider config patches", () => {
     });
   });
 
-  it("edits utility defaults without changing the regular model chain", () => {
-    let defaults = readModelProviderConfig({
+  it("replays later runtime and utility-fallback edits against confirmed settings without leaking rejected edits", async () => {
+    const confirmedConfig: Record<string, unknown> = {
       agents: {
         defaults: {
-          model: { primary: "fixture/chat", fallbacks: ["fixture/chat-backup"] },
-          utilityModel: {
-            primary: "fixture/utility",
-            fallbacks: ["fixture/backup", "fixture/last"],
+          model: { primary: "openai/first", fallbacks: ["openai/second"] },
+          utilityModel: { primary: "fixture/confirmed-utility", fallbacks: ["fixture/old-backup"] },
+          models: {
+            "openai/first": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },
+            "openai/second": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },
           },
         },
       },
-    }).defaults;
+    };
+    const confirmed: DefaultsDraft = {
+      ...readModelProviderConfig(confirmedConfig).defaults,
+      ...readModelBehaviorConfig({}),
+    };
+    const laterEdits: Parameters<Parameters<typeof modelDefaultsActions>[1]>[0][] = [];
+    const actions = modelDefaultsActions(
+      () => confirmed,
+      (edit) => {
+        laterEdits.push(edit);
+      },
+    );
+    // Simulate a later runtime change on model B and a utility fallback edit queued after a rejected edit on model A / utility primary.
+    actions.onFallbackChange("openai/second", { id: "codex", base: "openclaw" });
+    actions.onUtilityFallbackChange("fixture/new-backup");
+    const rebuilt = applyDefaultsPatches(confirmed, laterEdits);
+    const patch = await submitDefaults(rebuilt);
+    expect(patch).toMatchObject({
+      agents: {
+        defaults: {
+          models: {
+            "openai/second": { agentRuntime: { id: "codex" }, pickerRuntimes: ["openclaw"] },
+          },
+          utilityModel: {
+            primary: "fixture/confirmed-utility",
+            fallbacks: ["fixture/new-backup"],
+          },
+        },
+      },
+    });
+    expect(
+      (patch.agents as { defaults: { models: Record<string, unknown> } }).defaults.models[
+        "openai/first"
+      ],
+    ).toBeUndefined();
+  });
+
+  it("edits utility defaults without changing the regular model chain", () => {
+    let defaults: DefaultsDraft = {
+      ...readModelProviderConfig({
+        agents: {
+          defaults: {
+            model: { primary: "fixture/chat", fallbacks: ["fixture/chat-backup"] },
+            utilityModel: {
+              primary: "fixture/utility",
+              fallbacks: ["fixture/backup", "fixture/last"],
+            },
+          },
+        },
+      }).defaults,
+      ...readModelBehaviorConfig({}),
+    };
     const actions = modelDefaultsActions(
       () => defaults,
-      (patch) => {
-        defaults = { ...defaults, ...patch };
+      (edit) => {
+        defaults = applyDefaultsPatches(defaults, [edit]);
       },
     );
     actions.onUtilityChange("fixture/next");
@@ -262,11 +300,14 @@ describe("model provider config patches", () => {
         defaults: { utilityModel: { primary: "fixture/utility", fallbacks: ["fixture/backup"] } },
       },
     };
-    let defaults = readModelProviderConfig(config).defaults;
+    let defaults: DefaultsDraft = {
+      ...readModelProviderConfig(config).defaults,
+      ...readModelBehaviorConfig({}),
+    };
     modelDefaultsActions(
       () => defaults,
-      (patch) => {
-        defaults = { ...defaults, ...patch };
+      (edit) => {
+        defaults = applyDefaultsPatches(defaults, [edit]);
       },
     ).onUtilityChange(null);
     expect(
@@ -288,11 +329,14 @@ describe("model provider config patches", () => {
         },
       },
     };
-    let defaults = readModelProviderConfig(config).defaults;
+    let defaults: DefaultsDraft = {
+      ...readModelProviderConfig(config).defaults,
+      ...readModelBehaviorConfig({}),
+    };
     const actions = modelDefaultsActions(
       () => defaults,
-      (patch) => {
-        defaults = { ...defaults, ...patch };
+      (edit) => {
+        defaults = applyDefaultsPatches(defaults, [edit]);
       },
     );
     const saved = async () =>

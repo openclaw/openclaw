@@ -118,16 +118,6 @@ suite.define(() => {
           entries: { main: {} },
         },
       };
-      const lowSavedConfig = {
-        ...initialConfig,
-        agents: {
-          ...initialConfig.agents,
-          defaults: {
-            model: { primary: "openai/gpt-4.1" },
-            thinkingDefault: "low",
-          },
-        },
-      };
       const highSavedConfig = {
         ...initialConfig,
         agents: {
@@ -183,13 +173,9 @@ suite.define(() => {
 
       await gateway.setMethodResponse(
         "config.get",
-        sourceConfigSnapshot(lowSavedConfig, "qa-effort-low"),
+        sourceConfigSnapshot(highSavedConfig, "qa-effort-high"),
       );
-      await gateway.setMethodResponse("config.patch", {
-        ok: true,
-        config: lowSavedConfig,
-        hash: "qa-effort-low",
-      });
+      await gateway.deferNext("config.patch");
       await gateway.resolveDeferred("config.patch", {
         ok: true,
         config: highSavedConfig,
@@ -198,10 +184,33 @@ suite.define(() => {
 
       await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(2);
       const patchesAfterQueued = await gateway.getRequests("config.patch");
-      const secondPatch = JSON.parse(String(requireRecord(patchesAfterQueued[1]?.params).raw));
+      const secondParams = requireRecord(patchesAfterQueued[1]?.params);
+      expect(secondParams.baseHash).toBe("qa-effort-high");
+      const secondPatch = JSON.parse(String(secondParams.raw));
       expect(secondPatch).toMatchObject({
         agents: { defaults: { thinkingDefault: "low" } },
       });
+
+      const acceptedLowConfig = {
+        ...highSavedConfig,
+        agents: {
+          ...highSavedConfig.agents,
+          defaults: {
+            ...highSavedConfig.agents.defaults,
+            thinkingDefault: secondPatch.agents.defaults.thinkingDefault,
+          },
+        },
+      };
+      await gateway.setMethodResponse(
+        "config.get",
+        sourceConfigSnapshot(acceptedLowConfig, "qa-effort-low"),
+      );
+      await gateway.resolveDeferred("config.patch", {
+        ok: true,
+        config: acceptedLowConfig,
+        hash: "qa-effort-low",
+      });
+      await expect.poll(() => lowRadio.isChecked()).toBe(true);
 
       await page.reload();
       await waitForControlUiRoute(page, { routeId: "model-providers" });
