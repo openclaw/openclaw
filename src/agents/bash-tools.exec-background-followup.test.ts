@@ -1422,12 +1422,16 @@ async function startYieldedWait(name: string, commands: string[], signal: AbortS
   expect(await yieldAs(runId)).toEqual({ execWakeArmed: true });
   const draft = { push: vi.fn(), retire: vi.fn(), fail: vi.fn() };
   const sent: Array<string | undefined> = [];
-  const send = async ({ payload, plan }: { payload?: { text?: string }; plan?: unknown }) => {
-    sent.push(payload?.text ?? JSON.stringify(plan));
+  const record = (text: string | undefined) => {
+    sent.push(text);
     return { ok: true, delivered: true };
   };
-  vi.spyOn(replyRoutes, "routeReply").mockImplementation(send as never);
-  const finalRoute = vi.spyOn(replyRoutes, "routePreparedReply").mockImplementation(send as never);
+  vi.spyOn(replyRoutes, "routeReply").mockImplementation(async ({ payload }) =>
+    record(payload.text),
+  );
+  const finalRoute = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockImplementation(async ({ plan }) => record(JSON.stringify(plan)));
   return {
     key,
     runId,
@@ -1622,17 +1626,17 @@ test("a message steered into a waiting turn keeps its own acknowledgment", async
 });
 
 test.for([
-  { sends: "the answer", sourceReplyDeliveryState: "delivered" as const, ending: "retire" },
-  { sends: "nothing", sourceReplyDeliveryState: "missing" as const, ending: "fail" },
+  { first: "partly withheld", second: "delivered", expects: "result-required", ending: "retire" },
+  { first: "partly withheld", second: "missing", expects: "result-required", ending: "fail" },
+  { first: "delivered", second: "pending", expects: "optional", ending: "fail" },
 ] as const)(
-  "after an undelivered result, a message tool that sends $sends ends the card with $ending",
-  async ({ sends, sourceReplyDeliveryState, ending }, { signal }) => {
-    const name = `tool-${ending}`;
-    const wait = await startYieldedWait(name, ["first", "second"], signal);
+  "a $first answer, then a $second message-tool answer, ends the card with $ending",
+  async ({ first, second, expects, ending }, { signal }) => {
+    const wait = await startYieldedWait(`tool-${second}`, ["first", "second"], signal);
     expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
     wait.finalRoute
       .mockResolvedValueOnce({ ok: true, delivered: true })
-      .mockResolvedValueOnce({ ok: true, delivered: false });
+      .mockResolvedValueOnce({ ok: true, delivered: first === "delivered" });
     model.mockImplementationOnce(async (params) => {
       await admitModelTurn(params);
       return {
@@ -1649,33 +1653,15 @@ test.for([
     model.mockImplementationOnce(async (params) => {
       await admitModelTurn(params);
       expectation = params.terminalReplyExpectation;
-      return {
-        payloads: [],
-        meta: { durationMs: 1 },
-        ...(sends === "the answer" ? { didSendViaMessagingTool: true } : {}),
-        sourceReplyDeliveryState,
-      };
+      return { payloads: [], meta: { durationMs: 1 }, sourceReplyDeliveryState: second };
     });
     await wait.exit("second");
     await wait.settled();
     await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
     expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
-    expect(expectation).toBe("required");
+    expect(expectation).toBe(expects);
   },
 );
-
-test("a message-tool answer still in flight ends the card with a warning", async ({ signal }) => {
-  const wait = await startYieldedWait("in-flight", ["only"], signal);
-  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
-  model.mockImplementationOnce(async (params) => {
-    await admitModelTurn(params);
-    return { payloads: [], meta: { durationMs: 1 }, sourceReplyDeliveryState: "pending" };
-  });
-  await wait.exit("only");
-  await wait.settled();
-  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
-  expect(wait.draft.retire).not.toHaveBeenCalled();
-});
 
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
   const wait = await startYieldedWait("sibling", ["only"], signal);

@@ -68,6 +68,10 @@ function shareProgressDraft(
   draft: ProgressContinuationDraft,
   owners: readonly ProgressContinuationCapability["adopt"][],
 ): boolean {
+  const [soleOwner, ...otherOwners] = owners;
+  if (soleOwner && otherOwners.length === 0) {
+    return soleOwner(draft);
+  }
   let holders = owners.length;
   let adopted = false;
   let failure: string | undefined;
