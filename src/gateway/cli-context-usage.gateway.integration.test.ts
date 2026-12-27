@@ -842,6 +842,9 @@ it.for([
           expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject(
             expectedGoal,
           );
+          if (pluginExecution) {
+            await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+          }
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "Rejected CLI proof complete" });
