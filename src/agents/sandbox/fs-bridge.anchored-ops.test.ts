@@ -133,6 +133,23 @@ describe("sandbox fs bridge anchored ops", () => {
     expect(getDockerArg(copyCall![0], 4)).toBe("from.txt");
   });
 
+  it("rejects readDirectory paths that changed after authorization", async () => {
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "nested" });
+    expect(expectedPolicyPath).toBe("/workspace/nested");
+    await expect(
+      bridge.readDirectory({ filePath: "nested", expectedPolicyPath: "/workspace/other" }),
+    ).rejects.toThrow("changed after authorization");
+    const run = mockedExecDockerRaw.getMockImplementation()!;
+    mockedExecDockerRaw.mockImplementation(async (args, options) =>
+      getDockerArg(args, 1) === "readdir"
+        ? dockerExecResult(JSON.stringify([{ name: "child.txt", isDirectory: false }]))
+        : run(args, options),
+    );
+    await expect(bridge.readDirectory({ filePath: "nested", expectedPolicyPath })).resolves.toEqual(
+      [{ name: "child.txt", isDirectory: false }],
+    );
+  });
+
   it("rejects growth after opening the descriptor", async () => {
     const openRootFile = mockedOpenRootFile.getMockImplementation()!;
     mockedOpenRootFile.mockImplementationOnce(async (params) => {

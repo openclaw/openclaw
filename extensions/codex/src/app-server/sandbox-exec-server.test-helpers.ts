@@ -25,6 +25,7 @@ export function createSandboxContext(overrides: {
   workspaceAccess?: SandboxContext["workspaceAccess"];
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
+  readDirectory?: FsBridge["readDirectory"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
@@ -73,6 +74,7 @@ export function createSandboxContext(overrides: {
       readFile: overrides.readFile ?? (async () => Buffer.alloc(0)),
       writeFile: overrides.writeFile ?? (async () => undefined),
       mkdirp: overrides.mkdirp ?? (async () => undefined),
+      readDirectory: overrides.readDirectory,
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,

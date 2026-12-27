@@ -192,7 +192,11 @@ export class SandboxFsPathGuard {
   async resolveReadPolicyTarget(
     target: SandboxResolvedFsPath,
     signal?: AbortSignal,
-  ): Promise<{ policyPath: string; target: SandboxResolvedFsPath }> {
+  ): Promise<{
+    policyPath: string;
+    target: SandboxResolvedFsPath;
+    canonicalHostPath: string;
+  }> {
     const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
     return {
       policyPath: this.policyPathForCanonicalHostIdentity(
@@ -200,6 +204,7 @@ export class SandboxFsPathGuard {
         await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
       ),
       target: resolved.target,
+      canonicalHostPath: resolved.canonicalHostPath,
     };
   }
 

@@ -121,7 +121,7 @@ describe("remote pinned read sources", () => {
         /OpenClaw ID identity key/,
       );
       await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([
-        { name: "status.json", isDirectory: false },
+        { name: "status.json", isDirectory: false, isFile: true },
       ]);
       await contents("openclaw-id/gateway-v2.key", "fixture");
     },
@@ -262,6 +262,20 @@ describe("remote sandbox fs bridge", () => {
       await expect(
         fixture.bridge.resolveCopySourcePolicyPath!({ filePath: "aliasdir" }),
       ).resolves.toBe(path.join(fixture.workspaceDir, "real"));
+      await expect(
+        fixture.bridge.readDirectory!({
+          filePath: "real",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "other"),
+        }),
+      ).rejects.toThrow("changed after authorization");
+      await expect(
+        fixture.bridge.readDirectory!({
+          filePath: "real",
+          expectedPolicyPath: path.join(fixture.workspaceDir, "real"),
+        }),
+      ).resolves.toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "from.txt", isDirectory: false })]),
+      );
     },
   );
 
@@ -377,7 +391,7 @@ describe("remote sandbox fs bridge", () => {
       await expect(createFileExclusive({ filePath, data: payload })).resolves.toBe("created");
       await expect(bridge.readFile({ filePath })).resolves.toEqual(payload);
       await expect(bridge.readDirectory({ filePath: "." })).resolves.toEqual([
-        { name: filePath, isDirectory: false },
+        { name: filePath, isDirectory: false, isFile: true },
       ]);
       await expect(createFileExclusive({ filePath, data: Buffer.alloc(1_048_576) })).resolves.toBe(
         "exists",

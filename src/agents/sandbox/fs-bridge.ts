@@ -149,11 +149,30 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   async readDirectory(
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
-    const { target, canonicalHostPath } = await this.pathGuard.resolveCanonicalReadTarget(
-      this.resolveResolvedPath(params),
-      "list directories",
-      params.signal,
-    );
+    const resolvedPath = this.resolveResolvedPath(params);
+    let target: SandboxResolvedFsPath;
+    let canonicalHostPath: string;
+    if (params.expectedPolicyPath !== undefined) {
+      const resolved = await this.pathGuard.resolveReadPolicyTarget(resolvedPath, params.signal);
+      if (
+        normalizeContainerPathCore(resolved.policyPath) !==
+        normalizeContainerPathCore(params.expectedPolicyPath)
+      ) {
+        throw new Error(
+          `Sandbox directory changed after authorization: ${resolvedPath.containerPath}`,
+        );
+      }
+      target = resolved.target;
+      canonicalHostPath = resolved.canonicalHostPath;
+    } else {
+      const resolved = await this.pathGuard.resolveCanonicalReadTarget(
+        resolvedPath,
+        "list directories",
+        params.signal,
+      );
+      target = resolved.target;
+      canonicalHostPath = resolved.canonicalHostPath;
+    }
     const result = await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind: "readdir",

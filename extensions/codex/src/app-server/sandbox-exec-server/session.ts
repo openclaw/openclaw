@@ -556,6 +556,28 @@ export class CodexSandboxExecSession {
       }));
   }
 
+  private async listAdmittedDirectoryEntries(
+    filePath: string,
+    fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
+    expectedPolicyPath: string,
+  ): Promise<DirectoryEntry[]> {
+    const readDirectory = this.execServer.fsBridge.readDirectory?.bind(this.execServer.fsBridge);
+    if (!readDirectory) {
+      throw new Error(
+        `Cannot recursively copy directory without sandbox directory listing support: ${filePath}`,
+      );
+    }
+    const entries = await readDirectory({
+      filePath,
+      expectedPolicyPath,
+    });
+    return entries.map((entry) => ({
+      fileName: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile === true,
+    }));
+  }
+
   private async removePath(params: JsonValue | undefined): Promise<void> {
     const record = requireObject(params, "fs/remove params");
     const filePath = resolveExecServerPath(requireString(record.path, "path"), "remove path");
@@ -653,17 +675,24 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
+      const entries =
+        readPolicy.expectedPolicyPath !== undefined
+          ? await this.listAdmittedDirectoryEntries(
+              params.sourcePath,
+              params.fsSandboxPolicy,
+              readPolicy.expectedPolicyPath,
+            )
+          : await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
+      for (const entry of entries) {
+        if (!entry.isDirectory && !entry.isFile) {
+          throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
+        }
+      }
       await fsBridge.mkdirp({
         filePath: params.destinationPath,
         pinnedPath: canonicalDestination?.pinnedPath,
       });
-      for (const entry of await this.listDirectoryEntries(
-        params.sourcePath,
-        params.fsSandboxPolicy,
-      )) {
-        if (!entry.isDirectory && !entry.isFile) {
-          throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
-        }
+      for (const entry of entries) {
         await this.copySandboxPath({
           sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
           destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),

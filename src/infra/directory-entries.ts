@@ -18,6 +18,13 @@ export function parseDirectoryEntries(text: string): DirectoryEntry[] {
     if (!record || typeof record.name !== "string" || typeof record.isDirectory !== "boolean") {
       throw new Error("Invalid sandbox directory entry.");
     }
-    return { name: record.name, isDirectory: record.isDirectory };
+    const parsed: DirectoryEntry = {
+      name: record.name,
+      isDirectory: record.isDirectory,
+    };
+    if (typeof record.isFile === "boolean") {
+      parsed.isFile = record.isFile;
+    }
+    return parsed;
   });
 }
