@@ -597,7 +597,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
-  let fallbackBoundary = false;
+  let fallbackBoundary: "usage" | "message" | undefined;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
   let pendingNewAssistantStream = false;
@@ -1810,7 +1810,7 @@ export async function runAcpHarnessAttempt(params: {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
           contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
           if (event.tag === "usage_update" && params.agent === "antigravity") {
-            fallbackBoundary = true;
+            fallbackBoundary ??= "usage";
           }
           const status = event.compaction?.status;
           if (status && (status === "in_progress") !== compacting) {
@@ -1861,7 +1861,7 @@ export async function runAcpHarnessAttempt(params: {
             return;
           }
           if (event.stream === "thought") {
-            fallbackBoundary = true;
+            fallbackBoundary = "message";
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
@@ -1878,11 +1878,12 @@ export async function runAcpHarnessAttempt(params: {
             );
             if (segmentText && !sameIdentifiedSegment) {
               const previousId = segmentMessageId ?? heldNotice?.messageId;
-              if (event.messageId && previousId && event.messageId !== previousId) {
+              const changedId = event.messageId && previousId && event.messageId !== previousId;
+              if (changedId || fallbackBoundary) {
                 finishSegment();
-                heldNotice = null;
-              } else if (fallbackBoundary) {
-                finishSegment();
+                if (changedId || fallbackBoundary !== "usage") {
+                  heldNotice = null;
+                }
               }
             }
             if (toolBoundaryPending) {
@@ -1899,7 +1900,7 @@ export async function runAcpHarnessAttempt(params: {
                 }
               }
             }
-            fallbackBoundary = false;
+            fallbackBoundary = undefined;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
@@ -1910,7 +1911,7 @@ export async function runAcpHarnessAttempt(params: {
             }
           }
         } else {
-          fallbackBoundary = true;
+          fallbackBoundary = "message";
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }

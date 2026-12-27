@@ -3621,7 +3621,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   async function streamNotice(
     text: string | string[],
     splitBefore?: string,
-    messageIds?: (string | undefined)[],
+    boundary?: (string | undefined)[] | "thought" | "usage and thought",
   ) {
     const onPartialReply = vi.fn();
     streamMock.consume.mockImplementation(
@@ -3630,13 +3630,25 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         const chunks = typeof text === "string" ? text.split(/(?=\s)/) : text;
         for (const [index, chunk] of chunks.entries()) {
           if (chunk === splitBefore || (Array.isArray(text) && index > 0)) {
-            await params.onEvent?.(usageUpdate(100));
+            if (boundary !== "thought") {
+              await params.onEvent?.(usageUpdate(100));
+            }
+            if (typeof boundary === "string") {
+              await params.onOutputEvent?.({
+                type: "text_delta",
+                stream: "thought",
+                text: "Thinking.",
+              });
+              if (boundary === "usage and thought") {
+                await params.onEvent?.(usageUpdate(100));
+              }
+            }
           }
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
             text: chunk,
-            ...(messageIds?.[index] ? { messageId: messageIds[index] } : {}),
+            ...(Array.isArray(boundary) && boundary[index] ? { messageId: boundary[index] } : {}),
           });
         }
         return { sawOutput: true, terminalStatus: "completed" };
@@ -3687,22 +3699,27 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
+  const examplePrefix = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
+  const exampleCode = " INVALID_ARGUMENT (code 400): Check the request.";
+  it.each(["thought", "usage and thought"] as const)(
+    "separates executor examples across %s",
+    async (boundary) => {
+      const { result } = await streamNotice([examplePrefix, exampleCode], undefined, boundary);
+      expect(result.terminal.kind).toBe("ok");
+      expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode]);
+    },
+  );
+
   it("keeps executor examples in distinct messages separate", async () => {
-    const messages = [
-      executor + "transport error (InvalidArgument, HTTP 400): One example is:",
-      " INVALID_ARGUMENT (code 400): Check the request.",
-    ];
-    const { result } = await streamNotice(messages, undefined, ["0", "1"]);
+    const { result } = await streamNotice([examplePrefix, exampleCode], undefined, ["0", "1"]);
     expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([messages.join("\n\n")]);
+    expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode]);
   });
 
   it("does not join executor examples across a silent reply", async () => {
-    const first = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
-    const second = " INVALID_ARGUMENT (code 400): Check the request.";
-    const { result } = await streamNotice([first, "NO_REPLY", second]);
+    const { result } = await streamNotice([examplePrefix, "NO_REPLY", exampleCode]);
     expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([first + "\n\n" + second]);
+    expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode]);
   });
 
   it.each([invalid, exhausted])(
@@ -3715,11 +3732,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   );
 
   it("retains the first message ID across anonymous whitespace", async () => {
-    const first = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
-    const second = "INVALID_ARGUMENT (code 400): Check the request.";
-    const { result } = await streamNotice([first, " ", second], undefined, ["0", undefined, "1"]);
+    const { result } = await streamNotice(
+      [examplePrefix, " ", exampleCode.trimStart()],
+      undefined,
+      ["0", undefined, "1"],
+    );
     expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([first + "\n\n" + second]);
+    expect(result.assistantTexts).toEqual([examplePrefix + "\n\n" + exampleCode.trimStart()]);
   });
 
   it("classifies a fresh coded warning after a usage update without a newline", async () => {
