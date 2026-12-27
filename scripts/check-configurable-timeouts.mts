@@ -919,9 +919,12 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         ? 0
         : -1;
     }
-    const axios =
-      origin?.module === "axios" ||
-      (ts.isIdentifier(owner ?? callee) && (owner ?? callee).getText(source) === "axios");
+    const receiver = owner ?? callee;
+    const axios = origin
+      ? origin.module === "axios" && origin.method === undefined
+      : ts.isIdentifier(receiver) &&
+        receiver.text === "axios" &&
+        !checker.getSymbolAtLocation(receiver);
     if (owner) {
       if (/^(?:post|put|patch)(?:Form)?$/u.test(method)) {
         return ts.isPropertyAccessExpression(owner) && owner.name.text === "request" ? 1 : 2;

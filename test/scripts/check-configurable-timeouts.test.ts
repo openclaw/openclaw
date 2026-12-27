@@ -26,6 +26,19 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    [
+      "ts",
+      "serialize-import",
+      'import {toFormData} from "axios";toFormData({timeout:5000})',
+      false,
+    ],
+    [
+      "ts",
+      "serialize-alias",
+      'import {toFormData as axios} from "axios";axios({timeout:5000})',
+      false,
+    ],
+    ["ts", "default-alias", 'import {default as api} from "axios";api({timeout:5000})', true],
     ["ts", "import-spawn", "import { spawn } from 'bun';spawn({cmd,timeout:5000});", true],
     [
       "ts",
