@@ -82,7 +82,10 @@ export async function resolveContinuedUserMessage(
   const history = limitHistoryTurns(
     session.buildSessionContext().messages,
     getHistoryLimitFromSessionKey(target.sessionKey, cfg),
-  ).filter((message) => message.role === "user" || message.role === "assistant");
+  ).filter(
+    (message) =>
+      message.role === "user" || (message.role === "assistant" && message.stopReason !== "toolUse"),
+  );
   const current = entries.at(-1)?.entry.body;
   let cursor = history.length;
   for (let i = entries.length - 2; i >= 0; i--) {

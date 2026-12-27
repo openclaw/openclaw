@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   buildAgentMessageFromConversationEntries,
@@ -14,6 +15,7 @@ import {
   registerAgentCommandCompactionTestHooks,
   requireCompactionStorePath,
 } from "../agent-command.compaction.test-support.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 const { appendTranscriptMessage, loadSessionEntry, loadTranscriptEvents, replaceSessionEntry } =
   compactionTestRuntime;
 registerAgentCommandCompactionTestHooks();
@@ -128,11 +130,24 @@ it.each([
   ["Name a fruit.", "Name another."],
   ["Name a tropical fruit.", expect.stringContaining("Name a tropical fruit.")],
 ])("checks the earlier question before omitting client history: %s", async (question, expected) => {
-  const sessionKey = "agent:main:openai-user:fruit";
-  state.runAgentAttemptMock.mockImplementationOnce(async ({ sessionId }) =>
-    makeCompactionResult({ sessionId, text: "Mango.", runner: "cli" }),
-  );
-  await agentCommand({ sessionKey, message: "Name a fruit." });
+  const target = {
+    agentId: "main",
+    sessionKey: "agent:main:openai-user:fruit",
+    sessionId: "fruit",
+    storePath: requireCompactionStorePath(),
+  };
+  await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+  for (const message of [
+    makeUserMessage("Name a fruit.", Date.now()),
+    makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "lookup", name: "read", arguments: { path: "fruit.txt" } }],
+    }),
+    makeTextToolResult("lookup", "read", "Mango, Apple", false, Date.now()),
+    makeAgentAssistantMessage({ content: [{ type: "text", text: "Mango." }] }),
+  ]) {
+    await appendTranscriptMessage(target, { message });
+  }
 
   const clientConversation = [
     { role: "user", entry: { sender: "User", body: question } },
@@ -140,12 +155,12 @@ it.each([
     { role: "user", entry: { sender: "User", body: "Name another." } },
   ] satisfies ConversationEntry[];
   await agentCommand({
-    sessionKey,
+    sessionKey: target.sessionKey,
     message: buildAgentMessageFromConversationEntries(clientConversation),
     clientConversation,
   });
 
-  expect(state.runAgentAttemptMock.mock.calls.at(-1)?.[0]).toMatchObject({
+  expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
     body: expected,
     transcriptBody: expected,
   });
