@@ -140,6 +140,47 @@ it.each(["refusal", "output_text"] as const)(
   },
 );
 
+it.each([
+  { type: "response.content_part.done", part: { type: "output_text", text: "First." } },
+  { type: "response.content_part.done", part: { type: "refusal", refusal: "First." } },
+  { type: "response.output_text.done", text: "First." },
+  { type: "response.refusal.done", refusal: "First." },
+])("preserves arrival order before text finalization: %j", async (snapshot) => {
+  const answer = wireMessage("answer", "First.");
+  const thinking = { type: "reasoning", id: "plan", summary: [] };
+  const done = { ...snapshot, output_index: 0, item_id: "answer", content_index: 0 };
+  const live = {
+    type: "response.reasoning_text.delta",
+    output_index: 1,
+    item_id: "plan",
+    delta: "live",
+  };
+  for (const liveFirst of [true, false]) {
+    const { output, emitted } = await runResponses([
+      outputItem("added", { ...answer, content: [] }, 0),
+      outputItem("added", thinking, 1),
+      {
+        type: "response.content_part.done",
+        output_index: 0,
+        part: { type: "output_text", text: "" },
+      },
+      { ...done, output_index: 2, item_id: "unknown" },
+      ...(liveFirst ? [live, done] : [done, live]),
+      outputItem("done", answer, 0),
+      outputItem("done", thinking, 1),
+      completedResponse("resp", []),
+    ]);
+    expect(emitted.filter((e) => e.type === "thinking_delta").map((e) => e.delta)).toEqual([
+      "live",
+    ]);
+    expect(emitted.filter((e) => e.type === "text_delta")).toEqual([]);
+    expect(emitted.filter((e) => e.type === "text_end").map((e) => e.content)).toEqual(["First."]);
+    expect(
+      output.diagnostics?.filter((e) => e.type === "provider_response_buffered") ?? [],
+    ).toHaveLength(liveFirst ? 0 : 1);
+  }
+});
+
 it.each([false, true])(
   "uses a populated item as a bound only before live output (live=%s)",
   async (live) => {
@@ -169,10 +210,16 @@ it.each([false, true])(
 
 it.each([
   { source: "item", text: "\n", buffered: false },
-  { source: "part", text: " \n", buffered: false },
-  { source: "part", text: "plan", buffered: true },
+  { source: "response.reasoning_summary_part.added", text: " \n", buffered: false },
+  { source: "response.reasoning_summary_part.added", text: "plan", buffered: true },
+  { source: "response.reasoning_summary_part.done", text: "plan", buffered: true },
+  { source: "response.reasoning_summary_text.done", text: "plan", buffered: true },
+  { source: "response.reasoning_text.done", text: "plan", buffered: true },
+  { source: "response.reasoning_text.done", text: " \n", buffered: false },
+  { source: "response.content_part.done", text: "plan", buffered: true },
+  { source: "response.content_part.added", text: "plan", buffered: true },
 ])(
-  "classifies reasoning $source seed before live text (buffered=$buffered)",
+  "classifies reasoning $source before live text (buffered=$buffered)",
   async ({ source, text, buffered }) => {
     const summary = { type: "summary_text", text };
     const item = {
@@ -180,11 +227,15 @@ it.each([
       id: "reasoning",
       summary: source === "item" ? [summary] : [],
     };
+    const part = source.includes("content_part") ? { type: "reasoning_text", text } : summary;
+    const snapshot = {
+      type: source,
+      output_index: 0,
+      ...(source.includes("_part.") ? { part } : { text }),
+    };
     const { output } = await runResponses([
       outputItem("added", item),
-      ...(source === "part"
-        ? [{ type: "response.reasoning_summary_part.added", output_index: 0, part: summary }]
-        : []),
+      ...(source === "item" ? [] : [snapshot]),
       outputItem("done", item),
       outputItem("added", { type: "message", id: "answer", content: [] }, 1),
       { type: "response.output_text.delta", output_index: 1, item_id: "answer", delta: "live" },

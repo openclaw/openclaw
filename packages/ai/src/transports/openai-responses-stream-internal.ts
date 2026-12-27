@@ -59,6 +59,7 @@ import {
 } from "./openai-responses-stream-terminal-internal.js";
 import type {
   CompletedResponse,
+  OpenAIResponsesStreamEvent,
   ResponsesStreamOptions,
   ResponsesStreamOutputMessage,
 } from "./openai-responses-stream-types-internal.js";
@@ -67,7 +68,7 @@ import { iterateModelStream, transportAbortError } from "./transport-stream-shar
 export type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
 
 function hasSeededText(part: unknown): boolean {
-  if (!isRecord(part)) {
+  if (!isRecord(part) || (part.type !== "refusal" && !isResponsesTextContentPartType(part.type))) {
     return false;
   }
   const text = part.type === "refusal" ? part.refusal : part.text;
@@ -80,6 +81,29 @@ function hasSeededReasoning(part: unknown): boolean {
 
 function hasSeededParts(parts: unknown, hasOutput: (part: unknown) => boolean): boolean {
   return Array.isArray(parts) && parts.some(hasOutput);
+}
+
+function snapshotSlot(event: OpenAIResponsesStreamEvent): "thinking" | "text" | undefined {
+  switch (event.type) {
+    case "response.content_part.added":
+    case "response.content_part.done":
+      if (event.part?.type === "reasoning_text") {
+        return hasSeededReasoning(event.part) ? "thinking" : undefined;
+      }
+      return hasSeededText(event.part) ? "text" : undefined;
+    case "response.reasoning_summary_part.added":
+    case "response.reasoning_summary_part.done":
+      return hasSeededReasoning(event.part) ? "thinking" : undefined;
+    case "response.reasoning_summary_text.done":
+    case "response.reasoning_text.done":
+      return hasSeededReasoning(event) ? "thinking" : undefined;
+    case "response.output_text.done":
+      return typeof event.text === "string" && event.text.length > 0 ? "text" : undefined;
+    case "response.refusal.done":
+      return typeof event.refusal === "string" && event.refusal.length > 0 ? "text" : undefined;
+    default:
+      return undefined;
+  }
 }
 
 export async function processResponsesStream<TApi extends Api>(
@@ -344,6 +368,10 @@ export async function processResponsesStream<TApi extends Api>(
       if (rejectedToolCall && !isResponsesTerminalEventType(event.type) && event.type !== "error") {
         continue;
       }
+      const snapshot = snapshotSlot(event);
+      if (snapshot && outputSlots.resolve(event, snapshot)) {
+        outputs.observeSnapshot();
+      }
       if (event.type === "response.created") {
         output.responseId = event.response.id;
       } else if (event.type === "response.output_item.added") {
@@ -395,9 +423,6 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.summary = slot.item.summary || [];
-        if (hasSeededReasoning(event.part)) {
-          outputs.observeSnapshot();
-        }
         slot.item.summary.push(event.part);
       } else if (
         event.type === "response.reasoning_summary_text.delta" ||
@@ -435,9 +460,6 @@ export async function processResponsesStream<TApi extends Api>(
           event.part.type === AZURE_RESPONSES_TEXT_CONTENT_PART_TYPE ||
           event.part.type === "refusal"
         ) {
-          if (hasSeededText(event.part)) {
-            outputs.observeSnapshot();
-          }
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {
