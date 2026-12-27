@@ -364,6 +364,28 @@ describe("CronService failure alerts", () => {
       { failureAlert: undefined },
     ));
 
+  it.each(["role-denies", "sign-in-ended"] as const)(
+    "keeps the action and bounded detail on a %s refusal webhook",
+    (cause) =>
+      withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Refusal", {
+          failureAlert: { mode: "webhook", to: "https://example.invalid/alerts" },
+        });
+        const error =
+          operatorRefusalText(cause, "run this automation") + " | diagnostic=account-session-ended";
+        await runJob(job, 1, { status: "error", error });
+        const text = alertCallArg(sendCronFailureAlert).text;
+        expect(text).toContain(" | diagnostic=account-session-ended");
+        if (cause === "role-denies") {
+          expect(text).toContain(`Last error: ${error}`);
+        } else {
+          expect(text).toContain("Last error: OpenClaw did not run this automation.");
+          expect(text).toContain("restore the owner's access");
+          expect(text).not.toContain("send your message again");
+        }
+      }),
+  );
+
   it("keeps permanent-auth webhook diagnostics unchanged", () =>
     withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
       const job = await addJob("Webhook report", {

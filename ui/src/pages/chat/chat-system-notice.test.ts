@@ -289,6 +289,20 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
   expect(render([missed], [])).toMatchObject([
     { kind: "notice", failure: true, text: "“Inventory check” couldn’t start" },
   ]);
+  const report = {
+    ...completion,
+    content:
+      'Automation "Inventory check" failed: Yesterday’s import failed. Running again can repeat work.',
+  };
+  expect(render([report], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
+  const partial = {
+    ...completion,
+    idempotencyKey: "cron-failure-alert:prestart:cron:inventory:1",
+    content: 'Automation "Inventory check" failed\nThe trigger ran. Running again can repeat work.',
+  };
+  expect(render([partial], [])).toMatchObject([
+    { kind: "notice", failure: true, description: expect.stringContaining("The trigger ran.") },
+  ]);
   const alert = { ...message, idempotencyKey: "cron-failure-alert:inventory:1" };
   expect(render([completion], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
   expect(render([alert], [])).toMatchObject([
@@ -312,6 +326,24 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
+  const chatOnly = operatorRefusalGuidance("sign-in-ended");
+  expect(
+    JSON.stringify(
+      render([{ ...alert, content: `Automation "Daily digest" failed\n${chatOnly}` }], []),
+    ),
+  ).not.toContain("send your message again");
+  const catalog = operatorRefusalGuidance("automation-owner-catalog-unavailable");
+  expect(
+    render(
+      [
+        {
+          ...alert,
+          content: `Automation "Daily digest" failed\n${catalog}\nGateway diagnostic: model.invalid:1234`,
+        },
+      ],
+      [],
+    ),
+  ).toMatchObject([{ description: catalog }]);
   const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
   expect(
     render(

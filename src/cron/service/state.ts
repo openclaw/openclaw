@@ -56,6 +56,7 @@ import type {
 export type { CronAddOptions } from "./job-options.types.js";
 
 type CronEventContext = {
+  ownerNotice?: string;
   runNotStarted?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
@@ -297,6 +298,7 @@ export type CronServiceDeps = {
       }
   >;
   sendCronWebhook?: (params: {
+    readFailureGuidance?: () => string | undefined;
     job: CronJob;
     event: CronEvent;
     abortSignal: AbortSignal;

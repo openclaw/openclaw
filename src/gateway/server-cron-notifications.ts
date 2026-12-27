@@ -22,6 +22,7 @@ import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
+import { cronOperatorRecoveryGuidance } from "../cron/operator-source-error.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
@@ -427,6 +428,7 @@ async function postCronWebhook(params: {
 }
 
 export async function sendGatewayCronWebhook(params: {
+  readFailureGuidance?: () => string | undefined;
   event: CronEvent;
   job: CronJob;
   abortSignal?: AbortSignal;
@@ -458,7 +460,12 @@ export async function sendGatewayCronWebhook(params: {
           webhookUrl,
           webhookToken: normalizeOptionalString(params.webhookToken),
           ssrfPolicy: params.ssrfPolicy,
-          payload: buildCronFinishedWebhookPayload(event, params.job),
+          payload: buildCronFinishedWebhookPayload(
+            params.readFailureGuidance
+              ? { ...event, failureGuidance: params.readFailureGuidance() }
+              : event,
+            params.job,
+          ),
           signal: params.abortSignal,
           deadlineAtMs: params.deadlineAtMs,
           onDeliveryState: publish,
@@ -665,6 +672,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  ownerNotice?: string;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -705,17 +713,28 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const { error } = params.evt;
+      const recovery =
+        error === "cron: job disabled before launch" ||
+        error === "cron: queued job schedule changed or was disabled"
+          ? "The main task did not start: the schedule changed or the automation was disabled. Check the schedule and re-enable it if needed."
+          : (params.ownerNotice ?? cronOperatorRecoveryGuidance(error));
+      const guidance =
+        [recovery, params.evt.failureGuidance].filter(Boolean).join("\n") ||
+        (params.runNotStarted
+          ? "The main task did not start. Check Automation history for the recorded outcome."
+          : "Check Automation history for the recorded reason.");
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
         jobId: job.id,
         runStartedAt: params.evt.runAtMs,
+        idempotencyKey: `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`,
         conversation: { sessionKey },
         payloads: [
           {
             text: redactSensitiveText(
-              `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
+              `Automation "${job.name}" ${params.evt.status === "skipped" ? "skipped" : "failed"}\n${guidance}`,
             ),
           },
         ],
@@ -753,7 +772,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   }
 
   if (completionWebhookUrl && (completionSummary || params.evt.completionStatus === "failed")) {
-    const payload = buildCronFinishedWebhookPayload(redactedWebhookEvent, params.job);
+    const { failureGuidance: _guidance, ...completionEvent } = redactedWebhookEvent;
+    const payload = buildCronFinishedWebhookPayload(completionEvent, params.job);
     void runWithGatewayIndependentRootWorkContinuation(
       () =>
         postCronWebhook({

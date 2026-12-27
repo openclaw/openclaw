@@ -17,6 +17,7 @@ import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
+  automationRefusalGuidance,
   operatorRefusalGuidance,
   readOperatorRefusalCause,
 } from "../../gateway/operator-refusal.js";
@@ -32,7 +33,7 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { cronFailureDetailLines, cronFailureGuidance } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
@@ -49,6 +50,7 @@ import type {
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
+  CronTriggerEvalOutcome,
 } from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
@@ -618,6 +620,7 @@ function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTra
 }
 
 function buildFailureAlertPayload(params: {
+  failureGuidance?: string;
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
@@ -663,12 +666,23 @@ function buildFailureAlertPayload(params: {
           timeZone: resolveUserTimezone(params.userTimezone),
         })
       : undefined;
+  const webhookError =
+    refusal && params.route.mode === "webhook"
+      ? params.error?.replace(
+          operatorRefusalGuidance(refusal),
+          automationRefusalGuidance(refusal, "diagnostic"),
+        )
+      : params.error;
   const detailLines =
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
-          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
-          `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+          ...(refusal ? [automationRefusalGuidance(refusal)] : []),
+          ...(params.status === "skipped" && params.failureGuidance && !params.error?.trim()
+            ? []
+            : [
+                `${detailLabel}: ${truncateUtf16Safe(webhookError?.trim() || "unknown reason", 200)}`,
+              ]),
         ]
       : params.localProviderUnavailable
         ? [
@@ -679,7 +693,7 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : refusal
-          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
+          ? [`Cause: ${refusal}`, automationRefusalGuidance(refusal)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,
@@ -699,6 +713,7 @@ function buildFailureAlertPayload(params: {
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
+    ...(params.failureGuidance ? [params.failureGuidance] : []),
     ...detailLines,
     ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
       ? [ONE_TIME_RUN_ENDED]
@@ -984,6 +999,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
+    failureGuidance?: string;
     previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -1040,13 +1056,17 @@ function maybeEmitFailureAlert(
               ...cronFailureDetailLines("auth_permanent"),
               ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
+              ...(params.failureGuidance ? [params.failureGuidance] : []),
             ]
           : [
-              `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              `⚠️ Automation "${params.job.name || params.job.id}" ${params.failureGuidance ? "failed" : "could not run"}: no account is signed in for its model.`,
               terminal
-                ? "This one-time run has ended; sign in, then run it again."
+                ? params.failureGuidance
+                  ? "This one-time run has ended."
+                  : "This one-time run has ended; sign in, then run it again."
                 : "It stays scheduled and runs again by itself once an account is signed in.",
               AUTH_INVALID_TOKEN_USER_TEXT,
+              ...(params.failureGuidance ? [params.failureGuidance] : []),
             ]
         ).join("\n"),
       });
@@ -1098,6 +1118,7 @@ function maybeEmitFailureAlert(
     ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
+      failureGuidance: params.failureGuidance,
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
@@ -1130,9 +1151,6 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
-  }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
@@ -1163,6 +1181,8 @@ export function finalizeCronFailureNotifications(
       status: "ok" | "error" | "skipped";
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
+      triggerEval?: CronTriggerEvalOutcome;
+      executionStarted?: boolean;
       errorClassification?: CronRunErrorClassification;
       interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
@@ -1211,6 +1231,7 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
+      failureGuidance: cronFailureGuidance(params.result),
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

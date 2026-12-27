@@ -1644,6 +1644,51 @@ describe("cron webhook optional output", () => {
     });
   });
 
+  it.each([true, false])(
+    "reports the same partial failure without duplicating a shared webhook (shared: %s)",
+    async (shared) => {
+      const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+        status: "delivered",
+      }));
+      const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+        async () => undefined,
+      );
+      const h = await createHarness({
+        evaluateCronTrigger: async () => evaluated(true),
+        runIsolatedAgentJob: async () => ({
+          status: "error",
+          error: "preflight failed",
+          executionStarted: false,
+          hadPotentialSideEffects: true,
+        }),
+        sendCronWebhook,
+        sendCronFailureAlert,
+      });
+      const to = "https://example.invalid/hook";
+      const job = await h.cron.add(
+        watcher({
+          delivery: { mode: "webhook", to },
+          failureAlert: { mode: "webhook", to: shared ? to : `${to}/alert`, after: 1 },
+        }),
+      );
+      await runWhenDue(h.cron, job.id);
+      expect(sendCronWebhook).toHaveBeenCalledOnce();
+      const event = sendCronWebhook.mock.calls[0]?.[0].event;
+      expect(event).toMatchObject({
+        triggerFired: true,
+        failureGuidance: expect.stringMatching(
+          /trigger ran.*did not start.*may have made changes.*not retried.*repeat/i,
+        ),
+      });
+      expect(sendCronFailureAlert).toHaveBeenCalledTimes(shared ? 0 : 1);
+      if (!shared) {
+        expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+          event?.failureGuidance,
+        );
+      }
+    },
+  );
+
   it("does not deliver a skip before execution as output", async () => {
     const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, summary: "ran" }));
     const sendCronWebhook = vi.fn(async () => ({ status: "delivered" as const }));

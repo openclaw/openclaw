@@ -146,6 +146,7 @@ export type CronEvent = {
   runId?: string;
   nextRunAtMs?: number;
   triggerFired?: boolean;
+  failureGuidance?: string;
 } & CronRunTelemetry;
 
 export type CronRunDiagnosticSeverity = CronRunDiagnostic["severity"];
@@ -183,6 +184,7 @@ export type CronAuthRecovery =
   | { kind: "oauth"; provider: string | null; reason: OAuthRefreshFailureReason };
 
 export type CronRunOutcome = {
+  ownerNotice?: string;
   agentTerminal?: AgentTerminalSnapshot;
   status: CronRunStatus;
   error?: string;

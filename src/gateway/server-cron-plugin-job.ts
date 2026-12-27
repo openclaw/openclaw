@@ -90,6 +90,7 @@ export function toCronBroadcastEvent(evt: CronEvent) {
     job: eventJob,
     summary: _summary,
     diagnostics: _diagnostics,
+    failureGuidance: _failureGuidance,
     agentTerminal: _agentTerminal,
     delivery: _delivery,
     ...event

@@ -10,7 +10,10 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { cronFailureGuidance } from "../cron/failure-notification-text.js";
+import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
+import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
 import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
@@ -24,6 +27,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -224,20 +228,136 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    { name: "fired trigger", status: "error", triggerFired: true, notice: true },
+    {
+      name: "window closed after firing",
+      status: "skipped",
+      triggerFired: true,
+      summary: "Outside this automation's active hours",
+      notice: true,
+      expected: /outside this automation's active hours.*trigger ran/is,
+    },
+    {
+      name: "wrapped refusal",
+      status: "error",
+      error:
+        new CronOperatorSourceError(new OperatorRefusalError("role-denies")).message +
+        " | model.invalid:1234",
+      notice: true,
+      expected: /add the permission to your role/i,
+    },
+    {
+      name: "serialized refusal",
+      status: "error",
+      error: String(new CronOperatorSourceError(new OperatorRefusalError("role-denies"))),
+      notice: true,
+      expected: /add the permission to your role/i,
+    },
+    {
+      name: "revoked automation sign-in",
+      status: "error",
+      error: new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message,
+      notice: true,
+      expected: /recreate.*authenticated/i,
+    },
+    {
+      name: "owner transfer",
+      status: "error",
+      ownerNotice:
+        "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.",
+      notice: true,
+      expected: /reauthorize it/i,
+    },
+    {
+      name: "non-deferred skip with a configured alert",
+      status: "skipped",
+      triggerFired: true,
+      alert: true,
+      notice: true,
+    },
+    {
+      name: "still queued",
+      status: "error",
+      ownerNotice: "Notice inbox is busy. The notice is still queued.",
+      notice: true,
+      expected: /still queued/i,
+    },
+    {
+      name: "invalid saved definition",
+      status: "error",
+      error: new CronOperatorSourceError(new Error("model.invalid:1234")).message,
+      notice: true,
+      expected: /recreate.*authenticated/i,
+    },
+    {
+      name: "runner window closed",
+      status: "skipped",
+      triggerFired: true,
+      deferred: "active-hours",
+      notice: false,
+    },
+    {
+      name: "resumed window closed",
+      status: "skipped",
+      triggerFired: true,
+      summary: "Resumed after restart.\nOutside this automation's active hours",
+      notice: true,
+      expected: /outside this automation's active hours.*trigger ran/is,
+    },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
+    {
+      name: "busy after firing",
+      status: "skipped",
+      deferred: "busy",
+      triggerFired: true,
+      notice: false,
+    },
+    {
+      name: "temporary access check",
+      status: "error",
+      error: new CronHumanOwnerUnavailableError("access-check-unavailable", true).message,
+      notice: true,
+      expected: /try again in a moment/i,
+    },
+    {
+      name: "revoked owner access",
+      status: "error",
+      error: new CronHumanOwnerUnavailableError("requester-access-ended").message,
+      notice: true,
+      expected: /restore that access/i,
+    },
   ] as const)(
     "keeps the $name conversation outcome separate from its completion webhook",
     async ({ status, notice, ...admission }) => {
       const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
       const logger = { warn: vi.fn() };
       const evt = {
+        ...("alert" in admission
+          ? { failureNotificationDelivery: { status: "unknown" as const } }
+          : {}),
         jobId: job.id,
         action: "finished" as const,
         status,
         completionStatus: "failed" as const,
         runAtMs,
-        error: "error" in admission ? admission.error : "The payload did not run.",
+        ...("summary" in admission ? { summary: admission.summary } : {}),
+        ...("triggerFired" in admission
+          ? {
+              triggerFired: true,
+              failureGuidance: cronFailureGuidance({
+                status,
+                executionStarted: false,
+                triggerEval: { fired: true, stateChanged: false },
+                admissionDeferredReason: "deferred" in admission ? admission.deferred : undefined,
+                summary: "summary" in admission ? admission.summary?.split("\n").at(-1) : undefined,
+              }),
+            }
+          : {}),
+        error:
+          "error" in admission
+            ? admission.error
+            : "Provider at http://model.invalid:1234 unavailable.",
       };
       dispatchCompletion(job, {
         evt,
@@ -250,13 +370,31 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce();
         expect(getActiveGatewayRootWorkCount()).toBe(0);
       });
-      expect(webhookRequestBody()).toMatchObject(evt);
+      const { failureGuidance: _guidance, ...completion } = evt;
+      expect(webhookRequestBody()).toMatchObject(completion);
+      expect(webhookRequestBody()).not.toHaveProperty("failureGuidance");
       expect(mocks.commitCronConversationResult).toHaveBeenCalledTimes(notice ? 1 : 0);
       if (notice) {
+        expect(mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text).not.toMatch(
+          /then run it again|resolve the cause|check automation history before using run now/i,
+        );
+        expect(
+          mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text,
+        ).not.toContain("model.invalid");
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
+            idempotencyKey: `cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`,
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
-            payloads: [{ text: expect.stringContaining("did not start") }],
+            payloads: [
+              {
+                text:
+                  "expected" in admission && admission.expected
+                    ? expect.stringMatching(admission.expected)
+                    : "triggerFired" in admission
+                      ? expect.stringMatching(/trigger ran.*did not start.*repeat/i)
+                      : expect.stringContaining("did not start"),
+              },
+            ],
           }),
         );
       }

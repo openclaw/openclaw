@@ -201,6 +201,27 @@ export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   return `${why} ${nextStep}`;
 }
 
+export function automationRefusalGuidance(
+  cause: OperatorRefusalCause,
+  format: "notice" | "diagnostic" = "notice",
+): string {
+  if (cause !== "sign-in-ended") {
+    return operatorRefusalGuidance(cause);
+  }
+  const { why } = refusalCauses[cause];
+  return format === "diagnostic"
+    ? why
+    : `${why} Ask an administrator to restore the owner's access, then review the automation before running it.`;
+}
+
+export function readAutomationRefusalGuidance(text: string): string | undefined {
+  const cause = Object.keys(refusalCauses).find(
+    (key): key is OperatorRefusalCause =>
+      isOperatorRefusalCause(key) && text === operatorRefusalGuidance(key),
+  );
+  return cause ? automationRefusalGuidance(cause) : undefined;
+}
+
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   return `${operatorRefusalPrefix}${action}. ${operatorRefusalGuidance(cause)}`;
 }

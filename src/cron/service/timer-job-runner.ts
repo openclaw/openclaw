@@ -20,6 +20,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { cronFailureGuidance } from "../failure-notification-text.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -80,6 +81,7 @@ async function deliverPrimaryWebhook(
   assertRunCurrent?: () => Promise<void>,
   activeJobMarker?: CronActiveJobMarker,
   deliveryAttemptFence?: CronCompletionDeliveryFence,
+  effectsReported?: () => boolean,
 ): Promise<CronCoreRunOutcome> {
   const settle = (settledResult: CronCoreRunOutcome) => {
     progress.settledDeliveryResult ??= settledResult;
@@ -161,7 +163,12 @@ async function deliverPrimaryWebhook(
     await deliveryAttemptFence?.beforeAttempt();
     deliveryAttemptFence?.assertCurrent();
     webhookAdapterEntered = true;
+    const readFailureGuidance = () =>
+      cronFailureGuidance(
+        effectsReported?.() ? { ...result, hadPotentialSideEffects: true } : result,
+      );
     const outcome = await state.deps.sendCronWebhook({
+      ...(result.status === "error" ? { readFailureGuidance } : {}),
       assertCurrent: deliveryAttemptFence?.assertCurrent,
       job,
       abortSignal,
@@ -177,6 +184,12 @@ async function deliverPrimaryWebhook(
           ? { durationMs: Math.max(0, state.deps.nowMs() - startedAt) }
           : {}),
         status: result.status,
+        ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
+        ...(result.status === "error"
+          ? {
+              failureGuidance: readFailureGuidance(),
+            }
+          : {}),
         error: result.error,
         summary: result.summary,
         result: result.result,
@@ -497,6 +510,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         assertRunCurrent,
         opts?.activeJobMarker,
         deliveryAttemptFence,
+        () => hadPotentialSideEffects,
       );
     });
     trackActiveCronTaskRunSettlement(
@@ -562,6 +576,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
             undefined,
             opts?.activeJobMarker,
             timeoutReportFence,
+            () => hadPotentialSideEffects,
           );
         } finally {
           clearTimeout(reportDeadline);

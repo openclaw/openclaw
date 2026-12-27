@@ -20,6 +20,8 @@ it(
       let disabled = false;
       let finished = createDeferredCore<Record<string, unknown>>();
       let notice = createDeferredCore();
+      const isFailureNotice = (message: unknown) =>
+        JSON.stringify(message)?.includes("cron-failure-alert:prestart:cron:");
       const fixture = createChatFixture("cron-after-turn", {
         configure: (config) => ({
           ...config,
@@ -33,7 +35,7 @@ it(
           if (event === "cron" && value?.action === "finished" && value.jobId === jobId) {
             finished.resolve(value);
           }
-          if (event === "session.message" && JSON.stringify(value).includes("did not start:")) {
+          if (event === "session.message" && isFailureNotice(value)) {
             notice.resolve();
           }
         },
@@ -117,11 +119,11 @@ it(
               "chat.history",
               { sessionKey },
             );
-            expect(
-              transcript.messages.filter((message) =>
-                JSON.stringify(message).includes("did not start:"),
-              ),
-            ).toHaveLength(disabled ? 1 : 0);
+            const notices = transcript.messages.filter(isFailureNotice);
+            expect(notices).toHaveLength(disabled ? 1 : 0);
+            if (disabled) {
+              expect(JSON.stringify(notices[0])).toContain("disabled");
+            }
             if (!disabled) {
               expect(JSON.stringify(transcript)).toContain('"text":"AFTER_TURN_STARTED"');
             }

@@ -1,6 +1,7 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readAutomationRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
@@ -91,8 +92,11 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
       guidance.add(t("chat.systemNotice.checkDelivery"));
     } else if (line.startsWith("This run sent a message")) {
       guidance.add(t("chat.systemNotice.alreadyDelivered"));
-    } else if (line && !/\bGateway\b|\bopenclaw |\/login |\bAPI key\b/u.test(line)) {
-      guidance.add(line);
+    } else if (line) {
+      const recovery = readAutomationRefusalGuidance(line);
+      if (recovery || !/\bGateway\b|\bopenclaw |\/login |\bAPI key\b/u.test(line)) {
+        guidance.add(recovery ?? line);
+      }
     }
   }
   return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));

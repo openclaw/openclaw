@@ -1,5 +1,10 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
+import { OUTSIDE_CRON_ACTIVE_HOURS } from "./active-hours.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJobExecutionResult,
+  CronTriggerFailureCode,
+} from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
@@ -90,6 +95,51 @@ const SCRIPT_FAILURE_COPY = {
   internal_error: "failed internally",
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
+
+export function cronFailureGuidance(
+  result: Pick<
+    CronJobExecutionResult,
+    | "status"
+    | "executionStarted"
+    | "triggerEval"
+    | "hadPotentialSideEffects"
+    | "admissionDeferredReason"
+    | "summary"
+  >,
+): string | undefined {
+  if (
+    (result.status !== "error" &&
+      !(
+        result.status === "skipped" &&
+        result.triggerEval?.fired &&
+        result.executionStarted !== true
+      )) ||
+    (!result.triggerEval?.fired && !result.hadPotentialSideEffects)
+  ) {
+    return undefined;
+  }
+  const skipReason =
+    result.status !== "skipped"
+      ? ""
+      : result.admissionDeferredReason === "busy"
+        ? "The agent was busy when the main task was due to start. "
+        : result.admissionDeferredReason === "active-hours" ||
+            result.summary === OUTSIDE_CRON_ACTIVE_HOURS
+          ? `${OUTSIDE_CRON_ACTIVE_HOURS}. `
+          : "";
+  const progress = result.triggerEval?.fired
+    ? result.executionStarted === false
+      ? "The trigger ran, but the main task did not start. "
+      : "The trigger ran. "
+    : "";
+  const recovery =
+    result.status === "skipped"
+      ? "The main task was skipped."
+      : result.hadPotentialSideEffects
+        ? "This run may have made changes, so it was not retried."
+        : "If an automatic retry is pending, wait for it.";
+  return `${skipReason}${progress}${recovery} Before using Run now, check Automation history and verify what changed. Running again can repeat work.`;
+}
 
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
