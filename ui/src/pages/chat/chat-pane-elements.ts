@@ -19,7 +19,7 @@ export type ChatPaneElement = HTMLElement & {
   captureNavigationFace?: () => BoardFace | undefined;
   routeFace?: BoardFace;
   sessionKey?: string;
-  switchFrameSettled?: boolean;
+  transcriptSettled?: boolean;
   settleSessionSwitch?: () => void;
   transcriptLoading?: boolean;
   transcriptReady?: boolean;

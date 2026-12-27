@@ -51,13 +51,10 @@ export class ChatPageRetainedSessions {
   private readonly unbound = new Set<string>();
   private pendingAtFocus = new WeakSet<AbortController>();
   private preview: (SessionNavigationIntent & { href: string; paneId: string }) | null = null;
-  private previewFrame: number | undefined;
   private previewTimer: number | undefined;
   private snapshotHold: number | undefined;
   private finishTyping?: () => (() => void) | undefined;
   private switchHold?: { source: ChatPaneElement; stop: () => void };
-  private switchDeadline = 0;
-  private switchFrom = "";
   private stopEvents: (() => void)[] = [];
 
   constructor(
@@ -425,24 +422,22 @@ export class ChatPageRetainedSessions {
     const retainedKey = [...(this.sessionsByPane.get(activePane.id)?.keys() ?? [])].find((key) =>
       areUiSessionKeysEquivalent(key, intent.sessionKey),
     );
-    const retainedPane = retainedKey && this.findPane(activePane.id, retainedKey);
-    const reusable =
-      retainedKey && retainedPane && (retainedPane.routeFace ?? "chat") === intent.face;
+    const retainedPane = retainedKey ? this.findPane(activePane.id, retainedKey) : undefined;
     const held = this.switchHold?.source;
     const source =
       held?.paneId === activePane.id ? held : this.findPane(activePane.id, activePane.sessionKey);
     if (
       intent.face === "chat" &&
-      !(reusable && retainedPane.switchFrameSettled) &&
+      !((retainedPane?.routeFace ?? "chat") === "chat" && retainedPane?.transcriptSettled) &&
       source &&
       (source.routeFace ?? "chat") === "chat" &&
-      (source.transcriptReady || source.switchFrameSettled)
+      (source.transcriptReady || source.transcriptSettled)
     ) {
       this.holdSwitch(source, activePane.sessionKey);
     } else {
       this.releaseSwitch();
     }
-    if (!reusable) {
+    if (!retainedKey || (retainedPane?.routeFace ?? "chat") !== intent.face) {
       // A new pane paints its stored snapshot in its mount frame only if the read finished first.
       const warming =
         intent.face === "chat" &&
@@ -478,12 +473,11 @@ export class ChatPageRetainedSessions {
     if (preview.face === "chat") {
       this.finishTyping = this.captureTyping(activePane.id, retainedKey);
     }
-    this.previewFrame = requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
       if (this.preview !== preview) {
         return;
       }
-      this.previewFrame = requestAnimationFrame(() => {
-        this.previewFrame = undefined;
+      requestAnimationFrame(() => {
         if (
           this.preview === preview &&
           (!this.host.isConnected || window.location.href !== preview.href || !preview.commit())
@@ -512,39 +506,34 @@ export class ChatPageRetainedSessions {
       const presented = this.bindings.presented() && visible && (selected || pane === outgoing);
       pane.classList.toggle("chat-pane-cache__pane--visible", selected);
       pane.visuallyPresented = presented;
-      if (preview) {
-        pane.toggleAttribute("inert", true);
-        continue;
+      const hidden = !presented || !selected;
+      pane.toggleAttribute("inert", preview || hidden);
+      if (!preview) {
+        pane.setAttribute("aria-hidden", String(hidden));
+        pane.presented = presented;
       }
-      const interactive = presented && selected;
-      pane.toggleAttribute("inert", !interactive);
-      pane.setAttribute("aria-hidden", interactive ? "false" : "true");
-      pane.presented = presented;
     }
   }
 
   private readonly cancelPreview = () => {
     const layout = this.bindings.layout();
     const paneId = this.preview?.paneId ?? layout.activePaneId;
-    if (this.previewFrame !== undefined) {
-      cancelAnimationFrame(this.previewFrame);
-      this.previewFrame = undefined;
-    }
-    if (this.previewTimer !== undefined) {
-      window.clearTimeout(this.previewTimer);
-      this.previewTimer = undefined;
-    }
+    window.clearTimeout(this.previewTimer);
     // A newer intent, history step, suspension or disposal retires a held open.
     window.clearTimeout(this.snapshotHold);
     this.snapshotHold = undefined;
     this.preview = null;
     this.finishTyping?.();
     this.finishTyping = undefined;
-    const pane = findPane(layout, paneId)?.pane;
+    this.presentSelected(paneId);
+  };
+
+  private presentSelected(paneId: string): void {
+    const pane = findPane(this.bindings.layout(), paneId)?.pane;
     if (pane) {
       this.present(pane.id, pane.sessionKey);
     }
-  };
+  }
 
   private mustRetain(paneId: string, key: string): boolean | undefined {
     const pane = this.findPane(paneId, key);
@@ -553,58 +542,41 @@ export class ChatPageRetainedSessions {
 
   private releaseSwitch(): void {
     const hold = this.switchHold;
-    if (!hold) {
-      return;
-    }
-    hold.stop();
-    this.switchHold = undefined;
-    hold.source.removeAttribute("data-switch-outgoing");
-    const pane = findPane(this.bindings.layout(), hold.source.paneId ?? "")?.pane;
-    if (pane) {
-      this.present(pane.id, pane.sessionKey);
-      if ((this.sessionsByPane.get(pane.id)?.size ?? 0) > RETAINED_SESSIONS_PER_PANE) {
-        this.publish();
-      }
+    if (hold) {
+      hold.stop();
+      this.switchHold = undefined;
+      hold.source.removeAttribute("data-outgoing");
+      this.presentSelected(hold.source.paneId ?? "");
+      this.publish();
     }
   }
 
   private holdSwitch(source: ChatPaneElement, from: string): void {
-    this.switchFrom = from;
-    this.switchDeadline = performance.now() + SWITCH_HOLD_TIMEOUT_MS;
     if (this.switchHold?.source === source) {
-      return;
+      this.switchHold.stop();
+    } else {
+      this.releaseSwitch();
     }
-    this.releaseSwitch();
-    source.toggleAttribute("data-switch-outgoing", true);
-    const selected = () => findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
-    const incoming = () => {
-      const pane = selected();
-      const target =
-        pane && pane.sessionKey !== this.switchFrom && this.findPane(pane.id, pane.sessionKey);
-      return target && target !== source && target.presented ? target : undefined;
-    };
-    let frame = 0;
-    const check = () => {
-      const pane = selected();
-      if (
-        !pane ||
-        (!this.preview && performance.now() > this.switchDeadline) ||
-        !source.isConnected ||
-        !this.bindings.presented() ||
-        incoming()?.switchFrameSettled
-      ) {
-        this.releaseSwitch();
+    source.toggleAttribute("data-outgoing", true);
+    const until = performance.now() + SWITCH_HOLD_TIMEOUT_MS;
+    const check = (input?: Event) => {
+      if (this.switchHold !== hold) {
         return;
       }
-      if (!this.preview) {
-        this.present(pane.id, pane.sessionKey);
-      }
-      frame = requestAnimationFrame(check);
-    };
-    frame = requestAnimationFrame(check);
-    const reveal = () => {
-      if (incoming()) {
+      const pane = findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
+      const target =
+        pane && pane.sessionKey !== from ? this.findPane(pane.id, pane.sessionKey) : undefined;
+      if (
+        !pane ||
+        (target?.presented && (input || target.transcriptSettled)) ||
+        (!this.preview && performance.now() > until)
+      ) {
         this.releaseSwitch();
+      } else if (!input) {
+        if (!this.preview) {
+          this.present(pane.id, pane.sessionKey);
+        }
+        requestAnimationFrame(() => check());
       }
     };
     const stopKeys = listen(
@@ -613,21 +585,22 @@ export class ChatPageRetainedSessions {
       (event) => {
         if (event.key === "Escape" && source.hasAttribute("inert")) {
           event.stopImmediatePropagation();
-          reveal();
-        } else if (event.key.length === 1 || event.key === "Tab") {
-          reveal();
+        }
+        if (/^(.|Tab|Escape)$/u.test(event.key)) {
+          check(event);
         }
       },
       true,
     );
-    const stopPointer = listen(source.parentElement ?? source, "pointerdown", reveal, true);
-    this.switchHold = {
+    const stopClicks = listen(source.parentElement ?? source, "click", check, true);
+    const hold = {
       source,
       stop: () => {
-        cancelAnimationFrame(frame);
         stopKeys();
-        stopPointer();
+        stopClicks();
       },
     };
+    this.switchHold = hold;
+    requestAnimationFrame(() => check());
   }
 }

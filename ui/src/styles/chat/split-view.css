@@ -69,17 +69,20 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   z-index: 1;
 }
 
-.chat-pane-cache:has(> .chat-pane-cache__pane[data-switch-outgoing])
-  > .chat-pane-cache__pane--visible:not([data-switch-outgoing]) {
+.chat-pane-cache:has(> .chat-pane-cache__pane[data-outgoing])
+  > .chat-pane-cache__pane--visible:not([data-outgoing]) {
   opacity: 0;
-  pointer-events: none;
+
+  & * {
+    pointer-events: none !important;
+  }
+
+  & .agent-chat__composer-combobox textarea {
+    pointer-events: auto !important;
+  }
 }
 
-.chat-pane-cache:has(> .chat-pane-cache__pane[data-switch-outgoing]) textarea {
-  pointer-events: auto;
-}
-
-.chat-pane-cache__pane[data-switch-outgoing]:not(.chat-pane-cache__pane--visible) {
+.chat-pane-cache__pane[data-outgoing]:not(.chat-pane-cache__pane--visible) {
   opacity: 1;
   content-visibility: visible;
   background: var(--bg);

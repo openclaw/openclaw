@@ -999,7 +999,7 @@ describe("chat page retained sessions", () => {
       registerTestCleanup(() => void vi.restoreAllMocks());
       const { page, paneFor } = await mountRetainedPage(first, "agent:main:a");
       const pane = (key: string, settled: boolean) =>
-        Object.assign(expectDefined(paneFor(key), key), { switchFrameSettled: settled });
+        Object.assign(expectDefined(paneFor(key), key), { transcriptSettled: settled });
       const step = () => {
         const pending = [...frames.values()];
         frames.clear();
@@ -1010,7 +1010,7 @@ describe("chat page retained sessions", () => {
       await showSession(page, "agent:main:b");
       const incoming = pane("agent:main:b", false);
       step();
-      const covered = () => source.hasAttribute("data-switch-outgoing");
+      const covered = () => source.hasAttribute("data-outgoing");
       expect(covered()).toBe(true);
       expect(source.hasAttribute("inert")).toBe(true);
       expect(incoming.hasAttribute("inert")).toBe(false);
@@ -1020,7 +1020,7 @@ describe("chat page retained sessions", () => {
     it.each([
       ["types", () => new KeyboardEvent("keydown", { key: "h", bubbles: true })],
       ["tabs", () => new KeyboardEvent("keydown", { key: "Tab", bubbles: true })],
-      ["presses the chat", () => new MouseEvent("pointerdown", { bubbles: true })],
+      ["presses the chat", () => new MouseEvent("click", { bubbles: true })],
       ["goes back", () => new PopStateEvent("popstate", { bubbles: true })],
     ])("shows the picked chat as soon as someone %s", async (_action, input) => {
       const { incoming, covered } = await startSwitch();
@@ -1042,9 +1042,9 @@ describe("chat page retained sessions", () => {
 
     it("stays covered while someone uses another split", async () => {
       const { page, step, incoming, covered } = await startSwitch();
-      page.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      page.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       expect(covered()).toBe(true);
-      incoming.switchFrameSettled = true;
+      incoming.transcriptSettled = true;
       step();
       expect(covered()).toBe(false);
     });
@@ -1053,11 +1053,11 @@ describe("chat page retained sessions", () => {
       const { page, pane, step, incoming, covered } = await startSwitch("agent:main:c");
       const last = pane("agent:main:c", false);
       window.dispatchEvent(navigationIntent("agent:main:c", "chat"));
-      incoming.switchFrameSettled = true;
+      incoming.transcriptSettled = true;
       step();
       expect(covered()).toBe(true);
       await showSession(page, "agent:main:c");
-      last.switchFrameSettled = true;
+      last.transcriptSettled = true;
       step();
       expect(covered()).toBe(false);
       expectPresentation(last, { visible: true, presented: true, active: true, inert: false });

@@ -275,7 +275,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         isPresented: () =>
           (this.active ||
             Boolean(this.subagentReader) ||
-            this.element.hasAttribute("data-switch-outgoing")) &&
+            this.element.hasAttribute("data-outgoing")) &&
           this.presented,
       },
       progressCardVisibility: panePresentation,

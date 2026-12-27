@@ -336,7 +336,7 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
-  get switchFrameSettled(): boolean {
+  get transcriptSettled(): boolean {
     return this.transcript.messageElements?.elements.size
       ? this.transcript.isPositionSettled
       : this.transcriptReady &&
