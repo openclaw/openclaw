@@ -51,6 +51,11 @@ export type FindExtraGatewayServicesOptions = {
   deep?: boolean;
 };
 
+type ObserveWindowsInventoryFailure = (
+  stage: "scheduler-list" | "task-launcher",
+  error: unknown,
+) => void;
+
 export type GatewayServiceInventory = {
   services: ExtraGatewayService[];
   errors: ServiceFileInspectionError[];
@@ -303,6 +308,7 @@ async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
   requireComplete = false,
+  observeWindowsFailure?: ObserveWindowsInventoryFailure,
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
@@ -500,7 +506,8 @@ async function scanGatewayServices(
     let tasks: ReturnType<typeof listScheduledTasks>;
     try {
       tasks = listScheduledTasks(deadline - performance.now());
-    } catch {
+    } catch (error) {
+      observeWindowsFailure?.("scheduler-list", error);
       errors.push({ source: "schtasks", message: "Scheduled tasks could not be queried." });
       tasks = [];
     }
@@ -603,7 +610,8 @@ async function scanGatewayServices(
             marker = "openclaw";
             gateway = serviceKind === "gateway";
           }
-        } catch {
+        } catch (error) {
+          observeWindowsFailure?.("task-launcher", error);
           if (expired()) {
             recordDeadline();
             break;
@@ -691,8 +699,9 @@ export async function findExtraGatewayServices(
 
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
+  observeWindowsFailure?: ObserveWindowsInventoryFailure,
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  const inventory = await scanGatewayServices(env, { deep: true }, true, observeWindowsFailure);
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)

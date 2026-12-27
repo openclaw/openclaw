@@ -93,6 +93,7 @@ export async function discoverManagedGatewayBindings(
   options: {
     requireComplete?: boolean;
     includeInvoking?: boolean;
+    observeWindowsFailure?: Parameters<typeof listManagedOpenClawGatewayServices>[1];
     observeInventory?: (
       inventory: Awaited<ReturnType<typeof listManagedOpenClawGatewayServices>>,
     ) => void;
@@ -120,7 +121,7 @@ export async function discoverManagedGatewayBindings(
     }
   }
   try {
-    const inventory = await listManagedOpenClawGatewayServices(env);
+    const inventory = await listManagedOpenClawGatewayServices(env, options.observeWindowsFailure);
     options.observeInventory?.(inventory);
     const { services, errors } = inventory;
     if (options.requireComplete && errors.length > 0) {

@@ -1,15 +1,58 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getSystemErrorMap } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import * as inventory from "../../src/daemon/inspect.js";
 import * as launchdExec from "../../src/daemon/launchd-exec.js";
 import * as bindings from "../../src/daemon/managed-gateway-bindings.js";
+import * as tasks from "../../src/daemon/schtasks-state-probe.js";
+import type { ServiceInspectionDiagnostic } from "../../src/daemon/service-inspection-error.js";
 import { withMockedPlatform } from "../../src/test-utils/vitest-spies.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
+
+it.each([
+  [{ kind: "timeout", timeoutMs: 500 }, "timeout"],
+  [{ kind: "spawn" }, "spawn"],
+  [
+    { kind: "spawn", errno: [...getSystemErrorMap()].find(([, [name]]) => name === "ENOBUFS")![0] },
+    "output-limit",
+  ],
+  [{ kind: "invalid-response" }, "invalid-response"],
+  [{ kind: "native", exitCode: 1, hresult: -2147024891 }, "access-denied"],
+  [{ kind: "native", exitCode: 1, hresult: -2147023174 }, "rpc-unavailable"],
+] satisfies Array<[ServiceInspectionDiagnostic, string]>)(
+  "classifies the native Scheduler failure without querying again: %s",
+  async (diagnostic, expected) => {
+    const list = vi.spyOn(tasks, "listScheduledTasks").mockImplementation(() => {
+      throw new tasks.ScheduledTaskInspectionError({
+        status: "unknown",
+        detail: "synthetic-private-query-output",
+        diagnostic,
+      });
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const root = tempDirs.make("gateway-fence-native-query-");
+    const result = await withMockedPlatform("win32", () =>
+      resolveLiveManagedGatewayDistFence(root, { env: { APPDATA: root }, requireVerified: true }),
+    );
+    expect(result.refuse).toBe(true);
+    expect(list).toHaveBeenCalledTimes(1);
+    const receipts = log.mock.calls.filter(([tag]) => tag === "[windows-gateway-fence]");
+    expect(receipts).toHaveLength(1);
+    const receipt = receipts[0]![1];
+    expect(typeof receipt).toBe("string");
+    expect(receipt).not.toContain(root);
+    expect(receipt).not.toContain("synthetic-private-query-output");
+    expect(JSON.parse(receipt)).toMatchObject({
+      stage: "discovery",
+      counts: { ["scheduler-list-" + expected]: 1, "inventory-task-list": 1 },
+    });
+  },
+);
 
 it.each(["discovery", "bindings"] as const)(
   "keeps a measured Windows %s failure closed and private",

@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getSystemErrorName } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { listManagedOpenClawGatewayServices } from "../../src/daemon/inspect.ts";
 import type { LoadedLaunchAgentState } from "../../src/daemon/launchd-runtime.ts";
 import type { ManagedGatewayBinding } from "../../src/daemon/managed-gateway-bindings.ts";
@@ -169,6 +171,7 @@ async function resolveFenceBindings(
       requireComplete,
       includeInvoking: true,
       observeInventory,
+      observeWindowsFailure: observeFailure,
     });
   } catch (error) {
     observeFailure?.(stage, error);
@@ -209,6 +212,31 @@ export async function resolveLiveManagedGatewayDistFence(
       "ERR_MODULE_NOT_FOUND",
     ].find((value) => hasErrnoCode(error, value));
     count("exception-" + (code ?? "other"));
+    const diagnostic = error instanceof Error ? asOptionalRecord(error.cause) : undefined;
+    switch (diagnostic?.kind) {
+      case "timeout":
+      case "invalid-response":
+        count(phase + "-" + diagnostic.kind);
+        break;
+      case "spawn": {
+        const errno = diagnostic.errno;
+        const bufferLimit =
+          typeof errno === "number" &&
+          Number.isSafeInteger(errno) &&
+          errno < 0 &&
+          getSystemErrorName(errno) === "ENOBUFS";
+        count(phase + (bufferLimit ? "-output-limit" : "-spawn"));
+        break;
+      }
+      case "native":
+        count(phase + "-native-exit");
+        if (diagnostic.hresult === -2147024891) {
+          count(phase + "-access-denied");
+        } else if (diagnostic.hresult === -2147023174) {
+          count(phase + "-rpc-unavailable");
+        }
+        break;
+    }
   };
   const messages = new Map([
     ["Windows Startup folder could not be located.", "startup-location"],
