@@ -746,7 +746,13 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     while (ts.isIdentifier(value)) {
       const initial = constants.get(value.text);
       if (!initial) {
-        return value === binding ? undefined : value;
+        const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
+        return declaration &&
+          ts.isParameterDeclaration(declaration) &&
+          declaration.name &&
+          ts.isIdentifier(declaration.name)
+          ? declaration.name
+          : undefined;
       }
       if (seen.has(value.text)) {
         return undefined;
@@ -1052,29 +1058,56 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ? last
       : -1;
   }
-  function collectRequestObjects(node: ts.Node): void {
+  function collectRequestObjects(node: ts.Node): boolean {
+    if (ts.isBlock(node) || ts.isSourceFile(node)) {
+      return node.statements.every(collectRequestObjects);
+    }
     if (ts.isIfStatement(node)) {
       collectRequestObjects(node.expression);
       const before = state;
       state = new Map(before);
-      collectRequestObjects(node.thenStatement);
+      const thenContinues = collectRequestObjects(node.thenStatement);
       const left = state;
       state = new Map(before);
-      if (node.elseStatement) {
-        collectRequestObjects(node.elseStatement);
+      const elseContinues = !node.elseStatement || collectRequestObjects(node.elseStatement);
+      if (thenContinues) {
+        state = elseContinues ? joinWrites(before, left, state) : left;
       }
-      state = joinWrites(before, left, state);
-      return;
+      return thenContinues || elseContinues;
     }
-    if (ts.isFunctionLikeDeclaration(node)) {
-      const outer = state;
+    if (
+      ts.isWhileStatement(node) ||
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isForOfStatement(node)
+    ) {
+      const before = state;
+      state = new Map(before);
+      node.forEachChild((child) => {
+        if (child !== node.statement) {
+          collectRequestObjects(child);
+        }
+      });
+      const continues = collectRequestObjects(node.statement);
+      state = continues ? joinWrites(before, before, state) : before;
+      return true;
+    }
+    const outer = ts.isFunctionLikeDeclaration(node) ? state : undefined;
+    if (outer) {
       state = new Map(outer);
-      node.forEachChild(collectRequestObjects);
-      state = outer;
-      return;
     }
-    node.forEachChild(collectRequestObjects);
-    if (state.size && ts.isIdentifier(node) && constants.has(node.text)) {
+    node.forEachChild((child) => {
+      collectRequestObjects(child);
+    });
+    if (outer) {
+      state = outer;
+    }
+    if (
+      state.size &&
+      ts.isIdentifier(node) &&
+      (constants.has(node.text) ||
+        [...state.keys()].some((key) => ts.isIdentifier(key) && key.text === node.text))
+    ) {
       const object = resolveObjectInitializer(node);
       const fields = object && state.get(object);
       if (fields) {
@@ -1097,6 +1130,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (ts.isBinaryExpression(node)) {
       recordWrite(node);
     }
+    return !ts.isReturnStatement(node) && !ts.isThrowStatement(node);
   }
   collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {

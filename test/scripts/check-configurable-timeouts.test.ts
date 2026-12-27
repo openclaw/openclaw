@@ -28,6 +28,42 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "early-response",
+      "function report(){const opts={}; if(!url){opts.timeout=5000;return Response.json(opts)} return axios.get(url,opts)}",
+      null,
+    ],
+    [
+      "ts",
+      "early-throw",
+      "const opts={}; if(!url){opts.timeout=5000;throw Error()}else{opts.timeout=cfg.timeout;} axios.get(url,opts)",
+      null,
+    ],
+    [
+      "ts",
+      "skipped-loop",
+      "const opts={timeout:5000};for(const item of items){opts.timeout=item.timeout;}axios.get(url,opts)",
+      true,
+    ],
+    [
+      "ts",
+      "skipped-while",
+      "const opts={timeout:5000};while(ready){opts.timeout=cfg.timeout;}axios.get(url,opts)",
+      true,
+    ],
+    [
+      "ts",
+      "parameter-overwrite",
+      "function run(input){const alias=input;alias.timeout=5000;input.timeout=cfg.timeout;return axios.get(url,alias);}",
+      null,
+    ],
+    [
+      "ts",
+      "parameter-after",
+      "function run(input){const alias=input;input.timeout=5000;return axios.get(url,alias);}",
+      true,
+    ],
+    [
+      "ts",
       "parameter-alias",
       "function send(input) { const opts = input; opts.timeout = 5000; return axios.get(url, opts); }",
       true,
