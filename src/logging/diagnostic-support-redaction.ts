@@ -751,9 +751,12 @@ function sanitizeSupportValue(
   const sanitized = createSupportRecord();
   const { count, entries } = limitedSupportObjectEntries(record);
   const entryConfig = config && depth === 1 && key === "channels" ? "channel" : config;
+  const mapEntry = config === "channel" && (key === "accounts" || CHANNEL_PRIVATE_MAP_RE.test(key));
+  const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
-    const mapEntry = config === "channel" && CHANNEL_PRIVATE_MAP_RE.test(key);
-    const childKey = key === "modelByChannel" ? "channels" : mapEntry ? `#${entryKey}` : entryKey;
+    const namedEntry = mapEntry && asOptionalRecord(entryValue) ? `#${entryKey}` : entryKey;
+    const aliasTarget = mapEntry && /aliases$/iu.test(key) ? "to" : namedEntry;
+    const childKey = modelOverrides ? "channels" : aliasTarget;
     const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;
     const outputKey = sanitizeSupportKey(entryKey, redaction, privateKey);
     sanitized[outputKey] =

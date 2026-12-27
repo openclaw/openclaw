@@ -340,7 +340,7 @@ describe("diagnostic support redaction", () => {
             "<identifier#6>": entry,
             "*": entry,
           },
-          mentionAliases: { "<identifier#7>": "<redacted-id>" },
+          mentionAliases: { "<identifier#7>": "<redacted>" },
           approvers: { redacted: true, count: 2 },
           defaultTo: "<redacted>",
           defaultAccount: "<redacted>",
@@ -351,6 +351,33 @@ describe("diagnostic support redaction", () => {
         telegram: { defaultTo: "<redacted>" },
         irc: { channels: { redacted: true, count: 2 } },
         modelByChannel: { "nextcloud-talk": { "<identifier#1>": "openai/gpt-5.5" } },
+      },
+    });
+  });
+
+  it("keeps account names apart from setting names and hides alias targets", () => {
+    const account = { enabled: true, username: "alice" };
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          irc: { accounts: { modelByChannel: account, users: account, token: "synthetic" } },
+          signal: { aliases: { ops: "username:Alice.42", lead: "ops" } },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+    const hidden = { enabled: true, username: "<redacted>" };
+
+    expect(sanitized).toEqual({
+      channels: {
+        irc: {
+          accounts: {
+            "<identifier#1>": hidden,
+            "<identifier#2>": hidden,
+            "<identifier#3>": "<redacted>",
+          },
+        },
+        signal: { aliases: { "<identifier#4>": "<redacted>", "<identifier#5>": "<redacted>" } },
       },
     });
   });
