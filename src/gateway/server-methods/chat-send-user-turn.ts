@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_IDS,
+  isControlUiClient,
   isNativeAppUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -230,6 +231,14 @@ function buildChatSendPromptMedia(
   return media.length > 0 ? media : undefined;
 }
 
+export function isChatWindowClient(clientInfo: NormalizedChatSendRequest["clientInfo"]): boolean {
+  return (
+    isWebchatClient(clientInfo) ||
+    isControlUiClient(clientInfo) ||
+    clientInfo?.id === GATEWAY_CLIENT_IDS.TUI
+  );
+}
+
 export function prepareChatSendUserTurn(params: {
   request: Pick<
     NormalizedChatSendRequest,
@@ -240,7 +249,7 @@ export function prepareChatSendUserTurn(params: {
     | "systemInputProvenance"
     | "systemProvenanceReceipt"
     | "toolBindings"
-  >;
+  > & { p: Pick<NormalizedChatSendRequest["p"], "useTalkSettings" | "widgetPrompt"> };
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
   admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
@@ -327,6 +336,12 @@ export function prepareChatSendUserTurn(params: {
   const creation = resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
+  const typedInChatWindow =
+    isChatWindowClient(request.clientInfo) &&
+    request.p.useTalkSettings !== true &&
+    request.p.widgetPrompt !== true &&
+    !attachments.recordingRevision &&
+    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
     SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
@@ -334,6 +349,7 @@ export function prepareChatSendUserTurn(params: {
       ? { Timestamp: userTurn.baseInput.timestamp }
       : {}),
     InputProvenance: request.systemInputProvenance,
+    ...(typedInChatWindow ? { TypedInChatWindow: true as const } : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),

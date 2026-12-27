@@ -776,6 +776,7 @@ async function initSessionStateAttemptLocked(
             return await prepareReplySessionParentFork({
               ...sessionTarget,
               alreadyForked,
+              config: cfg,
               parentSessionKey,
               readEntry,
               sessionEntry: entryToCommit,

@@ -110,6 +110,7 @@ struct ChatSideChatSheet: View {
                             agentName: self.assistantName)
                             .id(self.visit.model.sessionKey)))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
+                .environment(\.openClawChatArtifactStage, nil)
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
