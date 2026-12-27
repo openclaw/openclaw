@@ -328,7 +328,10 @@ function preparedSecretDegradationPayload(snapshot: PreparedSecretsRuntimeSnapsh
   return degradedSecretOwners.length > 0 ? { degradedSecretOwners } : {};
 }
 
+type ConfigWriter = { assertCurrent: () => void; signal?: AbortSignal };
+
 async function commitConfigRestartWrite(params: {
+  writer: ConfigWriter;
   requestParams: unknown;
   mode: ConfigRestartWriteMode;
   writeSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshotForWrite>>;
@@ -362,6 +365,7 @@ async function commitConfigRestartWrite(params: {
     writeOptions,
     nextConfig: params.writeConfig,
     resolvedConfig: params.preparedSecretsSnapshot.config,
+    writer: params.writer,
     context: params.context,
     client: params.client,
     disconnectSharedAuthClients,
@@ -445,6 +449,7 @@ async function commitGatewayConfigWriteOrRespond(
     context: GatewayRequestContext;
     client: GatewayClient | null;
     resolvedConfig: OpenClawConfig;
+    writer: ConfigWriter;
   },
 ): Promise<Awaited<ReturnType<typeof commitGatewayConfigWrite>> | null> {
   const lockout = resolveOperatorRoleSelfLockout({
@@ -464,13 +469,14 @@ async function commitGatewayConfigWriteOrRespond(
     ) {
       continue;
     }
-    params.writeOptions.assertBeforePublish?.();
     const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
     const { SshMachineCredentialError } = await import("../../agents/ssh-machine-credentials.js");
+    params.writer.assertCurrent();
     const checked = await runSshMachineCommand({
       machine: { name, settings: params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings },
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
+      signal: params.writer.signal,
     }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));
     if (checked instanceof SshMachineCredentialError) {
       respondError(params.respond, ErrorCodes.INVALID_REQUEST, checked.message);
@@ -597,7 +603,9 @@ export const configHandlers: GatewayRequestHandlers = {
       respond(true, result, undefined);
     },
   ),
-  "config.set": async ({ params, respond, context, client }) => {
+  "config.set": async (options) => {
+    const { params, respond, context, client } = options;
+    const authority = readGatewayRequestMutationAuthority(options);
     if (!assertValidParams(params, validateConfigSetParams, "config.set", respond)) {
       return;
     }
@@ -631,6 +639,7 @@ export const configHandlers: GatewayRequestHandlers = {
       writeOptions,
       nextConfig: parsed.writeConfig,
       resolvedConfig: preparedSecretsSnapshot.config,
+      writer: { assertCurrent: authority.assertCurrent, signal: options.signal },
       context,
       client,
       respond,
@@ -813,6 +822,7 @@ export const configHandlers: GatewayRequestHandlers = {
       }
     }
     await commitConfigRestartWrite({
+      writer: { assertCurrent: authority.assertCurrent, signal: options.signal },
       requestParams: params,
       mode: "config.patch",
       writeSnapshot: {
@@ -836,7 +846,9 @@ export const configHandlers: GatewayRequestHandlers = {
       summary: params.response === "summary",
     });
   },
-  "config.apply": async ({ params, respond, client, context }) => {
+  "config.apply": async (options) => {
+    const { params, respond, client, context } = options;
+    const authority = readGatewayRequestMutationAuthority(options);
     if (!assertValidParams(params, validateConfigApplyParams, "config.apply", respond)) {
       return;
     }
@@ -856,6 +868,7 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     await commitConfigRestartWrite({
+      writer: { assertCurrent: authority.assertCurrent, signal: options.signal },
       requestParams: params,
       mode: "config.apply",
       writeSnapshot: parsed.writeSnapshot,
