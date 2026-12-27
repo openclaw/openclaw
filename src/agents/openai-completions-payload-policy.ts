@@ -4,6 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   applyValidatedPayload,
   copiedPayloadOverrides,
+  retainReasoningOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -70,9 +71,12 @@ function prepareCopiedClear(
   const configured = bodyTemplate ?? template;
   const input = asOptionalRecord(payload.chat_template_kwargs);
   const returnedThinking = asOptionalRecord(payload.thinking);
+  const reasoning = isDeepStrictEqual(payload.reasoning, body.reasoning)
+    ? payload.reasoning
+    : undefined;
   // Compare only configured reasoning controls. A deep copy loses object
   // identity, and a newly injected field still needs full provider cleanup.
-  const retained = ["enable_thinking", "thinking", "reasoning"].filter(
+  const retained = ["enable_thinking", "thinking"].filter(
     (key) => Object.hasOwn(body, key) && isDeepStrictEqual(payload[key], body[key]),
   );
   const restore = (original: Record<string, unknown>, checked: Record<string, unknown>) => {
@@ -81,6 +85,11 @@ function prepareCopiedClear(
     // controls so a hook retaining its result cannot edit the next request.
     for (const key of retained) {
       checked[key] = payload[key];
+    }
+    // A provider can remove generation controls when thinking is off.
+    // Keep configured response options without undoing that decision.
+    if (reasoning !== undefined && !Object.hasOwn(checked, "reasoning")) {
+      retainReasoningOptions(checked, reasoning, true);
     }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {
@@ -133,14 +142,19 @@ function prepareCopiedClear(
     const prior = asOptionalRecord(original.chat_template_kwargs);
     const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);
     if (configured && input && prior && mergedTemplate && input !== prior) {
-      // The second merge can replay pre-hook values. Keep edits from the
-      // returned template unless the merge replaced the original option.
-      const edited = applyValidatedPayload({ ...input }, mergedTemplate, prior);
-      for (const key of ["enable_thinking", "preserve_thinking", "reasoning_effort"]) {
-        if (Object.hasOwn(mergedTemplate, key)) {
-          edited[key] = mergedTemplate[key];
-        } else {
-          delete edited[key];
+      // The configured option wins on replacement. A clone has no usable
+      // identity, so it must keep all configured keys to carry nested edits.
+      const edited = { ...mergedTemplate };
+      for (const key of Object.keys(configured)) {
+        const option = asOptionalRecord(configured[key]);
+        const returned = asOptionalRecord(input[key]);
+        if (
+          option &&
+          returned &&
+          prior[key] === mergedTemplate[key] &&
+          Object.keys(option).every((name) => Object.hasOwn(returned, name))
+        ) {
+          edited[key] = returned;
         }
       }
       merged.chat_template_kwargs = edited;

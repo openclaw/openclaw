@@ -530,6 +530,47 @@ const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
+it.each(["extra_body", "extraBody"])(
+  "keeps DeepSeek off when %s has a copied clear and generation controls",
+  async (key) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: highOnly,
+    });
+    const { send } = captureCompletion(model, "off");
+    for (const reasoning of [
+      { enabled: true, effort: "high" },
+      { enabled: true, effort: "high", max_tokens: 512, exclude: true },
+      { enabled: false, max_tokens: 512, exclude: true },
+    ]) {
+      const body = { ...clearEffort, reasoning };
+      const stream = configuredTransport(model, "off", { [key]: body });
+      const original = await send(stream);
+      expect(original).toMatchObject(body);
+      for (const copy of [false, true]) {
+        const sent = await send(stream, async (source) => {
+          assert(source && typeof source === "object");
+          return copy ? structuredClone(source) : { ...source };
+        });
+        expect(sent).toMatchObject({ ...clearEffort, ...disabledSwitch });
+        if (reasoning.exclude) {
+          expect(sent).toHaveProperty("reasoning", {
+            ...(reasoning.enabled ? {} : { enabled: false }),
+            exclude: true,
+          });
+        } else {
+          expect(sent).not.toHaveProperty("reasoning");
+        }
+      }
+      expect(await send(stream)).toEqual(original);
+    }
+  },
+);
+
 it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
   "keeps a nested edit from %s for just the current request",
   async (key) => {
@@ -578,21 +619,37 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
       expect(await send(stream)).toEqual(original);
     }
 
+    for (const assign of [true, false]) {
+      const replacement = await send(stream, (source) => {
+        const { input, args, formatting } = editFormatting(structuredClone(source));
+        if (assign) {
+          Object.assign(args, { formatting: { indent: 2 } });
+        } else {
+          Reflect.deleteProperty(formatting, "compact");
+          Object.assign(formatting, { indent: 2 });
+        }
+        return input;
+      });
+      expect(replacement).toEqual(original);
+    }
+
     const offTemplate = { ...template, enable_thinking: false };
     const off = configuredTransport(model, "off", params(offTemplate));
     const repaired = await captureCompletion(model, "off").send(off, (input) => {
       const { input: copy, args, formatting } = editFormatting(structuredClone(input));
-      Reflect.deleteProperty(formatting, "compact");
       Object.assign(formatting, { indent: 2 });
       Object.assign(args, { language: "fr", enable_thinking: true, reasoning_effort: "high" });
       return { ...copy, reasoning: { effort: "high" } };
     });
     expect(repaired).toMatchObject({
       reasoning_effort: null,
-      chat_template_kwargs: { enable_thinking: false, language: "fr", formatting: { indent: 2 } },
+      chat_template_kwargs: {
+        enable_thinking: false,
+        language: "en",
+        formatting: { compact: false, indent: 2 },
+      },
     });
     expect(repaired).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
-    expect(repaired).not.toHaveProperty("chat_template_kwargs.formatting.compact");
     expect(repaired).not.toHaveProperty("reasoning");
     expect(offTemplate).toEqual({
       formatting: { compact: true },

@@ -1,7 +1,10 @@
 import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 
 type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
 
@@ -32,6 +35,26 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
     >;
   };
 };
+
+// Generation controls belong to the provider. A copied clear may also
+// carry an explicit disable that agrees with the provider's cleanup.
+export function retainReasoningOptions(
+  payload: Record<string, unknown>,
+  source: unknown,
+  keepDisabled = false,
+) {
+  const options = { ...asOptionalRecord(source) };
+  if (!keepDisabled || options.enabled !== false) {
+    delete options.enabled;
+  }
+  delete options.effort;
+  delete options.max_tokens;
+  if (Object.keys(options).length) {
+    payload.reasoning = options;
+  } else {
+    delete payload.reasoning;
+  }
+}
 
 // Providers re-check the same configured object after an in-place callback.
 // Only clones issued by this request inherit that identity during validation.
