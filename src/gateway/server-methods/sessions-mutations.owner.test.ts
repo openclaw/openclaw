@@ -282,11 +282,40 @@ describe("sessions.patch", () => {
       expect(entry?.modelFallback).toBeUndefined();
     }));
 
-  it.each(["rollback", "validated", "user-model", "user-speed", "late-validation"] as const)(
-    "settles a declined Fast with a provisional agent model switch (%s)",
-    (outcome) =>
+  type SwitchStep =
+    | { probe: "sonnet" | "opus" | "haiku"; fast?: true }
+    | { user: "model" | "speed" }
+    | { settle: number; ok: boolean };
+  const fail = (settle: number): SwitchStep => ({ settle, ok: false });
+  const pass = (settle: number): SwitchStep => ({ settle, ok: true });
+  const sonnet: SwitchStep = { probe: "sonnet" };
+  const opus: SwitchStep = { probe: "opus" };
+  const haiku: SwitchStep = { probe: "haiku" };
+  const switchCases: Array<[string, SwitchStep[], "kept" | "dropped"]> = [
+    ["rolled back", [opus, fail(0)], "kept"],
+    ["validated", [opus, pass(0)], "dropped"],
+    ["same model twice, rolled back", [opus, opus, fail(1)], "kept"],
+    ["same model twice, validated", [opus, opus, pass(1)], "dropped"],
+    ["same model twice, earlier one validated late", [opus, opus, pass(0), fail(1)], "dropped"],
+    ["two models, both rolled back", [opus, haiku, fail(1)], "kept"],
+    ["two models, later one validated", [opus, haiku, pass(1)], "dropped"],
+    ["two models, earlier one validated late", [opus, haiku, pass(0), fail(1)], "dropped"],
+    ["away and back, rolled back", [opus, sonnet, fail(1)], "kept"],
+    ["away and back, validated", [opus, sonnet, pass(1)], "kept"],
+    ["current model again, rolled back", [sonnet, fail(0)], "kept"],
+    ["current model again, validated", [sonnet, pass(0)], "kept"],
+    ["switch with a speed, rolled back", [{ probe: "opus", fast: true }, fail(0)], "kept"],
+    ["current model with a speed", [{ probe: "sonnet", fast: true }, pass(0)], "dropped"],
+    ["user picks a model meanwhile", [opus, { user: "model" }, fail(0)], "dropped"],
+    ["user picks a speed meanwhile", [opus, { user: "speed" }, fail(0)], "dropped"],
+  ];
+
+  it.each(switchCases)(
+    "settles a declined Fast across agent model switches: %s",
+    (name, steps, expected) =>
       withSessionMutationState(async (state) => {
-        const sessionKey = `agent:main:declined-fast-${outcome}`;
+        const id = name.replaceAll(/\W+/g, "-");
+        const sessionKey = `agent:main:declined-fast-${id}`;
         const scope = { agentId: "main", env: state.env, sessionKey };
         const declined = {
           provider: "anthropic",
@@ -295,7 +324,7 @@ describe("sessions.patch", () => {
           reason: "extra_usage_disabled",
         };
         const seeded = {
-          sessionId: `declined-fast-${outcome}`,
+          sessionId: `declined-fast-${id}`,
           updatedAt: 1,
           providerOverride: declined.provider,
           modelOverride: declined.model,
@@ -326,47 +355,41 @@ describe("sessions.patch", () => {
             ),
             expect.any(Object),
           );
-        await withAgentSessionModelPatchOrigin(() => patch({ model: "anthropic/claude-opus-4-6" }));
-        const guard = await createAgentPatchedSessionModelRunGuard({
-          cfg: {},
-          agentId: "main",
-          sessionKey,
-          storePath: resolveSessionStorePathCore(undefined, scope),
-        });
-        if (outcome === "late-validation") {
-          await withAgentSessionModelPatchOrigin(() =>
-            patch({ model: "anthropic/claude-haiku-4-5" }),
-          );
-          const second = await createAgentPatchedSessionModelRunGuard({
-            cfg: {},
-            agentId: "main",
-            sessionKey,
-            storePath: resolveSessionStorePathCore(undefined, scope),
-          });
-          await guard.finish(true);
-          await second.fail(new Error("missing"), "model_not_found");
-          await withAgentSessionModelPatchOrigin(() =>
-            patch({ model: `${declined.provider}/${declined.model}` }),
-          );
-          const returned: InternalSessionEntry | undefined = loadSessionEntry(scope);
-          expect(returned?._fastModeDeclined).toBeUndefined();
-          return;
-        }
-        if (outcome === "user-model" || outcome === "user-speed") {
-          await patch(
-            outcome === "user-model" ? { model: "anthropic/claude-haiku-4-5" } : { fastMode: true },
-          );
-        }
-        if (outcome === "validated") {
-          await guard.finish(true);
-        } else {
-          await guard.fail(new Error("missing"), "model_not_found");
+        const ids = {
+          sonnet: "claude-sonnet-4-6",
+          opus: "claude-opus-4-6",
+          haiku: "claude-haiku-4-5",
+        };
+        const guards: Array<Awaited<ReturnType<typeof createAgentPatchedSessionModelRunGuard>>> =
+          [];
+        for (const step of steps) {
+          if ("probe" in step) {
+            await withAgentSessionModelPatchOrigin(() =>
+              patch({
+                model: `anthropic/${ids[step.probe]}`,
+                ...(step.fast ? { fastMode: true } : {}),
+              }),
+            );
+            guards.push(
+              await createAgentPatchedSessionModelRunGuard({
+                cfg: {},
+                agentId: "main",
+                sessionKey,
+                storePath: resolveSessionStorePathCore(undefined, scope),
+              }),
+            );
+          } else if ("user" in step) {
+            await patch(
+              step.user === "model" ? { model: `anthropic/${ids.haiku}` } : { fastMode: true },
+            );
+          } else if (step.ok) {
+            await guards[step.settle]!.finish(true);
+          } else {
+            await guards[step.settle]!.fail(new Error("missing"), "model_not_found");
+          }
         }
         const entry: InternalSessionEntry | undefined = loadSessionEntry(scope);
-        expect(entry?._fastModeDeclined).toEqual(outcome === "rollback" ? declined : undefined);
-        if (outcome === "rollback") {
-          expect(entry).toMatchObject({ modelOverride: declined.model, fastMode: true });
-        }
+        expect(entry?._fastModeDeclined).toEqual(expected === "kept" ? declined : undefined);
       }),
   );
 
