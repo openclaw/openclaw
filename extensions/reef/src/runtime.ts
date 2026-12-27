@@ -47,7 +47,6 @@ export function createReefRuntimeAuthority(parentSignal?: AbortSignal) {
     },
     release(): void {
       controller.abort();
-      // A stopped generation must never clear its replacement, even across module instances.
       if (activeReefStore.tryGetRuntime() === registration) {
         activeReefStore.clearRuntime();
       }

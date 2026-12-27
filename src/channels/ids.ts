@@ -1,5 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { listBundledChannelCatalogEntries } from "./bundled-channel-catalog-read.js";
+import { findBundledChannelCatalogMetadata } from "./bundled-channel-catalog-read.js";
 import { GENERATED_BUNDLED_CHANNEL_IDS } from "./bundled-channel-ids.generated.js";
 
 export type ChatChannelId = string;
@@ -18,16 +18,10 @@ const BUNDLED_CHAT_CHANNEL_ENTRIES = GENERATED_BUNDLED_CHANNEL_IDS.filter(
   );
 const CHAT_CHANNEL_ID_SET = new Set(BUNDLED_CHAT_CHANNEL_ENTRIES.map((entry) => entry.id));
 
-/**
- * Stable built-in channel order derived from generated bundled channel metadata.
- */
 export const CHAT_CHANNEL_ORDER = Object.freeze(
   BUNDLED_CHAT_CHANNEL_ENTRIES.map((entry) => entry.id),
 );
 
-/**
- * Alias retained for callers that still refer to chat channel ordering as channel ids.
- */
 export const CHANNEL_IDS = CHAT_CHANNEL_ORDER;
 
 const CHAT_CHANNEL_ALIASES: Record<string, ChatChannelId> = Object.fromEntries(
@@ -36,7 +30,6 @@ const CHAT_CHANNEL_ALIASES: Record<string, ChatChannelId> = Object.fromEntries(
   ),
 );
 
-/** Finds the generated operator-facing label for a built-in channel id or alias. */
 export function findChatChannelLabel(raw?: string | null): string | undefined {
   const normalized = normalizeOptionalLowercaseString(raw);
   if (!normalized) {
@@ -49,9 +42,7 @@ export function findChatChannelLabel(raw?: string | null): string | undefined {
 
 function normalizeRuntimeBundledChatChannelId(normalized: string): ChatChannelId | null {
   return (
-    listBundledChannelCatalogEntries().find(
-      (entry) => entry.id === normalized || entry.aliases.includes(normalized),
-    )?.id ?? null
+    normalizeOptionalLowercaseString(findBundledChannelCatalogMetadata(normalized)?.id) ?? null
   );
 }
 

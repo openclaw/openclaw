@@ -34,7 +34,6 @@ export type ArtifactSessionAccess = {
   retain: (release: () => void) => void;
 };
 
-/** RPCs and HTTP readers release their facts unless a download grant adopts them. */
 export function createArtifactSessionAccess(params: Omit<ArtifactSessionAccess, "retain">) {
   const releases = new Set<() => void>();
   return {

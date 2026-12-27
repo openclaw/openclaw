@@ -246,14 +246,6 @@ internal fun OpenClawWearApp(
     if (state.draftNotice == WearDraftNotice.Sent) onMessageSubmitted()
   }
 
-  fun beginInput(): Boolean {
-    if (draft != null) {
-      onMessageSubmitted() // The original chat already has an editable composer.
-      return false
-    }
-    return viewModel.beginInput(state)
-  }
-
   fun cancelInput() {
     viewModel.finishInput()
     interaction = WearInteractionState.READY
@@ -439,7 +431,8 @@ internal fun OpenClawWearApp(
       else -> interaction
     }
 
-  val actionBusy = state.loading || state.sending || state.contextChangeBusy || state.hasActiveStream
+  val refreshBusy = state.loading || state.sending || state.contextChangeBusy
+  val actionBusy = refreshBusy || state.hasActiveStream
   val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
   val editor = state.copyEditor?.takeIf { it.target == target }
   val original = editor?.original ?: retryAttempt
@@ -477,7 +470,7 @@ internal fun OpenClawWearApp(
         realtimePlaying = state.realtimePlaying,
         realtimeStopping = state.talkStopping,
         realtimeMouthLevel = state.realtimeMouthLevel,
-        realtimePlaybackFailed = state.realtimePlaybackFailed || speechFailed,
+        realtimePlaybackFailure = if (speechFailed) WearTalkAudioFailure.AUDIO else state.realtimePlaybackFailure,
         microphonePermissionRequired = microphoneDenied && !microphoneGranted,
         microphoneSettingsRequired = microphoneSettingsRequired,
         onMicrophoneRecovery = {
@@ -489,6 +482,7 @@ internal fun OpenClawWearApp(
         },
         realtimeThinkingOverride = realtimeThinkingTurnId != null,
         actionBusy = actionBusy,
+        refreshEnabled = !refreshBusy,
         inputEnabled = inputEnabled,
         recoveryActions = recoveryActions.takeIf { dialogActions == null },
         draftText = draft?.text.takeUnless { state.sending },
@@ -502,7 +496,7 @@ internal fun OpenClawWearApp(
         navigationRequest = navigationRequest,
         onNavigationRequestHandled = onNavigationRequestHandled,
         onTalk = {
-          if (!beginInput()) return@OpenClawWearScreens
+          if (!viewModel.beginInput(state, onMessageSubmitted)) return@OpenClawWearScreens
           interaction = WearInteractionState.LISTENING
           val intent =
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -518,7 +512,7 @@ internal fun OpenClawWearApp(
           }
         },
         onType = {
-          if (!beginInput()) return@OpenClawWearScreens
+          if (!viewModel.beginInput(state, onMessageSubmitted)) return@OpenClawWearScreens
           interaction = WearInteractionState.TYPING
           try {
             textLauncher.launch(wearTextInputIntent(messageLabel, messageTitle, sendLabel))
@@ -556,7 +550,8 @@ internal fun OpenClawWearApp(
         onClearModelSearch = viewModel::clearModelSearch,
         onAgentPulseVisibilityChanged = viewModel::setAgentPulseVisible,
         onAgentPulseRefresh = viewModel::refreshAgentPulse,
-        onRefresh = viewModel::refresh,
+        onRefresh = viewModel::refreshFromControls,
+        onConnectionRetry = viewModel::refresh,
         onGatewayEnabledChange = { enabled ->
           speaker.stop()
           viewModel.setGatewayEnabled(enabled)
@@ -721,7 +716,7 @@ internal fun WearReplyCompletionEffect(
         expectedAssistantKey = expectedAssistantKey,
         latestAssistantMessage = ownedMessage,
       )
-    if (reply != null || terminal?.history != null) complete(reply)
+    if (reply != null || terminal?.history != null || (awaitingReplyRunId != null && terminal == null)) complete(reply)
   }
 }
 
@@ -756,13 +751,13 @@ internal fun nextRealtimeThinkingTurnId(
   val previousFinalUserTurnIds =
     previous.realtimeTalk.conversation
       .asSequence()
-      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && !entry.streaming }
+      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && entry.finalized }
       .map { entry -> entry.id }
       .toSet()
   return next.realtimeTalk.conversation
     .lastOrNull { entry ->
       entry.role == WearRealtimeTalkRole.USER &&
-        !entry.streaming &&
+        entry.finalized &&
         entry.id !in previousFinalUserTurnIds
     }?.id ?: currentTurnId
 }

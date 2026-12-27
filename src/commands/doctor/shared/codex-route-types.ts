@@ -16,7 +16,6 @@ export type CodexRuntimeRouteHit = {
 };
 
 export type DisabledCodexPluginRouteIssue = Omit<CodexRuntimeRouteHit, "agentId"> & {
-  /** True when explicit plugin policy blocks auto-enabling the Codex plugin. */
   repairBlocked: boolean;
 };
 

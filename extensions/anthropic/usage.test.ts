@@ -118,7 +118,6 @@ it("aggregates provider-reported costs, cache tokens, models, and categories", a
 const setupToken = `sk-ant-oat01-${"a".repeat(80)}`;
 const webSessionToken = 'openclaw:anthropic-web-session:v1:{"token":"sk-ant-session"}';
 const webSessionEnv = { CLAUDE_AI_SESSION_KEY: "sk-ant-session" };
-// resolveOAuthToken also resolves stored `token` profiles.
 const setupTokenProfile = {
   resolveOAuthToken: async () => ({
     token: setupToken,
@@ -250,7 +249,6 @@ it.each([
   ["behind a stored setup-token profile", setupTokenProfile],
   ["behind an inference API key", inferenceApiKey],
 ])("reads the native Claude CLI login for usage %s", async (_name, overrides) => {
-  // The backend's own config root selects the login, not the default one.
   const env = { ANTHROPIC_API_KEY: "cleared-for-claude", CLAUDE_CONFIG_DIR: "/srv/claude-work" };
   const auth = await withNativeLogin(nativeLogin, () =>
     resolveAuth({ ...claudeCliRoute, ...overrides, env }),

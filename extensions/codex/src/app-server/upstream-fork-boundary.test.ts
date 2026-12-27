@@ -135,7 +135,6 @@ describe("resolveCodexUpstreamForkBoundaryFromTurns", () => {
 
   it("rejects inherited history absent from native projection even when a canonical target matches", async () => {
     const result = await resolveFromTurns(
-      // Ordinary injected ResponseItems do not project into native turns.
       [turn("canonical-turn", [user("target")])],
       ["one", "target"],
       ["source-turn:source-user", "canonical-turn:prompt"],
@@ -173,7 +172,6 @@ describe("resolveCodexUpstreamForkBoundaryFromTurns", () => {
         turn("turn-2", [user("target")]),
       ];
 
-      // Verify the full prompt both when selected and when retained before an unchanged target.
       for (const canonicalThreadId of [undefined, "canonical-thread"]) {
         for (const targetIndex of [0, 1]) {
           const result = await resolveEntries(

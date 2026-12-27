@@ -17,6 +17,10 @@ inputs:
     description: Cache authority for this setup action (off, restore, or read-write).
     required: false
     default: "off"
+  probe-exact-store-cache:
+    description: Skip downloading the pnpm store when a publisher only needs to confirm the exact cache exists.
+    required: false
+    default: "false"
 outputs:
   pnpm-version:
     description: Resolved pnpm version activated by the setup action.
@@ -25,11 +29,11 @@ outputs:
     description: Directory containing the packageManager file used for pnpm resolution.
     value: ${{ steps.setup-pnpm.outputs.project-dir }}
   store-cache-hit:
-    description: Whether the pnpm store cache restored an exact key.
-    value: ${{ steps.pnpm-store-cache.outputs.cache-hit }}
+    description: Whether the exact pnpm store cache was restored or confirmed by the publisher lookup.
+    value: ${{ steps.pnpm-store-cache.outputs.cache-hit || steps.pnpm-store-cache-probe.outputs.cache-hit }}
   store-cache-primary-key:
-    description: Exact pnpm store cache key used for restore/save.
-    value: ${{ steps.pnpm-store-cache.outputs.cache-primary-key }}
+    description: Exact pnpm store cache key used for lookup, restore, or save.
+    value: ${{ steps.pnpm-store-cache.outputs.cache-primary-key || steps.pnpm-store-cache-probe.outputs.cache-primary-key }}
   store-cache-path:
     description: Workspace-relative archive path shared by cache publishers and readers.
     value: ${{ steps.pnpm-store.outputs.cache-path }}
@@ -87,9 +91,19 @@ runs:
         cache_path="$(node -p 'require("node:path").relative(process.argv[1], process.argv[2]) || "."' "$GITHUB_WORKSPACE" "$store_path")"
         echo "cache-path=$cache_path" >> "$GITHUB_OUTPUT"
 
+    - name: Check exact pnpm store cache
+      id: pnpm-store-cache-probe
+      if: ${{ inputs.probe-exact-store-cache == 'true' && inputs.cache-mode != 'off' && runner.os != 'Windows' }}
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.cache-path }}
+        key: pnpm-store-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-${{ steps.setup-pnpm.outputs.package-manager }}-${{ hashFiles(inputs.lockfile-path) }}${{ runner.os == 'Linux' && runner.environment == 'github-hosted' && '-fresh' || '' }}
+        lookup-only: true
+
     - name: Restore pnpm store cache
       id: pnpm-store-cache
-      if: ${{ inputs.cache-mode != 'off' && runner.os != 'Windows' }}
+      if: ${{ inputs.cache-mode != 'off' && runner.os != 'Windows' && steps.pnpm-store-cache-probe.outputs.cache-hit != 'true' }}
       continue-on-error: true
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

@@ -1,4 +1,3 @@
-// Resolves runtime-authored question choices through the Gateway.
 import type {
   QuestionGetResult,
   QuestionResolveResult,
@@ -18,13 +17,8 @@ export type ResolveQuestionOverGatewayResult =
   | { status: "custom-input"; questionId: string }
   | { status: "already-terminal"; reason: "already-terminal" | "not-found" };
 
-/**
- * Re-checked after the awaited question read and immediately before the resolve
- * write, so access lost during that window cannot answer.
- */
 export type QuestionResolutionAuthorizer = () => boolean | Promise<boolean>;
 
-/** Native callers and callers that supply an authorizer can receive this. */
 export type ResolveQuestionOverGatewayDenial = { status: "denied" };
 
 type QuestionResolutionBase = {
@@ -35,25 +29,21 @@ type QuestionResolutionBase = {
 
 type QuestionResolutionChoice =
   | {
-      /** Rendered option value carried by the pressed control (reactions). */
       optionValue: string;
       optionIndex?: never;
       customInput?: never;
     }
   | {
-      /** Compact callback index; mapped to the canonical label via question.get. */
       optionIndex: number;
       optionValue?: never;
       customInput?: never;
     }
   | {
-      /** Validate and retain the Gateway question for a typed custom answer. */
       customInput: true;
       optionIndex?: never;
       optionValue?: never;
     };
 
-/** Retained operator-level resolver contract for third-party reaction integrations. */
 export type ResolveQuestionOverGatewayParams = QuestionResolutionBase &
   QuestionResolutionChoice & {
     senderId?: string | null;
@@ -62,7 +52,6 @@ export type ResolveQuestionOverGatewayParams = QuestionResolutionBase &
     caller?: never;
   };
 
-/** Native controls carry their verified sender to the hosted question owner. */
 export type ResolveQuestionOverGatewayParamsV2 = QuestionResolutionBase &
   QuestionResolutionChoice & {
     version: 2;
@@ -92,14 +81,10 @@ function terminalResolution(
   throw error;
 }
 
-/** Params for the overload that re-checks access before the resolve write. */
 export type AuthorizedResolveQuestionOverGatewayParams = ResolveQuestionOverGatewayParams & {
   authorize: QuestionResolutionAuthorizer;
 };
 
-/** Resolves one rendered choice or validates a custom-input transition. */
-// Only the opt-in overloads widen the result, so legacy callers
-// keep the result union they already exhaust.
 export async function resolveQuestionOverGateway(
   params: ResolveQuestionOverGatewayParamsV2,
 ): Promise<ResolveQuestionOverGatewayResult | ResolveQuestionOverGatewayDenial>;

@@ -1,4 +1,3 @@
-// Llama-server live tests exercise discovery and the shared OpenAI completions transport.
 import {
   streamSimple,
   type AssistantMessage,

@@ -50,7 +50,6 @@ vi.mock("./lifecycle.js", async (importOriginal) => ({
 
 function gatewayCommand() {
   const gateway = new Command().name("gateway");
-  // Mirror overlapping root gateway options that conflict with service subcommand options.
   gateway.option("--port <port>", "Port for the gateway WebSocket");
   gateway.option("--token <token>", "Gateway token");
   gateway.option("--password <password>", "Gateway password");
@@ -146,6 +145,7 @@ describe("addGatewayServiceCommands", () => {
           retainedOwnerBinding: true,
           originalDefinitionBinding: true,
           originalRuntimePinBinding: true,
+          ...(process.platform === "linux" ? { residentPackageStaging: true } : {}),
           ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
         }),
       );

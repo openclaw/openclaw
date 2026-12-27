@@ -221,8 +221,6 @@ export function isSutSlackMessage(message: SlackMessage, sutIdentity: SlackAuthI
   );
 }
 
-// Slack history can flatten top-level accessibility newlines on readback.
-// Normalize only whitespace; the native chart structure stays byte-for-byte strict below.
 function normalizeSlackAccessibleText(value: string) {
   return value.trim().replace(/\s+/gu, " ");
 }
@@ -277,8 +275,6 @@ export async function waitForSlackStoredMessage(params: {
 }) {
   const startedAt = Date.now();
   while (true) {
-    // The capture owner supplies the successful post timestamp. Querying that exact
-    // boundary keeps concurrent shared-channel traffic from evicting the evidence.
     const history = slackHistorySchema.parse(
       await params.client.conversations.history({
         channel: params.channelId,

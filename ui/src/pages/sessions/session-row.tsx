@@ -1,3 +1,4 @@
+import type { SessionParticipantIdentity } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, For, Show } from "solid-js";
 import type { AgentIdentityResult, GatewaySessionRow } from "../../api/types.ts";
@@ -13,6 +14,7 @@ import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleContextMenuEvent } from "../../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import {
   formatSessionChannelLabel,
   resolveChannelSessionInfo,
@@ -22,7 +24,7 @@ import {
   resolveSessionWorkContext,
   shortenOpaqueIdRuns,
 } from "../../lib/session-display.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import {
   resolveSessionPreferredFace,
@@ -40,9 +42,14 @@ export function getAgentIdentity(
   return Object.hasOwn(agentIdentityById, agentId) ? (agentIdentityById[agentId] ?? null) : null;
 }
 
-type SessionFact = { key: string; text: string; icon?: "gitBranch" | "server"; mono?: boolean };
+export type SessionFact = {
+  key: string;
+  text: string;
+  icon?: "gitBranch" | "server" | "globe";
+  mono?: boolean;
+};
 
-function sessionFacts(row: GatewaySessionRow): SessionFact[] {
+export function sessionFacts(row: GatewaySessionRow): SessionFact[] {
   const facts: SessionFact[] = [];
   const group = normalizeOptionalString(row.category);
   if (group) {
@@ -71,6 +78,14 @@ function sessionFacts(row: GatewaySessionRow): SessionFact[] {
   return facts;
 }
 
+function sessionAge(updatedAt: GatewaySessionRow["updatedAt"]): string {
+  if (!updatedAt) {
+    return "";
+  }
+  readVisibleTime(60_000);
+  return formatRelativeTimestamp(updatedAt, { suffix: false });
+}
+
 function sessionTitle(row: GatewaySessionRow): string {
   return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
 }
@@ -79,7 +94,7 @@ function rowAgentId(row: GatewaySessionRow, fallback: string): string {
   return parseAgentSessionKey(row.key)?.agentId ?? row.agentId ?? fallback;
 }
 
-function SessionAgentAvatar(props: {
+export function SessionAgentAvatar(props: {
   agentId: string;
   agents: SessionsProps["agents"];
   agentIdentityById: SessionsProps["agentIdentityById"];
@@ -98,16 +113,38 @@ function SessionAgentAvatar(props: {
   return <AgentIdentityAvatar agent={agent()} class="session-row__agent" />;
 }
 
-function SessionStateSlot(props: { row: GatewaySessionRow; idle: string }) {
+export function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string | null): boolean {
+  if (!row.unread || !viewerProfileId) {
+    return false;
+  }
+  const isViewer = (identity?: SessionParticipantIdentity) =>
+    identity?.type === "profile" && identity.id === viewerProfileId;
+  return (
+    isViewer(row.createdActor?.identity) ||
+    isViewer(row.owner?.actor.identity) ||
+    (row.expandedParticipants ?? row.participants)?.some(({ identity }) => isViewer(identity)) ===
+      true
+  );
+}
+
+export function SessionStateSlot(props: {
+  row: GatewaySessionRow;
+  unread: boolean;
+  idle: string;
+  showQueued?: boolean;
+}) {
   const state = createMemo(() => {
     const row = props.row;
-    if (row.status === "queued" || isSessionRunStateActive(row)) {
+    if (row.status === "queued" && props.showQueued) {
+      return "queued" as const;
+    }
+    if (row.status === "queued" || isSessionWorking(row)) {
       return "running" as const;
     }
     if (row.status === "failed" || row.status === "timeout") {
       return "failed" as const;
     }
-    return row.unread === true ? ("unread" as const) : ("idle" as const);
+    return props.unread ? ("unread" as const) : ("idle" as const);
   });
   return (
     <span class="session-row__state">
@@ -117,6 +154,9 @@ function SessionStateSlot(props: { row: GatewaySessionRow; idle: string }) {
           role="img"
           aria-label={t("sessionsView.statusRunning")}
         />
+      </Show>
+      <Show when={state() === "queued"}>
+        <span class="session-row__time">{t("sessionsView.statusQueued")}</span>
       </Show>
       <Show when={state() === "failed"}>
         <span class="session-row__error" role="img" aria-label={t("sessionsView.statusFailed")}>
@@ -150,7 +190,7 @@ function useSessionLink(props: SessionsProps, row: () => GatewaySessionRow) {
   return { canLink, href };
 }
 
-export type SessionRowProps = SessionsProps & {
+type SessionRowProps = SessionsProps & {
   row: GatewaySessionRow;
   subagents: readonly GatewaySessionRow[];
   selecting: boolean;
@@ -163,12 +203,13 @@ export type SessionRowProps = SessionsProps & {
 export function SessionRow(props: SessionRowProps) {
   let menuTrigger: HTMLButtonElement | null = null;
   const row = createMemo(() => props.row);
+  const unread = createMemo(() => isViewerUnread(row(), props.viewerProfileId));
   const title = createMemo(() => sessionTitle(row()));
   const facts = createMemo(() => sessionFacts(row()));
   const agentId = createMemo(() => rowAgentId(row(), props.agentId));
   const creator = createMemo(() => {
     const actor = row().createdActor ?? row().owner?.actor;
-    return actor?.type === "human" ? actor : null;
+    return actor?.type === "human" && actor.id ? actor : null;
   });
   const factsId = createMemo(() => "session-facts-" + encodeURIComponent(row().key));
   const selected = createMemo(() => props.selectedKeys.has(row().key));
@@ -206,7 +247,7 @@ export function SessionRow(props: SessionRowProps) {
             "session-row--join-bottom": props.selecting && selected() && props.joinsNext,
             "session-row--menu-open": menuOpen(),
             "session-row--archived": props.statusFilter === "all" && row().archived === true,
-            "session-row--unread": row().unread === true,
+            "session-row--unread": unread(),
           },
         ]}
         data-session-key={row().key}
@@ -240,18 +281,14 @@ export function SessionRow(props: SessionRowProps) {
             when={props.selecting}
             fallback={
               <>
+                <Show when={creator()}>
+                  {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
+                </Show>
                 <SessionAgentAvatar
                   agentId={agentId()}
                   agents={props.agents}
                   agentIdentityById={props.agentIdentityById}
                 />
-                <Show when={creator()}>
-                  {(actor) => (
-                    <span class="session-row__creator">
-                      <SessionOwnerChip owner={actor()} attribution="created" />
-                    </span>
-                  )}
-                </Show>
               </>
             }
           >
@@ -308,12 +345,7 @@ export function SessionRow(props: SessionRowProps) {
           </Show>
         </a>
         <span class="session-row__end">
-          <SessionStateSlot
-            row={row()}
-            idle={
-              row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : ""
-            }
-          />
+          <SessionStateSlot row={row()} unread={unread()} idle={sessionAge(row().updatedAt)} />
           <Show when={!props.selecting}>
             <span class="session-row__actions">
               <Show when={row().archived !== true && row().kind !== "global"}>
@@ -385,7 +417,7 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
     if (typeof runtimeMs === "number" && Number.isFinite(runtimeMs) && runtimeMs >= 0) {
       return formatDurationCompact(runtimeMs) ?? "";
     }
-    return row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : "";
+    return sessionAge(row().updatedAt);
   };
   return (
     <div class="session-subagent" role="listitem" data-session-key={row().key}>
@@ -410,7 +442,11 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
         </Show>
       </a>
       <span class="session-row__end">
-        <SessionStateSlot row={row()} idle={duration()} />
+        <SessionStateSlot
+          row={row()}
+          unread={isViewerUnread(row(), props.viewerProfileId)}
+          idle={duration()}
+        />
       </span>
     </div>
   );

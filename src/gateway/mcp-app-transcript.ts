@@ -199,7 +199,6 @@ function readTranscriptResult(
   };
 }
 
-/** Searches the full active transcript without retaining its messages in memory. */
 export function selectMcpAppReconstructionData(
   visitTranscript: TranscriptVisit,
   lookup: McpAppTranscriptLookup,

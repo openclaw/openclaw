@@ -84,7 +84,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
       <GroupedMessage
         preparation={prepareChatMessageRender({ role: "toolResult", content: "Example output" })}
         messageKey="tool-message"
-        options={{ isStreaming: true, showReasoning: false }}
+        options={{ isStreaming: true, showReasoning: false, isToolMessageExpanded: () => true }}
       />
       <ChatToolCard
         card={{
@@ -113,9 +113,13 @@ it("keeps card chrome through import recovery and retains the current resolved r
       />
     </>
   ));
-  onTestFinished(root.unmount);
   flush();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  await waitForSolid(() =>
+    expect(root.container.querySelector(".chat-tool-msg-body")?.textContent).toContain(
+      "Example output",
+    ),
+  );
   const placeholder = root.container.querySelector<HTMLButtonElement>(".chat-tool-row[aria-busy]")!;
   expect(placeholder.disabled).toBe(true);
   expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe(
@@ -207,7 +211,6 @@ it("keeps card chrome through import recovery and retains the current resolved r
   await vi.waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(failedCalls));
   readyLoad.resolve();
   await vi.dynamicImportSettled();
-  // The card and grouped message retry independently; either can render first.
   await waitForSolid(() => {
     expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after");
     expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");

@@ -37,8 +37,15 @@ openclaw-custodian-page {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.custodian--page .custodian-surface--setup-required {
+  overflow-y: auto;
+
+  & > .custodian__history {
+    height: max-content;
+  }
+}
+
 .custodian-surface--empty-error:has(> .custodian__history) {
-  /* Let History give up space before the startup alert or the docked composer. */
   grid-template-rows: minmax(0, 1fr) minmax(0, max-content) auto auto;
 }
 
@@ -114,16 +121,12 @@ openclaw-custodian-page {
   gap: 8px;
 }
 
-/* Onboarding: the thread already introduces the mascot, so the header keeps
-   only its actions as a quiet top-right row. */
 .custodian__header--minimal {
   justify-content: flex-end;
   padding-bottom: 8px;
   border-bottom: 0;
 }
 
-/* Phone: the top bar names the page and carries History, so the row goes.
-   The heading stays for assistive tech. */
 .custodian--actions-in-topbar .custodian__header {
   padding-bottom: 0;
   border-bottom: 0;
@@ -138,7 +141,6 @@ openclaw-custodian-page {
   white-space: nowrap;
 }
 
-/* A third action needs its side's floor, so the brand stays clear of it. */
 .topnav-shell:has(.custodian__history-toggle--topbar) {
   grid-template-columns: minmax(40px, 1fr) auto minmax(max-content, 1fr);
 }
@@ -350,10 +352,12 @@ openclaw-custodian-page {
 }
 
 .custodian__option-card {
-  /* Left offset = avatar column (36px) + group gap (10px) so cards align with
-     the message text column, not the avatar gutter. No negative top margin:
-     it overlays the preceding message's sender/timestamp row. */
   margin: 4px 16px 14px 46px;
+}
+
+.custodian__option-card .option-card__choice-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .custodian__wizard-step {
@@ -409,7 +413,6 @@ openclaw-custodian-page {
 }
 
 .custodian-surface .agent-chat__composer-input-row {
-  /* Unlike Chat's footer, this row carries Send beside the editor. */
   padding-inline-end: var(--chat-composer-editor-inset-block);
   padding-bottom: var(--chat-composer-editor-inset-block);
 }
@@ -447,15 +450,15 @@ openclaw-custodian-page {
   height: 5px;
   border-radius: 50%;
   background: var(--muted);
-  animation: custodian-thinking 900ms ease-in-out infinite alternate;
+  animation: custodian-thinking 800ms ease-in-out infinite alternate;
 }
 
 .custodian__thinking > span:nth-child(2) {
-  animation-delay: 150ms;
+  animation-delay: 400ms;
 }
 
 .custodian__thinking > span:nth-child(3) {
-  animation-delay: 300ms;
+  animation-delay: 800ms;
 }
 
 .custodian__catch-up {
@@ -534,7 +537,6 @@ openclaw-custodian-page {
 }
 
 .custodian__change-card {
-  /* Dotted configuration paths appear in both the summary and the disclosure. */
   overflow-wrap: anywhere;
   padding: 11px 12px;
   border: 1px solid var(--border);
@@ -644,7 +646,6 @@ openclaw-custodian-page {
   }
 
   .custodian-surface--empty-error:has(> .custodian__history) {
-    /* When space runs out, scroll both regions instead of clipping History or moving the input. */
     grid-template-rows: minmax(0, 1fr) minmax(4rem, max-content) minmax(4rem, max-content) auto;
   }
 

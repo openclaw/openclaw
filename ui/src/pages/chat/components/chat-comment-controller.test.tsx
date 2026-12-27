@@ -251,7 +251,7 @@ describe("comment actions outside the transcript", () => {
     expect(getChatAttachmentDataUrl(fixture.attachment)).toBe(originalPayload);
     await waitForSolid(() =>
       expect(fixture.toast.querySelector(".app-toast__body")?.textContent).toBe(
-        "File too large. Try a smaller file.",
+        "Over the size limit. Try a smaller file.",
       ),
     );
 

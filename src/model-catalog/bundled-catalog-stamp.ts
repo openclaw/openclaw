@@ -7,7 +7,6 @@ const BUILD_INFO_CANDIDATES = [
 ] as const;
 const buildStamps = new Map<string, number | undefined>();
 
-/** When the loaded build's bundled catalog data last changed; absent in source checkouts. */
 export function bundledCatalogGeneratedAt(moduleUrl = import.meta.url): number | undefined {
   if (buildStamps.has(moduleUrl)) {
     return buildStamps.get(moduleUrl);
@@ -25,9 +24,7 @@ export function bundledCatalogGeneratedAt(moduleUrl = import.meta.url): number |
         buildStamps.set(moduleUrl, generatedAt);
         return generatedAt;
       }
-    } catch {
-      // Source/dev checkouts intentionally fail closed when no packaged stamp exists.
-    }
+    } catch {}
   }
   buildStamps.set(moduleUrl, undefined);
   return undefined;

@@ -15,7 +15,7 @@ import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-loc
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import "../agents/ai-transport-runtime-host.js"; // Initialize before spies; lazy setup copies the host.
+import "../agents/ai-transport-runtime-host.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -197,7 +197,6 @@ afterEach(async () => {
   await resetPreparedModelRuntimeSnapshotsForTest();
   clearRuntimeAuthProfileStoreSnapshots();
   vi.restoreAllMocks();
-  // Native module loading can copy the spied host; restore the process-wide fixture too.
   configureAiTransportHost(originalTransportHost);
 });
 
@@ -212,7 +211,6 @@ it.each(["API key", "OAuth"] as const)(
       ? "https://api.openai.com/v1"
       : "https://chatgpt.com/backend-api/codex";
     await withAuthState("cron-real-auth-continuity", async (state) => {
-      // Only provider HTTP is substituted; unexpected network requests fail closed.
       const requests: Array<{
         url: string;
         authorization: string | null;
@@ -386,8 +384,6 @@ it.each(accountCases)("handles %s before provider HTTP through the real runner",
     expect(reloaded.inferenceBinding).toEqual(job.inferenceBinding);
     try {
       if (kind === "revocation") {
-        // An account an older release recorded is gone: the run ignores it and selects like a
-        // chat turn; with no OpenAI credential left, the configured fallback serves it.
         const result = await runStoredTurn(cfg, reloaded);
         expect(result.status, result.error).toBe("ok");
         expect(requests.map(({ url }) => url)).toEqual(["http://127.0.0.1:11434/v1/responses"]);
@@ -395,7 +391,6 @@ it.each(accountCases)("handles %s before provider HTTP through the real runner",
       }
       const result = await runStoredTurn(cfg, reloaded);
       if (kind === "replacement") {
-        // Signed in again: the provider selects its account live, as a chat turn does.
         expect(result.status, result.error).toBe("ok");
         expect(requests[0]).toEqual({
           url: `${openaiUrl}/responses`,
@@ -541,7 +536,6 @@ it.each([
                 ...(refresh === undefined ? {} : { refresh }),
                 expires: Date.now() + 3_600_000,
                 accountId: "synthetic-account",
-                // Persisted access-only input intentionally lacks the writer type's refresh field.
               } as OAuthCredential,
             },
           ],

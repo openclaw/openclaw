@@ -158,7 +158,6 @@ describe("committed agent database reads", () => {
         inWriterTransaction(owner.db, () => {
           owner.db.prepare(stampQuery).get();
           const reader = readStamp(options).db;
-          // SQLite rejects replacement while the connection holds a transaction.
           expect(() => db.deserialize(bytes)).toThrow();
           expect(reader.isOpen).toBe(false);
           expect(owner.db.isOpen).toBe(true);

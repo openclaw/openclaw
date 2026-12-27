@@ -64,7 +64,7 @@ it("opens navigation actions through the sidebar menu owner for pointer and keyb
   const menuHost = {} as SidebarMenusOwner;
   const menus = createRoot((dispose) => {
     onTestFinished(dispose);
-    return createSidebarMenus({ host: menuHost, element: menuRoot, commit: async () => true });
+    return createSidebarMenus({ host: menuHost, commit: async () => true });
   });
   await menus.preloadMenuRenderer();
   const provider = providerFor(entries);
@@ -186,7 +186,6 @@ it.each([
   "marks a parent listed alone for a child's open page only when it stands for its section (%s)",
   async (section, current) => {
     const registration = registrations({
-      // Each board has its own path, as Workboard's boards do.
       pageHref: ({ id, params }) => `/${id}${params?.board ? `/${params.board}` : ""}`,
     });
     const entries = [

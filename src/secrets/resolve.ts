@@ -1,4 +1,3 @@
-/** Resolves SecretRef values from env, file, exec, and store secret providers. */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -54,7 +53,6 @@ const DEFAULT_FILE_MAX_BYTES = 1024 * 1024;
 const DEFAULT_FILE_TIMEOUT_MS = 5_000;
 const DEFAULT_EXEC_TIMEOUT_MS = 5_000;
 const DEFAULT_EXEC_MAX_OUTPUT_BYTES = 1024 * 1024;
-// Exec diagnostics cross CLI, RPC, and log boundaries; surface only canonical safe codes.
 const SAFE_EXEC_ERROR_CODES = new Set(["AMBIGUOUS_DUPLICATE_KEY", "NOT_FOUND"]);
 
 export type { SecretRefResolveCache } from "./resolve-types.js";
@@ -191,9 +189,6 @@ async function resolveProviderRefs({
         );
         const maxBytes = normalizePositiveInt(providerConfig.maxBytes, DEFAULT_FILE_MAX_BYTES);
         try {
-          // Transient disk contention at startup can exceed the read timeout; retry reads a
-          // bounded number of times so a briefly busy disk does not fail startup permanently.
-          // Permanent failures (permissions, insecure paths, oversized files) are not retried.
           const { buffer: payload } = await retryAsync(
             () =>
               readSecureFile({
@@ -219,6 +214,12 @@ async function resolveProviderRefs({
           }
           return parsed;
         } catch (error) {
+          if (error instanceof SyntaxError) {
+            // oxlint-disable-next-line preserve-caught-error -- Parser errors can contain secret values.
+            throw new Error(
+              `File provider "${providerName}" (secrets.providers.${providerName}.path) is not valid JSON`,
+            );
+          }
           if (error instanceof FsSafeError && error.code === "timeout") {
             throw new Error(`File provider "${providerName}" timed out after ${timeoutMs}ms.`, {
               cause: error,
@@ -232,8 +233,6 @@ async function resolveProviderRefs({
       if (!cache) {
         payload = await read();
       } else {
-        // Cache the in-flight read, not just the fulfilled payload, so concurrent refs share one
-        // permission-checked file read and observe the same provider error.
         cache.filePayloadByProvider ??= new Map();
         payload = await getOrCreatePromise(cache.filePayloadByProvider, providerName, read);
       }
@@ -261,8 +260,6 @@ async function resolveProviderRefs({
         try {
           resolved.set(ref.id, readJsonPointer(payload, ref.id, { onMissing: "throw" }));
         } catch (err) {
-          // File ref ids are validated before provider dispatch, so pointer failures here mean the
-          // requested value is absent rather than the SecretRef contract being malformed.
           onRefError(
             refResolutionError({
               code: "SECRET_REF_NOT_FOUND",
@@ -286,8 +283,6 @@ async function resolveProviderRefs({
       });
     }
     if (providerConfig.source === "exec") {
-      // Arbitrary resolvers cannot be made read-only against serving credentials.
-      // The disposable Gateway records this provider as unavailable instead.
       if (resolveUpdateRehearsalRoot(options.env ?? process.env)) {
         throw providerResolutionError({
           source: "exec",
@@ -458,8 +453,6 @@ async function resolveProviderRefs({
     if (isSecretResolutionError(err)) {
       throw err;
     }
-    // fs-safe 0.5 exposes one fail-closed receipt for failed permission inspection,
-    // unavailable ACL data, and indeterminate owner trust. Keep the diagnostic path-free.
     const isWindowsPathSecurityFailure =
       process.platform === "win32" &&
       (source === "file" || source === "exec") &&
@@ -582,7 +575,6 @@ async function resolveSecretRefProviderGroups(params: {
   };
 }
 
-/** Resolves a batch of SecretRefs, grouped by provider for bounded provider concurrency. */
 export async function resolveSecretRefValues(
   refs: SecretRef[],
   options: ResolveSecretRefOptions,
@@ -594,7 +586,6 @@ export async function resolveSecretRefValues(
   return result.resolved;
 }
 
-/** Internal owner-isolation resolver that preserves one provider call per batch. */
 export async function resolveSecretRefValuesSettledByProvider(
   refs: SecretRef[],
   options: ResolveSecretRefOptions,
@@ -603,7 +594,6 @@ export async function resolveSecretRefValuesSettledByProvider(
   return { resolved: result.resolved, failures: result.failures };
 }
 
-/** Resolves one SecretRef, using the optional shared runtime cache. */
 export async function resolveSecretRefValue(
   ref: SecretRef,
   options: ResolveSecretRefOptions,
@@ -627,12 +617,10 @@ export async function resolveSecretRefValue(
   if (!cache) {
     return await resolve();
   }
-  // Store the in-flight promise so repeated callers do not race duplicate provider work.
   cache.resolvedByRefKey ??= new Map();
   return await getOrCreatePromise(cache.resolvedByRefKey, key, resolve);
 }
 
-/** Resolves one SecretRef and requires a non-empty string result. */
 export async function resolveSecretRefString(
   ref: SecretRef,
   options: ResolveSecretRefOptions,

@@ -68,3 +68,33 @@ it("keeps pairing identity stable when the pending surface is approved", async (
   expect(approvedState?.generation).not.toBeNull();
   expect(approvedState?.identity.key).toBe(pendingState?.identity.key);
 });
+
+it("requires the current v2 node grant, peer and paired public key without a wire token", async () => {
+  const authority = { v: 2 as const, clawId: "claw", generation: "g1", grantId: "node-1" };
+  const approval = { approvedVia: "openclaw-id-node" as const, authority, peerKey: "peer" };
+  const paired = pairedNode({ tokens: { node: { ...token, approval } } });
+  const input = { nodeId: paired.deviceId, publicKey: paired.publicKey, approval };
+  mocks.getPairedDevice.mockResolvedValueOnce(paired);
+  await expect(captureAuthenticatedNodePairingState(input)).resolves.toMatchObject({
+    approvedSurface: surface,
+  });
+  for (const offered of [
+    { ...input, publicKey: "another" },
+    { ...input, approval: { ...approval, peerKey: "other" } },
+    ...["clawId", "generation", "grantId"].map((field) =>
+      Object.assign({}, input, {
+        approval: { ...approval, authority: { ...authority, [field]: "other" } },
+      }),
+    ),
+  ]) {
+    mocks.getPairedDevice.mockResolvedValueOnce(paired);
+    await expect(captureAuthenticatedNodePairingState(offered)).resolves.toBeNull();
+  }
+  for (const changed of [
+    pairedNode(),
+    pairedNode({ tokens: { node: { ...token, approval, revokedAtMs: 501 } } }),
+  ]) {
+    mocks.getPairedDevice.mockResolvedValueOnce(changed);
+    await expect(captureAuthenticatedNodePairingState(input)).resolves.toBeNull();
+  }
+});

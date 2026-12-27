@@ -80,7 +80,6 @@ it.each([
         return nativeExit();
       }
       if (bootCalls++ === 0) {
-        // The wall clock jumps between the deadline seed and the remaining read.
         vi.setSystemTime(Date.now() + wallJumpMs);
         return nativeExit("", "bootstrap failed: 5", 1);
       }

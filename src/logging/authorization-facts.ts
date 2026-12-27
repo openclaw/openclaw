@@ -8,7 +8,6 @@ export type AuthorizationFactDiagnosis = {
   after: Record<string, unknown>;
 };
 
-/** Hash only supplied authorization facts, never config, messages, or exception text. */
 export function createAuthorizationFactReporter() {
   let reported = false;
   return (boundary: string, diagnosis: AuthorizationFactDiagnosis) => {

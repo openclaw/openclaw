@@ -1,4 +1,3 @@
-// Verifies prepared agent turns retain their selected runtime context-engine owner.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -147,7 +146,6 @@ it.each([false, true])(
     warnings.mockImplementation((message: string) => {
       throw new Error(`unexpected context-engine degrade: ${message}`);
     });
-    // Cron prepare loads this handle, then run-executor selects the engine inside the scoped registry.
     const lease = await withPluginRuntimeRegistryScope(handle, () =>
       createContextEngineLogicalTurnLease({
         identity: { runId: "test-run", sessionId: "test-session" },

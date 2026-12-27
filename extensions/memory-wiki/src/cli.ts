@@ -256,7 +256,6 @@ async function callWikiGateway<T>(
   const options = { timeout: WIKI_GATEWAY_TIMEOUT_MS };
   const params = agentId ? { agentId } : undefined;
   const result = await callGatewayFromCli(method, options, params, { progress: false, signal });
-  // A reply that settles after Ctrl+C or SIGTERM is dropped, not printed.
   signal?.throwIfAborted();
   if (isResult(result)) {
     return result;
@@ -302,12 +301,9 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
     return params.body;
   }
   if (params.bodyFile?.trim()) {
-    // Keep symlinked body files working while the SDK refuses special files.
     const { buffer: bytes } = await readRegularFile({
       filePath: await fs.realpath(params.bodyFile),
     }).catch((error: unknown) => {
-      // SDK admission errors are unclassified; structured I/O errors retain
-      // their original identity and code for callers.
       if (!(error instanceof Error) || "code" in error) {
         throw error;
       }
@@ -316,8 +312,6 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
         { cause: error },
       );
     });
-    // Reject before mutation: blank files would wipe an existing synthesis, and
-    // replacement decoding would turn Latin-1 bytes into U+FFFD in the vault.
     if (!isUtf8(bytes)) {
       throw new Error(
         `wiki apply synthesis --body-file must be valid UTF-8: ${params.bodyFile}. Save the file as UTF-8, then retry.`,
@@ -376,7 +370,6 @@ function addWikiSearchConfigOptions<T extends Command>(command: T): T {
 }
 
 function invalidCliArgument(message: string): Error & { code: string; exitCode: number } {
-  // Commander recognizes parser failures by code; keep the import type-only for bundled plugin deps.
   return Object.assign(new Error(message), {
     name: "InvalidArgumentError",
     code: "commander.invalidArgument",
@@ -424,7 +417,6 @@ async function runWikiStatus(params: {
     localStatus = await resolveMemoryWikiStatus(params.config, { appConfig: params.appConfig });
   }
   const format = routeThroughGateway ? formatGatewayJsonOrText : formatJsonOrText;
-  // Bridge reads stop with the command, and an interrupted read prints nothing.
   const signal = routeThroughGateway ? getAsyncWorkSignal() : undefined;
   try {
     if (params.doctor) {
@@ -839,7 +831,6 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       const { config } = requireCommandContext();
       assertOfficialObsidianCliSupported(config);
       const result = await runObsidianAction({ config, action, value });
-      // External command stdout is raw output, rather than a Wiki report.
       writeOutput(
         opts.json ? JSON.stringify(result, null, 2) : result.stdout.trim() || action.success,
       );

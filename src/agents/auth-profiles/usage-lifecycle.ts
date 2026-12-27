@@ -30,7 +30,6 @@ function usageWork(host: LegacyPluginSdkResourceHost): UsageWork {
   return owner;
 }
 
-/** Reserve overlapping physical stores before asynchronous reads can reorder ready writes. */
 export function reserveAuthProfileUsagePreparation(ownerKeys: readonly string[]) {
   const keys = [...new Set(ownerKeys)];
   const ready = Promise.all(
@@ -56,7 +55,6 @@ export function reserveAuthProfileUsagePreparation(ownerKeys: readonly string[])
   };
 }
 
-/** Own preparation and persistence together before the auth writer can yield. */
 export async function runAuthProfileUsage<T>(operation: () => Promise<T>): Promise<T> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   const run = () => (maintenance ? maintenance.run(operation) : operation());
@@ -76,7 +74,6 @@ export async function runAuthProfileUsage<T>(operation: () => Promise<T>): Promi
   return owner.work.track(() => acceptedUsage.run(owner, run));
 }
 
-/** Fence synchronously, then join accepted work before its worker transports close. */
 export function closeAuthProfileUsage(host: LegacyPluginSdkResourceHost): Promise<void> {
   const owner = usageWork(host);
   owner.closing = true;

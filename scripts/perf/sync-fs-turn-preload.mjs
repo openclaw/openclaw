@@ -1,4 +1,3 @@
-// Local synthetic Gateway census. No product hooks, paths, arguments or file contents are logged.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -156,8 +155,6 @@ if (isMainThread && process.env.OPENCLAW_SYNC_FS_PROBE_PORT) {
   }
   const require = createRequire(import.meta.url);
   wrap(require("node:sqlite"), "DatabaseSync", "sqlite.DatabaseSync");
-  // Native entrypoints are dispatch counts, not synchronous syscall evidence:
-  // even unsuffixed methods such as sha256File can enqueue asynchronous work.
   // eslint-disable-next-line no-underscore-dangle -- Intercept native addon exports before fs-safe captures them.
   const load = Module._load;
   const instrumented = new WeakSet();

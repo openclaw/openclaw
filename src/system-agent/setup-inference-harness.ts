@@ -36,7 +36,6 @@ export type SetupHarnessVerification = {
   binding: SystemAgentOwnerPluginArtifactSnapshot;
 };
 
-/** Use the prepared runtime's declaration before verification or activation can run it. */
 export async function prepareSetupNativeRuntimeConsent(
   ctx: StageContext,
   staged: StagedCandidate,
@@ -89,7 +88,6 @@ export async function prepareSetupNativeRuntimeConsent(
   return { config: consented, generation };
 }
 
-/** Retain the consent generation while projecting the verified candidate's metadata. */
 export async function prepareSetupVerificationGeneration(
   ctx: StageContext,
   staged: StagedCandidate,

@@ -64,6 +64,7 @@ enum class WearProxyCapability(
   val wireValue: String,
 ) {
   ReplyText(wireValue = "reply-text"),
+  ChatHistoryInputReceipt(wireValue = "chat-history-input-receipt"),
   AgentControls(wireValue = "agent-controls"),
   GatewayControls(wireValue = "gateway-controls"),
   ModelControls(wireValue = "model-controls"),
@@ -71,6 +72,7 @@ enum class WearProxyCapability(
   SessionScopedModelCatalog(wireValue = "session-scoped-model-catalog"),
   SessionSelectionLookup(wireValue = "session-selection-lookup"),
   ScopedSessionSelectionLookup(wireValue = "scoped-session-selection-lookup"),
+  NotificationSessionSelectionLookup(wireValue = "notification-session-selection-lookup"),
   SessionSearchPagination(wireValue = "session-search-pagination"),
   AgentPulse(wireValue = "agent-pulse"),
   AttemptScopedRealtimeAudio(wireValue = "attempt-scoped-realtime-audio"),

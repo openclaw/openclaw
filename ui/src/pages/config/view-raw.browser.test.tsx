@@ -63,6 +63,32 @@ describe("config raw editing and redaction", () => {
     ]);
   }
 
+  it("distinguishes log files with the same long prefix in pending changes", () => {
+    const raw = (file: string) => JSON.stringify({ logging: { file } });
+    const directory = "/var/log/openclaw/operations/";
+    const { container, rerender } = setup({
+      originalRaw: raw(directory + "weekly-summary-north.log"),
+      raw: raw(directory + "weekly-summary-south.log"),
+    });
+    openDiff(container);
+    expectDiff(
+      container,
+      "logging.file",
+      '"/var/log/open…weekly-summary-north.log"',
+      '"/var/log/open…weekly-summary-south.log"',
+    );
+
+    rerender({
+      originalRaw: raw("/var/log/openclaw/instances/blue/openclaw.log"),
+      raw: raw("/var/log/openclaw/instances/green/openclaw.log"),
+    });
+    expect(text(container, ".config-diff__from")).toContain('blue/openclaw.log"');
+    expect(text(container, ".config-diff__to")).toContain('green/openclaw.log"');
+
+    rerender({ originalRaw: raw("old.log"), raw: raw("new.log") });
+    expectDiff(container, "logging.file", '"old.log"', '"new.log"');
+  });
+
   it("wraps a long model path and keeps both preview values inside the change card", () => {
     const model = "openrouter/qwen/qwen3-coder-480b-a35b-instruct";
     const raw = (alias: string) =>
@@ -287,7 +313,7 @@ describe("config raw editing and redaction", () => {
       "View pending changes",
     );
     expect(details.querySelector(".config-diff__item")?.textContent?.trim()).toBe(
-      "Changes detected (JSON diff not available)",
+      "Your draft text changed. No comparison is available.",
     );
     details.open = true;
     details.dispatchEvent(new Event("toggle"));

@@ -1,6 +1,7 @@
 import { getPublicKey, verifyEvent, type Event } from "nostr-tools";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("nostr-tools", async (importOriginal) => {
@@ -384,37 +385,62 @@ describe("Buzz bus lifecycle", () => {
     },
   );
 
-  it.each(["queue", "dedupe claim"] as const)(
+  it.for(["queue", "dedupe claim"] as const)(
     "rejects revoked membership across the %s",
-    async (boundary) => {
+    async (boundary, { signal }) => {
       const remainingSecret = Uint8Array.from(Buffer.from("02".repeat(32), "hex"));
       const remainingPublicKey = getPublicKey(remainingSecret);
       relayMocks.membershipEvents[0]!.tags.push(["p", remainingPublicKey, "", "member"]);
       const running = createDeferred<void>();
+      const runningCount = boundary === "queue" ? 8 : 0;
+      const started = createDeferred<void>();
+      const remainingHandled = createDeferred<void>();
+      const revokedRejected = createDeferred<void>();
+      const failed = createDeferred<never>();
+      void failed.promise.catch(() => {});
+      if (runningCount === 0) {
+        started.resolve();
+      }
       const handled: string[] = [];
-      const onMessageError = vi.fn();
+      const onMessageError = vi.fn(() => revokedRejected.resolve());
       await startTestBus({
         onMessage: async (message) => {
           handled.push(message.text);
+          if (handled.length === runningCount) {
+            started.resolve();
+          }
+          if (message.text === "remaining-member") {
+            remainingHandled.resolve();
+          }
           if (message.text.startsWith("running-")) {
             await running.promise;
           }
         },
         onMessageError,
+        onFatalError: (error) => failed.reject(error),
       });
       const subscription = findSubscription(9);
       try {
-        const runningCount = boundary === "queue" ? 8 : 0;
         for (let index = 0; index < runningCount; index += 1) {
           subscription?.handlers.onevent(
             senderMessage(`running-${index}`, { created_at: 1_700_000_000 + index }),
           );
         }
-        await vi.waitFor(() => expect(handled).toHaveLength(runningCount));
+        await withinTest(Promise.race([started.promise, failed.promise]), signal);
+        expect(handled).toHaveLength(runningCount);
         subscription?.handlers.onevent(
           senderMessage("queued-before-removal", { created_at: 1_700_000_010 }),
         );
-        const removeSender = () =>
+        const removeSender = () => {
+          const membership = relayMocks.membershipEvents[0]!;
+          relayMocks.membershipEvents = [
+            {
+              ...membership,
+              id: "membership-after-removal",
+              created_at: 1_700_000_011,
+              tags: membership.tags.filter((tag) => tag[0] !== "p" || tag[1] !== SENDER_PUBLIC_KEY),
+            },
+          ];
           subscription?.handlers.onevent(
             relayEvent(40_099, {
               id: "remove-queued-sender",
@@ -423,6 +449,7 @@ describe("Buzz bus lifecycle", () => {
               tags: [["h", CHANNEL_ID]],
             }),
           );
+        };
         if (boundary === "dedupe claim") {
           queueMicrotask(removeSender);
         } else {
@@ -432,7 +459,14 @@ describe("Buzz bus lifecycle", () => {
           senderMessage("remaining-member", { created_at: 1_700_000_012 }, remainingSecret),
         );
         running.resolve();
-        await vi.waitFor(() => expect(handled).toContain("remaining-member"));
+        await withinTest(
+          Promise.race([
+            Promise.all([remainingHandled.promise, revokedRejected.promise]),
+            failed.promise,
+          ]),
+          signal,
+        );
+        expect(handled).toContain("remaining-member");
         expect(handled).not.toContain("queued-before-removal");
         expectError(onMessageError, expect.stringContaining("no longer a room member"));
       } finally {

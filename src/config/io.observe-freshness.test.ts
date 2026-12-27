@@ -832,8 +832,6 @@ describe("observation freshness", () => {
               ? command.type === "diagnostic.register" && command.input.scope === "config-audit"
               : command.type === "config.health.patch" && command.input.configPath === configPath)
           ) {
-            // Hold the ordinary SQLite writer before dispatch. The synchronous observer
-            // commits after postMessage, before the worker can admit its write transaction.
             writeTransaction(
               () => {
                 Reflect.apply(postMessage, this, args);

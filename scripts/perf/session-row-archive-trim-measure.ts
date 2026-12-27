@@ -1,7 +1,3 @@
-// Isolated archive owner replay with real row records and deterministic pin overlap.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-archive-trim-measure.ts \
-//   --base <parent-sha> [--plain] [--readers 1,20,50,110] [--turnover]
-// Use --turnover --plain to measure sequential cold exact reads without held pages.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

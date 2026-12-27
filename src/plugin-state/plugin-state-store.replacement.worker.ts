@@ -6,7 +6,6 @@ import {
   type PluginStateNamespaceReplacement,
 } from "./plugin-state-store.retention.js";
 
-/** Replaces one prepared namespace inside its caller's shared-state transaction. */
 export function replacePluginStateNamespace(
   store: PluginStateDatabase,
   input: PluginStateNamespaceReplacement,

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,7 +13,12 @@ import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
-import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
+import {
+  drainTranscriptIndexStatus,
+  resumeTranscriptIndexScan,
+  type TranscriptIndexScan,
+} from "./session-transcript-index-maintenance.js";
+import { scanTranscriptIndexPages } from "./session-transcript-index-scan.worker.js";
 import { maintainSessionTranscriptIndexStatus } from "./session-transcript-index-status.worker.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import {
@@ -291,6 +297,56 @@ it("bounds admission and detects writes behind its cursor without starving later
   }
 });
 
+it("pages unique session keys without a recursive lookup per row", () => {
+  const db = createDatabase();
+  seedSessions(db, "page-", 129);
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'page-128'",
+  );
+  const queries = new Set<string>();
+  const reads = trackSqliteStatementExecutions(db, ["page"], (sql) => {
+    if (!sql.includes('as "candidates"')) {
+      return null;
+    }
+    queries.add(sql);
+    return "page";
+  });
+  try {
+    expectStatus(maintain(db), [], true);
+    expectStatus(maintain(db), ["page-128"]);
+    expect(reads.rowCounts.page).toBe(129);
+  } finally {
+    reads.restore();
+  }
+  expect(queries.size).toBe(2);
+  for (const query of queries) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all();
+    // Only active events and FTS rows can have multiple rows per session.
+    expect(plan.filter((step) => step.detail === "RECURSIVE STEP").length).toBeLessThanOrEqual(2);
+  }
+});
+
+it("reads the pending list only when the caller can use it", async () => {
+  const db = createDatabase();
+  seedSessions(db, "pending-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const pages: number[] = [];
+  let previous: ReturnType<typeof maintainSessionTranscriptIndexStatus>["traversal"];
+  const result = await drainTranscriptIndexStatus(async () => {
+    const status = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous }),
+    );
+    previous = status.traversal;
+    pages.push(status.sessionIds.length);
+    return status;
+  });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.slice(0, -1).every((size) => size === 0)).toBe(true);
+  expect(result.sessionIds).toEqual(
+    Array.from({ length: 300 }, (_, index) => `pending-${String(index).padStart(3, "0")}`),
+  );
+});
+
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {
   const db = createDatabase();
   settle(db);
@@ -310,7 +366,6 @@ it("classifies a pending batch with bounded SQL and preserves later projection c
   try {
     expectStatus(maintain(db), sessionIds);
     expect(statements.counts.status).toBe(0);
-    // Classification and queue consumption are bounded commands, not commands per session.
     expect(statements.counts.all + statements.counts.status).toBeLessThanOrEqual(16);
   } finally {
     statements.restore();
@@ -429,7 +484,6 @@ it("bounds empty-window projection probes by maintenance page, not session count
 it("limits orphan deletion per table while completing all sessions and FTS content", () => {
   const db = createDatabase();
   expectStatus(settle(db));
-  // Simulate a foreign repair that left invalid derived rows with FK enforcement disabled.
   db.exec("PRAGMA foreign_keys = OFF");
   transaction(db, () => {
     const active = db.prepare(`INSERT INTO session_transcript_active_events
@@ -462,6 +516,106 @@ it("limits orphan deletion per table while completing all sessions and FTS conte
   expect(counts(tables)).toEqual(Array.from({ length: 4 }, () => ({ count: 0 })));
 });
 
+function scanAhead(
+  reader: DatabaseSync,
+  { traversal }: ReturnType<typeof maintainSessionTranscriptIndexStatus>,
+  previous?: TranscriptIndexScan,
+  onRead?: () => void,
+) {
+  const scan = resumeTranscriptIndexScan(previous, traversal)!;
+  while (!scan.end && scan.sessionIds.length < 128) {
+    onRead?.();
+    const page = scanTranscriptIndexPages(reader, scan.through);
+    scan.sessionIds.push(...page.sessionIds);
+    scan.through = page.through;
+    scan.end = page.end;
+  }
+  return scan;
+}
+
+it("finishes a long traversal in two writer turns when a reader scans ahead", () => {
+  const { db, other } = pairedDatabases("index-scan-");
+  seedSessions(db, "s-", 2000);
+  db.exec(`UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-1500';
+    DELETE FROM transcript_events WHERE session_id = 's-1600';
+    DELETE FROM session_transcript_active_events WHERE session_id = 's-1600';
+    DELETE FROM session_transcript_index_state WHERE session_id = 's-1600';
+    INSERT INTO session_transcript_fts_rows (session_id) VALUES ('zz-orphan');`);
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+
+  const first = turn();
+  expect(first).toMatchObject({ hasMore: true, traversalComplete: false });
+  const scan = scanAhead(other, first);
+  expect(scan.sessionIds).toEqual(["s-1500", "zz-orphan"]);
+  // The writer's own changes after the scan stay tracked, even behind the scanned range.
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-300'");
+  const second = turn(scan);
+  expectStatus(withoutTraversal(second), ["s-1500", "s-300"]);
+  expect(db.prepare("SELECT session_id FROM session_transcript_fts_rows").all()).toEqual([]);
+});
+
+it("repeats the traversal when another connection writes behind a finished scan", () => {
+  const { db, other } = pairedDatabases("index-scan-sibling-");
+  seedSessions(db, "s-", 600);
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+  const first = turn();
+  const scan = scanAhead(other, first);
+  other.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-400'",
+  );
+  const missed = turn(scan);
+  expectStatus(withoutTraversal(missed), [], true, true);
+  // A scan from the superseded traversal must not stand in for the new one.
+  const restarted = turn(scan);
+  expect(restarted).toMatchObject({ hasMore: true, traversalComplete: false });
+  expectStatus(withoutTraversal(turn(scanAhead(other, restarted))), ["s-400"]);
+});
+
+it("rechecks queued sessions inside a scanned range and stops at the writer's batch size", () => {
+  const { db, other } = pairedDatabases("index-scan-backlog-");
+  seedSessions(db, "s-", 900);
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+  let status = turn();
+  let turns = 1;
+  while (status.hasMore) {
+    expect(++turns).toBeLessThanOrEqual(Math.ceil(900 / 128) + 1);
+    status = turn(scanAhead(other, status));
+  }
+  expect(status.sessionIds).toHaveLength(900);
+  other.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
+  status = turn();
+  let reads = 0;
+  let scan: TranscriptIndexScan | undefined;
+  for (turns = 0; status.hasMore; turns++) {
+    expect(turns).toBeLessThan(10);
+    scan = scanAhead(other, status, scan, () => reads++);
+    status = turn(scan);
+  }
+  expect(status.sessionIds).toEqual([]);
+  // The writer needs several turns, but the reader covers the sessions once.
+  expect(reads).toBe(1);
+});
+
+it("clears a queued last session that another connection deleted before the scan", () => {
+  const { db, other } = pairedDatabases("index-scan-deleted-tail-");
+  seedSessions(db, "s-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-299'");
+  expectStatus(settle(db), ["s-299"]);
+  other.exec(`PRAGMA foreign_keys = ON;
+    DELETE FROM session_transcript_index_state WHERE session_id = 's-299';
+    DELETE FROM session_transcript_active_events WHERE session_id = 's-299';
+    DELETE FROM session_nodes WHERE session_key = 'agent:main:s-299';`);
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+  const scan = scanAhead(other, turn());
+  expect(scan).toMatchObject({ sessionIds: [], through: "s-298", end: true });
+  expectStatus(withoutTraversal(turn(scan)));
+});
+
 it("cleans late orphans during continuous sibling commits and certifies readiness afterward", async () => {
   const filename = path.join(tempDirs.make("projection-status-busy-"), "agent.sqlite");
   const db = createDatabase(filename);
@@ -491,7 +645,6 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'z-299'");
   siblingRevision.unknown = true;
   try {
-    // Mirrors the reconcile backlog loop: each pass resumes from the previous traversal.
     let traversal: TranscriptProjectionPublicationOperations["preflight"]["output"]["traversal"];
     for (let pass = 0; pass < 3; pass++) {
       const status = await drainTranscriptIndexStatus(
@@ -509,3 +662,42 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
     siblingRevision.unknown = false;
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "keeps index tracking larger than the default cache off temp files",
+  () => {
+    const db = createDatabase(path.join(tempDirs.make("index-temp-store-"), "agent.sqlite"));
+    db.exec("PRAGMA temp_store = FILE");
+    maintain(db);
+    transaction(db, () =>
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+        INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n ORDER BY i * 7919 % 40000;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+          SELECT current_session_id, session_key, 1, 1 FROM session_nodes ORDER BY rowid;`),
+    );
+    maintain(db);
+    const ids = db
+      .prepare("SELECT session_id FROM session_windows ORDER BY session_id LIMIT 128")
+      .all()
+      .map((row) => (row as { session_id: string }).session_id);
+    transaction(db, () =>
+      db
+        .prepare(
+          `DELETE FROM session_windows WHERE session_id IN (${ids.map(() => "?").join(", ")})`,
+        )
+        .run(...ids),
+    );
+    const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return fs.readlinkSync(`/proc/self/fd/${fd}`).includes("etilqs_");
+      } catch {
+        return false;
+      }
+    });
+    expect(
+      (db.prepare("PRAGMA temp.page_count").get() as { page_count: number }).page_count,
+    ).toBeGreaterThan(500);
+    expect(tempFiles).toEqual([]);
+  },
+);

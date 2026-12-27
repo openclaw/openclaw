@@ -12,7 +12,6 @@ async function applyAcrossProcess(request: AgentDatabaseReaderRequest): Promise<
   await closeWorkerTaskPoolResources(encodeAgentDatabaseReaderRequest(request));
 }
 
-/** Offline maintenance closes retained readers in every isolate; later reads may reopen them. */
 export async function closeAgentDatabaseReaders(databasePaths: readonly string[]): Promise<void> {
   const candidates = [...new Set(databasePaths.map((pathname) => path.resolve(pathname)))].map(
     (pathname) => ({ path: pathname }),
@@ -22,7 +21,6 @@ export async function closeAgentDatabaseReaders(databasePaths: readonly string[]
   }
 }
 
-/** Deletion closes the databases everywhere and refuses reopening them until the agent returns. */
 export async function closeDeletedAgentDatabases(
   agentId: string,
   databasePaths: readonly string[],
@@ -42,7 +40,6 @@ export async function closeDeletedAgentDatabases(
   await authority.assertCurrentAsync();
 }
 
-/** Re-admission revives only the physical paths captured for these deleted owners. */
 export async function reviveAgentDatabases(agentIds: readonly string[]): Promise<void> {
   const unique = [...new Set(agentIds)];
   if (unique.length > 0) {

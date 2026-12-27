@@ -131,6 +131,8 @@ it("does not route ordinary model names through Flux", () => {
 it.each([
   ["flux-general-multi", undefined, "en"],
   ["flux-general-multi", "fr", "fr"],
+  ["flux-general-multi-v1.5", undefined, "en"],
+  ["flux-general-multi-v1.0", "fr", "fr"],
   [" Flux-General-En ", "fr", null],
 ] as const)("sends %s protocol (hint=%s)", async (model, hint, expected) => {
   const pcm = Buffer.alloc(6000, 1);
@@ -169,6 +171,13 @@ it.each([
   expect(requestUrl.searchParams.has("smart_format")).toBe(false);
   expect(server.audioFrames.map((frame) => frame.byteLength)).toEqual([2560, 2560, 880]);
   expect(Buffer.concat(server.audioFrames)).toEqual(pcm);
+});
+
+it.each([" auto ", " multi "])("omits the Flux language hint for %s", async (language) => {
+  const server = await createFluxServer();
+  await server.transcribe({ language });
+  const { url } = expectDefined(server.requests[0], "Flux request");
+  expect(url.searchParams.has("language_hint")).toBe(false);
 });
 
 it("returns an empty transcript when the flushed stream has no turns", async () => {

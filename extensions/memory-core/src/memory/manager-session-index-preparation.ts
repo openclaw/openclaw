@@ -25,11 +25,9 @@ type SessionIndexLine = {
   sourceLine: number;
   provenance?: MemoryEntryProvenance;
 };
-/** A `reset` page discards every earlier line: the export restarted at line 1. */
 export type SessionIndexPage = { lines: SessionIndexLine[]; done: boolean; reset?: boolean };
 export type SessionIndexProgress = { chunks: IndexedMemoryChunk[] };
 
-/** Frame one export page for the index worker; framing also bounds a single enormous line. */
 export function sessionIndexPages(page: SessionEntryPage): SessionIndexPage[] {
   const pages: SessionIndexPage[] = [];
   let lines: SessionIndexLine[] = [];
@@ -37,7 +35,6 @@ export function sessionIndexPages(page: SessionEntryPage): SessionIndexPage[] {
   for (const [index, line] of page.lines.entries()) {
     let offset = 0;
     do {
-      // Chunking owns text boundaries; this only bounds each worker message.
       const end = Math.min(line.length, offset + 16 * 1024);
       const text = line.slice(offset, end);
       lines.push({
@@ -62,14 +59,12 @@ export function sessionIndexPages(page: SessionEntryPage): SessionIndexPage[] {
   return pages;
 }
 
-/** Both directions are acknowledged: a bounded worker never retains the full expansion. */
 export async function prepareSessionIndexStream(
   input: SessionIndexPreparation,
   channel: WorkerTaskChannel,
   control: WorkerTaskControl,
 ): Promise<void> {
   channel.consumeInput();
-  // resolveMemoryPathClassification always excludes sessions, even a path named MEMORY.md.
   const metadata = extractCuratedEntryRecallMetadata({
     curatedRoot: false,
     projectScopeEligible: false,
@@ -96,7 +91,6 @@ export async function prepareSessionIndexStream(
         { ...chunk, startLine: 1, endLine: provenance.length },
         input.pathClassification.originClass,
       );
-      // Provider fragments inherit the original chunk's full provenance and citation span.
       chunk.startLine = facts.get(chunk.startLine)?.sourceLine ?? chunk.startLine;
       chunk.endLine = facts.get(chunk.endLine)?.sourceLine ?? chunk.endLine;
       for (const fragment of input.provider
@@ -114,7 +108,6 @@ export async function prepareSessionIndexStream(
     const response = await channel.request({
       chunks: state.pending.splice(0),
     } satisfies SessionIndexProgress);
-    // No source text from this private protocol enters diagnostics.
     // SAFETY: the paired host answers only with pages produced by sessionIndexPages.
     const page = response.input as SessionIndexPage;
     if (page.reset) {
@@ -122,7 +115,6 @@ export async function prepareSessionIndexStream(
     }
     for (const line of page.lines) {
       control.throwIfCancelled();
-      // The reset generation starts a chunk at the first line it owns, unless that is line 1.
       if (
         !state.crossedReset &&
         input.cutoffLine !== undefined &&

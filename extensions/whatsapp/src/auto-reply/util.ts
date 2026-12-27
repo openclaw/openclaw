@@ -9,9 +9,7 @@ export function markWhatsAppVisibleDeliveryError(error: unknown): unknown {
     try {
       Object.assign(error, { sentBeforeError: true, visibleReplySent: true });
       return error;
-    } catch {
-      // Fall back to a wrapper when a platform error object is non-extensible.
-    }
+    } catch {}
   }
   const visibleError = new Error("visible WhatsApp reply delivery failed", { cause: error });
   Object.assign(visibleError, { sentBeforeError: true, visibleReplySent: true });

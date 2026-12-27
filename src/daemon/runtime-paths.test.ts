@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreAndResetMocks } from "../test-utils/mock-cleanup.js";
 
-// Platform fixtures do not create host files; the generated bootstrap has separate process proof.
 vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime-process-scripts.generated.mjs")>()),
   createRuntimeProcessScriptFile: () => ({
@@ -30,10 +30,7 @@ import {
   resolveSystemNodeInfo,
 } from "./runtime-paths.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 function mockNodeRealpath(realpaths: Record<string, string> = {}) {
   fsMocks.realpath.mockImplementation(async (target: string) => realpaths[target] ?? target);
@@ -295,7 +292,6 @@ describe("resolvePreferredBunPath", () => {
   it("probes Bun through the Gateway's SQLite library selection with a minimal env", async () => {
     const bunPath = "/opt/homebrew/bin/bun";
     const sqliteLibraryPath = "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib";
-    // Apple's SQLite would report 3.54.0 here; the selected Homebrew library is what the Gateway opens.
     const execFile = vi
       .spyOn(processExec, "runExec")
       .mockResolvedValue(bunRuntime("1.4.4", true, "3.53.4", null, sqliteLibraryPath));

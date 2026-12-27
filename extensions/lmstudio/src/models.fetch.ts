@@ -13,7 +13,7 @@ import { asPositiveSafeInteger, isRecord } from "openclaw/plugin-sdk/string-coer
 import { LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH } from "./defaults.js";
 import {
   mapLmstudioWireModels,
-  resolveLmstudioCanonicalModelKey,
+  resolveLmstudioListedModel,
   resolveLmstudioServerBase,
   resolveLoadedContextWindow,
   type LmstudioModelWire,
@@ -48,8 +48,8 @@ export class LmstudioModelLoadError extends Error {
     readonly attemptedContextLength: number,
     smallerInstanceLoaded: boolean,
     cause: unknown,
+    readonly requestedInstanceId?: string,
   ) {
-    // Only an undersized resident instance makes chat's JIT fallback unsafe.
     const requiredContextLength = smallerInstanceLoaded ? attemptedContextLength : undefined;
     super(
       requiredContextLength === undefined
@@ -101,7 +101,6 @@ async function fetchLmstudioEndpoint(params: {
   return {
     response,
     release: async () => {
-      // A capture tee must not delay the guard's bounded dispatcher release.
       if (!response.bodyUsed) {
         void response.body?.cancel().catch(() => undefined);
       }
@@ -110,7 +109,6 @@ async function fetchLmstudioEndpoint(params: {
   };
 }
 
-/** Reports transport reachability separately from HTTP and model-list validation failures. */
 export async function fetchLmstudioModels(params: {
   baseUrl?: string;
   apiKey?: string;
@@ -173,7 +171,6 @@ export async function fetchLmstudioModels(params: {
         models: validModels,
       };
     } catch (error) {
-      // The shared reader also throws on body transport failures, which stay unreachable.
       if (!(error instanceof Error) || error.message !== LMSTUDIO_INVALID_MODEL_LIST_MESSAGE) {
         throw error;
       }
@@ -198,6 +195,7 @@ export async function fetchLmstudioModels(params: {
 
 export async function discoverLmstudioModels(params: {
   onListedModels?: (models: LmstudioModelWire[]) => void;
+  modelKey?: string;
   baseUrl: string;
   apiKey: string;
   headers?: Record<string, string>;
@@ -231,6 +229,27 @@ export async function discoverLmstudioModels(params: {
   }
 
   params.onListedModels?.(fetched.models);
+  if (params.modelKey !== undefined) {
+    const match = resolveLmstudioListedModel({
+      modelKey: params.modelKey,
+      models: fetched.models.filter((row) => row.type === "llm"),
+    });
+    if (!match) {
+      return [];
+    }
+    // Keep the requested wire ID and isolate its context. A sibling may
+    // be loaded with a much larger window than this instance can consume.
+    return mapLmstudioWireModels(
+      [
+        {
+          ...match.model,
+          key: params.modelKey,
+          loaded_instances: match.instance ? [match.instance] : match.model.loaded_instances,
+        },
+      ],
+      "runtime",
+    );
+  }
   return mapLmstudioWireModels(fetched.models, "runtime");
 }
 
@@ -240,6 +259,7 @@ type LmstudioModelLoadParams = {
   headers?: Record<string, string>;
   ssrfPolicy?: SsrFPolicy;
   modelKey: string;
+  preferredInstanceId?: string;
   requestedContextLength?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -250,15 +270,17 @@ export type LmstudioPreparedModel = {
   modelKey: string;
   contextLength: number;
   instanceId?: string;
+  // Distinct from the instance chosen to satisfy the requested context.
+  requestedInstanceId?: string;
 };
 
-/** Keeps the public model/cache identity stable for embedding and SDK callers. */
 export async function ensureLmstudioModelLoaded(params: LmstudioModelLoadParams): Promise<string> {
   return (await prepareLmstudioModelForInference(params)).modelKey;
 }
 
 export async function prepareLmstudioModelForInference(
   params: LmstudioModelLoadParams,
+  modelType?: LmstudioModelWire["type"],
 ): Promise<LmstudioPreparedModel> {
   const modelKey = params.modelKey.trim();
   if (!modelKey) {
@@ -283,11 +305,14 @@ export async function prepareLmstudioModelForInference(
   if (preflight.status !== undefined && preflight.status >= 400) {
     throw new Error(`LM Studio model discovery failed (${preflight.status})`);
   }
-  const canonicalModelKey = resolveLmstudioCanonicalModelKey({
+  const match = resolveLmstudioListedModel({
     modelKey,
     models: preflight.models,
+    modelType,
   });
-  const matchingModel = preflight.models.find((entry) => entry.key?.trim() === canonicalModelKey);
+  const requestedInstanceId = match?.instance?.id?.trim();
+  const matchingModel = match?.model;
+  const canonicalModelKey = matchingModel?.key?.trim() ?? modelKey;
   const loadedContextWindow = matchingModel ? resolveLoadedContextWindow(matchingModel) : null;
   const advertisedContextLimit = asPositiveSafeInteger(matchingModel?.max_context_length) ?? null;
   const requestedContextLength = asPositiveSafeInteger(params.requestedContextLength) ?? null;
@@ -302,16 +327,27 @@ export async function prepareLmstudioModelForInference(
     const instances = Array.isArray(matchingModel?.loaded_instances)
       ? matchingModel.loaded_instances
       : [];
-    const instance = instances.find(
-      (entry) =>
-        typeof entry?.id === "string" &&
-        entry.id.trim().length > 0 &&
-        (asPositiveSafeInteger(entry.config?.context_length) ?? 0) >= contextLengthForLoad,
-    );
+    const preferred = params.preferredInstanceId ?? requestedInstanceId;
+    let instanceId: string | undefined;
+    for (const instance of instances) {
+      const id = typeof instance?.id === "string" ? instance.id.trim() : "";
+      if (
+        !id ||
+        (asPositiveSafeInteger(instance?.config?.context_length) ?? 0) < contextLengthForLoad
+      ) {
+        continue;
+      }
+      if (!preferred || id === preferred) {
+        instanceId = id;
+        break;
+      }
+      instanceId ??= id;
+    }
     return {
       modelKey: canonicalModelKey,
+      requestedInstanceId,
       contextLength: contextLengthForLoad,
-      instanceId: instance?.id?.trim(),
+      instanceId,
     };
   }
 
@@ -328,7 +364,6 @@ export async function prepareLmstudioModelForInference(
         headers: requestHeaders,
         body: JSON.stringify({
           model: canonicalModelKey,
-          // Ask LM Studio to load with our default target, capped to the model's own limit.
           context_length: contextLengthForLoad,
         }),
       },
@@ -343,7 +378,6 @@ export async function prepareLmstudioModelForInference(
         const bodyRead = await readResponseTextPrefix(response, LMSTUDIO_ERROR_BODY_LIMIT_BYTES, {
           chunkTimeoutMs: 10_000,
         });
-        // A truncated credential cannot be identified safely; drop the entire diagnostic.
         const detail = bodyRead.truncated
           ? ""
           : redactLmstudioLoadError(bodyRead.text, requestHeaders);
@@ -351,9 +385,6 @@ export async function prepareLmstudioModelForInference(
           `LM Studio model load failed (${response.status})${detail ? `: ${detail}` : ""}`,
         );
       }
-      // Read the success body through the shared byte-capped reader so a misbehaving
-      // or compromised LM Studio server cannot stream an unbounded JSON payload into
-      // memory before we parse it. Malformed JSON is wrapped with our own label.
       const payload = await readProviderJsonResponse<LmstudioLoadResponse>(
         response,
         "LM Studio model load",
@@ -364,6 +395,7 @@ export async function prepareLmstudioModelForInference(
       }
       return {
         modelKey: canonicalModelKey,
+        requestedInstanceId,
         contextLength: contextLengthForLoad,
         instanceId:
           typeof payload.instance_id === "string"
@@ -379,6 +411,7 @@ export async function prepareLmstudioModelForInference(
       contextLengthForLoad,
       loadedContextWindow !== null,
       error,
+      requestedInstanceId,
     );
   }
 }

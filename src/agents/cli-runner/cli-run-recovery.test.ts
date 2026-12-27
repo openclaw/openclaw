@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { FailoverError } from "../failover-error.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
 import { markCliReusedProcessAuthFailure } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
@@ -76,9 +77,13 @@ describe("cli-run-recovery retry budget", () => {
     const { context, error, executeAttempt, run } = recovery(1_000);
     vi.spyOn(performance, "now").mockReturnValue(2_000.9);
     context.startedMonotonicMs = 0;
+    context.params.controlOperation = "fork";
+    context.params.sessionManager = SessionManager.inMemory();
+    const readHistory = vi.spyOn(context.params.sessionManager, "getBranch");
 
     await expect(run()).rejects.toBe(error);
     expect(executeAttempt).toHaveBeenCalledOnce();
+    expect(readHistory).not.toHaveBeenCalled();
   });
 });
 

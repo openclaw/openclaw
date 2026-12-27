@@ -1,4 +1,3 @@
-// OC Path tests cover edit plugin behavior.
 import { describe, expect, it } from "vitest";
 import { setJsoncOcPath } from "../../jsonc/edit.js";
 import { parseJsonc } from "../../jsonc/parse.js";
@@ -60,10 +59,6 @@ describe("setJsoncOcPath — $last positional", () => {
 
 describe("setJsoncOcPath — quoted segments (regression: resolve↔edit symmetry)", () => {
   it("edits a key containing slashes via quoted segment", () => {
-    // The provider/model alias key contains a `/`; without quoting
-    // it would be split as two segments. `resolveJsoncOcPath` handles
-    // this; `setJsoncOcPath` MUST handle it the same way or the path
-    // becomes resolve-only.
     const raw = `{
   "agents": {
     "defaults": {

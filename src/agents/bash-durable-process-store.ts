@@ -1,5 +1,6 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { retryBusyWorkerBegin } from "../infra/sqlite-worker-admission-retry.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -10,17 +11,16 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 
-/**
- * Only registry-owned restart facts and the requester's saved source, never environment, output,
- * or a grant: the exit admits that source again against current access.
- */
 export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
+  | "title"
+  | "mcpTask"
   | "scopeKey"
   | "cwd"
   | "startedAt"
   | "startedByRunId"
+  | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
   | "notifyOnExit"
@@ -28,9 +28,7 @@ export type DurableProcessRecord = Pick<
   | "cancellationRequested"
   | "operatorSource"
 > & {
-  /** An ordinary wake-armed process: no unit, so a restart always settles it as lost. */
   kind?: "ordinary";
-  /** The ordinary process ran in a sandbox container, whose fate the Gateway cannot observe. */
   sandboxed?: true;
   agentId: string;
   sessionKey: string;
@@ -52,8 +50,10 @@ export const durableProcessOperations = {
     input: Mutation,
     context: WorkerWriteOperationContext,
   ): void {
-    ensureSchema({ ...context.stateOptions(), database: context.open() });
-    context.writeAdmitted(
+    const database = context.open();
+    ensureSchema({ ...context.stateOptions(), database });
+    retryBusyWorkerBegin(
+      database,
       ({ db }) => {
         const k = getNodeSqliteKysely<Pick<DB, "durable_background_processes">>(db);
         const row = { id: input.id, record_json: input.recordJson ?? "" };
@@ -67,7 +67,11 @@ export const durableProcessOperations = {
             : k.deleteFrom("durable_background_processes").where("id", "=", input.id),
         );
       },
-      { operationLabel: "durable-process.write" },
+      (operation, busyTimeoutMs) =>
+        context.writeAdmitted(operation, {
+          operationLabel: "durable-process.write",
+          busyTimeoutMs,
+        }),
     );
   },
 };

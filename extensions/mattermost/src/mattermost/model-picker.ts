@@ -55,7 +55,6 @@ function splitModelRef(modelRef?: string | null): { provider: string; model: str
     return null;
   }
   const provider = normalizeProviderId(rawProvider);
-  // Mattermost copy should normalize accidental whitespace around the model.
   const model = normalizeOptionalString(match[2]);
   if (!provider || !model) {
     return null;
@@ -92,7 +91,6 @@ function buildButton(params: {
 
   const digest = createHash("sha256").update(JSON.stringify(baseState)).digest("hex").slice(0, 12);
   return {
-    // Mattermost requires action IDs to be unique within a post.
     id: `${ACTION_IDS[baseState.action]}${digest}`,
     text: params.text,
     ...(params.style ? { style: params.style } : {}),

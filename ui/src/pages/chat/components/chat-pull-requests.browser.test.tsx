@@ -267,8 +267,8 @@ it.each([
       name: `Hide ${branch.branch} for this session`,
       exact: true,
     });
-    const menu = page.elementLocator(row.querySelector<HTMLElement>('[role="menu"]')!);
-    await expect.element(menu).not.toBeVisible();
+    const menu = row.querySelector<HTMLElement>(".chat-pr-branch-menu")!;
+    await expect.poll(() => menu.checkVisibility()).toBe(false);
     trigger.focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(dismiss).toBeVisible();
@@ -277,19 +277,18 @@ it.each([
     const personalElement = row.querySelector<HTMLElement>(
       '[role="menuitemradio"][value="personal"]',
     )!;
-    expect(personalElement.closest('[role="menu"]')).toBe(
-      row.querySelector(".chat-pr-branch-menu"),
-    );
+    expect(personalElement.closest('[role="menu"]')).toBe(menu);
     await personalChoice.click();
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("personal");
-    await expect.element(menu).not.toBeVisible();
+    await expect.poll(() => menu.checkVisibility()).toBe(false);
+    expect(menu.isConnected).toBe(true);
     await publish.click();
     expect(onPublish).toHaveBeenCalledOnce();
     expect(onDismissBranch).not.toHaveBeenCalled();
     await page.elementLocator(trigger).click();
     await dismiss.click();
     expect(onDismissBranch).toHaveBeenCalledExactlyOnceWith(branch);
-    await expect.element(menu).not.toBeVisible();
+    await expect.poll(() => menu.checkVisibility()).toBe(false);
   },
 );
 
@@ -399,7 +398,6 @@ it.each([
     ).toBe(true);
     expect(group.querySelectorAll(".chat-pr")).toHaveLength(2);
     expect(group.querySelectorAll(".chat-pr")[1]?.getAttribute("data-state")).toBe(state);
-    // PR totals stay descriptive; the Environment diff opens this session’s changes.
     expect(row.querySelector("button.chat-pr__diff")).toBeNull();
     const changes = container.querySelector<HTMLButtonElement>(
       ".chat-environment__branch button.chat-pr__diff",
@@ -543,7 +541,6 @@ it("keeps verified task PR facts visible without checkout CI actions and removes
       (article) => article.querySelector(`a.chat-pr__link[href="${url}"]`) !== null,
     )!;
 
-  // 1. Verified task PR keeps its metadata and external Checks link without checkout CI panels.
   const draftRow = rowFor(verifiedTask.url);
   await page
     .elementLocator(draftRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
@@ -565,7 +562,6 @@ it("keeps verified task PR facts visible without checkout CI actions and removes
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => draftMenu.matches(":popover-open")).toBe(false);
 
-  // 2. Verified task PR without checks keeps facts and omits the Checks group.
   const mergedRow = rowFor(mergedTask.url);
   await page
     .elementLocator(mergedRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
@@ -579,7 +575,6 @@ it("keeps verified task PR facts visible without checkout CI actions and removes
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => mergedMenu.matches(":popover-open")).toBe(false);
 
-  // 3. Metadata-absent PR drops the orphan top border/gap and uses compact menu geometry.
   const absentRow = rowFor(unverifiedTask.url);
   await page
     .elementLocator(absentRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)

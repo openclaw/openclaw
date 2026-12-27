@@ -37,7 +37,6 @@ export function listBundledWorkerProviderOwners(
     );
 }
 
-/** Auto-enable bundled owners needed to reconcile leases after profile removal. */
 export function resolveDurableWorkerProviderAutoEnabledReasons(
   registry: PluginManifestRegistry,
   providerIds: readonly string[],

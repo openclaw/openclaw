@@ -18,6 +18,7 @@ import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { log } from "../logger.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
 import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -193,7 +194,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
       getPrePromptMessageCount: () => 0,
       getPromptCache: () => undefined,
       getPromptCacheRetention: () => undefined,
-      getServerToolClearingEnabled: () => false,
+      getSkipsClientPruning: () => false,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       getSystemPrompt: () => "",
       isOpenAIResponsesApi: false,
@@ -302,7 +303,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
         getPrePromptMessageCount: () => 0,
         getPromptCache: () => undefined,
         getPromptCacheRetention: () => undefined,
-        getServerToolClearingEnabled: () => false,
+        getSkipsClientPruning: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "",
         isOpenAIResponsesApi: false,
@@ -315,7 +316,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         if (!agent.transformContext) {
           throw new Error("expected installed history transform");
         }
-        // A later turn replays the persisted fact exactly as staging recorded it.
         const [replayed] = await agent.transformContext([
           describeMessage({
             path: params.imagePath,
@@ -366,7 +366,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
 
     const image = { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" };
     const loaded = { images: [image], warnings: [] };
-    // Refused by the host allowlist itself, not by a missing file or a sandbox check.
     const refused = {
       images: [],
       warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
@@ -426,6 +425,19 @@ describe("prepareEmbeddedAttemptSetup", () => {
         );
       },
     );
+  });
+
+  it("keeps Ultra orchestration alongside the prepared provider effort", async () => {
+    const preparedThinking = prepareEmbeddedThinking("ultra", attemptModel);
+    const params = {
+      ...attemptDefaults,
+      thinkLevel: "ultra",
+      workspaceDir: tempDirs.make("openclaw-attempt-ultra-"),
+    } as EmbeddedRunAttemptParams;
+    using setup = await prepareEmbeddedAttemptSetup({ ...params, preparedThinking });
+    expect(setup.proactiveSubagentOrchestration).toBe(true);
+    expect(setup.providerThinkingLevel).toBe(preparedThinking.providerThinkingLevel);
+    expect(setup.agentCoreThinkingLevel).toBe(preparedThinking.agentCoreThinkingLevel);
   });
 
   it("prepares one closed session permission policy", async () => {
@@ -494,6 +506,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
 describe("prepareEmbeddedSkills", () => {
   it.each([
     { label: "unrestricted", toolExecutionAllow: undefined, readable: true },
+    { label: "skill reads only", toolExecutionAllow: ["skills_read"], readable: true },
     { label: "read denied", toolExecutionAllow: ["skill_workshop"], readable: false },
   ])("prepares readable skills with $label execution", async ({ toolExecutionAllow, readable }) => {
     const agentWorkspace = await fs.realpath(tempDirs.make("openclaw-agent-skills-"));
@@ -509,32 +522,36 @@ describe("prepareEmbeddedSkills", () => {
     await writeSkill(agentWorkspace, "agent-workspace-skill");
     await writeSkill(executionWorkspace, "execution-workspace-skill");
 
-    const prepared = await prepareEmbeddedSkills({
-      includeCodeModeSkills: true,
-      attempt: {
-        bootstrapWorkspaceDir: agentWorkspace,
-        config: {},
-        toolExecutionAllow,
-      } as EmbeddedRunAttemptParams,
-      effectiveWorkspace: executionWorkspace,
-      sandbox: null,
-      sessionAgentId: "main",
-    });
-    try {
-      if (readable) {
-        expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
-        expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
-        expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
-          expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
-        );
-      } else {
-        expect(prepared.skillsPrompt).toBe("");
-        expect(prepared.codeModeSkills).toEqual([]);
-        expect(prepared.skillsSnapshotForRun).toBeUndefined();
-        expect(prepared.skillUsagePaths).toBeUndefined();
-      }
-    } finally {
-      prepared.restoreSkillEnv();
+    const prepare = (skillsSnapshot?: EmbeddedRunAttemptParams["skillsSnapshot"]) =>
+      prepareEmbeddedSkills({
+        includeCodeModeSkills: true,
+        attempt: {
+          bootstrapWorkspaceDir: agentWorkspace,
+          config: {
+            skills: { entries: { "agent-workspace-skill": { env: { SKILL_FIXTURE_URL: "own" } } } },
+          },
+          skillsSnapshot,
+          toolExecutionAllow,
+        },
+        effectiveWorkspace: executionWorkspace,
+        sandbox: null,
+        sessionAgentId: "main",
+      });
+    const prepared = await prepare();
+    if (readable) {
+      expect(prepared.skillEnv).toEqual({ SKILL_FIXTURE_URL: "own" });
+      expect((await prepare(prepared.skillsSnapshotForRun)).skillEnv).toEqual(prepared.skillEnv);
+      expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
+      expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
+      expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
+        expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
+      );
+    } else {
+      expect(prepared.skillEnv).toBeUndefined();
+      expect(prepared.skillsPrompt).toBe("");
+      expect(prepared.codeModeSkills).toEqual([]);
+      expect(prepared.skillsSnapshotForRun).toBeUndefined();
+      expect(prepared.skillUsagePaths).toBeUndefined();
     }
   });
 });

@@ -29,9 +29,7 @@ export function startProjectsListDiagnostics(context: GatewayRequestContext) {
         if (totalMs >= 1_000 && areDiagnosticsEnabledForProcess()) {
           context.logGateway?.warn("projects.list: slow request", fields);
         }
-      } catch {
-        // Diagnostics cannot replace a response or the original failure.
-      }
+      } catch {}
     },
   };
 }

@@ -8,9 +8,7 @@ title: "Linux server"
 sidebarTitle: "Linux Server"
 ---
 
-Run the OpenClaw Gateway on any Linux server or cloud VPS. This page helps you
-pick a provider, explains how cloud deployments work, and covers generic Linux
-tuning that applies everywhere.
+Run the OpenClaw Gateway on any Linux server or cloud VPS.
 
 ## Pick a provider
 
@@ -32,10 +30,8 @@ tuning that applies everywhere.
   <Card title="Upstash Box" href="/install/upstash">SSH-managed sandbox box</Card>
 </CardGroup>
 
-**AWS (EC2 / Lightsail / free tier)** also works well.
-A community video walkthrough is available at
-[x.com/techfrenAJ/status/2014934471095812547](https://x.com/techfrenAJ/status/2014934471095812547)
-(community resource -- may become unavailable).
+**AWS (EC2 / Lightsail / free tier)** also works well; see this
+[community video walkthrough](https://x.com/techfrenAJ/status/2014934471095812547).
 
 ## How cloud setups work
 
@@ -94,20 +90,14 @@ mkdir -p /var/tmp/openclaw-compile-cache
 NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache openclaw status
 ```
 
-- `NODE_COMPILE_CACHE` improves repeated CLI command startup; the first run warms the cache. The managed Gateway's default environment keeps its main thread uncached; see the [Gateway cache policy](/gateway#module-compile-cache).
-- Keep `OPENCLAW_NO_RESPAWN` and `NODE_COMPILE_CACHE` out of a launcher-managed Gateway service. If you copied earlier exports into a shell startup file or service drop-in, remove them and follow the [update recovery steps](/install/updating#startup-tuning-blocks-updates) to clear the service environment, restart, and retry.
+- The first run fills the cache; later runs start faster.
+- Do not set `OPENCLAW_NO_RESPAWN` or `NODE_COMPILE_CACHE` for the Gateway service, because they can block updates. If you did, follow the [update recovery steps](/install/updating#startup-tuning-blocks-updates). See also the [Gateway cache policy](/gateway#module-compile-cache).
 - For Raspberry Pi specifics, see [Raspberry Pi](/install/raspberry-pi).
 
 ### systemd tuning checklist (optional)
 
-For VM hosts using `systemd`, consider:
-
-- A longer startup timeout for slow hosts: `TimeoutStartSec=90`.
-- The managed unit owns the generic restart policy: `Restart=always`, `RestartSec=5`.
-- SSD-backed disks for state/cache paths to reduce random-I/O cold-start penalties.
-
-The standard `openclaw onboard --install-daemon` path installs a systemd user
-unit; customize only host-specific startup settings with:
+Use SSD-backed disks for the state directory. On a slow host, give the service
+more time to start:
 
 ```bash
 systemctl --user edit openclaw-gateway.service
@@ -118,10 +108,9 @@ systemctl --user edit openclaw-gateway.service
 TimeoutStartSec=90
 ```
 
-If you deliberately installed a system unit instead, edit it via
-`sudo systemctl edit openclaw-gateway.service`.
-
-For the standard managed unit definition and its restart policy, see the [Gateway runbook](/gateway).
+If you installed a system unit instead, use
+`sudo systemctl edit openclaw-gateway.service`. The managed unit already restarts
+the Gateway after a failure; see the [Gateway runbook](/gateway).
 
 For Linux OOM behavior, child process victim selection, and `exit 137`
 diagnostics, see [Linux memory pressure and OOM kills](/platforms/linux#memory-pressure-and-oom-kills).

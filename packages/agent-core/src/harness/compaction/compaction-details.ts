@@ -1,21 +1,14 @@
-/** The details a generated compaction boundary persists. */
 import { asOptionalRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 
-/** Longest run-owned request a boundary carries; longer persisted values are dropped on read. */
 export const MAX_LATEST_USER_REQUEST_CHARS = 800;
 
-/** File-operation details stored on generated compaction entries. */
 export interface CompactionDetails {
-  /** Files read in the compacted history. */
   readFiles: string[];
-  /** Files modified in the compacted history. */
   modifiedFiles: string[];
-  /** Run-owned request that remains active across another compaction generation. */
   latestUnresolvedUserRequest?: string;
-  /** The checkpoint still has a validation problem or was written without part of the history. */
   qualityDegraded?: true;
-  /** Recent history was retained without a new summary after a provider refusal. */
   summaryRefused?: true;
+  historyDropped?: true;
 }
 
 export function parseCompactionDetails(value: unknown): CompactionDetails | undefined {
@@ -34,5 +27,6 @@ export function parseCompactionDetails(value: unknown): CompactionDetails | unde
     ...(latestUnresolvedUserRequest ? { latestUnresolvedUserRequest } : {}),
     ...(details.qualityDegraded === true ? { qualityDegraded: true as const } : {}),
     ...(details.summaryRefused === true ? { summaryRefused: true as const } : {}),
+    ...(details.historyDropped === true ? { historyDropped: true as const } : {}),
   };
 }

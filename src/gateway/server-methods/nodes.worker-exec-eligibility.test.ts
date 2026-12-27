@@ -12,6 +12,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createNodeRegistryRuntime } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createDevicePlacementAuthority } from "../worker-environments/device-placement-eligibility.js";
 import { selectDevicePlacementCandidates } from "../worker-environments/device-placement-selector.js";
 import {
@@ -80,21 +81,27 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   devices.bindNodeTransport(transport);
   bindDeviceWorkerAvailability(environmentService, devices.resolveAvailability);
   const isPlacementCurrent = createDevicePlacementAuthority(() => transport);
-  const openclawRequirement = { requiredNodeCommands: [], consumesWorkerSlot: true };
+  const openclawRequirement = {
+    requiredNodeCommands: [],
+    consumesWorkerSlot: false,
+    sandboxExec: true as const,
+  };
   const codexRequirement = { requiredNodeCommands: [CODEX_COMMAND], consumesWorkerSlot: false };
   const eligible = { ok: true, candidates: [{ deviceId: "node-1", availableSlots: 2 }] };
-  const publish = async (capturedExecPolicy = false) => {
+  const publish = async (sandboxExec = false) => {
     const respond = vi.fn();
-    await nodeHandlers["node.runnerInventory.update"]!({
-      params: {
+    const method = "node.runnerInventory.update";
+    await nodeHandlers[method]!({
+      ...gatewayHandlerRequest(method, {
         protocolFeatures: ["node-worker-supervisor-v6"],
         workerHost: {
           enabled: true,
           capacity: { total: 2, available: 2 },
-          ...(capturedExecPolicy ? { capturedExecPolicy: true } : {}),
+          capturedExecPolicy: true,
+          ...(sandboxExec ? { sandboxExec: 1 } : {}),
           promptContext: 1,
         },
-      },
+      }),
       client,
       respond,
       context,
@@ -103,8 +110,9 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   };
   const inventory = async (runtimeId?: string) => {
     const respond = vi.fn();
-    await environmentsHandlers["environments.list"]!({
-      params: runtimeId ? { runtimeId } : {},
+    const method = "environments.list";
+    await environmentsHandlers[method]!({
+      ...gatewayHandlerRequest(method, runtimeId ? { runtimeId } : {}),
       client: { connect: { scopes: ["operator.write"] } },
       respond,
       context,
@@ -120,7 +128,6 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
       nodeRegistry: runtime.nodeRegistry,
       environmentService,
       runtimeId,
-      executionMode: runtimeId === "openclaw" ? "worker-turn" : "remote-exec",
       config,
       requirement: runtimeId === "openclaw" ? openclawRequirement : codexRequirement,
     });
@@ -133,7 +140,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
     });
     expect(await select("openclaw")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("run openclaw update, then reconnect"),
+      error: expect.stringContaining("run openclaw update, then start the node again"),
     });
     for (const runtimeId of [undefined, "codex"]) {
       expect(await node(runtimeId)).not.toHaveProperty("issues");
@@ -146,11 +153,11 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
     await publish(true);
     const admitted = expectDefined(await transport.getCurrentNode("node-1"), "current node proof");
     const admittedRequirement = { requiredNodeCommands: [], consumesWorkerSlot: false };
-    expect(isPlacementCurrent(admitted, admittedRequirement, "worker-turn")).toBe(true);
+    expect(isPlacementCurrent(admitted, admittedRequirement)).toBe(true);
     expect(await node("openclaw")).not.toHaveProperty("issues");
     expect(await select("openclaw")).toEqual(eligible);
     await publish();
-    expect(isPlacementCurrent(admitted, admittedRequirement, "worker-turn")).toBe(false);
+    expect(isPlacementCurrent(admitted, admittedRequirement)).toBe(true);
     expect(transport.isCurrent(admitted, false, [CODEX_COMMAND])).toBe(true);
     expect(await select("openclaw")).toMatchObject({ ok: false });
     await publish(true);

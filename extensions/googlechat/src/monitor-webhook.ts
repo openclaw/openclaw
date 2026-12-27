@@ -111,7 +111,6 @@ export function createGoogleChatWebhookRequestHandler(params: {
 }): (req: IncomingMessage, res: ServerResponse) => Promise<boolean> {
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const path = canonicalizeWebhookRouteKey(new URL(req.url ?? "/", "http://localhost").pathname);
-    // Shared-path registrations use the same gateway proxy settings in normal runtime setup.
     const config = params.webhookTargets.get(path)?.[0]?.config;
     const clientIp =
       resolveRequestClientIp(
@@ -198,7 +197,6 @@ export function createGoogleChatWebhookRequestHandler(params: {
             return true;
           }
           if (admission.kind === "ignored") {
-            // Non-turn actions preserve their existing detached webhook path.
             let event: GoogleChatEvent;
             try {
               event = normalizeGoogleChatInboundPayload(raw);
@@ -216,8 +214,6 @@ export function createGoogleChatWebhookRequestHandler(params: {
             );
           }
           if (admission.kind === "durable") {
-            // Only durably persisted turns claim the marker; ignored non-turn
-            // actions ack without it.
             res.setHeader(GOOGLECHAT_WEBHOOK_ACCEPTED_HEADER, GOOGLECHAT_WEBHOOK_ACCEPTED_VALUE);
           }
         } catch (error) {

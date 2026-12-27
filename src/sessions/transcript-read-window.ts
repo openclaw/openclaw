@@ -1,4 +1,3 @@
-/** Internal continuity facts for history pages read in separate SQLite snapshots. */
 export type TranscriptReadWindow = {
   source: string | undefined;
   latestResetRawSeq: number | null;

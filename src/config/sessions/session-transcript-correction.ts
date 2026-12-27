@@ -58,11 +58,11 @@ function selectCorrectionRows(
   });
 }
 
-/** Pure display preparation retains its source until exact-row commit and cleanup settle. */
 export async function withPreparedTranscriptCorrection<T>(
   requested: SessionTranscriptWriteScope,
   run: (context: TranscriptCorrectionContext) => Promise<T>,
   afterSeq?: number,
+  messageIdempotencyKey?: string,
 ): Promise<T> {
   const assertCaller = captureOwnedTranscriptWriteAssertion(requested);
   const callerAuthority = { assertCurrent: assertCaller, authorize: assertCaller };
@@ -73,20 +73,28 @@ export async function withPreparedTranscriptCorrection<T>(
         authority: callerAuthority,
         lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
       },
-      async () => ({ value: await runPreparedTranscriptCorrection(requested, run, afterSeq) }),
+      async () => ({
+        value: await runPreparedTranscriptCorrection(
+          requested,
+          run,
+          afterSeq,
+          messageIdempotencyKey,
+        ),
+      }),
     );
     if (!result) {
       throw new Error("Session transcript window is unavailable");
     }
     return result.value;
   }
-  return runPreparedTranscriptCorrection(requested, run, afterSeq);
+  return runPreparedTranscriptCorrection(requested, run, afterSeq, messageIdempotencyKey);
 }
 
 async function runPreparedTranscriptCorrection<T>(
   requested: SessionTranscriptWriteScope,
   run: (context: TranscriptCorrectionContext) => Promise<T>,
   afterSeq?: number,
+  messageIdempotencyKey?: string,
 ): Promise<T> {
   const fenced = withOwnedSessionTranscriptWriterFence(requested);
   const memory = getSessionActorStorageBinding(fenced);
@@ -116,7 +124,10 @@ async function runPreparedTranscriptCorrection<T>(
       },
     };
     const snapshot = await memory.actor.storage!.read(
-      { type: "session.correction.prepare", input: { scope, afterSeq } },
+      {
+        type: "session.correction.prepare",
+        input: { scope, afterSeq, messageIdempotencyKey },
+      },
       authority,
     );
     const eventJson = snapshot.rows.map((row) => row.eventJson);
@@ -233,6 +244,7 @@ async function runPreparedTranscriptCorrection<T>(
             resolvedScope: resolved,
             expectedIdentity: source.expectedIdentity,
             afterSeq,
+            messageIdempotencyKey,
             includeEventJson: true,
           });
           assertCurrent();

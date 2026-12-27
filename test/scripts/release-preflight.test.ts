@@ -303,7 +303,6 @@ describe("scripts/release-preflight.mjs", () => {
             completed,
             "Ready work did not start while another command held a worker",
           ).catch((error: unknown) => {
-            // Commands persist starts before sending receipts on the separate socket.
             if (
               !existsSync(fakePnpm.eventsPath) ||
               !readPnpmLog(fakePnpm.eventsPath).includes(event)
@@ -452,8 +451,6 @@ process.once("exit", () => {
 `,
     );
 
-    // Count real managed commands from synchronous admission through close, excluding
-    // loader startup time. Inherited observers with no matching commands write nothing.
     const result = runPreflight(
       ["--scope", "config", "--jobs", String(jobs)],
       fakePnpm,

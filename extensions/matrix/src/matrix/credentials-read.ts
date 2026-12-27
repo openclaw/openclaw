@@ -1,6 +1,3 @@
-// Matrix plugin module implements credentials read behavior. Pure record
-// shapes/normalizers live in credentials-state.ts; this module owns the
-// plugin-state store access.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import {
   createPluginStateKeyedStore,
@@ -53,7 +50,6 @@ export function openMatrixCredentialsAsyncStore(env: NodeJS.ProcessEnv = process
 }
 
 export function captureMatrixCredentialsEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  // Resolve selectors before awaiting reads; spreading Windows process.env loses its lookup semantics.
   return {
     ...env,
     OPENCLAW_STATE_DIR:
@@ -102,8 +98,6 @@ export async function clearMatrixCredentials(
   accountId?: string | null,
 ): Promise<void> {
   const normalizedAccountId = normalizeAccountId(accountId);
-  // Keep a durable revocation marker so doctor cannot resurrect explicitly
-  // cleared credentials from a legacy file left by an interrupted migration.
   await openMatrixCredentialsAsyncStore(env).register(
     matrixCredentialsStoreKey(normalizedAccountId),
     {

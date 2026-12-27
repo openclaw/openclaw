@@ -496,7 +496,6 @@ it("weights overall and daily latency by unequal reply counts; days carry no p95
   expect(result.dailyLatency).toEqual([{ date, ...weighted }]);
   expect(result.dailyLatency?.[0]).not.toHaveProperty("p95Ms");
 
-  // Instances of one family merge their daily latency the same way.
   const family = createSessionCostSummaryAccumulator({ sessionId: "a", sessionFile: "a" });
   for (const stats of [quick, slow]) {
     family.add({

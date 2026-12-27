@@ -9,10 +9,12 @@ import {
 } from "./src/migration/doctor-memory-sidecar.js";
 
 export const stateMigrations: PluginDoctorStateMigration[] = [
-  hostEventsStateMigration,
   dreamingStateMigration,
+  hostEventsStateMigration,
   dreamingCronMigration,
   memorySidecarStateMigration,
   qmdWorkspaceStateMigration,
   qmdLocksStateMigration,
 ];
+
+export { planRetiredMemoryState } from "./src/migration/doctor-dreaming-state.js";

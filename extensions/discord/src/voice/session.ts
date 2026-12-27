@@ -109,7 +109,6 @@ export type VoiceSessionEntry = {
   route: ReturnType<typeof resolveAgentRoute>;
   audio: import("./audio-transport.js").DiscordAudioTransport;
   playbackQueue?: Promise<void>;
-  // Conversation-only segments may retain their WAV after this recording frontier settles.
   processingQueue: Promise<void>;
   conversations: import("./voice-conversation-input.js").DiscordVoiceConversationQueue;
   readAudioInputBudget: ReturnType<
@@ -122,6 +121,7 @@ export type VoiceSessionEntry = {
     | { status: "starting"; instance: VoiceRealtimeSession }
     | { status: "active"; instance: VoiceRealtimeSession }
     | { status: "stopped"; reason: string };
+  pendingRealtime?: Promise<VoiceRealtimeSession | null>;
   transcripts?: DiscordVoiceTranscriptCapture;
   receiveRecovery: VoiceReceiveRecoveryState;
   stop: (reason?: string, disposition?: "abort" | "text-fallback") => void | Promise<void>;

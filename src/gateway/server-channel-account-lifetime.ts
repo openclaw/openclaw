@@ -63,8 +63,6 @@ export function captureChannelAccountRestart(params: {
     if (!shouldContinue()) {
       return false;
     }
-    // Stop installs its gate synchronously. A deferred recovery may only stop
-    // its captured lifetime, never a replacement installed by another owner.
     if (lifetimeBeforeStop) {
       stopRequested = true;
       await manager.stopChannel(channelId, accountId, { manual: false });
@@ -73,8 +71,6 @@ export function captureChannelAccountRestart(params: {
     if (currentLifetime && currentLifetime !== expectedLifetime) {
       return true;
     }
-    // Our stop may remove the lifetime now or after timed-out work finally exits.
-    // Either absence remains ours to retry; only a replacement ends ownership.
     expectedLifetime = currentLifetime;
     if (!shouldContinue()) {
       return false;
@@ -86,8 +82,6 @@ export function captureChannelAccountRestart(params: {
       return true;
     }
     if (params.resetRestartAttempts) {
-      // Health recovery resets before fallible preparation, but never for a
-      // replacement or an account whose recovery authority was withdrawn.
       manager.resetRestartAttempts(channelId, accountId);
     }
     const outcomes = await manager.startChannel(channelId, accountId, {
@@ -106,6 +100,34 @@ export function captureChannelAccountRestart(params: {
   };
 }
 
+type ChannelAccountStopFallback = {
+  plugin: ChannelPlugin;
+  gateway: NonNullable<ChannelPlugin["gateway"]>;
+  stopAccount: NonNullable<NonNullable<ChannelPlugin["gateway"]>["stopAccount"]>;
+  cfg: OpenClawConfig;
+  accountId: string;
+};
+
+export function resolveChannelAccountStopFallback(
+  lifetime: ChannelAccountLifetime | undefined,
+  plugin: ChannelPlugin | undefined,
+  cfg: OpenClawConfig,
+  accountId: string,
+  manual: boolean,
+): ChannelAccountStopFallback | undefined {
+  if (lifetime || !plugin) {
+    return undefined;
+  }
+  return runPluginCleanup(plugin, () => {
+    const gateway = plugin.gateway;
+    const stopAccount = gateway?.stopAccount;
+    if (stopAccount && !manual && !plugin.config.listAccountIds(cfg).includes(accountId)) {
+      return undefined;
+    }
+    return gateway && stopAccount ? { plugin, gateway, stopAccount, cfg, accountId } : undefined;
+  });
+}
+
 export function createChannelAccountLifetime(
   plugin: ChannelPlugin,
   registry: PluginRegistry,
@@ -120,8 +142,6 @@ export function createChannelAccountLifetime(
     instance,
     lease: capabilityLease,
   });
-  // Like the account task, scheduled callbacks open transports that outlive their job;
-  // inbound turns must not inherit the job's work scope, which closes when it settles.
   const { scheduler } = createPluginServiceScheduler(rootScheduler, (run) =>
     runOutsideAsyncWorkScope(() => runScheduled(run)),
   );
@@ -134,13 +154,7 @@ export async function runChannelAccountStop(params: {
   rootScheduler: GatewayScheduler;
   lease: PluginRuntimeCapabilityLease;
   teardown: ChannelAccountLifetime["teardown"];
-  fallback?: {
-    plugin: ChannelPlugin;
-    gateway: NonNullable<ChannelPlugin["gateway"]>;
-    stopAccount: NonNullable<NonNullable<ChannelPlugin["gateway"]>["stopAccount"]>;
-    cfg: OpenClawConfig;
-    accountId: string;
-  };
+  fallback?: ChannelAccountStopFallback;
   createFallbackContext: (
     account: unknown,
     scheduler: PluginServiceSchedulerV1,
@@ -172,7 +186,6 @@ export async function runChannelAccountStop(params: {
           return;
         }
         const { context, run } = teardown;
-        // The owner cancels transport and flushes admitted delivery before its work can join.
         const cleanup = Promise.resolve().then(() => {
           params.lease.assertActive("account cleanup");
           params.onCleanupStarted();

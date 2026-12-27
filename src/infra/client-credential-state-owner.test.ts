@@ -64,7 +64,6 @@ it("keeps explicit canonical root credentials independent of populated ambient s
   expect(receipt(selected.env)?.receipt.sharedFile).toEqual(
     readClientCredentialFileIdentity(selected.sharedPath),
   );
-  // Doctor recovery uses the same selected shared source, even with ambient caller env.
   recoverClientCredentialStore(shared.db, { path: shared.path, env: ambient.env });
   expect(selected.read()).toEqual({ kind: "socket", socket: null });
   expect(ambient.read()).toEqual({ kind: "socket", socket });
@@ -105,7 +104,6 @@ it("preserves a credential-bearing standalone source without backed-up migration
   {
     using source = openNodeSqliteDatabase(pathname);
     source.exec(CLIENT_CREDENTIAL_LEGACY_TABLES_SQL);
-    // Native Swift bootstrap owns only identity and auth-token tables.
     source.exec("DROP TABLE gateway_origin_device_tokens");
     source
       .prepare("INSERT INTO device_identities VALUES (?,?,?,?,?,?)")

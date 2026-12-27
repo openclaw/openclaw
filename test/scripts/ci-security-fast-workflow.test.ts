@@ -104,7 +104,6 @@ function createFixture() {
   write({ ".github/zizmor.yml": "rules:\n  trusted-base: {}\n", [scannerPath]: realScanner });
   const baseSha = commit("base policy");
 
-  // Poison every candidate-controlled input; only the trusted scanner catches the key.
   write({
     ".github/zizmor.yml": "rules:\n  candidate-poison: {}\n",
     ".pre-commit-config.yaml": "repos:\n  - repo: https://example.invalid/poison.git\n",
@@ -120,7 +119,6 @@ function createFixture() {
 
   writeExecutable(join(bin, "git"), [
     `#!${process.execPath}`,
-    // A configured Git wrapper may rediscover its backend through PATH.
     gitPathShimJavaScriptPrelude({ PATH: lookupPath }),
     String.raw`
 const { spawnSync } = require("node:child_process");
@@ -197,7 +195,6 @@ it("refuses nested Git shims and still forbids network Git", () => {
     'exec "$OPENCLAW_TEST_REAL_GIT" "$@"',
   ]);
   for (const shim of [join(fixture.bin, "git"), shellShim]) {
-    // Re-enter once, then delegate to native Git if the sentinel is broken.
     writeExecutable(backend, [
       "#!/bin/sh",
       `export OPENCLAW_TEST_REAL_GIT=${quoteShell(resolveGitOutsideFixtures())}`,
@@ -235,7 +232,6 @@ it.each(["same revision", "different revision", "manual target", "missing HEAD",
     fixture.git("update-index", "--chmod=+x", "scripts/ci-collect-checks.sh");
     fixture.git("commit", "-m", "trusted workflow inputs");
     const sha = fixture.git("rev-parse", "HEAD");
-    // The harness must use the checked-out index, never later working-tree edits.
     fixture.write(Object.fromEntries(Object.keys(files).map((file) => [file, "poison\n"])));
     if (scenario === "missing HEAD" || scenario === "manual target") {
       fixture.git("symbolic-ref", "HEAD", "refs/heads/missing");
@@ -427,7 +423,6 @@ it("generates the exact local-only scanner contract from trusted policy", () => 
   expect(install.run).toContain("pre-commit==4.7.0 zizmor==1.31.1");
   expect(install.run).not.toContain("pre-commit-hooks");
   expect(prepare.run).not.toMatch(/origin\/|BASE_REF|PRE_COMMIT_CONFIG_PATH:-/u);
-  // Scan with trusted code before third-party installation.
   expect(detect.run).toBe('node "$PRIVATE_KEY_SCANNER_PATH"');
   expect(securityStepIndex("Setup Node.js")).toBeLessThan(securityStepIndex(detect.name!));
   expect(securityStepIndex(detect.name!)).toBeLessThan(securityStepIndex(install.name!));
@@ -480,7 +475,6 @@ it.each(["policy", "scanner"] as const)("fails closed for a missing exact-base %
   if (missing === "scanner") {
     fixture.write({ ".github/zizmor.yml": "rules:\n  trusted-base: {}\n" });
     fixture.git("rm", "-q", "--cached", scannerPath);
-    // Do not re-add the poisoned, now untracked scanner.
     fixture.git("add", ".github/zizmor.yml");
     fixture.git("commit", "-m", "base without scanner");
     base = fixture.git("rev-parse", "HEAD");

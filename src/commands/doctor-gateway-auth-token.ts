@@ -1,11 +1,9 @@
-/** Resolves gateway service auth tokens without leaking exec-backed secrets during install. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { resolveGatewayAuthToken } from "../gateway/auth-token-resolution.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 
-/** Preserve a recovered credential without overwriting any existing store entry. */
 export async function preserveGatewayAuthTokenForService(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -66,12 +64,6 @@ export async function preserveGatewayAuthTokenForService(params: {
   return { ref: { source: "store", provider, id }, reused: false, backupPath };
 }
 
-/**
- * Resolves the token a managed gateway service can receive at install/update time.
- *
- * Exec SecretRefs are skipped by default because the service installer cannot safely evaluate
- * arbitrary commands. Configured SecretRefs never fall back to ambient credentials.
- */
 export async function resolveGatewayAuthTokenForService(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,

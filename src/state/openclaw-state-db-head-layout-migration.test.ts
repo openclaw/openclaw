@@ -21,7 +21,6 @@ import { withStateMigrationBackupForTest } from "./openclaw-state-schema.test-su
 import { assertSqliteMigrationScopePreserved } from "./sqlite-migration-scope.test-support.js";
 import { migrateSqliteTableWithoutRowid } from "./sqlite-table-layout-migration.js";
 
-// v25 changes only metadata; its physical schema is identical to v24.
 const legacySchema = stateV24Schema();
 const directories = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
@@ -141,6 +140,7 @@ it.each(["runtime", "doctor"] as const)(
         [
           "operator_approvals",
           "worker_session_placements",
+          "meeting_transcript_sessions",
           "schema_meta",
           "config_machine_state",
           "github_publication_requests",

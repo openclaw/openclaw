@@ -25,7 +25,7 @@ const server = (name: string) => ({
   oauth: { identity: "per-requester" as const },
 });
 const authorized = (extra: Partial<McpOAuthStore> = {}): McpOAuthStore => ({
-  tokens: { access_token: "fixture", token_type: "Bearer" },
+  tokens: { access_token: "fixture", token_type: "Bearer", issuer: "https://auth.example.test" },
   ...extra,
 });
 
@@ -40,7 +40,12 @@ it("prepares a sorted mixed-status catalog with one read and no parent SQL", asy
       delta: { clientInformation: { client_id: "fixture-client" } },
       echo: { credentialState: "cleared" },
       golf: {
-        tokens: { access_token: "fixture", refresh_token: "fixture-refresh", token_type: "Bearer" },
+        tokens: {
+          access_token: "fixture",
+          refresh_token: "fixture-refresh",
+          token_type: "Bearer",
+          issuer: "https://auth.example.test",
+        },
         tokenExpiresAt: 1,
       },
     };
@@ -50,7 +55,6 @@ it("prepares a sorted mixed-status catalog with one read and no parent SQL", asy
     }
     await closeOpenClawStateDatabaseAsync();
 
-    // Synthetic seed writes and SQLite capability preflight precede the measured caller.
     const sql = observeMainThreadSql();
     const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
     try {

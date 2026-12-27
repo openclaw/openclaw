@@ -1,4 +1,3 @@
-/** Shared create- and run-time defaults for cron result delivery. */
 import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
@@ -21,14 +20,6 @@ export {
   type CronDeliveryDefaultsScope,
 } from "./delivery-config-defaults.js";
 
-/**
- * Builds the defaults scope for one job. The owner follows cron ownership
- * (explicit agentId, then the session-key agent, then the default agent) so
- * create, preview, run, and failure-alert paths select the same agent defaults.
- * The creator is the trusted, creation-stamped human profile attribution
- * (including a profile that delegated creation to an agent); legacy jobs without
- * `createdActor` and channel-only, unknown, agent, or system creators have none.
- */
 export function resolveCronDeliveryDefaultsScope(
   cronConfig: CronDeliveryDefaultsScope["cronConfig"],
   job: CronAgentScope & { createdActor?: SessionCreatedActor },
@@ -41,20 +32,10 @@ export function resolveCronDeliveryDefaultsScope(
   };
 }
 
-/**
- * Routing fields read from a stored delivery or from raw create-time tool input,
- * which has not been through the delivery codec yet.
- */
 type CronDeliveryRouteFields = Partial<
   Record<"target" | "channel" | "to" | "threadId" | "accountId", unknown>
 >;
 
-/**
- * A configured default destination replaces the remembered session route of any
- * announce job that names no route of its own. `none` and `webhook` never gain a
- * chat destination, and any job routing field (channel other than `last`, `to`,
- * `threadId`, `accountId`, or owner targeting) keeps the job on its own route.
- */
 export function cronDeliveryUsesDefaultDestination(
   job: { delivery?: CronDeliveryRouteFields },
   mode: CronDelivery["mode"],
@@ -75,10 +56,6 @@ export function cronDeliveryUsesDefaultDestination(
   );
 }
 
-/**
- * Keep create-time normalization, direct service persistence, and run-time
- * planning on one target policy; disagreement silently drops cron results.
- */
 export function shouldDefaultCronDeliveryToAnnounce(params: {
   payloadKind: unknown;
   sessionTarget: unknown;
@@ -97,7 +74,6 @@ export function shouldDefaultCronDeliveryToAnnounce(params: {
   );
 }
 
-/** Resolves the configured mode without loading runtime destination routing. */
 export function resolveCronDeliveryMode(
   job: Pick<CronJob, "delivery"> & Partial<Pick<CronJob, "payload" | "sessionTarget">>,
 ): CronDelivery["mode"] {

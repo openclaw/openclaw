@@ -1,6 +1,9 @@
 {
   "id": "zai",
   "categories": ["models"],
+  "homepage": "https://z.ai/model-api",
+  "privacyPolicyUrl": "https://docs.z.ai/legal-agreement/privacy-policy",
+  "termsOfServiceUrl": "https://docs.z.ai/legal-agreement/terms-of-use",
   "activation": {
     "onStartup": false
   },

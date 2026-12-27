@@ -33,7 +33,6 @@ const authority = createTestOperatorAuthority({
   profileId: "starter",
   scopes: [],
 });
-// A remote Control UI run records an empty requester and only its starter.
 const remote = { requester: {}, initiatingPersonalOperator: authority };
 
 it.each([

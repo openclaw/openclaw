@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Package lifecycle cleanup touches this package and its verified Bun global bin.
-// Doctor owns operator-state migration and genuinely dangling runtime-link repair;
-// shared caches outside this package can still serve other installs or profiles.
 import {
   existsSync,
   lstatSync,
@@ -20,11 +17,6 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PACKAGE_ROOT = join(scriptDir, "..");
 const DISABLE_POSTINSTALL_ENV = "OPENCLAW_DISABLE_BUNDLED_PLUGIN_POSTINSTALL";
 const DIST_INVENTORY_PATH = "dist/postinstall-inventory.json";
-// One budget covers all three prune walks (legacy-deps prepass, file listing,
-// empty-dir sweep). npm upgrades transiently hold old+new content-hashed dist
-// files, so a real upgrade scan totals ~24k entries today (2026.6.x); keep ~4x
-// headroom so dist growth cannot fail `npm install -g` while still refusing
-// pathological/unbounded trees.
 export const MAX_INSTALLED_DIST_SCAN_ENTRIES = 100_000;
 class InstalledDistScanLimitError extends Error {}
 
@@ -359,8 +351,6 @@ export function runBundledPluginPostinstall(params = {}) {
     return;
   }
   if (isSourceCheckoutRoot({ packageRoot, existsSync: pathExists })) {
-    // pnpm owns source dependency versions and workspace links. Packaged cleanup
-    // must not alter that install or the operator state from a development checkout.
     return;
   }
   pruneInstalledPackageDist({

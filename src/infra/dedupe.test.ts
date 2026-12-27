@@ -1,4 +1,3 @@
-// Covers process-local dedupe cache behavior.
 import { describe, expect, it } from "vitest";
 import { createDedupeCache, rememberBoundedKey } from "./dedupe.js";
 
@@ -150,7 +149,6 @@ describe("createDedupeCache", () => {
     }
     expect(cache.check("current", now)).toBe(false);
 
-    // Observe eager pruning before a peek could delete a missed expired entry.
     expect(cache.size()).toBe(retained.length);
     for (const key of new Set([...entries.map((entry) => entry.key), "current"])) {
       expect(cache.peek(key, now)).toBe(retained.includes(key));

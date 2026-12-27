@@ -1,4 +1,3 @@
-// Doctor-only import for retired core JSONL audit stores.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -105,9 +104,6 @@ async function archiveLegacyAuditClaim(params: {
     ) {
       return { moved: false };
     }
-    // Keep the claimed inode intact. A predecessor CLI may already hold an append
-    // descriptor across the claim; moving that inode to a named migration backup
-    // preserves any late write while the sanitized sibling remains safe to inspect.
     await moveLegacyMigrationFileNoReplace(params.root, params.claimRelativePath, archivePaths.raw);
     if (
       !(await secureAuditArchiveFile({
@@ -228,8 +224,6 @@ async function migrateLegacyAuditLogSource(params: {
   };
   const root = await createFsSafeRoot(params.stateDir, {
     hardlinks: "reject",
-    // Doctor previously accepted the complete legacy log; keep that migration
-    // contract while root operations enforce path and symlink boundaries.
     maxBytes: Number.MAX_SAFE_INTEGER,
     mkdir: false,
     mode: 0o600,
@@ -408,9 +402,6 @@ async function migrateLegacyAuditLogSource(params: {
         existingKeys.has(record.key),
       );
       if (lastRetainedSourceIndex >= 0) {
-        // A crash can occur after bounded insertion but before its raw checkpoint.
-        // Continue after the latest retained source ordinal instead of resurrecting
-        // the pruned head as newly appended audit history.
         candidateRecords = prepared.records.slice(lastRetainedSourceIndex + 1);
       }
     }
@@ -424,9 +415,6 @@ async function migrateLegacyAuditLogSource(params: {
         sanitizedSnapshot !== undefined &&
         sanitizedSnapshot.rawBytes.length < previousCheckpoint.sanitizedSize;
       if (!sanitizedExists || sanitizedTruncated) {
-        // The raw prefix was verified above. Missing or truncated historical
-        // projection bytes cannot endanger rows already committed to SQLite;
-        // keep the raw evidence and any truncated companion archive in place.
         const companionState = sanitizedExists ? "truncated" : "missing";
         const alreadyImported = prepared.records.every((record) => existingKeys.has(record.key));
         warnings.push(
@@ -437,8 +425,6 @@ async function migrateLegacyAuditLogSource(params: {
         return result(alreadyImported ? "skipped" : "refused");
       }
     }
-    // SQLite may commit before the sanitized merge/checkpoint. Keep raw-derived
-    // candidates intact so retry can still prove and materialize the artifact tail.
     store.registerLegacyMany(missing);
     const importedKeys = new Set(store.entries().map((entry) => entry.key));
     const retainedNewRows = missing.filter((record) => importedKeys.has(record.key)).length;
@@ -468,10 +454,6 @@ async function migrateLegacyAuditLogSource(params: {
       ) {
         return result("refused");
       }
-      // Checkpoint the unscrubbed append before hardening/scrubbing. A retry can
-      // then prove the sanitized tail was already written instead of duplicating it.
-      // A merge-intent count describes its exact raw snapshot. Keep an existing
-      // intent untouched when retry has no later rows; the final raw checkpoint replaces it.
       if (previousCheckpoint?.phase !== "merge-intent" || candidateRecords.length > 0) {
         if (
           !(await recordLegacyAuditRawCheckpoint({
@@ -615,7 +597,6 @@ async function migrateLegacyAuditLogSource(params: {
         warnings,
       });
       if (!restored) {
-        // A named but unmovable inode is safe; an unrelated restoration failure is not.
         sourceResult.outcome = "refused";
       }
     }
@@ -635,9 +616,6 @@ export async function migrateLegacyAuditLogs(params: {
   const env = { ...process.env, OPENCLAW_STATE_DIR: params.stateDir };
   let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
   try {
-    // Exclusive state ownership excludes a predecessor Gateway and sibling doctor.
-    // Each source is also atomically claimed because old short-lived CLI processes
-    // can append config audit rows without participating in the Gateway lock.
     lock = await acquireGatewayLock({
       allowInTests: true,
       env,
@@ -695,8 +673,6 @@ export async function migrateLegacyAuditLogs(params: {
               hasRefusal = true;
             }
             if (result.outcome === "refused" || result.outcome === "skipped") {
-              // Generations encode append order. A later archive must not overtake
-              // an older source that still needs repair or durable checkpointing.
               blockedLogicalSources.add(source.logicalSourcePath);
             }
           } catch (error) {

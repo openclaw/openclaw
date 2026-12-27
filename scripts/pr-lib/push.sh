@@ -85,17 +85,13 @@ graphql_push_to_fork() {
 
       local tree_entry
       tree_entry=$(pr_git ls-tree HEAD -- "$fpath")
-      if [ -z "$tree_entry" ]; then
+      if [ -z "$tree_entry" ] || [[ "$tree_entry" == *$'\n'* ]]; then
         echo "GraphQL push could not resolve path in HEAD tree: $fpath" >&2
         return 1
       fi
 
-      local file_mode
-      file_mode=$(printf '%s\n' "$tree_entry" | awk '{print $1}')
-      local file_type
-      file_type=$(printf '%s\n' "$tree_entry" | awk '{print $2}')
-      local file_oid
-      file_oid=$(printf '%s\n' "$tree_entry" | awk '{print $3}')
+      local file_mode file_type file_oid
+      IFS=$' \t' read -r file_mode file_type file_oid _ <<< "$tree_entry" || return 1
 
       if [ "$file_type" != "blob" ] || [ "$file_mode" = "160000" ]; then
         echo "GraphQL push only supports blob files; refusing $fpath (mode=$file_mode type=$file_type)" >&2
@@ -203,7 +199,7 @@ verify_pr_publication_identity() {
   local pr="$1" before="$2" after="$3"
   local identity='{number,url,baseRefName,baseRepository,headRefName,headRepository,headRepositoryOwner,isCrossRepository}'
   if [ "$(printf '%s\n' "$after" | jq -r .state)" != "OPEN" ] ||
-    [ "$(printf '%s\n' "$before" | jq -cS "$identity")" != "$(printf '%s\n' "$after" | jq -cS "$identity")" ]; then
+    [ "$(printf '%s\n' "$before" | pr_identity_json "$identity" -cS)" != "$(printf '%s\n' "$after" | pr_identity_json "$identity" -cS)" ]; then
     echo "PR identity changed before publication verification for #$pr. Re-run review-init and prepare-init." >&2
     return 1
   fi
@@ -401,7 +397,9 @@ push_prep_head_to_pr_branch() {
   pr_head_sha_after=$(pr_view_string_field "$PR_OBSERVATION" headRefOid "$pr") || return 1
   verify_pr_publication_identity "$pr" "$observation" "$PR_OBSERVATION" || return 1
 
-  fetch_pr_head "$pr" "$prep_head_sha" "refs/heads/pr-$pr" "$PR_OBSERVATION" || return 1
+  local published_from=""
+  [ "$prep_head_sha" != "$local_prep_head_sha" ] || published_from="$pushed_from_sha"
+  fetch_pr_head "$pr" "$prep_head_sha" "refs/heads/pr-$pr" "$PR_OBSERVATION" "$published_from" || return 1
   local local_prep_tree
   local remote_prep_tree
   local_prep_tree=$(pr_git rev-parse "${local_prep_head_sha}^{tree}")

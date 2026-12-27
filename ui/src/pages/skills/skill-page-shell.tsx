@@ -9,10 +9,6 @@ import {
 import { SkillPageLoading } from "./skill-page-boundary.tsx";
 import type { SkillsProps } from "./view-types.ts";
 
-/**
- * A skill's page has the plugin page's layout: the way back, the header with its actions, the
- * reading column, and the facts in a rail.
- */
 export function SkillPageShell(props: {
   view: SkillsProps;
   name: string;
@@ -32,7 +28,6 @@ export function SkillPageShell(props: {
         registerHeading={(heading) => {
           const document = heading.ownerDocument;
           const active = document.activeElement;
-          // A late detail may replace the loading shell after the user has moved on.
           if (
             active === document.body ||
             (active?.classList.contains("skills-detail-surface") && active.contains(heading))
@@ -62,7 +57,6 @@ export function SkillPageShell(props: {
   );
 }
 
-/** A skill page with nothing to show yet, or nothing at this address: the way back stays. */
 export function SkillPageAbsent(props: {
   view: SkillsProps;
   name: string;

@@ -2,11 +2,18 @@ import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { buildOpenAICompatibleLiveModels } from "../../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { buildManifestModelProviderConfig } from "../../plugin-sdk/provider-catalog-shared.js";
 import { acquireBundledCapabilityRuntimeRegistry } from "../../plugins/bundled-capability-runtime.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import {
+  createVendorModelFactsResolver,
+  createVendorModelRowResolver,
+  resolveVendorModelFacts,
+  resolveVendorModelRow,
+} from "../bundled-model-identity-facts.js";
 import { AuthStorage, ModelRegistry } from "../sessions/index.js";
 import { resolveModelAsync } from "./model.js";
 
@@ -89,4 +96,63 @@ it.each([
       }
     },
   );
+});
+
+it("preserves bundled reasoning facts after a provider-scoped model resolution", async () => {
+  const route = { id: "deepseek-ai/DeepSeek-V4-Pro" };
+  const rowRoute = { modelId: route.id };
+  const resolveFacts = createVendorModelFactsResolver();
+  const resolveRow = createVendorModelRowResolver();
+  await withPluginRuntimeGenerationScope(
+    { metadataSnapshot, pluginRegistry: captured.registry },
+    async () => {
+      const authStorage = AuthStorage.inMemory({});
+      const modelRegistry = ModelRegistry.fromCapturedSources(authStorage, "/unused/models.json", {
+        modelsJsonContents: null,
+        pluginCatalogs: [],
+        pluginMetadataSnapshot: metadataSnapshot,
+        staticProviderConfigs: { zai: staticProvider },
+      });
+      const resolved = await resolveModelAsync("zai", "glm-5.3", "/unused-zai-agent", config, {
+        authStorage,
+        modelRegistry,
+        skipAgentDiscovery: true,
+        authProfileMode: "api_key",
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.model).toMatchObject({
+        id: "glm-5.3",
+        baseUrl: generalEndpoint,
+        api: "openai-completions",
+        reasoning: true,
+      });
+      expect(resolveFacts(route)).toBeUndefined();
+      expect(resolveRow(rowRoute)).toBeUndefined();
+      expect(resolveVendorModelRow(rowRoute)).toBeUndefined();
+    },
+  );
+
+  expect(createVendorModelFactsResolver()(route)).toEqual({ reasoning: true });
+  expect.soft(resolveFacts(route)).toEqual({ reasoning: true });
+  expect.soft(resolveVendorModelFacts(route)).toEqual({ reasoning: true });
+  expect.soft(resolveRow(rowRoute)).toMatchObject({ provider: "deepseek", reasoning: true });
+  expect
+    .soft(resolveVendorModelRow(rowRoute))
+    .toMatchObject({ provider: "deepseek", reasoning: true });
+  const listed = buildOpenAICompatibleLiveModels(
+    [
+      { id: "deepseek-ai/DeepSeek-V4-Pro", object: "model" },
+      { id: "acme-reasoning-9", object: "model" },
+    ],
+    { ...staticProvider, models: [] },
+  );
+  expect(listed.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual([
+    { id: "acme-reasoning-9", reasoning: false },
+    { id: "deepseek-ai/DeepSeek-V4-Pro", reasoning: true },
+  ]);
+  withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry: captured.registry }, () => {
+    expect(resolveVendorModelFacts(route)).toBeUndefined();
+    expect(resolveVendorModelRow(rowRoute)).toBeUndefined();
+  });
+  expect(resolveVendorModelFacts(route)).toEqual({ reasoning: true });
 });

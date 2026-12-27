@@ -3,7 +3,6 @@ export type JsonPredicateToken = {
   text: string;
 };
 
-/** Select raw root members without constructing objects for opaque JSON bodies. */
 export function scanJsonObjectFields(
   json: string,
   fields: readonly string[],
@@ -100,7 +99,6 @@ export function scanJsonObjectFields(
           }
         }
         if (key !== undefined) {
-          // JSON1 path lookup terminates decoded labels at NUL; json_each keys do not.
           const nul = key.indexOf("\0");
           const firstKey = nul < 0 ? key : key.slice(0, nul);
           const keepFirst = wanted.has(firstKey) && !first.has(firstKey);
@@ -146,7 +144,6 @@ export function scanJsonObjectFields(
   try {
     value(0);
     skipWhitespace();
-    // SQLite treats a NUL after the complete JSON document as the TEXT terminator.
     if (offset !== json.length && json[offset] !== "\0") {
       fail();
     }

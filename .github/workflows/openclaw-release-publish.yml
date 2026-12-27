@@ -144,7 +144,7 @@ env:
   FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   RETIRED_LINE_PUBLICATION_REASON: ${{ inputs.retired_line_publication_reason }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   CLAWHUB_ONLY: ${{ inputs.release_profile == 'clawhub-only' && 'true' || 'false' }}
 
 jobs:
@@ -545,7 +545,9 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_SHA: ${{ steps.ref.outputs.sha }}
-        run: node .release-validation-tooling/scripts/check-release-notes-range.mts "$RELEASE_TAG" "$RELEASE_SHA" "$GITHUB_REPOSITORY" .release-validation-tooling
+        run: |
+          set -euo pipefail
+          node .release-validation-tooling/scripts/check-release-notes-range.mts "$RELEASE_TAG" "$RELEASE_SHA" "$GITHUB_REPOSITORY" .release-validation-tooling --deepen-from-origin
 
       - name: Acquire authenticated publication manifest
         if: ${{ inputs.release_evidence_mode == 'full-release-validation' && (inputs.publish_openclaw_npm || inputs.plugin_publish_scope == 'all-publishable' || inputs.preflight_run_id != '' || inputs.full_release_validation_run_id != '') }}
@@ -1123,6 +1125,13 @@ jobs:
           echo "Release tag must point to a commit reachable from main, release/*, or extended-stable/*." >&2
           exit 1
 
+      - name: Initial fast-track approval expires ${{ fromJSON(inputs.fast_track_request || '{}').request.expiresAt }}
+        if: inputs.fast_track_request != '' && github.run_attempt == '1' && !inputs.publish_docker_only && inputs.openclaw_npm_resume_run_id == '' && inputs.release_profile != 'clawhub-only'
+        run: |
+          set -euo pipefail
+          expiry="$(jq -er '.request.expiresAt | strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"))' <<< "$FAST_TRACK_REQUEST_JSON")"
+          echo "- [Initial npm-release approval](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) expires at ${expiry} (UTC). A human release manager must review before admission. Do not approve a stale gate." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Summarize release target
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -1555,6 +1564,7 @@ jobs:
             --output "$RUNNER_TEMP/openclaw-release-approval/approval.json"
 
       - name: Attest release approval receipt
+        id: attest_receipt
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/openclaw-release-approval/approval.json
@@ -1566,6 +1576,11 @@ jobs:
           path: ${{ runner.temp }}/openclaw-release-approval/approval.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Report approval attestation failure
+        if: failure() && steps.attest_receipt.outcome == 'failure'
+        run: |
+          echo "Publisher ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}: receipt written; attestation failed before child dispatch. Reconcile prior attempts and npm writes before a failed-only rerun." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain original fast-track request and validation evidence
         if: inputs.fast_track_request != ''
@@ -2549,6 +2564,16 @@ jobs:
           path: ${{ runner.temp }}/openclaw-release-postpublish-evidence/release-postpublish-diagnostics.json
           if-no-files-found: warn
 
+      - name: Notify maintainers of the verified npm release
+        if: ${{ !cancelled() && github.repository == 'openclaw/openclaw' && inputs.publish_openclaw_npm && steps.complete.outputs.postpublish_evidence_ready == 'true' }}
+        continue-on-error: true
+        env:
+          NOTIFICATION_KIND: npm
+          TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          MAINTAINERS_CHANNEL: ${{ vars.DISCORD_MAINTAINERS_CHANNEL_ID }}
+          NPM_DIST_TAG: ${{ inputs.npm_dist_tag }}
+        run: bash .release-harness/scripts/notify-discord-release.sh
+
       - name: Upload postpublish evidence
         if: ${{ always() && inputs.publish_openclaw_npm && (steps.complete.outcome == 'success' || steps.complete.outputs.postpublish_evidence_ready == 'true') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2758,7 +2783,7 @@ jobs:
     # Prepared releases become visible in the outer button workflow only after
     # this parent reaches an allowed terminal state and ClawHub is verified.
     if: ${{ always() && needs.resolve_release_target.outputs.prepared_plugins == '' && inputs.publish_openclaw_npm && needs.publish.result == 'success' && needs.publish_docker.result == 'success' && (needs.approve_github_release.result == 'success' || (inputs.finalize_release_before_docker && needs.finalize_github_release_before_docker.result == 'success')) }}
-    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('ubuntu-latest'))) || ('ubuntu-latest') }}
+    runs-on: ubuntu-latest
     concurrency:
       group: linux-app-release-publish
       cancel-in-progress: false
@@ -2848,6 +2873,19 @@ jobs:
             echo "newly_published=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Announce the verified public beta
+        if: ${{ github.repository == 'openclaw/openclaw' && inputs.npm_dist_tag == 'beta' && steps.finalize.outputs.newly_published == 'true' }}
+        continue-on-error: true
+        env:
+          NOTIFICATION_KIND: beta
+          TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          DISCORD_CLAWTRIBUTORS_CHANNEL_ID: ${{ vars.DISCORD_CLAWTRIBUTORS_CHANNEL_ID }}
+          DISCORD_RELEASE_FEEDBACK_THREAD_ID: ${{ vars.DISCORD_RELEASE_FEEDBACK_THREAD_ID }}
+          DISCORD_BETA_ROLE_ID: ${{ vars.DISCORD_BETA_ROLE_ID }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          NPM_DIST_TAG: ${{ inputs.npm_dist_tag }}
+        run: bash scripts/notify-discord-release.sh
+
       - name: Retain Linux updater continuity evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2905,7 +2943,7 @@ jobs:
     name: Activate GitHub release before Docker
     needs: [publish, approve_github_release_before_docker]
     if: ${{ inputs.finalize_release_before_docker && needs.publish.result == 'success' && needs.approve_github_release_before_docker.result == 'success' }}
-    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('ubuntu-latest'))) || ('ubuntu-latest') }}
+    runs-on: ubuntu-latest
     concurrency:
       group: linux-app-release-publish
       cancel-in-progress: false
@@ -2924,23 +2962,28 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Checkout trusted Discord sender
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: /scripts/post-tideclaw-discord-message.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Send Discord notification
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
         run: |
           set -euo pipefail
-          : "${TOKEN:?Set the TIDECLAW_DISCORD_BOT_TOKEN secret}"
           version="${RELEASE_TAG#v}"
           digest=$(printf '%s' "$version" | sha256sum)
           jq -n --arg content "Hello security team, extended stable release $version was just published. It may be a good time to review and publish GHSAs" \
             --arg nonce "ext-${digest:0:20}" \
             '{content: $content, allowed_mentions: {parse: []}, nonce: $nonce, enforce_nonce: true}' |
-            curl -fsS --retry 3 -o /dev/null -X POST --data @- \
-              -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" \
-              "https://discord.com/api/v10/channels/1481442108337553629/messages"
+            bash scripts/post-tideclaw-discord-message.sh 1481442108337553629 >/dev/null
       - name: Record notification failure
         if: ${{ failure() }}
         run: |

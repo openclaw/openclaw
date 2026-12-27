@@ -53,7 +53,6 @@ function createWizardFixture(wizard: ChannelWizardState) {
     whatsappBusy: false,
     whatsappStatus: undefined as Record<string, unknown> | undefined,
     whatsappAccountId: undefined as string | undefined,
-    // Account rows carry channel-owned fields beside the shared ones.
     whatsappAccounts: [] as Array<ChannelAccountSnapshot & { lastDirectDispatchAt?: number }>,
     whatsappConfig: undefined as Record<string, unknown> | undefined,
     pairing: null as ChannelsPairingListResult | null,

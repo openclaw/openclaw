@@ -765,3 +765,52 @@ it("excludes typed-only rows from conversational selection while retaining dual-
   expect(authored.allowedCatalog).toEqual([row("fixture", "new")]);
   expect(authored.allows(ref("fixture", "typed"))).toBe(false);
 });
+
+it.each([false, true])(
+  "keeps aliases and catalog keys for distinct self-prefixed models (reverse %s)",
+  (reverse) => {
+    const ids = ["vision", "lab/vision"];
+    const models = reverse ? ids.toReversed() : ids;
+    const cfg = config(
+      {
+        models: aliases(
+          Object.fromEntries(
+            models.map((id) => ["lab/" + id, id === "vision" ? "plain" : "literal"]),
+          ),
+        ),
+      },
+      undefined,
+      providerModels({ lab: models }),
+    );
+    const index = buildModelAliasIndex({ cfg, defaultProvider: "other" });
+    const catalog = allowed(
+      cfg,
+      models.map((id) => row("lab", id)),
+    );
+    for (const [id, alias] of [
+      ["vision", "plain"],
+      ["lab/vision", "literal"],
+    ] as const) {
+      const key = "lab/" + id;
+      expect(index.byKey.get(key)).toEqual([alias]);
+      for (const raw of [alias, "lab/" + alias, key]) {
+        expect(
+          resolveModelRefFromString({ cfg, defaultProvider: "other", aliasIndex: index, raw })?.ref,
+        ).toEqual(ref("lab", id));
+      }
+      expect(catalog.allows(ref("lab", id))).toBe(true);
+      expect(catalog.allowedCatalog.find((entry) => entry.id === id)?.alias).toBe(alias);
+    }
+  },
+);
+it("disables an agent alias only for the selected literal model", () => {
+  const cfg = config(
+    { models: aliases({ "lab/lab/vision": "literal", "lab/vision": "plain" }) },
+    { worker: { models: aliases({ "lab/lab/vision": "" }) } },
+    providerModels({ lab: ["lab/vision", "vision"] }),
+  );
+  const index = buildModelAliasIndex({ cfg, agentId: "worker", defaultProvider: "other" });
+  expect(index.disabledKeys?.has("lab/lab/vision")).toBe(true);
+  expect(index.byAlias.has("literal")).toBe(false);
+  expect(index.byAlias.get("plain")?.ref).toEqual(ref("lab", "vision"));
+});

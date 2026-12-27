@@ -4,7 +4,6 @@ import { resolveManifestProviderAuthChoices } from "./provider-auth-choices.js";
 import { matchesProviderLoginMethod } from "./provider-login-options.js";
 import { resolveDiscoverableProviderOwnerPluginIds } from "./providers.js";
 
-/** Personal auth is opt-in; discovery never enables, installs, or imports host credentials. */
 export function listPersonalAccountAuthChoices(config: OpenClawConfig) {
   const metadataSnapshot = resolvePluginMetadataSnapshot({ config });
   const choices = resolveManifestProviderAuthChoices({

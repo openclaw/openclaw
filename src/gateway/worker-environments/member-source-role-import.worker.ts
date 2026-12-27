@@ -9,7 +9,6 @@ import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-sou
 import { queryWorkerEnvironmentStore } from "./store-row-codec.js";
 import { executeWorkerEnvironmentWrite } from "./store-write.js";
 
-/** Keep provisioning state and its live inventory under the environment mutation owner. */
 export function importLegacyEnvironmentMemberSources(
   db: EngineConnection,
   input: LegacyOpenClawIdMemberRoleImport,

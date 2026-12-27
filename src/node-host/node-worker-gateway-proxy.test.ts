@@ -186,13 +186,11 @@ it("connects a sealed worker through the host's route without exporting proxy or
   };
   const previousAgent = https.globalAgent;
   try {
-    // Merely setting HTTPS_PROXY must not activate a proxy the host isn't using.
     https.globalAgent = new https.Agent();
     const routed = await routeTo();
     await expect(once(dial(routed), "open")).rejects.toThrow("502");
     https.globalAgent.destroy();
     https.globalAgent = new https.Agent({ proxyEnv });
-    // Repeated pinned dials must still receive a certificate to validate.
     for (let attempt = 0; attempt < 2; attempt++) {
       const bypass = dial(
         await routeTo({ ...endpoint, url: "wss://127.0.0.1:" + gatewayPort + route }),

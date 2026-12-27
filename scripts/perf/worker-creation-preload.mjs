@@ -1,6 +1,3 @@
-// Benchmark-only constructor attribution. Use transcript-broadcast-measure.ts
-// --worker-creation-counts in a separate counting pass, never latency/GC gates.
-// Records bounded operation labels and timings, never worker payloads or paths.
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";

@@ -37,7 +37,6 @@ function resolveLegacyAckScope(ack: Record<string, unknown>): AckScope | undefin
 }
 
 function resolveDefaultAgentEmoji(cfg: unknown): string | undefined {
-  // Include-blocked Doctor candidates may retain the legacy marker until their owner repairs it.
   const entries = asObjectRecord(asObjectRecord(asObjectRecord(cfg)?.agents)?.entries);
   const agents = entries
     ? Object.values(entries).flatMap((value) => {
@@ -87,8 +86,6 @@ export function normalizeCompatibilityConfig({
   const finalScope = messages.ackReactionScope ?? "group-mentions";
   const comparableFinalScope = finalScope === "none" ? "off" : finalScope;
   for (const source of sources) {
-    // The v2026.7.1 resolver returned explicit emoji.trim(), including "".
-    // Only an omitted emoji used the routed agent identity fallback.
     const sourceEmoji = source.emoji?.trim();
     if (source.emoji === undefined) {
       changes.push(

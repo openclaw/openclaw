@@ -1,5 +1,3 @@
-/** Real registry and SQLite proof for explicit parent-owned resume admission. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../agents/subagents/registry/subagent-control.test-support.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -25,6 +23,7 @@ import { appendTranscriptMessage } from "../config/sessions/session-accessor.js"
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { publishSystemEventStoreResolver } from "../infra/system-event-ownership.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { settleUnstartedGatewayParentResume } from "./agent-turn/agent-run-subagent.js";
 import {
   createContext,
@@ -63,7 +62,6 @@ async function updateRun(runId: string, update: (draft: SubagentRunRecord) => vo
   return subagentRuns.get(runId)!;
 }
 
-// Seed the same paused registry state that the yield terminal observer records.
 async function arrangePausedChild(childSessionKey = childKey, lifecycleRevision?: string) {
   const storePath = await writeSubagentSessionEntry({
     stateDir: fixture.stateDir,
@@ -245,13 +243,11 @@ it.each(["identity", "revision"] as const)(
       outcome: { status: "ok" },
     });
     expect(announce).toHaveBeenCalledTimes(1);
-    expect(announce).toHaveBeenCalledWith(
-      expect.objectContaining({
-        childRunId: nextRunId,
-        requesterSessionKey: parent,
-        terminalReply,
-      }),
-    );
+    expectPartialCall(announce, {
+      childRunId: nextRunId,
+      requesterSessionKey: parent,
+      terminalReply,
+    });
     const completed = subagentRuns.get(nextRunId)!;
     const prepared = await readSubagentRunAnnounceResult(completed);
     expect(prepared.text).toBe(text);
@@ -289,7 +285,6 @@ it.each(["selection", "admission"] as const)(
     } else {
       await expect(adopt()).rejects.toThrow(/controlled/);
     }
-    // Still paused: no successor replaced the yielded run.
     expect(childRow().subagentRunState).toBe("paused");
   },
 );
@@ -300,7 +295,6 @@ it.each(["resume", "cancel"] as const)(
     const lifecycleRevision = "original-incarnation";
     const state = await arrangePausedChild(undefined, lifecycleRevision);
     const storePath = state.entry.controllerStorePath!;
-    // v2026.9.5 registration persisted neither physical-store field.
     await updateRun(previousRunId, (draft) => {
       delete draft.controllerStorePath;
       delete draft.requesterStorePath;
@@ -429,13 +423,11 @@ it("delivers a result once after the former synchronous wait window, through the
   });
   await fixture.settle();
   expect(announce).toHaveBeenCalledTimes(1);
-  expect(announce).toHaveBeenCalledWith(
-    expect.objectContaining({
-      childRunId: nextRunId,
-      requesterSessionKey: parent,
-      terminalReply,
-    }),
-  );
+  expectPartialCall(announce, {
+    childRunId: nextRunId,
+    requesterSessionKey: parent,
+    terminalReply,
+  });
   const prepared = await readSubagentRunAnnounceResult(subagentRuns.get(nextRunId)!);
   expect(prepared.text).toBe(text);
   expect(prepared.isCurrent()).toBe(true);

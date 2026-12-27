@@ -1,9 +1,11 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.AttachmentMetadataReadException
 import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.ChatShareDraft
 import ai.openclaw.app.SharedAttachment
+import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
@@ -396,6 +398,8 @@ internal data class StagedChatShare(
   val attachments: List<PendingAttachment>,
   val failedAttachmentCount: Int,
   val droppedAttachmentCount: Int,
+  val unsupportedAttachmentCount: Int = 0,
+  val unreadableMetadataCount: Int = 0,
 )
 
 internal const val CHAT_COMPOSER_MAX_ATTACHMENTS = 8
@@ -405,10 +409,15 @@ internal const val CHAT_COMPOSER_MAX_AUDIO_DECODED_BYTES = OUTBOX_MAX_COMMAND_AT
 internal const val CHAT_COMPOSER_MAX_VIDEO_DECODED_BYTES = OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 internal const val CHAT_COMPOSER_MAX_DOCUMENT_DECODED_BYTES = OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 internal const val CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES = CHAT_COMPOSER_MAX_VIDEO_DECODED_BYTES
-internal const val CHAT_COMPOSER_MAX_BASE64_CHARS = ((CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES + 2) / 3) * 4
+internal val CHAT_COMPOSER_MAX_BASE64_CHARS = base64Budget(CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES, CHAT_COMPOSER_MAX_ATTACHMENTS)
 internal const val CHAT_COMPOSER_MAX_TOTAL_ATTACHMENTS = 24
-internal const val CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES = CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES * 3
-internal const val CHAT_COMPOSER_MAX_TOTAL_BASE64_CHARS = ((CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES + 2) / 3) * 4
+internal const val CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES = 60L * 1024L * 1024L
+internal val CHAT_COMPOSER_MAX_TOTAL_BASE64_CHARS = base64Budget(CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES, CHAT_COMPOSER_MAX_TOTAL_ATTACHMENTS)
+
+private fun base64Budget(
+  bytes: Long,
+  count: Int,
+): Long = ((bytes + 2L * count) / 3) * 4
 
 internal data class ChatAttachmentAdmission(
   val accepted: List<PendingAttachment>,
@@ -421,7 +430,7 @@ internal fun admitChatAttachments(
   maxAttachmentCount: Int = CHAT_COMPOSER_MAX_ATTACHMENTS,
   maxBase64Chars: Long = CHAT_COMPOSER_MAX_BASE64_CHARS,
   maxDecodedBytes: Long = CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES,
-  maxNonVideoBase64Chars: Long = ((OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES + 2) / 3) * 4,
+  maxNonVideoBase64Chars: Long = base64Budget(OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES, CHAT_COMPOSER_MAX_ATTACHMENTS),
   maxNonVideoDecodedBytes: Long = OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES,
 ): ChatAttachmentAdmission {
   require(
@@ -486,6 +495,8 @@ internal suspend fun stageChatShareDraft(
   val attachments = mutableListOf<PendingAttachment>()
   var failedAttachmentCount = 0
   var droppedAttachmentCount = draft.droppedAttachmentCount
+  var unsupportedAttachmentCount = draft.unsupportedAttachmentCount
+  var unreadableMetadataCount = draft.unreadableMetadataCount
   for (sharedAttachment in draft.attachments) {
     try {
       val candidate = loadAttachment(sharedAttachment)
@@ -495,6 +506,12 @@ internal suspend fun stageChatShareDraft(
     } catch (error: CancellationException) {
       // Screen disposal must leave the queue head unacknowledged for the next ChatScreen.
       throw error
+    } catch (_: AttachmentMetadataReadException) {
+      failedAttachmentCount += 1
+      unreadableMetadataCount += 1
+    } catch (_: UnsupportedSharedAttachmentException) {
+      droppedAttachmentCount += 1
+      unsupportedAttachmentCount += 1
     } catch (_: Exception) {
       failedAttachmentCount += 1
     }
@@ -504,6 +521,8 @@ internal suspend fun stageChatShareDraft(
     attachments = attachments,
     failedAttachmentCount = failedAttachmentCount,
     droppedAttachmentCount = droppedAttachmentCount,
+    unsupportedAttachmentCount = unsupportedAttachmentCount,
+    unreadableMetadataCount = unreadableMetadataCount,
   )
 }
 

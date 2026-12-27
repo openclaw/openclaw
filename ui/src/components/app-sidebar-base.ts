@@ -54,7 +54,7 @@ export type AppSidebarProps = {
   connectionPending?: boolean;
   navigationView: SidebarNavigationView;
   navigationCollapsed: boolean;
-  /** The saved collapse choice; a page without a sidebar reads as collapsed without it. */
+  sidebarAlongsidePage: boolean;
   navigationCollapsedByChoice?: boolean;
   sidebarAgentsMode: "chip" | "roster";
   newSessionInRail: boolean;
@@ -96,6 +96,7 @@ export const appSidebarProperties = {
   connectionPending: { default: false, attribute: false },
   navigationView: { default: "sessions", attribute: false },
   navigationCollapsed: { default: false, type: Boolean },
+  sidebarAlongsidePage: { default: false, attribute: false },
   navigationCollapsedByChoice: { default: undefined, attribute: false },
   sidebarAgentsMode: { default: "chip", attribute: false },
   newSessionInRail: { default: false, attribute: false },
@@ -120,7 +121,6 @@ export const appSidebarProperties = {
   };
 };
 
-/** Synchronous sidebar state and native attachment; Solid owns its DOM. */
 export abstract class AppSidebarBase {
   declare basePath: AppSidebarProps["basePath"];
   declare activeRouteId: AppSidebarProps["activeRouteId"];
@@ -144,6 +144,7 @@ export abstract class AppSidebarBase {
   declare connectionPending: AppSidebarProps["connectionPending"];
   declare navigationView: AppSidebarProps["navigationView"];
   declare navigationCollapsed: AppSidebarProps["navigationCollapsed"];
+  declare sidebarAlongsidePage: AppSidebarProps["sidebarAlongsidePage"];
   declare navigationCollapsedByChoice: AppSidebarProps["navigationCollapsedByChoice"];
   declare sidebarAgentsMode: AppSidebarProps["sidebarAgentsMode"];
   declare newSessionInRail: AppSidebarProps["newSessionInRail"];
@@ -224,7 +225,6 @@ export abstract class AppSidebarBase {
     this.finishUpdate = undefined;
   }
   get isConnected(): boolean {
-    // The bridge delays disposal across moves; detached hosts cannot admit new work.
     return this.attached && this.hostElement.isConnected;
   }
   readonly subscribe = this.listeners.subscribe;
@@ -259,6 +259,14 @@ export abstract class AppSidebarBase {
   protected willUpdate(): void {}
   protected updated(): void {}
 
+  get sessionOwnerFilterPending(): boolean {
+    return !this.sidebarSnapshot && this.sessionOwnerFilter.awaitingProfile;
+  }
+
+  get sessionOwnerSelfId(): string | undefined {
+    return this.sessionOwnerFilter.selfUserId;
+  }
+
   get sessionInvolvingMeFilterActive(): boolean {
     return this.sidebarSnapshot?.involvingMe ?? this.sessionOwnerFilter.read().involvingMe;
   }
@@ -279,13 +287,11 @@ export abstract class AppSidebarBase {
     this.sessionOwnerFilter.set(ownerId, involvingMe);
     const snapshot = this.sidebarSnapshot;
     if (snapshot) {
-      // Keep the cached rows, but let explicit intent select the replacement query.
       const selected = this.sessionOwnerFilter.read();
       this.sidebarSnapshot = {
         ...snapshot,
         ownerId: selected.ownerId,
         involvingMe: selected.involvingMe,
-        // An unfiltered boot pin can bridge navigation, not child membership.
         pinnedSessions:
           selected.involvingMe && !snapshot.involvingMe
             ? snapshot.pinnedSessions.map((pin) => ({
@@ -308,7 +314,6 @@ export abstract class AppSidebarBase {
   }
 
   public getRouteSessionKey(): string {
-    // A provisional row owns only presentation, never the saved Gateway selection.
     return this.pendingSessionCreate()?.creation.sessionKey || this.sessionKey.trim();
   }
 

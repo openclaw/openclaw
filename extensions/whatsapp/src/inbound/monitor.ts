@@ -27,7 +27,6 @@ type MonitorWebInboxOptions = Omit<
     "sock" | "socketTiming" | "logVerbose" | "logConnectionError"
   > & {
     socketTiming?: Required<WhatsAppSocketTimingOptions>;
-    /** Shared group metadata cache used only for inbound metadata fallback after fetch failures. */
     groupMetadataCache?: WhatsAppGroupMetadataCache;
     baileysGroupMetaCache?: WhatsAppBaileysGroupMetadataCache;
   };

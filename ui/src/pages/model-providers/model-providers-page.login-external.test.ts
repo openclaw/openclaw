@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway.ts";
-import { loginOption } from "../../test-helpers/model-providers.ts";
+import { click, loginOption, profile } from "../../test-helpers/model-providers.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   chooseLogin,
@@ -16,6 +16,7 @@ import {
   appendPage,
   clickLoginChoice,
   createAuthStatus,
+  expandProvider,
   startSelectedLogin,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
@@ -27,6 +28,121 @@ afterEach(() => {
 });
 
 describe("Models provider login", () => {
+  it("keeps account sign-in separate from replacing another account’s key", async () => {
+    const { context, request } = loginHarness({
+      providers: createAuthStatus([
+        {
+          provider: "example",
+          profiles: [
+            profile("example:key", {
+              type: "api_key",
+              status: "static",
+              source: "config",
+              configuredForProvider: true,
+              displayName: "Studio",
+            }),
+            profile("example:work", {
+              status: "expired",
+              reasonCode: "refresh_failed",
+              displayName: "Work",
+            }),
+          ],
+        },
+      ]).providers,
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const row = await expandProvider(page, "example");
+    click(row, "[data-models-sign-in-again]");
+    await page.updateComplete;
+    const picker = page.querySelector(".model-provider-login")!;
+    expect(
+      [...picker.querySelectorAll(".model-provider-login__methods strong")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["Example browser sign-in"]);
+    expect(picker.textContent).toContain("Sign in again as Work");
+    click(picker, ".oc-dialog__close");
+    await page.updateComplete;
+
+    click(row, "[data-models-connect-provider]");
+    await page.updateComplete;
+    click(page, "[data-models-login-api-key]");
+    await page.updateComplete;
+    expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
+      "Replace the API key for Studio · Shared with all agents",
+    );
+    page.view.props.onAddProviderKeyChange("synthetic-replacement");
+    await page.updateComplete;
+    click(page, "[data-models-key-dialog] button.primary");
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
+        provider: "example",
+        agentId: "writer",
+        apiKey: "synthetic-replacement",
+      }),
+    );
+  });
+
+  it("warns before replacing a provider settings key through Add account", async () => {
+    const { context } = loginHarness({
+      providers: createAuthStatus([
+        { provider: "example", apiKey: { source: "config" }, profiles: [] },
+      ]).providers,
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const row = await expandProvider(page, "example");
+    click(row, "[data-models-connect-provider]");
+    await page.updateComplete;
+    click(page, "[data-models-login-api-key]");
+    await page.updateComplete;
+    expect(page.querySelector("[data-models-key-dialog] button.primary")?.textContent?.trim()).toBe(
+      "Replace API key",
+    );
+  });
+
+  it("keeps Ollama Cloud separate from a connected local server", async () => {
+    const { context } = loginHarness({
+      providers: createAuthStatus([
+        { provider: "ollama", profiles: [], apiKey: { source: "config" } },
+      ]).providers,
+      capabilities: [
+        {
+          provider: "ollama-cloud",
+          groupId: "ollama",
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          quickApiKeyGroupLabel: "Ollama",
+        },
+      ],
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const card = page.querySelector('[data-models-catalog-provider="ollama"]');
+    expect(card?.querySelector("h3")?.textContent).toBe("Ollama Cloud");
+    expect(card?.querySelector("p")?.textContent).toBe("API key");
+  });
+
+  it("labels a setup key as an API key in the catalog", async () => {
+    const { context } = loginHarness({
+      capabilities: [
+        {
+          provider: "example",
+          apiKeySupported: true,
+          quickApiKeySetup: false,
+          loginOptions: [
+            loginOption("regional", "example", "Standard", "secret", { requiresSetup: true }),
+          ],
+        },
+      ],
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const card = page.querySelector('[data-models-catalog-provider="example"]');
+    expect(card?.querySelector("p")?.textContent).toBe("API key");
+  });
+
   it("connects either member of a combined provider card through its own auth owner", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, cancel } = loginHarness({
@@ -195,7 +311,6 @@ describe("Models provider login", () => {
       await waitForSolid(() =>
         expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
       );
-      // The account was saved, but the Gateway restarted and lost the sign-in's terminal result.
       request.mockImplementation(async (method, ...args) => {
         if (method === "wizard.next") {
           throw new GatewayRequestError({
@@ -267,7 +382,6 @@ describe("Models provider login", () => {
       await waitForSolid(() =>
         expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
       );
-      // The terminal reply went to the closed socket; the Gateway answers the next read with it.
       request.mockImplementation(async (method, ...args) =>
         method === "wizard.next" ? row.reply : originalRequest(method, ...args),
       );
@@ -384,9 +498,7 @@ describe("Models provider login", () => {
       await waitForSolid(
         () => {
           expect(page.querySelector(".wizard-sign-in--paste")).not.toBeNull();
-          // Nothing was pasted, so the second read is the automatic one that sees a callback.
           expect(request.mock.calls.filter(([method]) => method === "wizard.next")).toHaveLength(2);
-          // The runner reads once a second.
         },
         { timeout: 3000 },
       );
@@ -414,7 +526,6 @@ describe("Models provider login", () => {
             done: false,
             status: "running",
             step,
-            // The Gateway names the reason only in its reply to the rejected answer.
             ...((params as { answer?: unknown } | undefined)?.answer ? { error: reason } : {}),
           }
         : originalRequest(method),
@@ -432,7 +543,6 @@ describe("Models provider login", () => {
         expect(page.querySelector("[role=alert]")?.textContent, "answer reply").toBe(reason),
       );
       const afterAnswer = reads();
-      // The once-a-second callback read returns the same step without the reason.
       await waitForSolid(() => expect(reads()).toBeGreaterThan(afterAnswer), { timeout: 3000 });
       await waitForSolid(() =>
         expect(page.querySelector("[role=alert]")?.textContent, "after callback read").toBe(reason),

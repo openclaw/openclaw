@@ -1,5 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-retained-request-stringify.ts
-// Pass full|mixed allocation|timing [directory with base-inference-{context,dispatch}.ts].
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector/promises";

@@ -16,6 +16,7 @@ import {
   expectPathMissing,
   writeFiles,
 } from "./openshell-fs.test-support.js";
+import { trustedOpenShellRuntimeOutput } from "./openshell.test-support.js";
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -36,7 +37,7 @@ it.runIf(process.platform !== "win32").each([".openclaw/sandbox-skills", "nested
           [shadow + "/existing"]: "sandbox shadow",
         });
       }
-      return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
     });
     const backend = await createOpenShellBackendFixture({
       workspaceDir: host.dir,
@@ -83,7 +84,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
         const file = expectDefined(args[4], "OpenShell upload source");
         await fs.cp(file, path.join(remote.dir, path.basename(file)), { recursive: true });
       }
-      return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
     });
     await writeFiles(host.dir, {
       "dir/a": "base",

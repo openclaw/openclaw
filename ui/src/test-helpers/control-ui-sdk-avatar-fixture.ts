@@ -52,7 +52,6 @@ function mockGateway(): ControlUiMockGateway {
   return value as ControlUiMockGateway;
 }
 
-/** Real SDK factories and native application owners; this module is benchmark-only. */
 export function createSdkAvatarFixture(family: SdkAvatarFamily, instrumented: boolean) {
   const groups: Group[] = [];
   const probe = instrumented ? createProjectionResourceProbe() : undefined;
@@ -158,7 +157,6 @@ export function createSdkAvatarFixture(family: SdkAvatarFamily, instrumented: bo
         );
       }
     }
-    // Observe the SDK's request; starting one here could repair broken hydration.
     await waitFor(
       () => owner.get(group.agentId)?.name === `${group.label} identity ${revision}`,
       `${group.label} SDK-driven identity publication ${revision}`,
@@ -201,7 +199,6 @@ export function createSdkAvatarFixture(family: SdkAvatarFamily, instrumented: bo
         runtime.context.agentIdentity.invalidate([group.agentId]);
         if (probe) {
           group.publications = { agents: 0, identities: 0 };
-          // Sentinels count real owner publications but precede the observed registration window.
           group.stopSentinels.push(
             runtime.context.agents.subscribe(() => group.publications!.agents++),
             runtime.context.agentIdentity.subscribe(() => group.publications!.identities++),

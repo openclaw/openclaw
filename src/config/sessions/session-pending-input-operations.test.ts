@@ -2,20 +2,17 @@ import { serialize } from "node:v8";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { fold, owe } from "../../sessions/owed.js";
+import { fold, owe, retireUnusedInput, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -166,7 +163,6 @@ it("supports synchronous recorder completion during compatibility", () =>
     await recorder.waitForPendingInputSettlement!();
   }));
 
-// A restart reads the owed kind from the stored row; an adopted row must keep it.
 it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", () =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
@@ -203,8 +199,6 @@ it("lets the exec wake turn adopt its owed row and keeps the row's owed kind", (
     await adopted.settled?.();
   }));
 
-// A shared completion turn answers several owed results. Restart recovery replays every queued
-// owed row, so the fold must leave exactly one row that carries all of them.
 it("folds a shared turn's owed results into one stored row in one write", () =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
@@ -234,6 +228,75 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       originFacts,
     });
   }));
+
+it.each(["first", "last"])("refuses a shared exec turn after its %s result is stopped", (stopped) =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const to = chatRef({ ...scope, storePath });
+    const result = (id: string) => ({ id, to, kind: "exec" as const, text: id });
+    const first = result("exec:first");
+    const other = result("exec:other");
+    const last = result("exec:last");
+    for (const item of [first, other, last]) {
+      await owe(item);
+    }
+    await withhold(stopped === "first" ? first : last, "user-stop");
+    const snapshot = () =>
+      rows(
+        "session_pending_inputs ORDER BY seq",
+        "idempotency_key, state, end_cause, message_json",
+      );
+    const before = snapshot();
+    await expect(
+      fold({ ...first, text: [first.text, other.text, last.text].join("\n") }, [other, last]),
+    ).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
+    expect(snapshot()).toEqual(before);
+  }),
+);
+
+it.each([
+  { input: "queued", unused: true },
+  { input: "missing", unused: true },
+  { input: "failed", unused: true },
+  { input: "user-stop", unused: false },
+] as const)("reports whether a $input input can be replaced", ({ input, unused }) =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const saved = {
+      id: "wake:user",
+      to: chatRef({ ...scope, storePath }),
+      kind: "exec" as const,
+      text: "Saved wake",
+    };
+    if (input !== "missing") {
+      await owe(saved);
+    }
+    if (input === "failed" || input === "user-stop") {
+      await withhold(saved, input);
+    }
+    expect(await retireUnusedInput(saved)).toBe(unused);
+    expect(rows("session_pending_inputs WHERE state = 'queued'")).toEqual([]);
+  }),
+);
+
+it.each([
+  { stopReason: "rpc", unused: false },
+  { stopReason: "restart", unused: true },
+])("replaces an input cancelled by $stopReason: $unused", ({ stopReason, unused }) =>
+  withFixture(async ({ stage, completions }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const input = await stage("wake", undefined, true);
+    await input.completeAsync!(
+      buildAgentRunTerminalOutcome({ status: "error", error: "cancelled", stopReason }),
+    );
+    input.finish("cancelled", "restart-unrecoverable");
+    await input.settled?.();
+    expect(completions()).toHaveLength(1);
+    expect(await retireUnusedInput({ id: "wake:user", to: chatRef({ ...scope, storePath }) })).toBe(
+      unused,
+    );
+  }),
+);
 
 it("reads current membership at staging admission and rejects a replaced session", () =>
   withFixture(async ({ database }) => {
@@ -399,7 +462,7 @@ it("retains cancellation custody while completion waits", ({ signal }) =>
   withFixture(async ({ stage }) => {
     const receipt = await stage("cancelling", () => {}, true);
     await listSessionPendingInputs(scope);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const spy = interceptPendingInputWorker((worker) => ({
       execute: async (command, options) => {
@@ -420,10 +483,7 @@ it("retains cancellation custody while completion waits", ({ signal }) =>
     });
     const completion = expectDefined(receipt.completeAsync?.(outcome), "Expected async completion");
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, completion, "Completion skipped its worker"),
-        signal,
-      );
+      await entered.waitBefore(completion, "Completion skipped its worker", signal);
       receipt.finish("cancelled", "failed");
       expect(() => receipt.run(() => {})).toThrow(SessionPendingInputCustodyError);
       expect(await withinTest(listSessionPendingInputs(scope), signal)).toMatchObject({

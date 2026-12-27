@@ -5,7 +5,6 @@ const failurePaths = resolveGlobalSingleton(
   () => new WeakMap<Error, string>(),
 );
 
-/** Preserve the terminal admission owner's path through worker error transport. */
 export function markOpenClawStateDatabaseFailure(error: Error, pathname: string): void {
   failurePaths.set(error, pathname);
 }
@@ -14,7 +13,6 @@ export function readOpenClawStateDatabaseFailurePath(error: Error): string | und
   return failurePaths.get(error);
 }
 
-/** Cleanup aggregates must retain the original refusal without attributing unrelated errors. */
 export function findOpenClawStateDatabaseFailure(
   error: unknown,
   pathname: string,

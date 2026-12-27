@@ -19,16 +19,13 @@ const BROWSERS = [
   { binary: "chromium-browser", family: "chrome", name: "Chromium" },
 ] as const;
 
-/** Native desktop browsers only. WSL is kept on its Windows desktop opener by the caller. */
 export async function discoverLinuxControlUiBrowsers(): Promise<ControlUiBrowserDiscovery> {
-  // xdg-open honors BROWSER; desktop registration cannot identify that override reliably.
   if (process.env.BROWSER) {
     return { alternatives: [] };
   }
   const signal = AbortSignal.timeout(3_000);
   const run = (command: string, args: string[]) =>
     runExec(command, args, { timeoutMs: 1_000, signal, maxBuffer: 8192, logOutput: false });
-  // The existing opener receives handoff.html, not the final dashboard URL.
   const defaultDesktop = await run("xdg-mime", ["query", "default", "text/html"])
     .then((result) => result.stdout.trim())
     .catch(() => "");
@@ -53,7 +50,6 @@ export async function discoverLinuxControlUiBrowsers(): Promise<ControlUiBrowser
             browser.family === "firefox"
               ? /^(?:Mozilla )?Firefox\s+(\d+(?:\.\d+)*)(?:esr)?(?:\s|$)/i
               : /^(?:Google Chrome(?: for Testing)?|Chromium|Microsoft Edge)\s+(\d+(?:\.\d+)*)(?:\s|$)/i;
-          // Automation builds are deliberately not dashboard candidates.
           const version = stdout.includes("for Testing") ? "" : (stdout.match(pattern)?.[1] ?? "");
           return { family: browser.family, name: browser.name, version, command: [executable] };
         } catch {
@@ -92,7 +88,6 @@ export async function discoverLinuxControlUiBrowsers(): Promise<ControlUiBrowser
       );
       return { defaultBrowser, alternatives };
     } catch {
-      // Try the next standard XDG data root; never evaluate a desktop Exec line.
     } finally {
       await file?.close();
     }

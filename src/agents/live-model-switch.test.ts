@@ -393,7 +393,6 @@ describe.each(["already-applied", "accepted"] as const)(
       }
       const gate = createDeferredCore();
       state.updateSessionStoreMock.mockImplementationOnce(async (...args: unknown[]) => {
-        // The real writer queue reads its row only after earlier writes settle.
         await gate.promise;
         return applyPatch(...args);
       });

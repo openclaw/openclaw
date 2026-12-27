@@ -174,7 +174,6 @@ export async function readTelegramHistoryWindow(
   }
   const { cfg, assertCurrent } = resolveTelegramHistoryPolicy(params);
   assertCurrent();
-  // Automatic turns inspect a physical window; only explicit reads page deeper for matches.
   const candidates = await params.cache.readHistoryWindow({
     accountId: params.accountId,
     chatId: params.chatId,

@@ -11,8 +11,6 @@ import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js
 import { resolveProviderEnvAuthLookupMaps } from "./model-auth-env-vars.js";
 import { GCP_VERTEX_CREDENTIALS_MARKER } from "./model-auth-markers.js";
 
-// Resolves API keys and local auth evidence from environment state. This keeps
-// env-var lookup, shell-env provenance, and plugin setup fallbacks in one path.
 export type EnvApiKeyResult = {
   apiKey: string;
   source: string;
@@ -23,7 +21,6 @@ type ProviderEnvAuthEvidence = {
   source: string;
 };
 
-/** Secret-free direct-auth fact retained for runtime credential resolution. */
 type ProviderDirectAuthPlanningEvidence =
   | ({ kind: "environment" } & ProviderEnvAuthEvidence)
   | {
@@ -67,7 +64,6 @@ function prepareEnvAuthLookupMaps(
   };
 }
 
-/** Reports env/local auth presence without returning or resolving credential material. */
 export function resolveProviderEnvAuthEvidence(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -103,10 +99,6 @@ export function resolveProviderEnvAuthEvidence(
   return null;
 }
 
-/**
- * Plans direct auth without loading a provider runtime or resolving credential material.
- * Setup-provider refs are deferred evidence only; runtime lookup still decides availability.
- */
 export function resolveProviderDirectAuthPlanningEvidence(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,

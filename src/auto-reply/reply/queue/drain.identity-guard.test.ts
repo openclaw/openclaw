@@ -1,4 +1,3 @@
-// Stop cannot release an unfinished drain or let its late cleanup consume a successor.
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureSessionControllerSourceSettlement } from "../../../sessions/session-controller.mailbox.js";

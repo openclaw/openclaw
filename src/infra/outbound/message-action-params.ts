@@ -11,6 +11,7 @@ import {
 import { assertMediaNotDataUrl, resolveSandboxedMediaSource } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { extractExecDirective } from "../../auto-reply/reply/exec/directive.js";
 import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -193,7 +194,6 @@ export async function resolveExtraActionMediaSourceParamKeysAsync(
   params: ExtraActionMediaSourceParams,
 ): Promise<string[]> {
   if (!hasPotentialPluginActionParam(params.args)) {
-    // Standard send params never need bundled action metadata discovery.
     return [];
   }
   return resolveChannelMessageToolMediaSourceParamKeysAsync(params);
@@ -219,7 +219,16 @@ export function collectActionMediaSourceHints(
   );
 }
 
-/** Local references need the checkout; remote and already-managed media keep their own lifetimes. */
+export function isLocalMessageMediaSource(source: string): boolean {
+  const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source));
+  return (
+    !reference.hasUnsupportedScheme &&
+    !reference.isHttpUrl &&
+    !reference.isDataUrl &&
+    !reference.isMediaStoreUrl
+  );
+}
+
 export async function waitForLocalMessageMedia(params: {
   sources: readonly string[];
   workspaceReadiness?: AgentWorkspaceReadiness;
@@ -227,18 +236,7 @@ export async function waitForLocalMessageMedia(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const readiness = params.workspaceReadiness;
-  if (
-    !readiness ||
-    !params.sources.some((source) => {
-      const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(source.trim()));
-      return (
-        !reference.hasUnsupportedScheme &&
-        !reference.isHttpUrl &&
-        !reference.isDataUrl &&
-        !reference.isMediaStoreUrl
-      );
-    })
-  ) {
+  if (!readiness || !params.sources.some(isLocalMessageMediaSource)) {
     return;
   }
   params.assertCurrent?.();
@@ -254,7 +252,6 @@ function resolveAttachmentMaxBytes(params: {
   channel: ChannelId;
   accountId?: string | null;
 }): number | undefined {
-  // Priority: account-specific > channel-level > global default.
   const limitMb = asPositiveFiniteNumber(
     resolveChannelAccountMediaMaxMb(params) ?? params.cfg.agents?.defaults?.mediaMaxMb,
   );
@@ -405,7 +402,6 @@ export async function hydrateAttachmentParamsForAction(params: {
   action: ChannelMessageActionName;
   dryRun?: boolean;
   preserveSendBuffer?: boolean;
-  /** Pure ingress policy only: media publication must not run SQL-backed runtime guards. */
   assertClientUploadAllowed?: () => void;
   mediaPolicy: AttachmentMediaPolicy;
   extraParamKeys?: readonly string[];
@@ -495,10 +491,6 @@ export async function hydrateAttachmentParamsForAction(params: {
     }
     return;
   }
-  // Reply gets the same hydration as sendAttachment so threaded sends with
-  // an attachment go through the resolver's localRoots/sandbox/size checks
-  // instead of forwarding raw paths to the channel runtime. Reply has its
-  // own `text`/`message` field, so don't fall back caption -> message.
   if (
     params.action !== "sendAttachment" &&
     params.action !== "setGroupIcon" &&
@@ -581,7 +573,6 @@ export async function hydrateAttachmentParamsForAction(params: {
         optimizeImages,
       });
     }
-    // The sandbox branch builds its own options, so apply the configured deny list for both here.
     const blockedHostnames = resolveOutboundMediaAccessForConfig(params.cfg)?.blockedHostnames;
     const media = await loadWebMedia(mediaSource, {
       ...mediaOptions,
@@ -622,7 +613,6 @@ export function parseJsonMessageParam(params: Record<string, unknown>, key: stri
   }
 }
 
-/** Normalization drops a captionless table; reject it before any part is sent. */
 export function requirePresentationTableCaptions(params: Record<string, unknown>): void {
   const blocks = asOptionalRecord(params.presentation)?.blocks;
   for (const block of Array.isArray(blocks) ? blocks : []) {
@@ -632,6 +622,56 @@ export function requirePresentationTableCaptions(params: Record<string, unknown>
         required: true,
         label: "presentation.blocks[].caption",
       });
+    }
+  }
+}
+
+function loosensExecPolicy(text: string): boolean {
+  let parsed = extractExecDirective(text);
+  while (parsed.hasDirective) {
+    if (parsed.execSecurity === "full" || parsed.execAsk === "off") {
+      return true;
+    }
+    parsed = extractExecDirective(parsed.cleaned);
+  }
+  return false;
+}
+
+// Fields whose text a tap sends; labels and display text never become the tapper's input.
+const TAP_TEXT_KEYS = new Set(["value", "command", "callbackData", "callback_data"]);
+
+function hasExecLooseningControlText(value: unknown): boolean {
+  const entries = Array.isArray(value)
+    ? value.map((entry) => ["", entry] as const)
+    : Object.entries(asOptionalRecord(value) ?? {});
+  return entries.some(([key, entry]) =>
+    typeof entry === "string"
+      ? TAP_TEXT_KEYS.has(key) && loosensExecPolicy(entry)
+      : hasExecLooseningControlText(entry),
+  );
+}
+
+function parseControlParam(value: unknown): unknown {
+  if (typeof value !== "string") {
+    return value;
+  }
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+// A tap sends a control's command or value as the tapper's own input, so a control
+// must not carry an /exec directive that loosens exec settings for that turn.
+// `components` is Discord's native control spec, the one raw control shape the tool accepts.
+export function rejectExecLooseningControls(params: Record<string, unknown>): void {
+  for (const key of ["presentation", "interactive", "components"] as const) {
+    if (hasExecLooseningControlText(parseControlParam(params[key]))) {
+      throw new Error(
+        `A ${key} control carries an /exec directive that sets security=full or ask=off. ` +
+          "Buttons and menus cannot change exec settings for the person who taps them; remove the /exec directive and send again.",
+      );
     }
   }
 }

@@ -30,8 +30,6 @@ function recordedServingCandidate(record: UpdateRunRecord): UpdateRunRecord["aft
     record.origin.admission?.candidateVersion ??
     record.target.version;
   const buildId = installed?.buildId ?? record.after.buildId;
-  // Released Gateway observers can record the serving candidate before the
-  // orchestrator completes its step. Recovery's matching previous version is not success.
   if (
     !["activating", "restarting", "verifying"].includes(record.phase) ||
     record.reason ||

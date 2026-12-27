@@ -6,10 +6,7 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 const CHECK_ID = "core/doctor/legacy-output-cap";
-// Output caps that onboarding used to save into model rows: 4096 from the custom-provider
-// wizard, 8192 from self-hosted setup and the former generic fallback.
 const LEGACY_SAVED_OUTPUT_CAPS = new Set([4096, 8192]);
-// Mistral keeps 8192 on purpose: it rejects caps that fill the context window.
 const PROVIDERS_WITH_INTENTIONAL_CAPS = new Set(["mistral"]);
 const MAX_LISTED_MODELS = 5;
 
@@ -17,18 +14,12 @@ function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** A serving limit can narrow, but never enlarge, the model's context window. */
 function servedContextWindow(model: Record<string, unknown>): number {
   const window = positiveNumber(model.contextWindow) ?? DEFAULT_CONTEXT_TOKENS;
   const served = positiveNumber(model.contextTokens) ?? window;
   return Math.min(served, window);
 }
 
-/**
- * Explains the raised default output cap to users whose config still pins an old
- * onboarding default. Notice only: a saved maxTokens may be deliberate, so Doctor
- * never rewrites it.
- */
 export const legacyOutputCapCheck: HealthCheck = {
   id: CHECK_ID,
   kind: "core",
@@ -42,8 +33,6 @@ export const legacyOutputCapCheck: HealthCheck = {
       if (!provider || PROVIDERS_WITH_INTENTIONAL_CAPS.has(normalizeProviderId(providerId))) {
         continue;
       }
-      // A provider-level cap replaces the default for every row, so removing a row cap
-      // would not raise anything.
       if (positiveNumber(provider.maxTokens) !== undefined) {
         continue;
       }
@@ -57,7 +46,6 @@ export const legacyOutputCapCheck: HealthCheck = {
         }
         const context = servedContextWindow(model);
         const next = resolveDefaultModelMaxTokens(context);
-        // A cap sized to at least half the served window is plausibly intentional.
         if (saved >= context / 2 || next <= saved) {
           continue;
         }

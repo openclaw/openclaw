@@ -93,7 +93,6 @@ describe("exec provider config inputs", () => {
       },
     });
   it("preserves NUL in batch config input", () => {
-    // Config permits NUL even though native process argv cannot carry it.
     const args = ["before\0after"];
     expect(batchProvider(args)[0]?.value).toEqual({ source: "exec", command, args });
   });

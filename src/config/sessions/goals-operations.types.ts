@@ -2,48 +2,27 @@ import type {
   SessionGoal,
   SessionsGoalMutationResult,
 } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
-import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionEntry } from "./types.js";
 
-type SessionGoalOperationIdentity = {
-  operationId: string;
-  issuedAtMs: number;
-  /** Hash of the complete immutable request, including the requested session generation. */
-  requestFingerprint: string;
-};
-
-export type SessionGoalOperation = SessionGoalOperationIdentity &
-  (
-    | {
-        action: "start";
-        objective: string;
-        tokenBudget?: number;
-        expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
-      }
-    | { action: "edit"; goalId: string; objective: string }
-    /** Internal completed-interruption receipt; preserves the Goal unchanged. */
-    | { action: "replace"; goalId: string; expectedRunId: string }
-    | {
-        action: "resume";
-        goalId: string;
-        note?: string;
-        preserveBudget?: true;
-        /** Receipt-derived postimage, checked by the continuation writer before its own transition. */
-        replacementSource?: { runId: string; goal: SessionGoal };
-      }
-    | { action: "pause" | "block" | "complete"; goalId: string; note?: string }
-    | { action: "clear"; goalId: string }
-  );
+export type SessionGoalOperation = { operationId: string } & (
+  | {
+      action: "start";
+      goalId: string;
+      objective: string;
+      tokenBudget?: number;
+      expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
+    }
+  | { action: "edit"; goalId: string; objective: string }
+  | { action: "replace"; goalId: string; objective: string; expectedGoalUpdatedAt: number }
+  | { action: "pause" | "resume" | "block" | "complete"; goalId: string; note?: string }
+  | { action: "clear"; goalId: string }
+);
 
 export type SessionGoalOperationResult = Omit<SessionsGoalMutationResult, "replayed">;
 
 export const SESSION_GOAL_OPERATION_ERROR_CODES = [
-  "expired",
-  "operation-conflict",
   "session-rebound",
   "goal-rebound",
-  "capacity",
-  "receipt-invalid",
   "invalid",
 ] as const;
 
@@ -59,46 +38,14 @@ export class SessionGoalOperationError extends Error {
   }
 }
 
-export type SessionGoalOperationLookup = {
+export type SessionGoalManagementInput = {
   sessionKey: string;
   expectedSessionId: string;
   operation: SessionGoalOperation;
 };
 
-export type SessionGoalOperationLookupResult =
-  | { receipt: SessionGoalOperationResult | undefined }
-  | { error: { code: SessionGoalOperationErrorCode; message: string } };
-
-/** Closed session mutation admitted together with its transcript and lifecycle state. */
-export type SessionTranscriptTurnMutation = {
-  kind: "goal";
-  /** Private live authority; never serialized into operation fingerprints or receipts. */
-  assertCurrent?: () => void;
-  routingPredicate?: {
-    config: OpenClawConfig;
-    key: string;
-    agentId: string;
-    storePath: string;
-    canonicalKey: string;
-  };
-  operation: SessionGoalOperation & { action: "start" | "resume" };
-  runId: string;
-};
-
-export type SessionTranscriptTurnMutationResult = {
+export type SessionGoalManagementCommit = {
   result: SessionGoalOperationResult;
-  replayed: boolean;
-};
-
-export type SessionGoalManagementInput = {
-  sessionKey: string;
-  expectedSessionId: string;
-  operation: Exclude<SessionGoalOperation, { action: "start" }> & {
-    action: "edit" | "replace" | "pause" | "block" | "complete" | "clear";
-  };
-};
-
-export type SessionGoalManagementCommit = SessionTranscriptTurnMutationResult & {
   sessionEntry?: SessionEntry;
   previous?: SessionEntry;
 };

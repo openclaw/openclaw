@@ -23,9 +23,6 @@ export function runWatcher(
     writeFileSync(ghPath, ghScript);
     chmodSync(ghPath, 0o755);
     const clockPath = join(binDir, "poll-clock.mjs");
-    // Evidence fixtures advance polling only, independent of fake gh startup cost.
-    // Deadline coverage explicitly retains the real clock and child timeout.
-    // The unmodified CLI wrapper inherits the clock; gh children keep the original Node options.
     writeFileSync(
       clockPath,
       `import { readFileSync } from "node:fs";

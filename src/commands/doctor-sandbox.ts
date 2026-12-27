@@ -22,7 +22,7 @@ import {
   validateSandboxContainerEngineTarget,
 } from "../agents/sandbox/docker.js";
 import type { SandboxConfig } from "../agents/sandbox/types.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -42,8 +42,6 @@ import type { DoctorPrompter } from "./doctor-prompter.js";
 const SANDBOX_REGISTRY_FILES_CHECK_ID = "core/doctor/sandbox/registry-files";
 
 function resolveSandboxScript(scriptRel: string) {
-  // Resolve the invoked installation before looking for executable code. A missing script must
-  // not select a different package around cwd or a symlinked launcher's parent directory.
   const root = resolveOpenClawPackageRootSync({ argv1: process.argv[1] });
   if (!root) {
     return null;
@@ -169,7 +167,6 @@ async function probeCodexBwrapNamespaces(
         reason: probe.reason,
       };
     }
-    // Codex's bwrap can still fail uid mapping or namespace creation after `unshare` succeeds.
     const kind = probe.denial.startsWith("bwrap: loopback:") ? "network" : "user";
     return { ok: false, kind, command: probe.command, reason: probe.denial };
   } catch (error) {
@@ -183,19 +180,12 @@ async function probeCodexBwrapNamespaces(
 
 type EnabledSandboxBackend = {
   sandbox: SandboxConfig;
-  /** Resolved mode; "off" only where a gateway role requires a sandbox anyway. */
   mode: SandboxConfig["mode"];
   backend: string;
   containerEngine: SandboxContainerEngine | undefined;
-  /** The agent this sandbox belongs to; undefined for the defaults. */
   agentId?: string;
 };
 
-/**
- * Resolves every sandbox the runtime can start, through the runtime's own per-agent resolver,
- * so an agent's own `sandbox.mode` and images count. A role that requires a sandbox starts one
- * for any agent, even with its mode off. Settings the resolver rejects are reported, not thrown.
- */
 function resolveEnabledSandboxBackends(cfg: OpenClawConfig) {
   const roleRequired = Object.values(cfg.gateway?.roles?.definitions ?? {}).some(
     (role) => role.sandbox === "required",
@@ -230,12 +220,10 @@ function resolveEnabledSandboxBackends(cfg: OpenClawConfig) {
           : undefined;
     enabled.push({ sandbox, mode: sandbox.mode, backend, containerEngine, agentId });
   }
-  // An enabled mode names the cause of a missing engine before a role-only requirement.
   enabled.sort((a, b) => Number(a.mode === "off") - Number(b.mode === "off"));
   return { enabled, invalid, localAgentIds, sessionAgentIds };
 }
 
-/** Each container engine once, with the sandboxes that use it. */
 function groupByContainerEngine(enabled: readonly EnabledSandboxBackend[]) {
   const groups = new Map<string, EnabledSandboxBackend[]>();
   for (const entry of enabled) {
@@ -249,7 +237,6 @@ function groupByContainerEngine(enabled: readonly EnabledSandboxBackend[]) {
   return [...groups.values()];
 }
 
-/** Each distinct image a group of sandboxes inspects once. */
 function resolveDistinctImageTargets(group: readonly EnabledSandboxBackend[]) {
   const targets = new Map<string, ReturnType<typeof resolveSandboxImageTargets>[number]>();
   for (const target of group.flatMap(resolveSandboxImageTargets)) {
@@ -271,8 +258,6 @@ export async function noteCodexBwrapNamespaceWarnings(
   const engine = containers.find((entry) => entry.mode !== "off")?.containerEngine;
   const container =
     engine && (await isContainerEngineAvailable(engine.command)) ? engine : undefined;
-  // Each container sandbox the runtime can start, with its resolved network (role-required ones
-  // too): one without egress needs the unprivileged network namespace as well.
   const needsNetworkNamespace = containers.some((entry) =>
     ["", "none"].includes(entry.sandbox.docker.network.trim().toLowerCase()),
   );
@@ -299,8 +284,6 @@ export async function noteCodexBwrapNamespaceWarnings(
     }
     return;
   }
-  // The legacy container check and the local agents' effective Codex policies can select
-  // different launchers. Neither result verifies the other placement.
   const { api } = selected;
   if (container && checkContainerNetwork) {
     const probe = await probeCodexBwrapNamespaces(api, cfg, options);
@@ -463,7 +446,6 @@ async function handleMissingSandboxImage(
   return warning;
 }
 
-/** The images {@link maybeRepairSandboxImages} inspects, with the bundled script that builds each. */
 function resolveSandboxImageTargets(enabled: EnabledSandboxBackend) {
   const { sandbox, containerEngine } = enabled;
   if (!containerEngine) {
@@ -501,11 +483,6 @@ function resolveSandboxImageTargets(enabled: EnabledSandboxBackend) {
   return targets;
 }
 
-/**
- * Read-only: whether {@link maybeRepairSandboxImages} would build an image, i.e. a configured
- * image with a bundled build script is missing from an available container engine. It
- * inspects images through the engine CLI, as the repair does, and never builds.
- */
 export async function checkSandboxImageRepairPending(
   cfg: OpenClawConfig,
 ): Promise<DoctorMaintenancePending> {
@@ -525,11 +502,6 @@ export async function checkSandboxImageRepairPending(
   return "none";
 }
 
-/**
- * Checks configured sandbox images and optionally runs bundled build scripts for missing defaults.
- *
- * Non-container backends skip image checks.
- */
 export async function maybeRepairSandboxImages(
   cfg: OpenClawConfig,
   runtime: RuntimeEnv,
@@ -562,7 +534,6 @@ async function repairContainerEngineImages(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,
 ): Promise<string[]> {
-  // Sorted: an enabled mode, when any, names the cause before a role-only requirement.
   const { mode, agentId, containerEngine } = group[0]!;
   const engine = containerEngine!;
   if (!(await isContainerEngineAvailable(engine.command))) {
@@ -582,7 +553,7 @@ async function repairContainerEngineImages(
         ? "- Stop requiring a sandbox: set gateway.roles.definitions.<role>.sandbox to inherit"
         : agentId
           ? `- Disable sandbox mode: set sandbox.mode to off for agent "${agentId}"`
-          : "- Disable sandbox mode: openclaw config set agents.defaults.sandbox.mode off",
+          : `- Disable sandbox mode: ${formatRecoveryCommand("openclaw config set agents.defaults.sandbox.mode off")}`,
     ];
     note(lines.join("\n"), "Sandbox");
     return [lines.join("\n")];
@@ -630,7 +601,6 @@ export async function detectLegacySandboxRegistryFileIssues(): Promise<
   ];
   return targets.filter((target) => {
     try {
-      // Even broken links retain operator state; inspect names without opening retired contents.
       fs.lstatSync(target.path);
       return true;
     } catch (error) {
@@ -666,7 +636,6 @@ export function legacySandboxRegistryInspectionToRepairEffect(
   };
 }
 
-/** Read-only: whether {@link maybeRepairSandboxRegistryFiles} would archive a retired file. */
 export async function checkSandboxRegistryFilesPending(
   prompter: Pick<DoctorPrompter, "shouldRepair">,
 ): Promise<DoctorMaintenancePending> {

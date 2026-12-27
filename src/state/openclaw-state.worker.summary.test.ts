@@ -86,7 +86,6 @@ async function runSummary(scenario: SummaryScenario, signal: AbortSignal) {
     );
     expect(result).toEqual({ completed: scenario, isMainThread: false });
   } finally {
-    // The worker settles native handles before releasing its host admission and fixture.
     try {
       await pool.close();
     } finally {

@@ -1,6 +1,3 @@
-// Shared agent/reply runtime helpers for channel plugins. Keep channel plugins
-// off direct src/auto-reply imports by routing common reply primitives here.
-
 export {
   chunkMarkdownText,
   chunkMarkdownTextWithMode,

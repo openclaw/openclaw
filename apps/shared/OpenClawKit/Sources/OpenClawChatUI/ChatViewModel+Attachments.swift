@@ -1,6 +1,6 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
-import ImageIO
 import OpenClawKit
 import UniformTypeIdentifiers
 
@@ -24,8 +24,8 @@ extension OpenClawChatViewModel {
             let id = self.beginAttachmentPreparation(
                 fileName: url.lastPathComponent,
                 mimeType: Self.mimeType(for: url) ?? "application/octet-stream")
-            self.setAttachmentPreparationReload(id) {
-                await self.loadAttachments(urls: [url], expectedSession: session, preparations: [id])
+            self.setAttachmentPreparationReload(id) { model in
+                await model.loadAttachments(urls: [url], expectedSession: session, preparations: [id])
             }
             return id
         }
@@ -92,13 +92,16 @@ extension OpenClawChatViewModel {
     }
 
     /// What the tile's retry runs: the same read again, under the same id and staging pin.
-    func setAttachmentPreparationReload(_ id: UUID?, _ work: @escaping @MainActor () async -> Void) {
+    func setAttachmentPreparationReload(
+        _ id: UUID?,
+        _ work: @escaping @MainActor (OpenClawChatViewModel) async -> Void)
+    {
         guard let id, let index = self.preparingAttachments.firstIndex(where: { $0.id == id }) else { return }
         self.preparingAttachments[index].reload = { [weak self] in
             guard let self, let index = self.preparingAttachments.firstIndex(where: { $0.id == id }) else { return }
             self.preparingAttachments[index].failure = nil
             self.preparingAttachments[index].failureIsTransient = false
-            self.runAttachmentPreparation([id], work)
+            self.runAttachmentPreparation([id]) { await work(self) }
         }
     }
 
@@ -240,13 +243,20 @@ extension OpenClawChatViewModel {
         applyDeferredExternalStateIfReady()
     }
 
-    func restoreEditorAttachments(_ editorAttachments: [OpenClawChatEditorAttachment]?) {
+    func restoreEditorAttachments(
+        _ editorAttachments: [OpenClawChatEditorAttachment]?,
+        incomplete: Bool = false)
+    {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
-            guard let data = Data(base64Encoded: attachment.data),
-                  data.count <= Self.maxAttachmentBytes,
-                  let contentType = UTType(mimeType: attachment.mimeType)
-            else { return nil }
+            guard let contentType = UTType(mimeType: attachment.mimeType) else { return nil }
             let isImage = contentType.conforms(to: .image)
+            let isDocument = attachment.mimeType.hasPrefix("application/") || attachment.mimeType.hasPrefix("text/")
+            let limit = isDocument || attachment.mimeType.hasPrefix("audio/")
+                ? GatewayAttachmentLimits.legacyClientFallback.maxBytes : Self.maxAttachmentBytes
+            guard attachment.data.utf8.count <= ((limit + 2) / 3) * 4,
+                  let data = Data(base64Encoded: attachment.data),
+                  data.count <= limit
+            else { return nil }
             let fileExtension = contentType.preferredFilenameExtension ?? (isImage ? "img" : "bin")
             return OpenClawPendingAttachment(
                 url: nil,
@@ -255,6 +265,10 @@ extension OpenClawChatViewModel {
                 mimeType: attachment.mimeType,
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
+        guard incomplete || self.attachments.count < (editorAttachments?.count ?? 0) else { return }
+        let notice = String(
+            localized: "An attachment could not be loaded. Review the message and reattach the file before sending.")
+        self.composerNoticesBySession[self.visibleComposerKey] = .missingAttachment(notice)
     }
 
     /// What the composer shows: everything except what a send took at its tap.
@@ -280,10 +294,19 @@ extension OpenClawChatViewModel {
     /// True while replacing this model could move an attachment across chats.
     /// An attachment saved in its session's durable draft belongs to that draft instead.
     public var isAttachmentOwnerPinned: Bool {
+        self.hasUnsettledAttachments ||
+            (!self.attachments.isEmpty && self.composerDraftStorage.key != self.composerDraftKey)
+    }
+
+    private var hasUnsettledAttachments: Bool {
         attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
-            attachments.contains { composerDraftAttachmentPositions[$0.id] == nil }
+            attachments.contains { composerDraftStorage.positions[$0.id] == nil }
+    }
+
+    public var canCarryNewChatDraft: Bool {
+        self.isNewChatDraft && !self.hasUnsettledAttachments
     }
 
     func canCreateSessionForImmediateSwitch() -> Bool {
@@ -312,59 +335,69 @@ extension OpenClawChatViewModel {
         applyDeferredExternalStateIfReady()
     }
 
-    /// Stages a recorded m4a voice note and removes its temporary file.
-    public func addVoiceNoteAttachment(fileURL: URL, durationSeconds: Double) async {
-        let normalizedDuration = durationSeconds.isFinite
-            ? min(max(0, durationSeconds), OpenClawVoiceNoteRecorder.maximumDurationSeconds)
-            : 0
-        // The recording is gone once read, so its tile has no retry.
+    @discardableResult
+    public func addVoiceNoteAttachment(fileURL: URL, durationSeconds: Double) async -> Bool {
+        let duration = durationSeconds.isFinite ? max(0, durationSeconds) : 0
         let preparation = self.beginAttachmentPreparation(
             fileName: fileURL.lastPathComponent,
             mimeType: "audio/mp4",
-            durationSeconds: normalizedDuration)
+            durationSeconds: duration)
         self.beginAttachmentStaging()
         defer {
-            try? FileManager.default.removeItem(at: fileURL)
             self.preparingAttachments.removeAll { $0.id == preparation && $0.failure == nil }
             self.endAttachmentStaging()
         }
 
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard let attachment = await self.readVoiceNote(
+            fileURL, duration: duration, limits: limits, preparation: preparation),
+            self.stageAttachment(attachment, limits: limits, preparation: preparation)
+        else { return false }
+        try? FileManager.default.removeItem(at: fileURL)
+        return true
+    }
+
+    func sendVoiceNote(_ recording: OpenClawVoiceNoteRecording) async -> Bool {
+        let session = self.currentSessionSnapshot()
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard let attachment = await self.readVoiceNote(
+            recording.fileURL, duration: recording.durationSeconds, limits: limits),
+            self.canSendSeparateAttachment else { return false }
+        guard await self.sendSeparateAttachment(attachment, in: session) else { return false }
+        try? FileManager.default.removeItem(at: recording.fileURL)
+        return true
+    }
+
+    private func readVoiceNote(
+        _ fileURL: URL,
+        duration: Double,
+        limits: GatewayAttachmentLimits,
+        preparation: UUID? = nil) async -> OpenClawPendingAttachment?
+    {
         let data: Data
         do {
-            data = try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: fileURL)
-            }.value
+            data = try await Self.readAttachmentData(from: fileURL, maximumBytes: limits.maxBytes)
+        } catch ChatAttachmentReadError.tooLarge {
+            self.reportAttachmentFailure(
+                String(localized: "Voice note is too large to send."),
+                preparation: preparation)
+            return nil
         } catch {
-            // The recording is deleted once read, so the tile offers no retry, only another recording.
             chatUILogger.error("voice note read failed: \(error.localizedDescription, privacy: .public)")
             self.reportAttachmentFailure(
                 String(localized: "Couldn’t attach voice note. Try recording again."),
                 preparation: preparation)
-            return
+            return nil
         }
 
-        guard data.count <= Self.maxAttachmentBytes else {
-            // `maxAttachmentBytes` is 5 MB.
-            self.reportAttachmentFailure(
-                preparation == nil
-                    ? String(localized: "Voice note exceeds the 5 MB attachment limit")
-                    : String(localized: "Voice note is over the 5 MB limit. Record a shorter one."),
-                preparation: preparation)
-            return
-        }
-
-        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
-        self.stageAttachment(
-            OpenClawPendingAttachment(
-                url: nil,
-                data: data,
-                fileName: fileURL.lastPathComponent,
-                mimeType: "audio/mp4",
-                preview: nil,
-                durationSeconds: normalizedDuration,
-                id: preparation ?? UUID()),
-            limits: limits,
-            preparation: preparation)
+        return OpenClawPendingAttachment(
+            url: nil,
+            data: data,
+            fileName: fileURL.lastPathComponent,
+            mimeType: "audio/mp4",
+            preview: nil,
+            durationSeconds: duration.isFinite ? max(0, duration) : 0,
+            id: preparation ?? UUID())
     }
 
     func loadAttachments(
@@ -508,10 +541,11 @@ extension OpenClawChatViewModel {
         preparation: UUID? = nil)
         async throws(ChatAttachmentReadError) -> OpenClawPendingAttachment?
     {
-        let processed: Data
+        let processed: (data: Data, preview: OpenClawPlatformImage?)
         do {
             processed = try await Task.detached(priority: .userInitiated) {
-                try ChatImageProcessor.processForUpload(data: data)
+                let data = try ChatImageProcessor.processForUpload(data: data)
+                return (data, ChatMediaImageDecoder.decodeComposerPreview(data))
             }.value
         } catch {
             guard self.ownsAttachmentSession(expectedSession) else { return nil }
@@ -529,6 +563,53 @@ extension OpenClawChatViewModel {
         // Image processing runs off actor. Revalidate the draft owner before
         // publishing either the attachment or any session-scoped error state.
         guard self.ownsAttachmentSession(expectedSession) else { return nil }
+        return try self.preparedImageAttachment(
+            processed.data,
+            preview: processed.preview,
+            fileName: fileName,
+            url: url,
+            type: type,
+            limits: limits,
+            preparation: preparation)
+    }
+
+    func addProcessedCameraImage(
+        _ data: Data,
+        fileName: String,
+        for session: SessionSnapshot,
+        preparation: UUID?) async
+    {
+        guard self.isCurrentSession(session) else { return }
+        self.beginAttachmentStaging()
+        defer { self.endAttachmentStaging() }
+        let preview = await Task.detached(priority: .userInitiated) {
+            ChatMediaImageDecoder.decodeComposerPreview(data)
+        }.value
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard !Task.isCancelled, self.isCurrentSession(session), !self.isAttachmentPreparationRemoved(preparation)
+        else { return }
+        guard let attachment = try? self.preparedImageAttachment(
+            data,
+            preview: preview,
+            fileName: fileName,
+            url: nil,
+            type: "file",
+            limits: limits,
+            preparation: preparation)
+        else { return }
+        self.stageAttachment(attachment, limits: limits, preparation: preparation)
+    }
+
+    private func preparedImageAttachment(
+        _ processed: Data,
+        preview: OpenClawPlatformImage?,
+        fileName: String,
+        url: URL?,
+        type: String,
+        limits: GatewayAttachmentLimits,
+        preparation: UUID?)
+        throws(ChatAttachmentReadError) -> OpenClawPendingAttachment
+    {
         if processed.count > limits.maxImageBytes {
             self.reportAttachmentFailure(
                 Self.tooLargeMessage(fileName, preparation: preparation),
@@ -547,7 +628,7 @@ extension OpenClawChatViewModel {
             fileName: outputFileName,
             mimeType: "image/jpeg",
             type: type,
-            preview: OpenClawPlatformImage(data: processed),
+            preview: preview,
             id: preparation ?? UUID())
     }
 
@@ -654,7 +735,13 @@ extension OpenClawChatViewModel {
             data: data,
             fileName: fileName,
             mimeType: mimeType,
-            preview: video.flatMap { OpenClawPlatformImage(data: $0.poster) },
+            preview: video.map {
+                #if canImport(UIKit)
+                return OpenClawPlatformImage(cgImage: $0.poster)
+                #else
+                return OpenClawPlatformImage(cgImage: $0.poster, size: .zero)
+                #endif
+            },
             durationSeconds: video?.duration,
             id: preparation ?? UUID())
         attachment.videoPixelSize = video?.size
@@ -687,7 +774,8 @@ extension OpenClawChatViewModel {
         }.value
     }
 
-    private nonisolated static func videoPreview(url: URL) async -> (poster: Data, size: CGSize, duration: Double?)? {
+    private nonisolated static func videoPreview(url: URL) async
+    -> (poster: CGImage, size: CGSize, duration: Double?)? {
         await Task.detached(priority: .userInitiated) {
             do {
                 let asset = AVURLAsset(url: url)
@@ -696,22 +784,10 @@ extension OpenClawChatViewModel {
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 640, height: 640)
                 let image = try await generator.image(at: .zero).image
-                let encoded = NSMutableData()
-                guard let destination = CGImageDestinationCreateWithData(
-                    encoded,
-                    UTType.jpeg.identifier as CFString,
-                    1,
-                    nil)
-                else { return nil }
-                CGImageDestinationAddImage(
-                    destination,
-                    image,
-                    [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
-                guard CGImageDestinationFinalize(destination) else { return nil }
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
                 let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
                 let displaySize = CGRect(origin: .zero, size: size).applying(transform).size
-                return (encoded as Data, displaySize, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+                return (image, displaySize, duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
             } catch {
                 return nil
             }

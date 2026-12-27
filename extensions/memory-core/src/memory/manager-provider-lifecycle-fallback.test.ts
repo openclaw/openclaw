@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { describe, expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -138,7 +139,6 @@ describe("memory index", () => {
       });
       const indexedBatches = providerFixture.embedBatchCalls;
       const callsBeforeReopen = providerFixture.providerCalls.length;
-      // The adapter still receives its default request model, but local.modelPath owns its index.
       const cfg = createCfg({
         provider: "openai",
         model: "mock-embed",
@@ -157,7 +157,6 @@ describe("memory index", () => {
       };
 
       const searchManager = await getFreshManager(cfg);
-      // The fixture embeds the substring "alpha"; the full token is absent from the note.
       const results = await searchManager.search("alphasignal");
       expect(providerFixture.providerCalls[callsBeforeReopen]?.provider).toBe("openai");
       if (matches) {
@@ -191,6 +190,92 @@ describe("memory index", () => {
       }
     },
   );
+
+  it("searches while an added folder is indexed with the published fallback", async () => {
+    const local = { modelPath: "pinned-local.gguf" };
+    await publish({ provider: "local", model: "local-embed", local, cacheEnabled: false });
+    const added = path.join(fixture.paths.workspace, "added");
+    await fs.mkdir(added);
+    await fs.writeFile(path.join(added, "note.md"), "Alpha added note.");
+    const release = createDeferred<void>();
+    providerFixture.beforeEmbedBatch = () => release.promise;
+    const manager = await getFreshManager(
+      createCfg({
+        provider: "openai",
+        model: "mock-embed",
+        fallback: "local",
+        local,
+        extraPaths: [added],
+        cacheEnabled: false,
+      }),
+      "default",
+    );
+    expectAlpha(await manager.search("alpha"));
+    release.resolve();
+    providerFixture.beforeEmbedBatch = null;
+    await vi.waitFor(
+      async () =>
+        expect((await manager.search("alpha")).map((result) => result.path)).toContain(
+          "added/note.md",
+        ),
+      { timeout: 10_000, interval: 50 },
+    );
+    expect(manager.status()).toMatchObject({
+      provider: "local",
+      custom: { indexIdentity: { status: "valid" } },
+    });
+  });
+
+  it("rebuilds changed fallback weights before the first semantic search", async () => {
+    const local = { modelPath: "pinned-local.gguf" };
+    providerFixture.localWeightsSha256 = "a".repeat(64);
+    await publish({ provider: "local", model: "local-embed", local, cacheEnabled: false });
+    providerFixture.localWeightsSha256 = "b".repeat(64);
+    const manager = await getFreshManager(
+      createCfg({
+        provider: "openai",
+        model: "mock-embed",
+        fallback: "local",
+        local,
+        cacheEnabled: false,
+      }),
+    );
+    expect(await manager.search("alphasignal")).toContainEqual(
+      expect.objectContaining({
+        path: "memory/2026-01-12.md",
+        vectorScore: expect.closeTo(1, 5),
+        textScore: 0,
+      }),
+    );
+    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+  });
+
+  it("uses the current weights when an indexed model is restored during a rebuild", async () => {
+    const cfg = { provider: "local" as const, model: "local-embed", cacheEnabled: false };
+    const original = "a".repeat(64);
+    providerFixture.localWeightsSha256 = original;
+    await publish(cfg);
+    const indexedBatches = providerFixture.embedBatchCalls;
+    const changed = new AbortController();
+    providerFixture.localWeightsSha256 = "b".repeat(64);
+    providerFixture.localWeightsChanged = changed.signal;
+    providerFixture.beforeEmbedBatch = async () => {
+      providerFixture.beforeEmbedBatch = null;
+      providerFixture.localWeightsSha256 = original;
+      providerFixture.localWeightsChanged = undefined;
+      changed.abort();
+      changed.signal.throwIfAborted();
+    };
+    const manager = await getFreshManager(createCfg(cfg));
+    expectAlpha(await manager.search("alphasignal"));
+    const status = manager.status();
+    expect(status).toMatchObject({
+      provider: "local",
+      custom: { indexIdentity: { status: "valid" } },
+    });
+    expect(status.lastSyncError).toBeUndefined();
+    expect(providerFixture.embedBatchCalls).toBe(indexedBatches);
+  });
 
   it("keeps probing the configured provider when the published index matches it", async () => {
     const params = { fallback: "fallback-provider" } as const;
@@ -263,8 +348,6 @@ describe("memory index", () => {
     await maintenanceManager.close?.();
 
     const manager = await getFreshManager(cfg);
-    // The existing serving manager handed its dirty generation to maintenance
-    // before the fallback index was published. Do not model a separate startup scan.
     Reflect.set(manager, "dirty", false);
     const callsBeforeSearch = providerFixture.providerCalls.length;
 

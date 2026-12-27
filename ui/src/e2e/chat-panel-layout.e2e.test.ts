@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
 import { buildBoardWidgetSandboxPath } from "../../../src/gateway/board-sandbox.js";
 import { createSandboxHostHttpServer } from "../../../src/gateway/mcp-app-sandbox-http.js";
+import { iconData } from "../components/icon-data.ts";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -160,7 +161,6 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
       side: bounds('.sidebar-region [data-region="side"]:not([hidden])'),
     };
   });
-  // The session topbar and side tabs share the compact desktop header height.
   expect(boxes.toolbar.height).toBe(44);
   expect(boxes.toolbarFrame.height).toBe(44);
   expect(boxes.tabs.height).toBe(44);
@@ -168,7 +168,6 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
   for (const center of boxes.tabControlCenters) {
     expect(center).toBe(boxes.tabs.y + boxes.tabs.height / 2);
   }
-  // Left/bottom docking reserves the 28px Panels toggle plus its 4px gap in the frame.
   expect(boxes.toolbar.x).toBe(boxes.toolbarFrame.x);
   expect(boxes.toolbar.y).toBe(boxes.toolbarFrame.y);
   expect(boxes.toolbarFrame.right - boxes.toolbar.right).toBe(dock === "right" ? 0 : 32);
@@ -329,8 +328,6 @@ suite.define(() => {
             for (const [index, name] of ["header", "body"].entries()) {
               const bounds = first.elements[index]!.bounds;
               expect(second.elements[index]!.bounds).toEqual(bounds);
-              // Enclosing frame crops include neighboring wallpaper at fractional edges.
-              // Compare every pixel fully inside the actual painted surface instead.
               const pixels = (png: Buffer) => {
                 const image = photon.PhotonImage.new_from_byteslice(png);
                 const crop = photon.crop(
@@ -399,7 +396,6 @@ suite.define(() => {
         await panels.waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("false");
         await expect.poll(() => composer.isVisible()).toBe(false);
-        // Details is session context, not a shortcut that reveals the transcript.
         const details = await openChatDetails(page);
         expect(await details.getAttribute("role")).toBe("dialog");
         await expect.poll(() => composer.isVisible()).toBe(false);
@@ -409,7 +405,6 @@ suite.define(() => {
         await page.getByText("The release overview is ready.", { exact: false }).waitFor();
         expect(await panels.getAttribute("aria-expanded")).toBe("true");
         expect(await input.isVisible()).toBe(true);
-        // Allow the card inset within the canvas below host controls, not a fixed-height row.
         const canvasHeight = await regionSize(
           page.locator(".board-session-surface__board"),
           "height",
@@ -422,7 +417,6 @@ suite.define(() => {
         await panels.click();
         await composer.waitFor();
         expect(await composer.inputValue()).toBe("Let's review the eight remaining changes.");
-        // The mobile dock keeps the conversation available and retains the saved desktop layout.
         await page.setViewportSize({ width: 390, height: 844 });
         const mobileHeader = page.locator(".agent-chat__header--mobile");
         await mobileHeader.getByRole("button", { name: "Session dashboard", exact: true }).click();
@@ -583,7 +577,6 @@ suite.define(() => {
           expect(await composer.inputValue()).toBe("Keep this chat draft");
         };
         await expectPaneHeaderGeometry(page, "right");
-        // Side focus never swaps or reparents either live view.
         const dashboardTab = sideHeader.locator('.tabstrip-tab[data-tab-value="dashboard"]');
         for (const dock of ["right", "left", "bottom"] as const) {
           await dockChatSidePanel(page, dock);
@@ -632,12 +625,14 @@ suite.define(() => {
         await expect.poll(() => dashboard.getAttribute("data-region")).toBe("main");
         await expect.poll(() => regionSize(chat)).toBeCloseTo(width, 0);
         await expectSideConversationFits(page);
-        // Layout settles before the frame-batched geometry event is delivered.
         await expect.poll(() => chat.getAttribute("data-swap-width-invalidated")).toBe("true");
         await expectPaneHeaderGeometry(page, "right");
         for (const dock of ["left", "bottom", "right"] as const) {
           await dockChatSidePanel(page, dock);
           await expectPaneHeaderGeometry(page, dock);
+          const icon = dock === "bottom" ? iconData.panelBottomOpen : iconData.sessionPanelsActive;
+          const iconPath = page.locator(".chat-pane__panels-toggle svg path").last();
+          expect(await iconPath.getAttribute("d")).toBe(icon.children.at(-1)?.[1].d);
           await expectSideConversationFits(page);
           if (dock !== "bottom") {
             expect(await regionSize(chat)).toBeCloseTo(width, 0);

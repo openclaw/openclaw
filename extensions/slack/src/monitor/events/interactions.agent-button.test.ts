@@ -15,7 +15,6 @@ import { createMonitorTestContext } from "../monitor-context.test-support.js";
 import type { SlackBlockActionHandlerArgs } from "./interactions.block-actions.context.js";
 import { registerSlackInteractionEvents } from "./interactions.js";
 
-// The real dispatch adopts the turn when its session run starts; the replay claim commits there.
 const dispatched = vi.hoisted(() =>
   vi.fn(async (prepared: PreparedSlackMessage) => {
     await prepared.turnAdoptionLifecycle?.onAdopted();

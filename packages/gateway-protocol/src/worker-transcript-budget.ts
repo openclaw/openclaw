@@ -26,15 +26,12 @@ export function takeFittingWorkerTranscriptBatch(
       "utf8",
     );
     for (const message of frame.params.messages) {
-      // JSON messages contribute their own bytes plus the comma between array entries.
       bytes += Buffer.byteLength(JSON.stringify(message), "utf8") + (batch.length > 0 ? 1 : 0);
       if (bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
         break;
       }
       batch.push(message);
     }
-  } catch {
-    // Match frame admission: an unserializable message cannot join the batch.
-  }
+  } catch {}
   return batch;
 }

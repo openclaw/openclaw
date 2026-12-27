@@ -1,4 +1,3 @@
-// Applies command feature gates before command handlers execute.
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import {
@@ -16,7 +15,6 @@ import type {
   HandleCommandsParams,
 } from "./commands-types.js";
 
-/** Builds the standard terminal response shared by chat command handlers. */
 export function commandReply(reply: string | ReplyPayload | undefined): CommandHandlerResult {
   return { shouldContinue: false, reply: typeof reply === "string" ? { text: reply } : reply };
 }
@@ -25,7 +23,6 @@ export function renderCommandJsonBlock(label: string, value: unknown): string {
   return `${label}\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
 }
 
-/** Returns command arguments only when the complete slash-command token matches. */
 export function matchCommandPrefix(
   body: string,
   command: string,
@@ -38,7 +35,6 @@ export function matchCommandPrefix(
       : null;
 }
 
-/** Keeps matching, text-command enablement, and sender authorization in one owner. */
 export function defineAuthorizedTextCommand<T>(
   options: {
     label: string;
@@ -86,8 +82,6 @@ export function defineGatewayControlCommand(
       if (!isRestartEnabled(params.cfg)) {
         return commandReply(`⚠️ ${label} is disabled (commands.restart=false).`);
       }
-      // Adopt before teardown so the successor cannot replay this non-idempotent
-      // command. Adoption loss throws and must prevent the effect.
       await params.opts?.turnAdoptionLifecycle?.onAdopted();
       return rejectNonOwnerCommand(params, label) ?? run(params);
     },
@@ -102,9 +96,7 @@ export function rejectUnauthorizedCommand(
     try {
       params.command.assertAuthorizedCurrent?.();
       return null;
-    } catch {
-      // Fall through to the denial below.
-    }
+    } catch {}
   }
   logVerbose(
     `Ignoring ${commandLabel} from unauthorized sender: ${redactIdentifier(params.command.senderId)}`,
@@ -112,8 +104,6 @@ export function rejectUnauthorizedCommand(
   if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
     return commandReply("You are not authorized to use this command.");
   }
-  // Gateway clients are authenticated operators: name the policy that denied them.
-  // External text senders stay silent so strangers in shared chats get no reply.
   if (isInternalMessageChannel(params.command.channel)) {
     return commandReply(
       'You are not authorized to use this command: `commands.allowFrom` does not include this Gateway client. Add your Gateway user profile ID to `commands.allowFrom`, or move its `"*"` entries to per-channel keys so Control UI commands follow operator access.',

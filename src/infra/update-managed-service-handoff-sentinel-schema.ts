@@ -25,7 +25,6 @@ const boundedPayload = z
   .pipe(restartSentinelPayloadSchema)
   .refine((payload) => payload.kind === "update");
 
-/** Internal transport accepts bounded handoff facts, never database configuration or SQL. */
 export const managedHandoffSentinelRequestSchema = z.strictObject({
   operation: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("inspect"), input: identity }),

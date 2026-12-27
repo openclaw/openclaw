@@ -1,8 +1,3 @@
-/**
- * Assistant stream message builders.
- *
- * Centralizes zero-cost usage records and assistant message construction for simple stream transports.
- */
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import type { AssistantMessage, StopReason, Usage } from "../llm/types.js";
 
@@ -28,7 +23,6 @@ export function buildUsageWithNoCost(params: {
     output,
     cacheRead,
     cacheWrite,
-    // Provider adapters normalize input to uncached tokens before this shared builder.
     totalTokens: params.totalTokens ?? input + output + cacheRead + cacheWrite,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };

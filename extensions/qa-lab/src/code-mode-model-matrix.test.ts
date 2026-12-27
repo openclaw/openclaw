@@ -1,4 +1,3 @@
-// Code Mode model matrix tests cover repeatable small-model acceptance evidence.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -33,9 +32,6 @@ const extendedTasks = [
 ] as const satisfies readonly CodeModeMatrixTask[];
 const fixtureArgs = ["--model", "fixture/model", "--mode", "code", "--repetitions", "1"];
 
-// A synthetic CLI, not a model or Code Mode runtime: exercise the real runner's
-// fixture preparation, process envelope, effect oracle, and artifact projection.
-// It consumes only task files/arguments; no provider imports or credentials.
 const fixtureCli = String.raw`
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -571,7 +567,6 @@ describe("Code Mode model matrix artifacts", () => {
           matrixResult(params.cell, {
             buildSha256: params.buildSha256,
             gitSha: params.gitSha,
-            // This envelope models mixed outer/nested terminals, not nine outer calls.
             ...(calls !== undefined
               ? {
                   toolSummary: { calls, tools: ["exec", "read", "write"] },

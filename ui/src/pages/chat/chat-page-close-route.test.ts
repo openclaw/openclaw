@@ -36,27 +36,18 @@ import {
   showSession,
 } from "./chat-page.test-support.ts";
 import "./chat-page.tsx";
+import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import type { ChatRouteData } from "./route-loader.ts";
 import { ChatRouteView } from "./route-view.tsx";
 import type { SessionChatRouteData } from "./session-route-data.ts";
 
-type RenderedPane = HTMLElement & {
-  active: boolean;
-  paneId: string;
-  presented: boolean;
-  sessionKey: string;
-  routeFace: "chat" | "dashboard";
-  onPaneSessionChange?: (
-    paneId: string,
-    sessionKey: string,
-    options?: { replace?: boolean },
-  ) => boolean | void;
-  onClosePane?: (paneId: string) => void;
-  viewport?: { onOpenSplitView?: () => void };
-};
+type RenderedPane = HTMLElement & ChatPaneProps;
 
+const paneTag = "openclaw-chat-pane";
+const paneIn = (page: HTMLElementTagNameMap["openclaw-chat-page"]) =>
+  expectDefined(page.querySelector<RenderedPane>(paneTag), paneTag);
 const panesIn = (page: HTMLElementTagNameMap["openclaw-chat-page"]) => [
-  ...page.querySelectorAll<RenderedPane>("openclaw-chat-pane"),
+  ...page.querySelectorAll<RenderedPane>(paneTag),
 ];
 function command(detail: UiCommandDetail) {
   window.dispatchEvent(new CustomEvent(UI_COMMAND_EVENT, { cancelable: true, detail }));
@@ -136,7 +127,6 @@ describe("chat page close navigation", () => {
     document.body.append(textarea);
     adoptBootComposer(true);
     textarea.remove();
-    // Detachment during the outgoing loading frame must not waive protection.
     expect(canReloadControlUiDocument()).toBe(false);
     const { context } = createChatPageNavigationContext();
     const provider = createSolidApplicationContextProvider(context);
@@ -192,10 +182,7 @@ describe("chat page close navigation", () => {
     );
     await settleChatPage(page);
     expect(panesIn(page).map((pane) => pane.sessionKey)).toEqual([firstKey]);
-    const firstPane = expectDefined(
-      page.querySelector<RenderedPane>("openclaw-chat-pane"),
-      "openclaw-chat-pane",
-    );
+    const firstPane = paneIn(page);
 
     for (const presented of [false, true]) {
       setRoute({
@@ -226,10 +213,7 @@ describe("chat page close navigation", () => {
     page.data = { sessionKey: "agent:main:main", agentId: "main" };
     document.body.append(page);
     await settleChatPage(page);
-    const pane = expectDefined(
-      page.querySelector<RenderedPane>("openclaw-chat-pane"),
-      "openclaw-chat-pane",
-    );
+    const pane = paneIn(page);
     pane.viewport?.onOpenSplitView?.();
     await settleChatPage(page);
     const added = expectDefined(
@@ -428,10 +412,7 @@ describe("chat page close navigation", () => {
     const sessionKey = "agent:research:chosen";
     command({ command: { kind: "navigate", sessionKey }, agentId: "research" });
     await settleChatPage(page);
-    const admitted = expectDefined(
-      page.querySelector<RenderedPane>("openclaw-chat-pane"),
-      "openclaw-chat-pane",
-    );
+    const admitted = paneIn(page);
     expect(admitted.paneId).toBe("saved-pane");
     await showSession(page, sessionKey);
     expect(page.querySelector("openclaw-chat-pane")).toBe(admitted);

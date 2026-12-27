@@ -7,7 +7,6 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
-// Approval creation and bounded query transactions, executed in workers.
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
@@ -263,7 +262,6 @@ type PendingApprovalInput = {
   nowMs?: number;
 };
 
-/** Seed the receipt-maintained view once; replay ordering belongs to its session buckets. */
 export function readOperatorApprovalPendingSnapshotInDatabase(
   params: { cursor?: string },
   db: EngineConnection,
@@ -327,7 +325,6 @@ export function readPendingOperatorApprovalsInDatabase(
     query = query.limit(resultLimit);
   }
   const corrupt: { id: string; createdAtMs: number }[] = [];
-  // Filter one ordered scan before limiting; unrelated approvals must not starve replay.
   for (const row of iterateSqliteQuerySync(db, query)) {
     const record = decodeOperatorApprovalRow(row);
     if (!record) {
@@ -386,7 +383,6 @@ export function listPendingOperatorApprovalsInDatabase(
       { ...params, nowMs },
       database.db,
     );
-    // Close the iterator before repairing its source table in the same transaction.
     for (const row of corrupt) {
       denyCorruptPendingRow({ database, nowMs, ...row });
     }
@@ -398,7 +394,6 @@ export function listTerminalOperatorApprovalsInDatabase(
   params: ListTerminalOperatorApprovalsInput,
   db: EngineConnection,
 ): ListTerminalOperatorApprovalsResult {
-  // Metadata selection and payload hydration must observe the same durable snapshot.
   return runSqliteReadSnapshotSync(db, () => readTerminalOperatorApprovals(params, db));
 }
 
@@ -410,8 +405,6 @@ function readTerminalOperatorApprovals(
     ? (params.limit ?? OPERATOR_APPROVAL_HISTORY_DEFAULT_LIMIT)
     : OPERATOR_APPROVAL_HISTORY_DEFAULT_LIMIT;
   const resultLimit = Math.max(1, Math.min(requestedLimit, OPERATOR_APPROVAL_HISTORY_MAX_LIMIT));
-  // Enforce the same 30-day retention the UI promises, independent of whether a
-  // prune has run recently, so history can never surface rows past the window.
   const retentionCutoffMs = (params.nowMs ?? Date.now()) - OPERATOR_APPROVAL_TERMINAL_RETENTION_MS;
   let cursor =
     params.cursor === undefined ? undefined : decodeOperatorApprovalHistoryCursor(params.cursor);
@@ -426,9 +419,6 @@ function readTerminalOperatorApprovals(
       }
     : undefined;
 
-  // Corrupt rows are skipped through the same decode-and-validate path used by
-  // point lookups. Continue the keyset scan so one bad row cannot hide later
-  // valid history.
   while (records.length < pageSize) {
     const batchLimit = pageSize - records.length;
     let query = stateDb
@@ -455,8 +445,6 @@ function readTerminalOperatorApprovals(
     }
     if (cursor) {
       const pageCursor = cursor;
-      // The explicit upper bound keeps the resolved-time index range bounded;
-      // the tie-aware predicate alone can rescan the preceding range each page.
       query = query
         .where("resolved_at_ms", "<=", pageCursor.resolvedAtMs)
         .where((eb) =>

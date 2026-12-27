@@ -2,7 +2,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
 
-// The publication owns the immutable IDs. Only their spelling index is shared across projections.
 const normalizedListings = new WeakMap<readonly string[], ReadonlySet<string>>();
 
 function indexListing(ids: readonly string[]): ReadonlySet<string> {
@@ -18,8 +17,23 @@ function indexListing(ids: readonly string[]): ReadonlySet<string> {
   return indexed;
 }
 
+export function retainFailedAudioScope(
+  outcome: ProviderCatalogOutcome,
+  previous: readonly ProviderCatalogOutcome[] | undefined,
+): ProviderCatalogOutcome {
+  if (outcome.status === "ready" || outcome.modelAudioInput) {
+    return outcome;
+  }
+  const scope = previous?.find(
+    (prior) =>
+      prior.provider === outcome.provider &&
+      (outcome.profileId === undefined || prior.profileId === outcome.profileId) &&
+      prior.modelAudioInput,
+  )?.modelAudioInput;
+  return scope ? { ...outcome, modelAudioInput: { ...scope, byModel: {} } } : outcome;
+}
+
 export function createAccountCatalogOutcomes(initial: readonly ProviderCatalogOutcome[] = []) {
-  // Selected-account discovery updates one projection without changing the published inventory.
   const outcomes = [...initial];
   const accountListings = new Map<string, ReadonlySet<string>[]>();
   const keyOf = (provider: string, profileId: string | undefined) =>
@@ -43,7 +57,6 @@ export function createAccountCatalogOutcomes(initial: readonly ProviderCatalogOu
         }
         accountListings.set(key, listings);
       }
-      // A ready empty listing excludes the subscription route. A missing listing supplies no evidence.
       return listings.length ? listings.some((ids) => ids.has(modelId)) : undefined;
     },
     replace(provider: string, profileId: string, next: readonly ProviderCatalogOutcome[]): boolean {
@@ -57,7 +70,7 @@ export function createAccountCatalogOutcomes(initial: readonly ProviderCatalogOu
         0,
         outcomes.length,
         ...outcomes.filter((outcome) => !matches(outcome)),
-        ...next,
+        ...next.map((outcome) => retainFailedAudioScope(outcome, previous)),
       );
       accountListings.delete(keyOf(provider, profileId));
       return true;

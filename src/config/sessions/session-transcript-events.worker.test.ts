@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -118,7 +119,7 @@ it.each(["scope", "physical store"] as const)(
       );
       await replaceTranscriptEvents(scope, events);
       await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
-      const held = createDeferred();
+      const held = createTestCheckpoint();
       const release = createDeferred();
       const prepare = preparation.prepareSessionStoreCandidatesInWorker;
       const observation = vi
@@ -131,11 +132,7 @@ it.each(["scope", "physical store"] as const)(
         });
       const pending = loadTranscriptEvents(scope);
       try {
-        await awaitGateBeforeSettlement(
-          held.promise,
-          pending,
-          "Transcript read settled without awaiting target discovery",
-        );
+        await held.waitBefore(pending, "Transcript read settled without awaiting target discovery");
         if (change === "physical store") {
           const originalPath = state.statePath("original.sqlite");
           await fs.rename(scope.storePath, originalPath);

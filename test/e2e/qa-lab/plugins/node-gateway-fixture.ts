@@ -45,7 +45,6 @@ type NodeInvokeFrame = {
 };
 type Invocation = Omit<NodeInvokeFrame, "id" | "paramsJSON"> & { params: unknown };
 
-/** Child receivers load their own plugins; the source retains the real registered dispatcher. */
 export async function withNodeGateway(
   options: {
     label: string;
@@ -139,8 +138,6 @@ export async function withNodeGateway(
     setActivePluginRegistry(registry.registry, options.label, "default", state.workspaceDir);
     let context: Context;
     if (options.receiver === "child") {
-      // A plain registry has no Gateway nodes runtime. The receiver's normal loader
-      // owns that runtime and catalog service in a separate state directory/process.
       setRuntimeConfigSnapshot(config);
       const { createQaGatewayChild } = await import("../../../../extensions/qa-lab/api.js");
       const owner = createQaGatewayChild();
@@ -225,7 +222,6 @@ export async function withNodeGateway(
         idempotencyKey,
       };
       if (options.receiver === "child") {
-        // Production dispatch owns both success and failure replies; never acknowledge twice.
         const { handleInvoke } = await import("../../../../src/node-host/invoke.js");
         await handleInvoke(invocation, node, { current: async () => [] });
       } else {

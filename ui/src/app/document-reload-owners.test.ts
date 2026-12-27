@@ -27,7 +27,6 @@ it("retains unsaved starts when a terminal policy change would reload the docume
     const attempt = async () => {
       const result = await config.refresh();
       expect(result).toMatchObject({ terminalEnabled: true });
-      // The existing document keeps its policy until a fresh document can load.
       expect(config.current.terminalEnabled).toBe(false);
       return result;
     };

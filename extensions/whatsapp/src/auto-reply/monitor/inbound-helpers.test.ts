@@ -1,8 +1,13 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as whatsappIdentity from "../../identity.js";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { noteGroupMember } from "./group-members.js";
 import {
+  groupHistoryScope,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
 } from "./inbound-context.js";
@@ -29,6 +34,24 @@ const historyEntry = (name: string, phone: string, body: string) => ({
 });
 
 describe("whatsapp inbound context visibility", () => {
+  it("keeps unquoted group history without resolving quote identities", () => {
+    using identities = vi.spyOn(whatsappIdentity, "getComparableIdentityValues");
+    const source = { id: "note", sender: "Alice", body: "Delivery is Thursday" };
+    const entry = { messageId: source.id, sender: source.sender, body: source.body };
+    const senderIds = ["111@s.whatsapp.net"];
+    const scope = groupHistoryScope(
+      new Map([["123@g.us", [source]]]),
+      "123@g.us",
+      undefined,
+      [entry],
+      [{ entry: source, senderIds }],
+      null,
+    );
+    expect(scope.senders.get(entry)).toBe(senderIds);
+    expect(scope.replyTarget).toBeUndefined();
+    expect(identities).not.toHaveBeenCalled();
+  });
+
   it("filters non-allowlisted group history from supplemental context", () => {
     const allowed = historyEntry("Alice", "+111", "Allowed context");
     const history = resolveVisibleWhatsAppGroupHistory({
@@ -62,6 +85,34 @@ describe("whatsapp inbound context visibility", () => {
       body: "<media:sticker>",
       media: { contentType: "image/webp", kind: "sticker" },
     });
+  });
+
+  it("resolves quoted LID sender to mapped phone label via authDir", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-reply-lid-test-"));
+    try {
+      fs.writeFileSync(path.join(tempDir, "lid-mapping-111_reverse.json"), JSON.stringify("111"));
+      const reply = resolveVisibleWhatsAppReplyContext({
+        msg: createTestWebInboundMessage({
+          admission: { conversation: { kind: "group", id: "123@g.us" } },
+          quote: {
+            context: {
+              id: "quoted-lid",
+              body: "hello from lid",
+              sender: { lid: "111@lid", label: "111@lid" },
+            },
+          },
+        }),
+        ...visibility,
+        authDir: tempDir,
+      });
+      expect(reply?.sender).toMatchObject({
+        lid: "111@lid",
+        e164: "+111",
+        label: "+111",
+      });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1,11 +1,3 @@
-/**
- * Synthetic built-product request proof. No external provider/channel calls.
- * Usage: node scripts/perf/message-tool-availability.mjs --build <installed-build>
- *   --state <fresh-state-path> --out <fresh-evidence-path> --route internal|none|external-webchat|configured
- * Stage BASE and FIX at the same installation path and reuse the same fresh
- * state path between editions; installation paths appear in provider prompts.
- * Recovery means process reentry with persisted session facts, not a Gateway restart.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -83,8 +75,6 @@ async function worker() {
   const sessionId = "synthetic-matrix-session";
   const child = "agent:main:subagent:matrix-child";
   const storePath = path.join(state, "agents/main/sessions/sessions.json");
-  // Host ingress loads its session writer before taking runtime capabilities.
-  // Keep that boot surface identical for operator, completion and recovery inputs.
   const replace = await built(build, "replaceSessionEntry");
   if (stage === "normal") {
     const external = route === "external-webchat";
@@ -232,7 +222,6 @@ async function runChild(argv, env, output) {
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
-// Count the received JSON spans, not JSON.stringify projections of parsed data.
 function rawArraySpan(raw, key) {
   const text = raw.toString("utf8");
   const match = new RegExp('"' + key + '"\\s*:\\s*').exec(text);

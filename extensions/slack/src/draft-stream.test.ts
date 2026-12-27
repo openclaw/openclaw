@@ -173,8 +173,6 @@ describe("createSlackDraftStream", () => {
     const { stream, send, edit } = createDraftStreamHarness({ threadTs: "100.000" });
     await publish(stream, "_I’ll check the report._");
 
-    // The partial was admitted while a preview existed. A human can retire
-    // that preview before the throttled transport gets to publish the edit.
     humanMessage("112.000", { userId: "U_HUMAN" });
     await publish(stream, { text: "_the_", allowNewMessage: false });
     expect(send).toHaveBeenCalledTimes(1);

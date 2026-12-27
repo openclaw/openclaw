@@ -152,10 +152,6 @@ it("rejects a missing explicit profile instead of changing identities", async ()
     'No credentials found for profile "' + G + ':missing"',
   );
 });
-// A persistent CLI session continues on the account it already uses. getCliSessionBinding
-// reports a native login (and a legacy cliSessionIds-only row) as a binding with no
-// authProfileId, so "bound but unrecorded" must stay unbound instead of auto-binding a
-// different stored account; an explicit pick and a stored-account binding still win.
 it.each([
   ["native binding", { sessionId: "native-cli-session" }, undefined, undefined],
   ["native binding ignores auto", { sessionId: "native-cli-session" }, "auto", undefined],
@@ -176,8 +172,6 @@ it.each([
   async (_name, sessionBinding, source, expected) => {
     mocks.profiles["claude-cli:other"] = credential(C, "token");
     mocks.profiles["claude-cli:work"] = credential(C, "token");
-    // A competing account ahead of the bound one: a stored binding must win over auto order,
-    // not merely coincide with the only available account.
     mocks.order.push("claude-cli:other", "claude-cli:work");
     await expect(
       resolve(C, "anthropic", "claude-cli:work", {

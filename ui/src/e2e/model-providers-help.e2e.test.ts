@@ -1,4 +1,3 @@
-// Control UI tests cover the Models settings help affordances against a mocked Gateway.
 import path from "node:path";
 import { chromium, type Browser } from "playwright";
 import { beforeEach, afterAll, beforeAll, describe, expect, inject, it } from "vitest";

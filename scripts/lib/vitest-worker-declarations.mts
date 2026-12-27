@@ -1,4 +1,3 @@
-// Declaration paths are shared metadata; only the runner imports their build values.
 export const nativeSchtasksIntegrationEnabled =
   process.platform === "win32" && process.env.CI_WINDOWS_SCHTASKS_INTEGRATION === "1";
 
@@ -16,15 +15,14 @@ export const rootRuntimeProcessDeclarationEntries = {
 
 export const runtimeProcessDeclarationEntries = {
   ...rootRuntimeProcessDeclarationEntries,
-  // Cold policy readers require this native sibling in every worker preset.
-  "plugin-metadata-readers.runtime": "src/plugins/plugin-metadata-readers.runtime.ts",
-  // Codex is package-owned and excluded from the root runtime bundle.
   "extensions/codex/catalog-page-worker-entrypoint":
     "extensions/codex/catalog-page-worker-entrypoint.ts",
   "extensions/codex/session-history-worker-entrypoint":
     "extensions/codex/session-history-worker-entrypoint.ts",
 };
 export const vitestWorkerDeclarationEntries = {
+  "update/frozen-contract-runtime.test-support":
+    "src/update/frozen-contract-runtime.test-support.ts",
   "talk/client-voice-session-runtime.test-support":
     "src/talk/client-voice-session-runtime.test-support.ts",
   "infra/postgres-sync/locks-runtime.test-support":
@@ -176,6 +174,8 @@ export const vitestWorkerDeclarationEntries = {
     "src/agents/bash-tools.process-liveness-runtime.test-support.ts",
   "agents/code-mode-retention-entrypoint.test-support":
     "src/agents/code-mode-retention-entrypoint.test-support.ts",
+  "agents/command/acpx-gemini-fallback-runtime.test-support":
+    "src/agents/command/acpx-gemini-fallback-runtime.test-support.ts",
   "agents/command/cli-compaction-runtime.test-support":
     "src/agents/command/cli-compaction-runtime.test-support.ts",
   "agents/worktrees/service-gc-runtime.test-support":

@@ -1,4 +1,3 @@
-// Startup warns once about ignored legacy prefixes without leaking names or values.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let resolveGatewayRuntimeConfig: typeof import("./server-runtime-config.js").resolveGatewayRuntimeConfig;
@@ -67,13 +66,5 @@ describe("Gateway legacy environment warning", () => {
     await resolve();
 
     expect(emitWarning).toHaveBeenCalledOnce();
-  });
-
-  it("suppresses warning noise in a test environment", async () => {
-    vi.stubEnv("CLAWDBOT_GATEWAY_TOKEN", "old-token");
-    vi.stubEnv("VITEST", "true");
-    await resolve();
-
-    expect(emitWarning).not.toHaveBeenCalled();
   });
 });

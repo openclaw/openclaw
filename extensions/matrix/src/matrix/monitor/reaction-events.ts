@@ -97,8 +97,6 @@ export async function handleInboundMatrixReaction(params: {
           accountId,
           senderId,
         });
-        // Retire every delivered anchor; losing surfaces also need the canonical
-        // terminal presentation because their original resolved event may have raced.
         const retiredAccountId = normalizeAccountId(accountId);
         const registeredTargets = await unregisterMatrixApprovalReactionTargetsForApproval({
           accountId: retiredAccountId,

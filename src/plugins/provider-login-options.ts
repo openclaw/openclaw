@@ -1,11 +1,23 @@
+import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  supportsSetupManualSecret,
+  supportsSetupTextInference,
+} from "../system-agent/setup-inference-auth-options.js";
+import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
+import type { OfficialExternalProviderAuthChoice } from "./official-external-plugin-catalog.js";
+import { normalizePluginProviderBaseUrl } from "./plugin-metadata-provider-facts.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { compareProviderAuthChoiceGroups } from "./provider-auth-choice-order.js";
 import {
+  isProviderAuthChoicePlatformSupported,
   resolveManifestDeclaredProviderAuthChoices,
+  resolveManifestProviderAuthChoices,
   type ProviderAuthChoiceMetadata,
 } from "./provider-auth-choices.js";
+import { resolveConfiguredProviderCatalogBaseUrl } from "./provider-config-owner.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 export type ProviderLoginOption = {
   id: string;
@@ -19,7 +31,6 @@ export type ProviderLoginOption = {
   docsUrl?: string;
   kind: "oauth" | "device-code" | "secret";
   featured: boolean;
-  /** This sign-in activates a provider runtime rather than only saving credentials. */
   requiresSetup?: true;
 };
 export type ProviderChannelLoginChoice = {
@@ -31,6 +42,9 @@ export type ProviderChannelLoginChoice = {
   providerLabel: string;
   command: string;
   mode: "chat" | "secret" | "setup" | "sign-in";
+  appGuidedDiscovery?: true;
+  appSetupWizardOnly?: true;
+  quickApiKeySetup?: true;
 };
 export type ProviderOAuthLoginGroup = { pluginId: string; providerId: string; label: string };
 export type ProviderChannelLoginResolution =
@@ -38,12 +52,27 @@ export type ProviderChannelLoginResolution =
   | { status: "providers"; providers: ProviderOAuthLoginGroup[] }
   | { status: "ambiguous" | "unsupported"; choices: ProviderChannelLoginChoice[] };
 
-function isEligible(choice: ProviderAuthChoiceMetadata): boolean {
+function isEligible(
+  choice: Pick<
+    OfficialExternalProviderAuthChoice,
+    "choiceId" | "assistantVisibility" | "onboardingScopes"
+  >,
+): boolean {
   return (
-    Boolean(choice.choiceId.trim()) &&
+    Boolean(choice.choiceId?.trim()) &&
     choice.assistantVisibility !== "manual-only" &&
     choice.assistantVisibility !== "detected-only" &&
     (!choice.onboardingScopes || choice.onboardingScopes.includes("text-inference"))
+  );
+}
+
+export function isInstallableProviderLoginChoice(
+  choice: OfficialExternalProviderAuthChoice,
+): boolean {
+  return (
+    isEligible(choice) &&
+    Boolean(choice.method?.trim() && choice.choiceLabel?.trim()) &&
+    isProviderAuthChoicePlatformSupported(choice.platforms)
   );
 }
 
@@ -58,7 +87,6 @@ function loginKind(choice: ProviderAuthChoiceMetadata): ProviderLoginOption["kin
   return choice.appGuidedAuth ?? (choice.appGuidedSecret ? "secret" : undefined);
 }
 
-/** CLI `--device-code` (method `device-code`) also selects a declared device-code sign-in with another method id. */
 export function matchesProviderLoginMethod(
   choice: Pick<ProviderAuthChoiceMetadata, "methodId" | "appGuidedAuth">,
   method: string,
@@ -89,7 +117,6 @@ export function hasProviderModelSignIn(
   );
 }
 
-/** CLI API-key logins use the same credential-only runner without changing UI discovery. */
 export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMetadata): boolean {
   return (
     isProviderLoginChoiceStartable(choice) ||
@@ -125,7 +152,6 @@ export function sortProvidersForLogin<T extends LoginGroup>(
   );
 }
 
-/** Order the provider groups first, then their methods, even for unlabelled declarations. */
 export function sortProviderLoginChoices(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderAuthChoiceMetadata[] {
@@ -153,12 +179,37 @@ export function sortProviderLoginChoices(
   );
 }
 
-export function listProviderLoginOptions(
+function isSetupKey(choice: ProviderAuthChoiceMetadata) {
+  return (
+    isEligible(choice) &&
+    choice.appGuidedSecret &&
+    !choice.credentialOnly &&
+    !choice.appGuidedDiscovery &&
+    !choice.appGuidedAuth
+  );
+}
+
+export function groupedApiKeyChoices(choices: readonly ProviderAuthChoiceMetadata[]) {
+  const keys = choices.filter((choice) => choice.groupId && isSetupKey(choice));
+  const groups = groupPluginRecords(keys, (key) => JSON.stringify([key.pluginId, key.groupId]));
+  return new Set(
+    [...groups.values()].flatMap((group) => {
+      const providers = groupPluginRecords(group, (key) => key.providerId);
+      const quickKeys = [...providers.values()].filter((methods) =>
+        methods.some((method) => method.methodId === "api-key"),
+      );
+      return quickKeys.length > 1 ? quickKeys.filter((methods) => methods.length > 1).flat() : [];
+    }),
+  );
+}
+
+function listProviderLoginOptions(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderLoginOption[] {
+  const setupKeys = groupedApiKeyChoices(choices);
   return sortProviderLoginChoices(choices.filter(isEligible)).flatMap(
     (choice): ProviderLoginOption[] => {
-      const kind = loginKind(choice);
+      const kind = setupKeys.has(choice) ? "secret" : loginKind(choice);
       if (!kind) {
         return [];
       }
@@ -194,8 +245,153 @@ export function formatProviderOAuthLoginRef(
   return `oauth/${encodeURIComponent(provider.pluginId)}/${encodeURIComponent(provider.providerId)}`;
 }
 
+export function usesProviderSetupWizard(choice: ProviderChannelLoginChoice): boolean {
+  return Boolean(choice.appGuidedDiscovery || choice.appSetupWizardOnly);
+}
+
+export const PROVIDER_ROW_LOGIN_CONTROLS =
+  "On the provider row, choose Connect if shown, or Add account to see sign-in options.";
+export const PROVIDER_LOGIN_CONTROLS = `Open Settings → Models and select Connect on the provider’s card in the catalog. ${PROVIDER_ROW_LOGIN_CONTROLS}`;
+
+export function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
+  if (usesProviderSetupWizard(choice)) {
+    return `In the OpenClaw app, open Settings → Models → Find local models, then choose “${choice.label}”.`;
+  }
+  const reason =
+    choice.mode === "secret"
+      ? "needs secure input that chat must not store"
+      : choice.mode === "setup"
+        ? "needs provider setup"
+        : "needs provider sign-in";
+  return `${choice.label} ${reason}. ${PROVIDER_LOGIN_CONTROLS}`;
+}
+
 function normalizeInput(value: string | undefined): string {
   return (value ?? "").trim().toLowerCase().replace(/_/gu, "-");
+}
+
+export type ModelProviderCapability = {
+  provider: string;
+  apiKeySupported: boolean;
+  quickApiKeySetup: boolean;
+  quickApiKeyGroupLabel?: string;
+  quickApiKeyLabel?: string;
+  groupId?: string;
+  featured?: true;
+  loginOptions?: ProviderLoginOption[];
+};
+
+export function resolveModelProviderCapabilities(
+  params: {
+    config?: OpenClawConfig;
+    metadataSnapshot?: PluginMetadataSnapshot;
+    workspaceDir?: string;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+) {
+  const lookup = {
+    config: params.config,
+    workspaceDir: params.workspaceDir,
+    env: params.env ?? process.env,
+    metadataSnapshot: params.metadataSnapshot ?? loadManifestMetadataSnapshot(params),
+    includeUntrustedWorkspacePlugins: false,
+  };
+  const resolveProvider = (provider: string) => resolveProviderIdForAuth(provider, lookup);
+  const { providers, modelCatalogProviders } = lookup.metadataSnapshot.owners;
+  const modelProviders = new Set(
+    [...providers.keys(), ...modelCatalogProviders.keys()].map(resolveProvider),
+  );
+  const quickChoices = new Set<string>();
+  const capabilities = new Map<string, ModelProviderCapability>();
+  const loginChoices = resolveManifestDeclaredProviderAuthChoices({
+    ...lookup,
+    includeWorkspacePlugins: false,
+  });
+  const loginOptions = groupPluginRecords(listProviderLoginOptions(loginChoices), (option) =>
+    resolveProvider(option.brandId),
+  );
+  for (const choice of resolveManifestProviderAuthChoices(lookup)) {
+    const provider = resolveProvider(choice.providerId);
+    if (!modelProviders.has(provider) || !supportsSetupTextInference(choice.onboardingScopes)) {
+      continue;
+    }
+    const current = capabilities.get(provider);
+    const apiKeySupported = choice.methodId === "api-key";
+    const options = loginOptions.get(provider) ?? [];
+    const hasKeyChoices = options.some(
+      (option) => option.kind === "secret" && option.requiresSetup,
+    );
+    const configured =
+      hasKeyChoices && resolveConfiguredProviderCatalogBaseUrl(params.config, provider);
+    const quickApiKeySetup =
+      apiKeySupported &&
+      supportsSetupManualSecret(choice) &&
+      (!hasKeyChoices || Boolean(configured));
+    if (quickApiKeySetup && !hasKeyChoices) {
+      quickChoices.add(formatProviderLoginChoiceRef(choice));
+    }
+    const quickApiKeyGroupLabel =
+      current?.quickApiKeyGroupLabel ?? (quickApiKeySetup ? choice.groupLabel : undefined);
+    const quickApiKeyLabel =
+      current?.quickApiKeyLabel ??
+      (quickApiKeySetup && !hasKeyChoices ? choice.choiceLabel : undefined);
+    const groupId = current?.groupId ?? choice.groupId?.trim();
+    const providerLoginOptions = configured
+      ? options.filter((option) => option.kind !== "secret" || !option.requiresSetup)
+      : options;
+    capabilities.set(provider, {
+      provider,
+      apiKeySupported: current?.apiKeySupported === true || apiKeySupported,
+      quickApiKeySetup: current?.quickApiKeySetup === true || quickApiKeySetup,
+      ...(quickApiKeyGroupLabel ? { quickApiKeyGroupLabel } : {}),
+      ...(quickApiKeyLabel ? { quickApiKeyLabel } : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(current?.featured || choice.onboardingFeatured === true ? { featured: true } : {}),
+      ...(providerLoginOptions.length > 0 ? { loginOptions: providerLoginOptions } : {}),
+    });
+  }
+  return {
+    capabilities: [...capabilities.values()].toSorted((a, b) =>
+      a.provider.localeCompare(b.provider),
+    ),
+    resolveProvider,
+    setupSurface(choice: ProviderAuthChoiceMetadata) {
+      const id = formatProviderLoginChoiceRef(choice);
+      const provider = resolveProvider(choice.providerId);
+      const capability = capabilities.get(provider);
+      if (quickChoices.has(id)) {
+        const configured = resolveConfiguredProviderCatalogBaseUrl(params.config, provider);
+        if (
+          configured &&
+          isSetupKey(choice) &&
+          choice.optionKey &&
+          loginChoices.some(
+            (other) =>
+              other.pluginId === choice.pluginId &&
+              other.providerId === choice.providerId &&
+              other.methodId !== choice.methodId &&
+              other.optionKey === choice.optionKey &&
+              isSetupKey(other),
+          )
+        ) {
+          const catalog = lookup.metadataSnapshot.byPluginId.get(choice.pluginId)?.modelCatalog;
+          const baseUrl = catalog?.providers?.[choice.providerId]?.baseUrl;
+          const current = normalizePluginProviderBaseUrl(configured);
+          if (!baseUrl || !current || current !== normalizePluginProviderBaseUrl(baseUrl)) {
+            return "configured";
+          }
+        }
+        return "quick-key";
+      }
+      if (capability?.loginOptions?.some((option) => option.id === id)) {
+        return "connect";
+      }
+      return capability?.quickApiKeySetup &&
+        loginOptions.get(provider)?.some((option) => option.id === id && option.requiresSetup)
+        ? "configured"
+        : "wizard";
+    },
+  };
 }
 
 function projectChannelChoice(
@@ -203,6 +399,14 @@ function projectChannelChoice(
   params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
 ): ProviderChannelLoginChoice {
   const kind = choice.credentialOnly === true ? loginKind(choice) : undefined;
+  const mode =
+    choice.channelLogin && kind && choice.appGuidedAuth
+      ? "chat"
+      : kind === "secret"
+        ? "secret"
+        : kind
+          ? "sign-in"
+          : "setup";
   const name = resolveProviderDisplayName(choice.providerId, {
     config: params?.config,
     owners: params?.metadataSnapshot?.owners,
@@ -216,31 +420,23 @@ function projectChannelChoice(
     label: choice.choiceLabel,
     providerLabel: name,
     command: formatProviderLoginChoiceRef(choice),
-    mode:
-      choice.channelLogin && kind && choice.appGuidedAuth
-        ? "chat"
-        : kind === "secret"
-          ? "secret"
-          : kind
-            ? "sign-in"
-            : "setup",
+    mode,
+    ...(choice.appGuidedDiscovery === true ? { appGuidedDiscovery: true as const } : {}),
   };
 }
 
 export function resolveProviderChannelLoginChoice(
   input: string | undefined,
-  params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
+  params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0] & {
+    fallbackProviderId?: string;
+    fallbackPluginId?: string;
+    providerOnly?: boolean;
+  },
+  purpose?: "handoff" | "model-setup",
 ): ProviderChannelLoginResolution {
   const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(isEligible);
-  const choices = metadata.map((choice) => projectChannelChoice(choice, params));
   const raw = input?.trim() ?? "";
   const normalized = normalizeInput(input);
-  const select = (matches: ProviderAuthChoiceMetadata[]): ProviderChannelLoginResolution => {
-    const projected = matches.map((choice) => projectChannelChoice(choice, params));
-    return projected.length === 1
-      ? { status: "resolved", choice: projected[0]! }
-      : { status: "ambiguous", choices: projected };
-  };
   const family = (choice: ProviderAuthChoiceMetadata): ProviderOAuthLoginGroup => ({
     pluginId: choice.pluginId,
     providerId: choice.groupId ?? choice.providerId,
@@ -264,13 +460,78 @@ export function resolveProviderChannelLoginChoice(
       ),
     };
   }
+  const project = (choice: ProviderAuthChoiceMetadata) => projectChannelChoice(choice, params);
+  const select = (
+    matches: ProviderAuthChoiceMetadata[],
+    byProvider = false,
+  ): ProviderChannelLoginResolution => {
+    let capabilities: ReturnType<typeof resolveModelProviderCapabilities> | undefined;
+    const choices = matches.flatMap((match) => {
+      const choice = project(match);
+      const needsSetup = choice.mode === "setup" && !choice.appGuidedDiscovery;
+      const setupKey =
+        purpose === "model-setup" && !choice.appGuidedDiscovery && match.appGuidedSecret;
+      if (purpose && (needsSetup || setupKey)) {
+        capabilities ??= resolveModelProviderCapabilities(params);
+        const surface = capabilities.setupSurface(match);
+        if (setupKey && byProvider && surface === "configured") {
+          if (choice.methodId !== "api-key") {
+            return [];
+          }
+          choice.label = `${choice.providerLabel} API key for the existing endpoint`;
+          choice.quickApiKeySetup = true;
+        } else if (setupKey && surface === "quick-key") {
+          choice.quickApiKeySetup = true;
+        } else if (needsSetup && (surface === "wizard" || surface === "configured")) {
+          choice.appSetupWizardOnly = true;
+        }
+      }
+      return choice;
+    });
+    if (!choices.length) {
+      return { status: "unsupported", choices: metadata.map(project) };
+    }
+    return choices.length === 1
+      ? { status: "resolved", choice: choices[0]! }
+      : { status: "ambiguous", choices };
+  };
   if (raw.includes("/")) {
     const matches = metadata.filter(
       (choice) =>
         formatProviderLoginChoiceRef(choice) === raw ||
         (choice.appGuidedAuth !== undefined && formatProviderOAuthLoginRef(family(choice)) === raw),
     );
-    return matches.length ? select(matches) : { status: "unsupported", choices };
+    return select(matches);
+  }
+  if (purpose === "model-setup") {
+    const id = raw.toLowerCase();
+    const providers = metadata.filter((choice) => choice.providerId.toLowerCase() === id);
+    if (providers.length) {
+      const owners = new Set(providers.map((choice) => choice.pluginId));
+      return select(
+        metadata.filter(
+          (choice) =>
+            providers.includes(choice) ||
+            (owners.has(choice.pluginId) && choice.groupId?.toLowerCase() === id),
+        ),
+        true,
+      );
+    }
+    if (!params?.providerOnly) {
+      const methods = metadata.filter((choice) => choice.choiceId.toLowerCase() === id);
+      if (methods.length) {
+        return select(methods);
+      }
+    }
+    const fallback = metadata.filter(
+      (choice) =>
+        choice.providerId === params?.fallbackProviderId &&
+        (!params?.fallbackPluginId || choice.pluginId === params.fallbackPluginId),
+    );
+    const renamed = fallback.filter((choice) =>
+      choice.deprecatedChoiceIds?.some((alias) => alias.toLowerCase() === id),
+    );
+    return renamed.length ? select(renamed) : select(fallback, true);
   }
   const groups = metadata.filter(
     (choice) =>
@@ -278,7 +539,7 @@ export function resolveProviderChannelLoginChoice(
       normalizeInput(choice.providerId) === normalized,
   );
   if (groups.length > 1) {
-    const chat = groups.filter((choice) => projectChannelChoice(choice).mode === "chat");
+    const chat = groups.filter((choice) => project(choice).mode === "chat");
     if (chat.length === 1 && groups.every((choice) => choice.pluginId === chat[0]!.pluginId)) {
       return select(chat);
     }
@@ -294,5 +555,5 @@ export function resolveProviderChannelLoginChoice(
   const aliases = metadata.filter((choice) =>
     choice.channelLogin?.aliases?.some((alias) => normalizeInput(alias) === normalized),
   );
-  return aliases.length ? select(aliases) : { status: "unsupported", choices };
+  return select(aliases);
 }

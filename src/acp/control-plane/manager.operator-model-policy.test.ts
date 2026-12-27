@@ -34,9 +34,6 @@ describe("ACP operator model ceiling", () => {
         runtimeSessionName: "fixture-runtime",
         appliedModel: { kind: "applied", model: appliedModel },
       });
-      runtimeState.setConfigOption.mockResolvedValue({
-        configOptions: [{ id: "model", currentValue: appliedModel }],
-      });
     }
     hoisted.requireAcpRuntimeBackendMock.mockReturnValue({
       id: "acpx",

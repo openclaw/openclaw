@@ -13,8 +13,6 @@ export function resolveSessionSubscriptionKeys(
   defaultAgentId?: string,
 ): string[] {
   const canonicalKey = resolveSessionSubscriptionKey(sessionKey, agentId);
-  // Raw global is a legacy default-agent stream. Non-default agents must stay
-  // on their qualified key even when callers supplied the global alias.
   return defaultAgentId &&
     normalizeLowercaseStringOrEmpty(sessionKey) === "global" &&
     normalizeAgentId(agentId) === normalizeAgentId(defaultAgentId)

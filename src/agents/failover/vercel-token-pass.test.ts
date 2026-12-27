@@ -27,8 +27,6 @@ describe("Vercel Token Pass failover", () => {
       reason: "model_not_found",
     },
   ] as const)("classifies $reason from the native transport body", ({ message, reason }) => {
-    // The native Anthropic transport preserves the HTTP body separately from
-    // its generic error message. The envelope here is a fixture, not a Vercel subcode.
     const assistant = makeAssistantMessageFixture({
       provider: "vercel-ai-gateway",
       errorMessage: "403 status code (no body)",
