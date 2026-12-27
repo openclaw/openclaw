@@ -205,6 +205,12 @@ describe("sandbox explain command", () => {
     mockCfg = config({ mode: "off" }, { main: {} });
     await expect(explain({ agent })).rejects.toMatchObject({ message, name });
   });
+  it("rejects a session key that names an unconfigured agent", async () => {
+    mockCfg = config({ mode: "off" }, { main: {} });
+    await expect(explain({ session: "agent:ops:history1" })).rejects.toThrow(
+      'Unknown agent id "ops"',
+    );
+  });
   it("reads a missing session without creating or registering an agent database", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-readonly" }, async (state) => {
       const agentDatabasePath = path.join(state.agentDir("readonly"), "openclaw-agent.sqlite");
@@ -216,6 +222,8 @@ describe("sandbox explain command", () => {
       const stateDatabase = openOpenClawStateDatabase({ env: state.env });
 
       await explain({ agent: "readonly" });
+      const report = await explain({ session: "agent:readonly:history1" });
+      expect(report).toMatchObject({ agentId: "readonly", sessionKey: "agent:readonly:history1" });
 
       expect(stateDatabase.db.prepare("SELECT agent_id FROM agent_databases").all()).toEqual([]);
       await expect(fs.stat(agentDatabasePath)).rejects.toMatchObject({ code: "ENOENT" });
