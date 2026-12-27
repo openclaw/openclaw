@@ -87,7 +87,8 @@ final class ChatPRReader {
                 self = .unreachable
                 return
             }
-            if let wait = response.details["retryAfterMs"]?.doubleValue {
+            // A restarting Gateway also sends a wait, with a reason. GitHub's limit has none.
+            if response.detailsReason == nil, let wait = response.details["retryAfterMs"]?.doubleValue {
                 self = .rateLimited(minutes: max(1, Int((wait / 60000).rounded(.up))))
             } else {
                 self = response.retryable == false ? .refused(response.message) : .unreachable

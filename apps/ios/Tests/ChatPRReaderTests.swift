@@ -187,12 +187,14 @@ struct ChatPRReaderTests {
     }
 
     @Test(arguments: [
-        (nil, nil, ChatPRReader.Failure.unreachable),
-        (true, 630_000, .rateLimited(minutes: 11)),
-        (false, nil, .refused("Reconnect the GitHub identity in Settings.")),
+        (nil, nil, nil, ChatPRReader.Failure.unreachable),
+        (true, 630_000, nil, .rateLimited(minutes: 11)),
+        (true, 1000, "gateway-restarting", .unreachable),
+        (false, nil, nil, .refused("Reconnect the GitHub identity in Settings.")),
     ]) func `a failed read keeps the last details and says why`(
         retryable: Bool?,
         retryAfterMs: Int?,
+        reason: String?,
         failure: ChatPRReader.Failure) async throws
     {
         let pr = try self.pull(42)
@@ -201,7 +203,10 @@ struct ChatPRReaderTests {
                 method: "github.detail",
                 code: "UNAVAILABLE",
                 message: "Reconnect the GitHub identity in Settings.",
-                details: retryAfterMs.map { ["retryAfterMs": AnyCodable($0)] },
+                details: [
+                    "retryAfterMs": retryAfterMs.map { AnyCodable($0) },
+                    "reason": reason.map { AnyCodable($0) },
+                ].compactMapValues(\.self),
                 retryable: retryable)
         }
         self.transport.checks = fail
