@@ -105,7 +105,17 @@ describe("memory search config", () => {
       ...(meta && { meta }),
       memory: { search: provider === undefined ? {} : { provider } },
     });
-    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe(expected);
+    const resolved = resolveMemorySearchConfig(cfg, "main");
+    expect(resolved?.provider).toBe(expected);
+    expect(resolved?.providerChosen).toBeUndefined();
+  });
+
+  it.each([
+    ["openai", true],
+    ["auto", undefined],
+  ] as const)("marks provider %s as chosen: %s", (provider, expected) => {
+    const cfg = asConfig({ memory: { search: { provider } } });
+    expect(resolveMemorySearchConfig(cfg, "main")?.providerChosen).toBe(expected);
   });
 
   it("returns null when disabled", () => {

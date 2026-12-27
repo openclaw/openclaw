@@ -2,19 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
-import {
-  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  OPENCLAW_STATE_SCHEMA_VERSION,
-} from "../state/openclaw-state-db-contract.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { resolveUserPath } from "./home-dir.js";
-import {
-  openNodeSqliteDatabase,
-  resolveImmutableSqliteFileUri,
-  resolveReadOnlyShmSqliteFileUri,
-} from "./node-sqlite.js";
+import { openExistingSqliteReadOnly } from "./sqlite-existing-readonly.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { collectRegisteredPaths } from "./update-candidate-state.shared.js";
 
@@ -72,16 +65,6 @@ function formatRebuild(platform: NodeJS.Platform, stateDir: string, env: NodeJS.
   ];
 }
 
-function isClosedWalStore(file: string): boolean {
-  const header = Buffer.alloc(20);
-  const fd = fs.openSync(file, "r");
-  try {
-    return fs.readSync(fd, header, 0, 20, 0) === 20 && header[18] === 2 && header[19] === 2;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 export type SchemaVersions = { state: number; agents: Record<string, number> };
 
 export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): SchemaVersions | null {
@@ -97,20 +80,8 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
     for (const id of fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir) : []) {
       agentPaths.add(path.join(agentsDir, id, "agent", "openclaw-agent.sqlite"));
     }
-    const open = (file: string) => {
-      if (fs.existsSync(`${file}-wal`)) {
-        return openNodeSqliteDatabase(resolveReadOnlyShmSqliteFileUri(file), { readOnly: true });
-      }
-      if (!fs.existsSync(`${file}-journal`) && isClosedWalStore(file)) {
-        return openNodeSqliteDatabase(resolveImmutableSqliteFileUri(file), { readOnly: true });
-      }
-      return openNodeSqliteDatabase(file, {
-        readOnly: true,
-        timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-      });
-    };
     let state: number;
-    const db = open(shared);
+    const db = openExistingSqliteReadOnly(shared);
     try {
       if (readSqliteUserVersion(db) === 0) {
         return null;
@@ -124,7 +95,7 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
     }
     const agents: Record<string, number> = {};
     for (const file of [...agentPaths].filter((candidate) => fs.existsSync(candidate))) {
-      const store = open(file);
+      const store = openExistingSqliteReadOnly(file);
       try {
         const version = readSqliteUserVersion(store);
         if (version === 0) {

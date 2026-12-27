@@ -45,6 +45,7 @@ export type ResolvedMemorySearchConfig = Omit<
   | "inputType"
   | "local"
   | "outputDimensionality"
+  | "providerChosen"
   | "queryInputType"
   | "queryInstruction"
   | "remote"
@@ -57,6 +58,7 @@ export type ResolvedMemorySearchConfig = Omit<
   queryInstruction?: string;
   documentInputType?: string;
   outputDimensionality?: number;
+  providerChosen?: true;
   cache: Omit<ProducedMemorySearchConfig["cache"], "maxEntries"> & { maxEntries?: number };
   local: Omit<ProducedMemorySearchConfig["local"], "modelPath"> & {
     modelPath?: string;
@@ -282,8 +284,9 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
     ...indexConfig,
     multimodal,
     provider,
-    providerInferred:
-      configuredProvider === undefined || configuredProvider.toLowerCase() === "auto",
+    ...(configuredProvider !== undefined && configuredProvider.toLowerCase() !== "auto"
+      ? { providerChosen: true as const }
+      : {}),
     remote,
     fallback,
     model,

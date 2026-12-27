@@ -12,6 +12,7 @@ import { writeConfigMachineStateAsync } from "../state/config-machine-state-asyn
 import { VERSION } from "../version.js";
 import { getConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
 import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
+import { hasEarlierMemoryEmbeddingIndex } from "./memory-embedding-index-evidence.js";
 import { materializeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
@@ -76,8 +77,13 @@ export function stampConfigWriteMetadata(
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
   const previousMeta = asNullableRecord(asNullableRecord(previousConfig)?.meta);
+  const explicitMemoryProvider =
+    asNullableRecord(previousMeta?.migrations)?.explicitMemoryProvider === true ||
+    ((previousConfig === null ||
+      (previousConfig !== undefined && !previousMeta?.lastTouchedVersion)) &&
+      !hasEarlierMemoryEmbeddingIndex(previousConfig ?? cfg, env));
   const created: OpenClawConfig =
-    previousConfig === null || (previousConfig !== undefined && !previousMeta?.lastTouchedVersion)
+    explicitMemoryProvider && cfg.meta?.migrations?.explicitMemoryProvider !== true
       ? {
           ...cfg,
           meta: {

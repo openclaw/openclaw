@@ -396,17 +396,18 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
+      const embedKeywordIndex =
+        indexIdentity.status === "mismatched" &&
+        indexIdentity.owner === "openclaw" &&
+        indexIdentity.code === "embedding_weights" &&
+        indexIdentity.lexicalCompatible === true &&
+        indexState.meta?.model === "fts-only";
       const repairInBackground =
         this.purpose === "default" &&
-        ((this.sources.has("memory") && isScopeOnlyMismatch(indexIdentity)) ||
-          (indexIdentity.status === "mismatched" &&
-            indexIdentity.owner === "openclaw" &&
-            indexIdentity.code === "embedding_weights" &&
-            indexIdentity.lexicalCompatible === true &&
-            indexState.meta?.model === "fts-only"));
+        ((this.sources.has("memory") && isScopeOnlyMismatch(indexIdentity)) || embedKeywordIndex);
       if (repairInBackground) {
         this.recordAutomaticRebuild();
-        this.requestIndexRecovery();
+        this.requestIndexRecovery({ rebuild: embedKeywordIndex });
       } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {

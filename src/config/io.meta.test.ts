@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { VERSION } from "../version.js";
 import { stampConfigWriteMetadata } from "./io.meta.js";
@@ -78,11 +82,45 @@ describe("config write metadata stamping", () => {
       { meta: { lastTouchedVersion: "2026.12.21" } },
       undefined,
     ],
+    [
+      "an earlier-release config replaced without its marker",
+      { meta: { lastTouchedVersion: "2026.12.22", migrations: { explicitMemoryProvider: true } } },
+      true,
+    ],
   ] as const)("marks memory search as explicit for %s", (_name, previous, expected) => {
     expect(
       stampConfigWriteMetadata({}, undefined, previous).meta?.migrations?.explicitMemoryProvider,
     ).toBe(expected);
   });
+
+  it.each([
+    ["an OpenAI index", "openai", "text-embedding-3-small", undefined],
+    ["a keyword-only index", "none", "fts-only", true],
+  ] as const)(
+    "decides the marker for an unstamped config with %s",
+    (_name, provider, model, expected) => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
+      try {
+        const agentDir = path.join(stateDir, "agents", "main", "agent");
+        fs.mkdirSync(agentDir, { recursive: true });
+        const db = new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite"));
+        db.exec("CREATE TABLE memory_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        db.prepare("INSERT INTO memory_index_meta VALUES ('memory_index_meta_v1', ?)").run(
+          JSON.stringify({ provider, model }),
+        );
+        db.close();
+        const env = { OPENCLAW_STATE_DIR: stateDir };
+        for (const previous of [{}, null]) {
+          expect(
+            stampConfigWriteMetadata({}, undefined, previous, env).meta?.migrations
+              ?.explicitMemoryProvider,
+          ).toBe(expected);
+        }
+      } finally {
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("keeps an unversioned existing config unstamped until a primary is configured", () => {
     const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };

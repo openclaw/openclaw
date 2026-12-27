@@ -569,7 +569,8 @@ describe("memory reindex state", () => {
   });
 
   it("rebuilds without pausing search when a provider is set for a keyword-only index", () => {
-    expect(identity({ providerChosen: true, meta: createMeta({ model: "fts-only" }) })).toEqual({
+    const keywordOnly = createMeta({ model: "fts-only", provider: "none", providerKey: undefined });
+    expect(identity({ providerChosen: true, meta: keywordOnly })).toEqual({
       status: "mismatched",
       reason: "embedding provider configured",
       code: "embedding_weights",
@@ -577,10 +578,13 @@ describe("memory reindex state", () => {
       versionOrder: "older",
       lexicalCompatible: true,
     });
-    expect(identity({ meta: createMeta({ model: "fts-only" }) })).toMatchObject({
+    expect(identity({ meta: keywordOnly })).toMatchObject({
       owner: "configuration",
       code: "model",
     });
+    expect(
+      identity({ providerChosen: true, meta: createMeta({ model: "fts-only" }) }),
+    ).toMatchObject({ owner: "configuration", code: "model" });
   });
 
   it("falls back to fts-only for a whitespace-only model", () => {

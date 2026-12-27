@@ -259,6 +259,7 @@ function resolveConfigurationIndexIdentityState(
       params.provider &&
       params.providerChosen === true &&
       meta.model === "fts-only" &&
+      meta.provider === "none" &&
       resolveContentScopeIdentityState(params, meta).status === "valid"
     ) {
       return {
