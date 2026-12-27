@@ -660,6 +660,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let followedUp = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -833,6 +834,7 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
           submitting = true;
+          followedUp = true;
         },
       });
       if (deadline) {
@@ -2328,7 +2330,8 @@ export async function runAcpHarnessAttempt(params: {
   const toolMetas = [...toolUpdates.values()];
   const replayMetadata = {
     hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-    replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
+    // Another model never sees an accepted follow-up, so a rerun would end without an answer.
+    replaySafe: replaySafe || (backendFailed && !followedUp && toolUpdates.size === 0),
   };
   if (
     retriesExhausted &&
