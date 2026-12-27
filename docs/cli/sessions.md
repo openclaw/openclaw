@@ -449,9 +449,9 @@ out of the chat. It answers without waiting for any of them, and cleanup continu
 the background. History that was already saved stays readable.
 
 Unlike Stop, force-kill doesn't wait for saves that are still being written. They
-finish on their own. The session can't start new subagents until the background
-cleanup has finished. Subagents that you opened as their own chat keep running. Like
-Stop, the cleanup tells the agent on its next turn how many subagents were stopped.
+finish on their own. Force-kill blocks new subagents for up to 15 seconds while it
+cleans up. Subagents that you opened as their own chat keep running. If cleanup
+finishes within that time, the agent learns how many subagents stopped on its next turn.
 
 | Flag                             | Description                                              |
 | -------------------------------- | -------------------------------------------------------- |
@@ -478,9 +478,8 @@ stops nothing and says so.
 
 Force-kill doesn't cover everything Stop does. Use Stop, or restart the Gateway, for:
 
-- subagents run by an external harness such as Codex. Force-kill asks them to stop only
-  after slow saves have finished, and can miss them when the session has no turn
-  running;
+- subagents run by an external harness such as Codex when the session has no
+  running turn
 - a turn that is waiting to resume after a Gateway restart.
 
 ### Force-kill without the CLI

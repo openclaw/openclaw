@@ -19,6 +19,20 @@ import {
   startForceKillTestTurn,
 } from "./session-force-kill.test-support.js";
 
+const diagnostics = vi.hoisted(() => vi.fn());
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "gateway/force-kill"
+        ? { ...logger, warn: diagnostics, info: diagnostics }
+        : logger;
+    },
+  };
+});
+
 function stuckSession(name: string, storePath = `/synthetic/force-kill/${name}.json`) {
   const sessionKey = `agent:main:${name}`;
   const sessionId = randomUUID();
@@ -35,6 +49,19 @@ function forceKill(session: ReturnType<typeof stuckSession>) {
   });
 }
 
+it("force-kill suppresses cancellation and cleanup diagnostics for Incognito", async () => {
+  const ordinary = stuckSession("force-kill-visible");
+  await forceKill(ordinary).cleanup;
+  expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining(ordinary.sessionKey));
+  diagnostics.mockClear();
+
+  const incognito = stuckSession("dashboard:incognito-force-kill");
+  await forceKill(incognito).cleanup;
+
+  expect(incognito.operation.abortSignal.aborted).toBe(true);
+  expect(diagnostics).not.toHaveBeenCalled();
+});
+
 it("ends a turn that never settles and its queued work without waiting", async () => {
   const session = stuckSession("force-kill-stuck");
   const queued = reserveSessionControllerSource(session.sessionKey, {
@@ -45,7 +72,7 @@ it("ends a turn that never settles and its queued work without waiting", async (
 
   const { receipt, cleanup } = forceKill(session);
 
-  expect(session.operation.abortSignal.aborted).toBe(true);
+  expect(session.operation.abortSignal.reason).toMatchObject({ gatewayStopReason: "rpc" });
   expect(queued.abortSignal.aborted).toBe(true);
   expect(receipt).toMatchObject({
     found: true,

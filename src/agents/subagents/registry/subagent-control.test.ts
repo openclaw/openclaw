@@ -2442,7 +2442,7 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
   });
 
-  it("force-kill leaves results recorded in an earlier store alone", async () => {
+  it("force-kill spares results from another session ID or store", async () => {
     const owner = runOwner("agent:main:force-kill-requester");
     const { run, storePath } = await storedRun("force-kill-current-store", {
       ...owner,
@@ -2461,6 +2461,16 @@ describe("killSubagentRunAdmin", () => {
       }),
     );
 
+    const previousSession = await addRun(
+      runFixture("force-kill-previous-session", {
+        ...owner,
+        ...pendingCompletion(Date.now() - 1_000),
+        requesterStorePath: run.requesterStorePath,
+        controllerStorePath: run.controllerStorePath,
+        completionRequesterSessionId: "previous-session",
+      }),
+    );
+
     const cfg = cfgWithSessionStore(storePath);
     const { cleanup } = forceKillAdmittedSession({
       context: forceKillTestContext(cfg),
@@ -2476,6 +2486,7 @@ describe("killSubagentRunAdmin", () => {
 
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(previousSession.runId)?.delivery?.status).toBe("pending");
     expect(peekSystemEvents(owner.controllerSessionKey)).toEqual(
       expect.arrayContaining([
         expect.stringContaining("left out results of 1 finished sub-agent."),
@@ -2504,7 +2515,7 @@ describe("killSubagentRunAdmin", () => {
     );
 
     const cfg = cfgWithSessionStore();
-    const { cleanup } = forceKillAdmittedSession({
+    const { receipt, cleanup } = forceKillAdmittedSession({
       context: forceKillTestContext(cfg),
       sessionKey: owner.controllerSessionKey,
       snapshot: admittedSessionSnapshot({
@@ -2517,6 +2528,7 @@ describe("killSubagentRunAdmin", () => {
     expect(command.signal.aborted).toBe(true);
     await cleanup;
 
+    expect(receipt).toMatchObject({ subagentsSignalled: 1, subagentsPending: 0 });
     expect(operation.abortSignal.aborted).toBe(false);
   });
 
