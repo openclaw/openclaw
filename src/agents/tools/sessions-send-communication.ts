@@ -98,7 +98,12 @@ export async function prepareSessionsSendCommunication(params: {
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
   const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
-  if (requireOwner && (!params.allowWorkerMessage || !params.target.entry)) {
+  if (requireOwner && !params.allowWorkerMessage) {
+    throw new SessionCommunicationDeniedError(
+      "This message was not sent. The trusted agent sends as the owner, which supports only mode followup or steer. Use one of them and omit the user field.",
+    );
+  }
+  if (requireOwner && !params.target.entry) {
     throw new SessionCommunicationDeniedError(asUserRefusal);
   }
   const run = caller?.operationalRunInstance;
