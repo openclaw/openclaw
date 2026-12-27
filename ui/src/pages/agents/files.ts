@@ -23,6 +23,7 @@ export type AgentFileOutcome =
 type AgentFileEditor = {
   workspace?: string;
   baseWorkspace?: string;
+  baseStale?: boolean;
   content?: string;
   draft?: string;
   draftSource?: AgentFileDraftSource;
@@ -66,6 +67,12 @@ export function hasAgentFileContent(
 }
 
 function matchesTextareaInput(baseline: string, input: string): boolean {
+  if (baseline === input) {
+    return true;
+  }
+  if (input.length > baseline.length || !baseline.includes("\r")) {
+    return false;
+  }
   let baselineOffset = 0;
   let inputOffset = 0;
   while (inputOffset < input.length) {
@@ -80,6 +87,20 @@ function matchesTextareaInput(baseline: string, input: string): boolean {
   return baselineOffset === baseline.length;
 }
 
+function matchesAgentFileBase(
+  file: AgentFileEditor,
+  input: string | undefined,
+  content = file.content,
+  workspace = file.baseWorkspace,
+): boolean {
+  return (
+    workspace !== undefined &&
+    workspace === file.workspace &&
+    content !== undefined &&
+    (file.draft === content || (input !== undefined && matchesTextareaInput(content, input)))
+  );
+}
+
 function agentFileDraftSource(content: string, pendingSeparator?: string): AgentFileDraftSource {
   return {
     content,
@@ -90,11 +111,7 @@ function agentFileDraftSource(content: string, pendingSeparator?: string): Agent
 
 function agentFileDraftFromInput(input: string, source: AgentFileDraftSource | undefined): string {
   const baseline = source?.content;
-  if (
-    baseline?.includes("\r") &&
-    input.length <= baseline.length &&
-    matchesTextareaInput(baseline, input)
-  ) {
+  if (baseline !== undefined && matchesTextareaInput(baseline, input)) {
     return baseline;
   }
   return source?.separator ? input.replaceAll("\n", source.separator) : input;
@@ -219,8 +236,15 @@ async function requestAgentFile(
       const rebasesDraft =
         resolution === "draft" ||
         !Object.hasOwn(file, "draft") ||
-        (file.workspace === res.workspace && file.draft === content) ||
-        (!saving && !isAgentFileDirty(file));
+        (saving
+          ? file.workspace === res.workspace && file.draft === content
+          : (!isAgentFileDirty(file) && state.agentFileConflict !== name) ||
+            matchesAgentFileBase(
+              file,
+              file.draft?.replace(/\r\n?/g, "\n"),
+              content,
+              res.workspace,
+            ));
       const rebasesVersion = saving || resolution !== undefined || rebasesDraft;
       const draftSource =
         rebasesDraft || saving
@@ -275,6 +299,11 @@ async function requestAgentFile(
         isRecord(err.details) &&
         err.details.type === "agent_file_conflict"
       ) {
+        const file = state.agentFileEditors[name];
+        state.agentFileEditors = {
+          ...state.agentFileEditors,
+          [name]: { ...file, baseStale: true },
+        };
         state.agentFileConflict = name;
       }
     }
@@ -489,8 +518,10 @@ export function createAgentFilePanel(
           }
           const file = state.agentFileEditors[name];
           const next = { ...file, draft: agentFileDraftFromInput(content, file?.draftSource) };
-          if (!isAgentFileDirty(next)) {
-            next.draftSource = agentFileDraftSource(next.draft);
+          const input = next.draftSource?.content === next.content ? undefined : content;
+          if (!next.baseStale && matchesAgentFileBase(next, input)) {
+            resetAgentFile(state, name);
+            return;
           }
           state.agentFileEditors = {
             ...state.agentFileEditors,

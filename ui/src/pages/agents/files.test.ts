@@ -198,6 +198,104 @@ describe("agent file requests", () => {
     },
   );
 
+  it.each([
+    ["refresh", "CRLF to LF", "a\r\nb", "a\nb", "\n"],
+    ["input", "CRLF to LF", "a\r\nb", "a\nb", "\n"],
+    ["refresh", "LF to mixed CRLF", "🦞\na\n\n", "🦞\r\na\r\n\r", "\r\n"],
+    ["input", "mixed CRLF to CR", "🦞\r\na\n\r", "🦞\ra\r\r", "\r"],
+    ["input after conflict", "CR to mixed LF", "a\rb\r\r", "a\nb\r\n\n", "\n"],
+  ])("adopts matching refreshed file bytes on %s (%s)", async (phase, _, original, raw, eol) => {
+    const name = "AGENTS.md";
+    const visible = original.replace(/\r\n?/g, "\n");
+    const server = phase === "refresh" ? "x" + raw : raw;
+    const request = vi.fn().mockResolvedValueOnce(fileResult(original, loadedHash));
+    const { actions, state, editor, startRefresh } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "x" + visible);
+    expect(isAgentFileDirty(editor())).toBe(true);
+    if (phase === "input after conflict") {
+      request.mockRejectedValueOnce(conflict());
+      expect(await actions.onFileSave(name)).toBe(false);
+      expect(state.agentFileConflict).toBe(name);
+    }
+
+    request.mockResolvedValueOnce(fileResult(server, currentHash));
+    expect(await (await startRefresh()).completion).toBe(true);
+    if (phase !== "refresh") {
+      expect(isAgentFileDirty(editor())).toBe(true);
+      expect(editor()?.version).toEqual({ hash: loadedHash });
+      actions.onFileDraftChange(name, visible);
+    }
+    expect(isAgentFileDirty(editor())).toBe(false);
+    expect(editor()).toMatchObject({
+      draft: server,
+      content: server,
+      draftSource: { content: server, separator: eol === "\n" ? undefined : eol },
+      version: { hash: currentHash },
+      workspace: "workspace",
+    });
+    expect(state.agentFileConflict).toBeNull();
+    expect((await state.agentFileOutcome)?.error).toBeUndefined();
+
+    const expected = "next" + eol + "line";
+    actions.onFileDraftChange(name, "next\nline");
+    request.mockResolvedValueOnce({ ok: true, ...fileResult(expected, writtenHash) });
+    expect(await actions.onFileSave(name)).toBe(true);
+    expect(request.mock.calls.at(-1)).toEqual(setCall(expected, { expectedHash: currentHash }));
+  });
+
+  it.each([
+    ["a visible match in another workspace", "xa\nb", "other"],
+    ["an extra terminal newline in the same workspace", "xa\nb\n", "workspace"],
+  ])("keeps the guarded draft and conflict for %s", async (_, raw, workspace) => {
+    const name = "AGENTS.md";
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("a\r\nb", loadedHash))
+      .mockRejectedValueOnce(conflict())
+      .mockResolvedValueOnce({ ...fileResult(raw, currentHash), workspace })
+      .mockRejectedValueOnce(conflict());
+    const { actions, state, editor, startRefresh } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "xa\nb");
+    expect(await actions.onFileSave(name)).toBe(false);
+    expect(await (await startRefresh()).completion).toBe(true);
+    expect(isAgentFileDirty(editor())).toBe(true);
+    actions.onFileDraftChange(name, "xa\nb");
+    expect(isAgentFileDirty(editor())).toBe(true);
+    expect(editor()).toMatchObject({
+      draft: "xa\r\nb",
+      content: raw,
+      workspace: "workspace",
+      version: { hash: loadedHash },
+    });
+    expect(state.agentFileConflict).toBe(name);
+    expect(await actions.onFileSave(name)).toBe(false);
+    expect(request.mock.calls.at(-1)).toEqual(setCall("xa\r\nb"));
+  });
+
+  it("keeps a write conflict when input matches a read from before the failed save", async () => {
+    const name = "AGENTS.md";
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("a\r\nb", loadedHash))
+      .mockResolvedValueOnce(fileResult("a\nb", writtenHash))
+      .mockRejectedValueOnce(conflict())
+      .mockRejectedValueOnce(conflict());
+    const { actions, state, editor, startRefresh } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "xa\nb");
+    expect(await (await startRefresh()).completion).toBe(true);
+    expect(await actions.onFileSave(name)).toBe(false);
+
+    actions.onFileDraftChange(name, "a\nb");
+    expect(isAgentFileDirty(editor())).toBe(true);
+    expect(state.agentFileConflict).toBe(name);
+    expect((await state.agentFileOutcome)?.error).toContain("changed since it was read");
+    expect(await actions.onFileSave(name)).toBe(false);
+    expect(request.mock.calls.at(-1)).toEqual(setCall("a\r\nb"));
+  });
+
   it.each([false, true])("refreshes inactive files (dirty: %s)", async (dirty) => {
     const name = "SOUL.md";
     const request = vi.fn().mockResolvedValue(fileResult("old"));
