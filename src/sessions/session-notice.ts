@@ -236,7 +236,7 @@ export async function postSessionNotice(
     try {
       const { appendAssistantMessageToSessionTranscript } =
         await import("../config/sessions/transcript.runtime.js");
-      retryableNoSend = false;
+      const unsentBeforeAppend = retryableNoSend;
       const appended = await appendAssistantMessageToSessionTranscript({
         agentId,
         sessionKey,
@@ -248,7 +248,11 @@ export async function postSessionNotice(
         deliveryMirror: marker,
         config,
         assertCurrent,
+        onCommitAttempt: () => {
+          retryableNoSend = false;
+        },
       });
+      retryableNoSend = unsentBeforeAppend && !appended.ok && appended.code === "session-rebound";
       rethrowRevocation();
       if (!appended.ok) {
         return { status: "failed", stage: "transcript", error: appended.reason };

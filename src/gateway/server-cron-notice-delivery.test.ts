@@ -627,6 +627,7 @@ it.each([
   "not dispatched",
   "partial",
   "retained",
+  "sent before rebound",
 ] as const)("settles owner renewal notices when the first post is %s", async (first) => {
   const detail = {
     kind: "missing-creator-channel",
@@ -659,6 +660,8 @@ it.each([
   using route = vi.spyOn(deliveryInfo, "extractDeliveryInfo");
   using batch = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
   using capture = vi.spyOn(cronJobTurnTarget, "captureCronJobTurnTarget");
+  const append = transcript.appendAssistantMessageToSessionTranscript;
+  using receipt = vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript");
   using hostCapture = vi.spyOn(sessionEventHandoff, "captureSessionEventTargetForHost");
   const beforePost =
     first === "origin unavailable" ||
@@ -699,29 +702,40 @@ it.each([
       deliveryContext: { channel: "telegram", to: "123" },
       threadId: undefined,
     });
+    if (first === "sent before rebound") {
+      receipt.mockImplementationOnce((params) =>
+        append({ ...params, expectedSessionId: "replaced" }),
+      );
+    }
     const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
       cause: new Error("channel not ready"),
     });
     const held = new OutboundDeliveryError("queued", { cause: refusal });
     held.queueCustody = "held";
     batch.mockResolvedValue(
-      first === "partial"
+      first === "sent before rebound"
         ? {
-            status: "partial_failed",
-            error: refusal,
-            sentBeforeError: true,
-            results: [],
+            status: "sent",
+            results: [{ channel: "telegram", messageId: "sent" }],
             receipt: { platformMessageIds: ["sent"], parts: [], sentAt: 0 },
           }
-        : {
-            status: "failed",
-            error:
-              first === "retained"
-                ? held
-                : first === "uncertain"
-                  ? new Error("lost response")
-                  : refusal,
-          },
+        : first === "partial"
+          ? {
+              status: "partial_failed",
+              error: refusal,
+              sentBeforeError: true,
+              results: [],
+              receipt: { platformMessageIds: ["sent"], parts: [], sentAt: 0 },
+            }
+          : {
+              status: "failed",
+              error:
+                first === "retained"
+                  ? held
+                  : first === "uncertain"
+                    ? new Error("lost response")
+                    : refusal,
+            },
     );
   }
   const run = async () => {
@@ -747,7 +761,18 @@ it.each([
     expect(await readProjectedMessages(SESSION)).toEqual([]);
   }
   route.mockRestore();
-  if (first === "uncertain" || first === "partial" || first === "retained") {
+  if (first === "sent before rebound") {
+    await expect(receipt.mock.results[0]?.value).resolves.toMatchObject({
+      ok: false,
+      code: "session-rebound",
+    });
+  }
+  if (
+    first === "uncertain" ||
+    first === "partial" ||
+    first === "retained" ||
+    first === "sent before rebound"
+  ) {
     await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
       deliveryUnknown: true,
     });
@@ -758,6 +783,7 @@ it.each([
     expect(send).not.toHaveBeenCalled();
     expect(enqueue).toHaveBeenCalledOnce();
     expect(post).toHaveBeenCalledOnce();
+    expect(batch).toHaveBeenCalledOnce();
     return;
   }
   await vi.waitFor(() => expect(status()).toBe("not-delivered"));
@@ -773,9 +799,15 @@ it.each([
   expect(await readProjectedMessages(SESSION)).toMatchObject([{ role: "assistant" }]);
 });
 
-it.each(["delivered", "unknown", "not-delivered"] as const)(
-  "settles a rejected recurring webhook from the %s owner post before deciding to retry",
-  async (outcome) => {
+it.each([
+  ["delivered", "committed"],
+  ["unknown", "lost acknowledgement"],
+  ["not-delivered", "lookup failed"],
+  ["not-delivered", "session changed before commit"],
+  ["not-delivered", "session changed at commit"],
+] as const)(
+  "settles a rejected recurring webhook from the %s owner post (%s)",
+  async (outcome, first) => {
     const url = "https://example.invalid/renewal";
     using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: new Response(null, { status: 400 }),
@@ -803,7 +835,22 @@ it.each(["delivered", "unknown", "not-delivered"] as const)(
       });
     }
     if (outcome === "not-delivered") {
-      post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
+      const persist = sessionAccessor.persistSessionTranscriptTurn;
+      receipt.mockImplementationOnce(async (params) => {
+        if (first === "lookup failed") {
+          using read = vi.spyOn(sessionReads, "withSessionEntryReadOnlyInWorker");
+          read.mockRejectedValueOnce(new Error("notice transcript lookup failed"));
+          return await append(params);
+        }
+        if (first === "session changed before commit") {
+          return append({ ...params, expectedSessionId: "replaced" });
+        }
+        using write = vi.spyOn(sessionAccessor, "persistSessionTranscriptTurn");
+        write.mockImplementationOnce((scope, options) =>
+          persist(scope, { ...options, expectedSessionId: "replaced" }),
+        );
+        return await append(params);
+      });
     }
     const state = () => context.cron.getJob(job.id)!.state;
     const run = async () => {
@@ -837,6 +884,15 @@ it.each(["delivered", "unknown", "not-delivered"] as const)(
       gate.resolve();
       await enqueue.mock.results[0]?.value;
       await waitForGatewayRootWorkIdle({});
+    }
+    if (outcome === "not-delivered") {
+      const refusal = receipt.mock.results[0]?.value;
+      if (first === "lookup failed") {
+        await expect(refusal).rejects.toThrow("notice transcript lookup failed");
+      } else {
+        await expect(refusal).resolves.toMatchObject({ ok: false, code: "session-rebound" });
+      }
+      expect(await readProjectedMessages(SESSION)).toEqual([]);
     }
     await vi.waitFor(() => expect(state().lastFailureNotificationDeliveryStatus).toBe(outcome));
     expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
@@ -876,7 +932,7 @@ it.each(["delivered", "unknown", "not-delivered"] as const)(
       expect(state().lastFailureNotificationDeliveryStatus).toBe("not-requested");
       expect(state().lastFailureNotificationDeliveryError).toBeUndefined();
     }
-    expect(receipt).toHaveBeenCalledOnce();
+    expect(receipt).toHaveBeenCalledTimes(attempts);
     expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
   },
 );
