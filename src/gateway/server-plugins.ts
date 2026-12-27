@@ -431,6 +431,7 @@ export async function loadGatewayPlugins(params: {
     expectedSourceDigests?: Readonly<Record<string, string>>;
   };
   loadModules?: boolean;
+  stagedArtifacts?: PluginLoadOptions["stagedArtifacts"];
   moduleRecoveries?: ReadonlyMap<string, PluginRuntimeRecovery>;
   prepareRegistrationFailureCleanup?: PluginLoadOptions["prepareRegistrationFailureCleanup"];
   env?: NodeJS.ProcessEnv;
@@ -502,6 +503,7 @@ export async function loadGatewayPlugins(params: {
           replacePluginIds: params.replacePluginIds ? [...params.replacePluginIds] : undefined,
           bundledCodeReloadPluginIds: resolveBundledCodeReloadPluginIds(params.pluginLifecycle),
           loadModules: params.loadModules,
+          stagedArtifacts: params.stagedArtifacts,
           moduleRecoveries: params.moduleRecoveries,
           prepareRegistrationFailureCleanup: params.prepareRegistrationFailureCleanup,
           manifestRegistry:

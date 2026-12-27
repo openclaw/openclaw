@@ -542,11 +542,15 @@ export function* loadRuntimePluginCandidate(params: {
       // The sync loader can resume this candidate before its worker returns.
       // Stop late results binding to a record even if module creation fails.
       moduleOwner.preparationClosed = true;
-      if (!cliMetadata) {
+      if (!cliMetadata && !params.options.stagedArtifacts?.capturing) {
         recordImportedPluginId(record.id);
       }
       state.pluginLoadAttemptCount++;
       params.logger.debug?.(`[plugins] loading ${record.id} from ${safeSource}`);
+    }
+    if (params.options.stagedArtifacts?.capturing) {
+      finish();
+      return;
     }
     const loadPluginModule = (source: string) =>
       restored ? restored.loadModule(source) : params.loadPluginModule(source, moduleOwner);
