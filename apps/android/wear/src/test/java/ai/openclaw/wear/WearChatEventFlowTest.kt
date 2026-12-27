@@ -711,6 +711,23 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun rosterRefreshKeepsTheEndedLiveTranscriptOnlyInItsOriginalChat() =
+    withFlow { flow ->
+      val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+      val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
+      state.value = flow.state.copy(realtimeTalk = WearRealtimeTalkSnapshot(conversation = earlier))
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(earlier, flow.state.realtimeTalk.conversation)
+
+      flow.setPhoneAgent("other")
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+    }
+
+  @Test
   fun displayedLiveRefusalSurvivesRediscoveryOnlyInTheOriginalChat() =
     withFlow { flow ->
       val refusal =

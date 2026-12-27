@@ -373,10 +373,15 @@ class WearRealtimeTalkControllerTest {
           },
         )
       val owner = testWearRealtimeOwner("watch-a", "attempt-a")
-      val start = async { controller.start(owner, "session-a", "de", lease = lease) { calls += "activated" } }
+      val start =
+        async {
+          controller.start(owner, "session-a", "de", lease = lease) { calls += "activated" }
+          calls += "returned"
+        }
       advanceTimeBy(8_000L)
       start.cancelAndJoin()
       assertFalse(controller.snapshot.value.active)
+      assertEquals(WearRealtimeTalkStatus.OFF, controller.snapshot.value.status)
       assertEquals(listOf("talk.session.create:15000"), calls)
       advanceTimeBy(1_000L)
       runCurrent()

@@ -247,14 +247,12 @@ internal fun WearUiState.retainTalkStartFor(
   phoneNodeId: String,
   connected: Boolean = true,
 ): WearUiState {
-  val recovery = recoverableTalkStart() ?: return this
   val target = selectedSession ?: sessionToRestore
-  val matches = connected && target != null && wearTranscriptRequestIsCurrent(target, session, phoneNodeId)
-  return copy(
-    realtimeTalk = if (matches) recovery else WearRealtimeTalkSnapshot(),
-    talkStartFailed = matches,
-    talkStartToRestore = recovery.takeIf { !connected && target?.gatewayRoute != null && target.phoneNodeId == phoneNodeId },
-  )
+  val recovery = recoverableTalkStart()
+  if (connected && target != null && wearTranscriptRequestIsCurrent(target, session, phoneNodeId)) {
+    return if (recovery == null) this else copy(realtimeTalk = recovery, talkStartFailed = true, talkStartToRestore = null)
+  }
+  return clearTalk(recovery?.takeIf { !connected && target?.gatewayRoute != null && target.phoneNodeId == phoneNodeId })
 }
 
 private fun WearUiState.clearReplyState(): WearUiState =
@@ -284,20 +282,23 @@ private fun WearUiState.withoutSessionRoster(): WearUiState =
     sessionToRestore = selectedSession ?: sessionToRestore,
   )
 
-private fun WearUiState.disconnected(): WearUiState =
-  withoutSessionRoster().clearReplyState().copy(
+private fun WearUiState.clearTalk(restore: WearRealtimeTalkSnapshot? = null): WearUiState =
+  copy(
     realtimeTalk = WearRealtimeTalkSnapshot(),
-    talkStartToRestore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null },
+    realtimePlaybackFailure = null,
+    talkStartToRestore = restore,
     talkStartFailed = false,
     talkBusy = false,
     talkStopping = false,
   )
 
+private fun WearUiState.disconnected(): WearUiState {
+  val restore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null }
+  return withoutSessionRoster().clearReplyState().clearTalk(restore)
+}
+
 private fun WearUiState.clearConversationContext(): WearUiState =
-  clearReplyState().clearSessionSearch().copy(
-    realtimeTalk = WearRealtimeTalkSnapshot(),
-    talkStartFailed = false,
-    talkStartToRestore = null,
+  clearReplyState().clearSessionSearch().clearTalk().copy(
     modelSearchQuery = null,
     modelSearchResults = emptyList(),
     messages = emptyList(),
@@ -1495,8 +1496,9 @@ internal class WearViewModel(
             return@launch
           }
           if (mutableState.value.selectedSession != previousSession) return@launch
-          val selectionChanged = selectedSession?.key != previousSession?.key || selectedSession?.gatewayRoute != previousSession?.gatewayRoute
-          if (selectionChanged) cancelPendingRealtimeTalkStart()
+          val selectionChanged =
+            if (previousSession == null) selectedSession != null else !wearTranscriptRequestIsCurrent(previousSession, selectedSession, sessionList.phoneNodeId)
+          if (selectionChanged) disconnectRealtimeTalk()
           if (status.connected) {
             sendAttemptTracker.retainForTarget(selectedSession?.key, sessionList.phoneNodeId, selectedSession?.gatewayRoute)
           } else {

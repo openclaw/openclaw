@@ -252,6 +252,7 @@ class WearSessionScopeTest {
         phoneNodeId = chat.phoneNodeId,
       )
     val off = applyWearGatewayControlStatus(active, status, enabled = false)
+    assertFalse(off.connected)
     assertFalse(off.talkStartFailed)
     assertEquals(WearRealtimeTalkSnapshot(), off.realtimeTalk)
     val on = applyWearGatewayControlStatus(off, status.copy(connected = true), enabled = true)

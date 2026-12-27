@@ -2384,7 +2384,7 @@ class NodeRuntime internal constructor(
         wearRealtimeTalkSnapshot.value.takeIf { it.attemptId == attemptId && it.active }
       }
     } finally {
-      if (!started && claim.newlyAcquired) app.wearRealtimeChannels.release(owner)
+      if (!started && claim.newlyAcquired) withContext(NonCancellable) { app.wearRealtimeChannels.release(owner) }
     }
   }
 

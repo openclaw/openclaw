@@ -196,6 +196,10 @@ internal class WearRealtimeTalkController(
           }
         } catch (err: Throwable) {
           synchronized(lifecycleStateLock) {
+            if (!caller.isActive) {
+              if (activeOwner == owner) resetLocked()
+              caller.ensureActive()
+            }
             if (!startIsStale()) {
               val rejection = (err as? GatewayRequestRejected)?.gatewayError
               val reason = rejection?.message?.removePrefix("Error: ").orEmpty()
@@ -248,6 +252,7 @@ internal class WearRealtimeTalkController(
             scope.launch { runCatching { lease.closeTalkSession(createdSessionId, TalkSessionCloseDisposition.Abort) } }
           }
         }
+        caller.ensureActive()
         return@withLock false
       }
       onSessionActivated()
