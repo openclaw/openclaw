@@ -394,7 +394,9 @@ function validateJournalSnapshot(journal: WorkerWorkspaceReconciliationJournal):
   }
 }
 
-async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): Promise<Uint8Array> {
+async function createWorkspaceRecoveryPatch(
+  params: WorkspaceRecoveryContext,
+): Promise<{ patch: Uint8Array; cutOffAdditions: string[] }> {
   return await withWorkspaceGitDirectory("recovery", async (temporary) => {
     await requireGit(temporary, ["init", "--quiet", "--object-format=sha1"]);
     await requireGit(temporary, ["index-pack", "--stdin"], params.journal.basePack);
@@ -411,6 +413,7 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
       }
     }
     const actualEntries: WorkerWorkspaceManifestEntry[] = [];
+    const cutOffAdditions: string[] = [];
     const actualNodes = await readWorkspaceNodes(params.root, [...paths]);
     for (const entryPath of [...paths].toSorted()) {
       const actual = actualNodes.get(entryPath);
@@ -428,6 +431,15 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
       }
       if (appliedEntry && sameEntry(actual, appliedEntry)) {
         actualEntries.push(appliedEntry);
+        continue;
+      }
+      if (
+        !baseEntry &&
+        appliedEntry?.type === "file" &&
+        actual.type === "file" &&
+        actual.size < appliedEntry.size
+      ) {
+        cutOffAdditions.push(entryPath);
         continue;
       }
       const isJournalDirectory =
@@ -463,7 +475,10 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
           source: { root: temporary, tree: params.journal.baseTree },
         })
       : params.journal.baseTree;
-    return await readWorkspacePatch(temporary, actualTree, recoveryBaseTree);
+    return {
+      patch: await readWorkspacePatch(temporary, actualTree, recoveryBaseTree),
+      cutOffAdditions,
+    };
   });
 }
 
@@ -697,7 +712,7 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
     return;
   } catch {}
   await assertWorkspaceRecoveryDirectoriesRecoverable(recovery);
-  const recoveryPatch = await createWorkspaceRecoveryPatch(recovery);
+  const { patch: recoveryPatch, cutOffAdditions } = await createWorkspaceRecoveryPatch(recovery);
   await prepareNonDirectoryTargets(
     root,
     journal.baseEntries,
@@ -706,6 +721,14 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
     params.buildCacheInputs !== undefined,
   );
   await applyWorkspacePatch({ root, patch: recoveryPatch, assertCurrent: params.assertCurrent });
+  if (cutOffAdditions.length > 0) {
+    const workspaceRoot = await openFsSafeRoot(root, {
+      assertBeforeMutation: params.assertCurrent,
+    });
+    for (const entryPath of cutOffAdditions) {
+      await workspaceRoot.remove(entryPath);
+    }
+  }
   await restoreWorkspaceJournalDirectories(recovery);
   await assertWorkspaceRecoveryBase(recovery);
 }

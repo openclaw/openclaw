@@ -367,6 +367,28 @@ describe("worker workspace reconciliation recovery", () => {
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
   });
 
+  it("removes a file the save added and the disk cut off, but refuses an existing one", async () => {
+    await gitInit(local);
+    await writeWorkspaceFiles(local, { "kept.txt": "base kept" });
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, {
+      "kept.txt": "new kept, much longer",
+      "added.bin": "new file, much longer",
+    });
+    const journal = await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "added.bin"), "new file");
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expectWorkspaceFiles(local, { "kept.txt": "base kept" });
+    await expect(fs.access(path.join(local, "added.bin"))).rejects.toThrow();
+
+    await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "kept.txt"), "new kept");
+    await expect(
+      recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
+    ).rejects.toThrow("workspace changed while cloud recovery was pending: kept.txt");
+  });
+
   it.each(["before", "after"])("keeps a file shortened %s the save writes it", async (moment) => {
     await gitInit(local);
     await writeWorkspaceFiles(local, { "b.txt": "old b" });
