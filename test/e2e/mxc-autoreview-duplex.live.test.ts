@@ -19,6 +19,7 @@ import {
   withPluginCache,
 } from "../../src/plugins/plugin-cache.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
+import * as brokerHost from "../../src/process/spawn-broker/host.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -41,6 +42,11 @@ import {
   seedGitWorkspace,
   setupMxcWorkspace,
 } from "./mxc-autoreview.test-support.js";
+import {
+  identifyFixtureOwners,
+  inspectFixtureCaptureRoots,
+  inspectWindowsCaptureHolder,
+} from "./mxc-capture-owner.test-support.js";
 
 const state = useSandboxRegistryState("mxc-autoreview-duplex-");
 const api = "openai-completions";
@@ -48,6 +54,8 @@ const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
 const enabled = parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true;
 const installBudgetMs = 420_000;
+let identities: Awaited<ReturnType<typeof identifyFixtureOwners>> = [];
+let observedBrokers: () => ReturnType<typeof brokerHost.createAttachmentBrokerHost>[] = () => [];
 
 // The registry fixture owns removal in afterEach. A Windows recursive rm error reports
 // only its top directory, so classify survivors after that failure and keep the original error.
@@ -136,6 +144,20 @@ afterAll(async () => {
     }
   }
   console.error("[mxc-autoreview] fixture cleanup residuals", JSON.stringify(counts));
+  if (
+    !counts.capped &&
+    !counts.unreadable &&
+    !counts.links &&
+    counts.files === 2 &&
+    counts.sqliteLayout.captureOwner === 2 &&
+    counts.sqliteRole.database === 1 &&
+    counts.sqliteRole.journal === 1
+  ) {
+    const roles = await inspectWindowsCaptureHolder(state.root, identities).catch(() => ({
+      status: "unavailable",
+    }));
+    console.error("[mxc-autoreview] capture holder observation", JSON.stringify(roles));
+  }
 });
 let prepared: {
   external: string;
@@ -149,6 +171,9 @@ beforeEach(async () => {
     return undefined;
   }
   expect(process.platform).toBe("win32");
+  const brokers = vi.spyOn(brokerHost, "createAttachmentBrokerHost");
+  observedBrokers = () =>
+    brokers.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : []));
   if (!externalSkill || !path.isAbsolute(externalSkill)) {
     throw new Error(
       "Set OPENCLAW_E2E_AUTOREVIEW_SKILL to the absolute exported Windows skill directory.",
@@ -192,6 +217,7 @@ beforeEach(async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
     await fs.writeFile(configFile, JSON.stringify(initialConfig));
     await installMxcCandidate(state.root, state.make("mxc-release-archive-"), signal);
+    await logCaptureRoots("after installer readback");
     expect(unexpectedRequest).not.toHaveBeenCalled();
     server.off("request", unexpectedRequest);
     prepared = { external, workspace, server, provider };
@@ -201,6 +227,14 @@ beforeEach(async () => {
   }
   return () => closeHttpServer(server);
 }, installBudgetMs + 10_000);
+
+async function logCaptureRoots(stage: string) {
+  const counts = await inspectFixtureCaptureRoots(state.root).then(
+    ({ counts }) => counts,
+    () => ({ status: "unavailable" }),
+  );
+  console.info(`[mxc-autoreview] capture generations ${stage}`, JSON.stringify(counts));
+}
 
 function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<void>) {
   return async () => {
@@ -216,7 +250,24 @@ function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<vo
     resources.defer(() => closeOpenClawAgentDatabasesAsync(state.root));
     const cache = createPluginCache();
     resources.defer(async () => {
+      const before = cache.instances.size;
+      await logCaptureRoots("before cache retirement");
       const result = await retirePluginCache(cache, undefined, { waitForSettlement: true });
+      const brokers = observedBrokers();
+      identities = await identifyFixtureOwners(brokers).catch(() => []);
+      await logCaptureRoots("after resource retirement");
+      console.info(
+        "[mxc-autoreview] fixture cache retirement",
+        JSON.stringify({
+          before,
+          remaining: cache.instances.size,
+          failures: result.failures.length,
+          observedBrokers: brokers.length,
+          brokersWithClaims: brokers.filter((broker) => broker.hasOpenNativeResourceClaims).length,
+          identifiedBrokers: identities.filter((owner) => owner.role === "broker").length,
+          identifiedFixture: identities.some((owner) => owner.role === "fixture"),
+        }),
+      );
       if (result.failures.length > 0) {
         throw new Error(
           `Reviewer fixture plugin cache retirement failed for ${result.failures.length} resources.`,
@@ -244,6 +295,7 @@ it.runIf(enabled)(
     let wireFailure: Error | undefined;
     let calls = 0;
     let delivered = 0;
+    const requests = { allowed: 0, denied: 0, revoked: 0, interrupted: 0 };
     async function serveReview(req: IncomingMessage, res: ServerResponse) {
       try {
         requireReviewerCheck(req.method === "POST", "HTTP method");
@@ -492,6 +544,7 @@ it.runIf(enabled)(
         throw wireFailure;
       }
       expect(calls - before).toBe(phase === "denied" ? 0 : 1);
+      requests[phase] = calls - before;
       expect(delivered).toBe(1);
       expect(await fs.readFile(source, "utf8")).toBe(base);
       await assertNoPublishedFiles();
@@ -499,6 +552,7 @@ it.runIf(enabled)(
     const helpers = specs.mock.calls.map(([spec]) => spec.argv?.slice(1, 3));
     expect(helpers.filter((args) => args?.join(" ") === "guest stream-v1")).toHaveLength(4);
     expect(helpers.filter((args) => args?.join(" ") === "guest verify-stream-v1")).toHaveLength(4);
+    let removedDirectories = 0;
     for (const value of specs.mock.results) {
       if (value.type !== "return") {
         continue;
@@ -509,8 +563,18 @@ it.runIf(enabled)(
       };
       for (const directory of [token.payloadDir, token.sandboxTempDir]) {
         await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+        removedDirectories++;
       }
     }
+    console.info(
+      "[mxc-autoreview] caller qualification",
+      JSON.stringify({
+        stagedFinding: "discount.js:3",
+        requests,
+        delivered,
+        removedDirectories,
+      }),
+    );
   }),
   420_000,
 );

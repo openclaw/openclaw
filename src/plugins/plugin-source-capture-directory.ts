@@ -94,6 +94,18 @@ export {
   retainPluginNativeCapturePath,
 };
 
+// The qualification fixture observes only its own canonical generation. A missing
+// local instance leaves custody in another process unclassified.
+export function inspectLocalPluginCaptureForTest(root: string) {
+  const instance = [...instances.values()].find((candidate) => candidate.root === root);
+  return {
+    owned: ownedRoots.has(root),
+    retained: isPluginSourceCaptureRetained(root),
+    references: instance?.references.size ?? 0,
+    pendingNative: instance?.pendingNative.size ?? 0,
+  };
+}
+
 function retireInstanceForExit(key: string, instance: Instance): void {
   try {
     const root = retireInstance(key, instance);
