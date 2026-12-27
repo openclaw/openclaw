@@ -26,6 +26,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import time
           from urllib.error import HTTPError, URLError
           from urllib.parse import quote
           from urllib.request import Request, urlopen
@@ -109,7 +110,7 @@ jobs:
               raise SystemExit("COPILOT_DISPATCH_TOKEN is missing; configure an eligible user token.")
 
           repository = github(api, read_token)
-          result = github(f"{issue_path}/assignees", token, {
+          github(f"{issue_path}/assignees", token, {
               "assignees": [BOT],
               "agent_assignment": {
                   "target_repo": repo,
@@ -124,7 +125,16 @@ jobs:
                   ),
               },
           })
-          if not any(is_copilot(assignee) for assignee in result.get("assignees", [])):
+          # The assignees list in the POST response can lag behind the actual
+          # assignment, so re-read the issue for a few seconds before giving up.
+          confirmed = False
+          for _ in range(10):
+              assigned = github(issue_path, read_token).get("assignees", [])
+              if any(is_copilot(assignee) for assignee in assigned):
+                  confirmed = True
+                  break
+              time.sleep(1)
+          if not confirmed:
               raise SystemExit("GitHub did not confirm Copilot assignment; check entitlement and authorization.")
           print(f"Copilot assignment confirmed for issue #{number}.")
           PY
