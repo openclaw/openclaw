@@ -411,8 +411,8 @@ describe("server-channels auto restart", () => {
         new Promise<void>((resolve) => {
           setTimeout(resolve, stableChannelRunMs + 1_000);
         });
-      const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
-        attemptsAtStart.push(ctx.getStatus().reconnectAttempts ?? 0);
+      const startAccount = vi.fn(async () => {
+        attemptsAtStart.push(readAccount(manager)?.reconnectAttempts ?? 0);
         if (delayedPhase === "run" && attemptsAtStart.length === 3) {
           await delay();
           throw new Error("stable run ended");
@@ -1240,34 +1240,60 @@ describe("server-channels auto restart", () => {
     expect(healthOf(readAccount(manager)).reason).not.toBe("terminal-disconnect");
   });
 
-  it("does not mistake a supervisor restart for a terminal channel retry", async () => {
-    const attemptsAtStart: number[] = [];
-    const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
-      attemptsAtStart.push(ctx.getStatus().reconnectAttempts ?? 0);
-      if (attemptsAtStart.length === 1) {
-        throw new Error("initial disconnect");
+  it.each([
+    { update: "omitted", counts: [], expected: 0 },
+    { update: "snapshot", counts: [], expected: 0 },
+    { update: "explicit", counts: [1], expected: 1 },
+    { update: "reset", counts: [1, 0], expected: 0 },
+  ])(
+    "keeps terminal retries separate from supervisor restarts with $update updates",
+    async ({ update, counts, expected }) => {
+      const attemptsAtStart: number[] = [];
+      let attemptsAfterEcho: number | undefined;
+      const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
+        attemptsAtStart.push(readAccount(manager)?.reconnectAttempts ?? 0);
+        if (attemptsAtStart.length === 1) {
+          throw new Error("initial disconnect");
+        }
+        if (update === "omitted") {
+          ctx.setStatus({ accountId: ctx.accountId, terminalDisconnect: true });
+          return;
+        }
+        ctx.setStatus({ ...ctx.getStatus(), running: true, lifecycle: "ready" });
+        attemptsAfterEcho = readAccount(manager)?.reconnectAttempts;
+        for (const reconnectAttempts of counts) {
+          ctx.setStatus({ accountId: ctx.accountId, reconnectAttempts });
+        }
+        ctx.setStatus({ ...ctx.getStatus(), terminalDisconnect: true, lifecycle: "blocked" });
+        ctx.setStatus({ ...ctx.getStatus(), running: false, lifecycle: "stopped" });
+      });
+      const manager = setupChannel({ startAccount });
+
+      await manager.startChannels();
+      await vi.advanceTimersByTimeAsync(20);
+
+      expect(attemptsAtStart).toEqual([0, 1]);
+      if (update !== "omitted") {
+        expect(attemptsAfterEcho).toBe(1);
       }
-      ctx.setStatus({ accountId: ctx.accountId, terminalDisconnect: true });
-    });
-    const manager = setupChannel({ startAccount });
-
-    await manager.startChannels();
-    await vi.advanceTimersByTimeAsync(20);
-
-    expect(attemptsAtStart).toEqual([0, 1]);
-    expect(readAccount(manager)).toMatchObject({
-      running: false,
-      terminalDisconnect: true,
-      restartPending: false,
-      reconnectAttempts: 0,
-    });
-  });
+      expect(readAccount(manager)).toMatchObject({
+        running: false,
+        terminalDisconnect: true,
+        restartPending: false,
+        reconnectAttempts: expected,
+      });
+    },
+  );
 
   it("does not restart when a timed-out recovery stop settles as terminal before a start request", async () => {
     const releaseFirstTask = createDeferred();
     const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
       await releaseFirstTask.promise;
-      ctx.setStatus({ accountId: DEFAULT_ACCOUNT_ID, terminalDisconnect: true });
+      ctx.setStatus({
+        accountId: DEFAULT_ACCOUNT_ID,
+        reconnectAttempts: 8,
+        terminalDisconnect: true,
+      });
     });
     const manager = setupChannel({ startAccount });
 
@@ -1314,6 +1340,7 @@ describe("server-channels auto restart", () => {
             emitLateStatus = () =>
               ctx.setStatus({
                 accountId: DEFAULT_ACCOUNT_ID,
+                reconnectAttempts: 9,
                 connected: true,
                 lastError: null,
               });

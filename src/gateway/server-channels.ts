@@ -709,6 +709,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                     () =>
                       startAccount({
                         ...accountContext,
+                        getStatus: getTaskStatus,
                         setStatus: setTaskStatus,
                         invalidateDirectoryCache: () =>
                           resetDirectoryCache({ cfg, channel: channelId, accountId: id }),
@@ -841,6 +842,15 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 releaseRouteHandoff(store, id, routeHandoff);
               }
             });
+          function getTaskStatus(): ChannelAccountSnapshot {
+            const status = accountContext.getStatus();
+            if (!status.reconnectAttempts || taskReconnectAttempts !== undefined) {
+              return status;
+            }
+            const taskStatus = { ...status };
+            delete taskStatus.reconnectAttempts;
+            return taskStatus;
+          }
           function setTaskStatus(patch: ChannelAccountSnapshot) {
             if (!isCurrentTask()) {
               return getRuntime(channelId, id);
@@ -848,8 +858,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             const safePatch = abort.signal.aborted
               ? sanitizeAbortedTaskStatusPatch(patch, getRuntime(channelId, id))
               : patch;
-            // The initial count belongs to the supervisor. Only this task's own
-            // count should survive clearing restart state on a terminal exit.
             if (Object.hasOwn(safePatch, "reconnectAttempts")) {
               taskReconnectAttempts = safePatch.reconnectAttempts;
             }
