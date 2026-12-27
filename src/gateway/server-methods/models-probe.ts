@@ -1,8 +1,10 @@
+import path from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   ErrorCodes,
   errorShape,
   type ModelsProbeResult,
+  validateModelsProbeBatchParams,
   validateModelsProbeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -17,7 +19,7 @@ import { resolveChatModelRefs } from "../../commands/models/list.probe.models.js
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -53,6 +55,10 @@ function safeProbeError(status: AuthProbeStatus): string | undefined {
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
   excluded_by_auth_order:
     "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
+  model_not_confirmed:
+    "The provider did not confirm that the checked model replied. Check the model and provider settings, then retry.",
+  no_visible_text:
+    "The provider returned no visible text. If you set a token limit for this check, raise or remove it, then retry.",
   usage_limit_reached:
     "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
   missing_credential:
@@ -99,6 +105,15 @@ function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
   );
 }
 
+function broadcastSetupKeyRecovered(context: GatewayRequestContext, agentId: string): void {
+  broadcastChatMetadataChanged(context, {
+    agentId,
+    authChanged: true,
+    modelCatalogChanged: true,
+    commandsChanged: false,
+  });
+}
+
 function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsProbeResult {
   const status = selectRollupStatus(results);
   const statusResults = results.filter((result) => result.status === status);
@@ -108,7 +123,10 @@ function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsPro
     .toSorted((left, right) => left - right)[0];
   const reason = statusResults[0]?.reasonCode;
   const error =
-    (reason === "excluded_by_auth_order" || reason === "usage_limit_reached") &&
+    (reason === "excluded_by_auth_order" ||
+      reason === "model_not_confirmed" ||
+      reason === "no_visible_text" ||
+      reason === "usage_limit_reached") &&
     results.every((result) => result.reasonCode === reason)
       ? PROBE_REASON_MESSAGES[reason]
       : safeProbeError(status);
@@ -131,6 +149,59 @@ function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsPro
 }
 
 export const modelsProbeHandlers: GatewayRequestHandlers = {
+  "models.probeBatch": async ({ params, respond, context }) => {
+    if (!assertValidParams(params, validateModelsProbeBatchParams, "models.probeBatch", respond)) {
+      return;
+    }
+    const { agentId: requestedAgentId, agentDir, providers, modelCandidates, ...options } = params;
+    try {
+      const cfg = context.getRuntimeConfig();
+      const scope = resolveModelAuthAgentScope(cfg, requestedAgentId);
+      if (!scope.ok) {
+        respond(false, undefined, scope.error);
+        return;
+      }
+      if (path.resolve(agentDir) !== path.resolve(scope.agentDir)) {
+        const details = { agentDir: scope.agentDir };
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "The Gateway uses another sign-in folder.", {
+            details,
+          }),
+        );
+        return;
+      }
+      const summary = await runAuthProbes({
+        cfg,
+        agentId: scope.agentId,
+        agentDir: scope.agentDir,
+        workspaceDir: resolveAgentWorkspaceDir(cfg, scope.agentId),
+        providers,
+        modelCandidates,
+        onSetupKeyRecovered: () => broadcastSetupKeyRecovered(context, scope.agentId),
+        options,
+      });
+      const results = summary.results.map((result) => ({
+        ...result,
+        error: safeProbeTargetError(result),
+      }));
+      respond(true, { ...summary, results }, undefined);
+    } catch (error) {
+      context.logGateway.warn("Model connection check failed.", {
+        event: "models_probe_failed",
+        error: redactAuthProbeError(formatForLog(error)),
+      });
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "The Gateway could not run the check. Run openclaw logs to see why, then retry.",
+        ),
+      );
+    }
+  },
   "models.probe": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateModelsProbeParams, "models.probe", respond)) {
       return;
@@ -164,13 +235,7 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         workspaceDir,
         providers: [provider],
         modelCandidates: resolveChatModelRefs(cfg, scope.agentId),
-        onSetupKeyRecovered: () =>
-          broadcastChatMetadataChanged(context, {
-            agentId: scope.agentId,
-            authChanged: true,
-            modelCatalogChanged: true,
-            commandsChanged: false,
-          }),
+        onSetupKeyRecovered: () => broadcastSetupKeyRecovered(context, scope.agentId),
         options: {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),

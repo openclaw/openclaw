@@ -156,6 +156,18 @@ export const ModelsProbeParamsSchema = closedObject({
   agentId: Type.Optional(Type.String()),
 });
 
+export const ModelsProbeBatchParamsSchema = closedObject({
+  agentId: NonEmptyString,
+  agentDir: NonEmptyString,
+  providers: Type.Array(NonEmptyString),
+  modelCandidates: Type.Array(NonEmptyString),
+  provider: Type.Optional(NonEmptyString),
+  profileIds: Type.Optional(Type.Array(NonEmptyString)),
+  timeoutMs: Type.Number({ exclusiveMinimum: 0 }),
+  concurrency: Type.Integer({ minimum: 1 }),
+  maxTokens: Type.Optional(Type.Integer({ minimum: 1 })),
+});
+
 export const AuthProbeStatusSchema = Type.Union([
   Type.Literal("skipped"),
   Type.Literal("ok"),
@@ -684,6 +696,7 @@ export type AgentsDeleteParams = Static<typeof AgentsDeleteParamsSchema>;
 export type AgentsDeleteResult = Static<typeof AgentsDeleteResultSchema>;
 export type AgentsListResult = Static<typeof AgentsListResultSchema>;
 export type AuthProbeStatus = Static<typeof AuthProbeStatusSchema>;
+export type ModelsProbeBatchParams = Static<typeof ModelsProbeBatchParamsSchema>;
 export type ModelsProbeParams = Static<typeof ModelsProbeParamsSchema>;
 export type ModelsProbeTargetResult = Static<typeof ModelsProbeTargetResultSchema>;
 export type ModelsProbeResult = Static<typeof ModelsProbeResultSchema>;

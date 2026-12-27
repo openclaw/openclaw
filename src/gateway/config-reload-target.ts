@@ -332,7 +332,7 @@ export function resolveConfigReloadDelta(
       },
     );
     if (plan.reloadPlugins || plan.restartGateway || changedPaths.length === 0) {
-      return plan;
+      return { plan, pluginUpdateRequired: plan.reloadPlugins };
     }
     const previousIds = await planGatewayPluginIds(currentConfig, currentCompareConfig);
     const nextIds = await planGatewayPluginIds(nextConfig, nextCompareConfig);
@@ -344,7 +344,7 @@ export function resolveConfigReloadDelta(
       plan.reloadPlugins = true;
       plan.reloadPluginIds = new Set([...(plan.reloadPluginIds ?? []), ...movedIds]);
     }
-    return plan;
+    return { plan, pluginUpdateRequired: false };
   };
   return { changedPaths, buildPlan };
 }

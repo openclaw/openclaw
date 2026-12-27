@@ -249,6 +249,40 @@ describe("inherited auth-profile usage persistence", () => {
     expect(loadPersistedAuthProfileStore(childAgentDir)?.usageStats?.[PRIMARY_ID]).toBeUndefined();
   });
 
+  it("settles after the checked account renews its token, but not after an account swap", async () => {
+    const oauth = {
+      type: "oauth" as const,
+      provider: "openai",
+      accountId: "checked-account",
+      access: "synthetic-access",
+      refresh: "synthetic-refresh",
+      expires: Date.now() + 60_000,
+    };
+    const usageStats = {
+      [PRIMARY_ID]: {
+        cooldownModel: "checked",
+        cooldownReason: "rate_limit" as const,
+        cooldownUntil: Date.now() + 3_600_000,
+      },
+    };
+    const write = (profile: typeof oauth) =>
+      writeMainStore({ version: 1, profiles: { [PRIMARY_ID]: profile }, usageStats });
+    write(oauth);
+    const probe = prepareAuthProfileModelProbe({
+      store: ensureAuthProfileStore(childAgentDir),
+      agentDir: childAgentDir,
+      profileId: PRIMARY_ID,
+      modelId: "checked",
+    });
+    assert("settle" in probe, "expected the selected model cooldown to be recoverable");
+    write({ ...oauth, accountId: "other-account", access: "synthetic-other" });
+    await expect(probe.settle()).rejects.toThrow("changed during the check");
+    write({ ...oauth, access: "synthetic-renewed", refresh: "synthetic-renewed-refresh" });
+    await probe.settle();
+    const saved = loadPersistedAuthProfileStore(mainAgentDir)!;
+    expect(isProfileInCooldown(saved, PRIMARY_ID, undefined, "checked")).toBe(false);
+  });
+
   it("retains shared provider floors after an owner reload without cooling sibling models", async () => {
     const profileId = "anthropic:limited";
     const modelId = "checked";

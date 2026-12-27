@@ -86,6 +86,35 @@ beforeEach(() => {
   mocks.runAuthProbes.mockResolvedValue(summary([]));
 });
 
+it("checks the CLI's models only in the sign-in folder the Gateway uses", async () => {
+  const batch = expectDefined(
+    modelsProbeHandlers["models.probeBatch"],
+    "models.probeBatch handler",
+  );
+  const failed = target({ model: "openai/gpt-5.5", profileId: "openai:work", status: "auth" });
+  mocks.runAuthProbes.mockResolvedValue(summary([{ ...failed, error: "rejected private-detail" }]));
+  const options = { timeoutMs: 1.5, concurrency: 1, maxTokens: 1, profileIds: ["openai:work"] };
+  const selection = { providers: ["openai"], modelCandidates: ["openai/gpt-5.5"] };
+  const check = async (agentDir: string) => {
+    const respond = vi.fn();
+    const params = { agentId: "writer", agentDir, ...selection, ...options };
+    await batch({
+      req: { type: "req", id: "batch-1", method: "models.probeBatch", params },
+      params,
+      client: null,
+      isWebchatConnect: () => false,
+      respond,
+      context: { getRuntimeConfig: () => ({}), logGateway: { warn: vi.fn() } } as never,
+    } as GatewayRequestHandlerOptions);
+    return respond;
+  };
+  expectFailure(await check("/tmp/agent-saved"), { details: { agentDir: "/tmp/agent-writer" } });
+  expect(mocks.runAuthProbes).not.toHaveBeenCalled();
+  const respond = await check("/tmp/agent-writer");
+  expectProbe({ agentDir: "/tmp/agent-writer", ...selection, options });
+  expectSuccess(respond, { results: [{ ...failed, error: "Authentication failed." }] });
+});
+
 it("rejects invalid parameters before running a probe", async () => {
   const { respond } = await probe({ provider: "openai", extra: true });
   expectFailure(respond, { code: "INVALID_REQUEST" });
@@ -229,6 +258,11 @@ it.each([
     "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
   ],
   ["rate_limit", undefined, "The provider rate limit was reached."],
+  [
+    "format",
+    "no_visible_text",
+    "The provider returned no visible text. If you set a token limit for this check, raise or remove it, then retry.",
+  ],
 ] as const)("reports safe %s guidance for %s", async (status, reasonCode, error) => {
   mocks.runAuthProbes.mockResolvedValue(
     summary([target({ status, reasonCode, error: "private diagnostic" })]),

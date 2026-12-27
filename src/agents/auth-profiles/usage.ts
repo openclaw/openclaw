@@ -28,6 +28,7 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
+import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "./oauth-identity.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -202,8 +203,14 @@ export function prepareAuthProfileModelProbe(params: {
       const updated = await updateOwnedAuthProfileUsage(store, profileId, {
         agentDir,
         updater(current) {
+          const stored = current.profiles[profileId];
+          const refreshed =
+            credential.type === "oauth" &&
+            stored?.type === "oauth" &&
+            hasOAuthIdentity(credential) &&
+            isSafeToCopyOAuthIdentity(credential, stored);
           if (
-            !isDeepStrictEqual(current.profiles[profileId], credential) ||
+            (!refreshed && !isDeepStrictEqual(stored, credential)) ||
             !isDeepStrictEqual(current.usageStats?.[profileId], stats)
           ) {
             throw new Error("The checked account or its cooldown changed during the check.");

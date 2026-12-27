@@ -12,6 +12,7 @@ import { isPlainObject } from "../infra/plain-object.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { shortenHomePath } from "../utils.js";
 import { getAtPath } from "./config-cli-path.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import type { OwnerRequest } from "./local-state-owner.js";
 
 const MAX_REPLACE_PATHS = 256;
@@ -194,17 +195,25 @@ function buildConfigOwnerPatch(
   };
 }
 
-export async function bindConfigOwner(requestOwner: OwnerRequest, env: NodeJS.ProcessEnv) {
+export async function requireSelectedConfigOwner(
+  requestOwner: OwnerRequest,
+  env: NodeJS.ProcessEnv,
+) {
   const current = await requestOwner<{ hash?: unknown; path?: unknown; config?: unknown }>(
     "config.get",
     {},
   );
   const selected = resolveConfigPath(env);
   if (typeof current.path !== "string" || identity(current.path) !== identity(selected)) {
-    throw new Error(
+    throwExpectedCliError(
       `The running Gateway owns this state directory but uses config file ${typeof current.path === "string" ? shortenHomePath(current.path) : "<unknown>"}, not ${shortenHomePath(selected)}. Nothing was sent and no settings were saved. Rerun with the Gateway's config path, or stop the Gateway through its service owner and rerun this exact command.`,
     );
   }
+  return current;
+}
+
+export async function bindConfigOwner(requestOwner: OwnerRequest, env: NodeJS.ProcessEnv) {
+  const current = await requireSelectedConfigOwner(requestOwner, env);
   if (!getDatabaseEngineSelection()) {
     const { readConfigSnapshotForEngineSelection } =
       await import("../commands/config-preflight-snapshot.js");

@@ -101,7 +101,7 @@ import {
   formatProviderAuthProfileCounts,
 } from "./list.auth-overview.js";
 import { groupByProvider, isRich } from "./list.format.js";
-import type { runAuthProbes } from "./list.probe.js";
+import type { AuthProbeSummary } from "./list.probe.js";
 import { formatStatusUtilityModel, resolveStatusUtilityModel } from "./list.status-utility.js";
 import type {
   ModelsStatusOptions,
@@ -229,7 +229,8 @@ async function runModelsStatusCommand(
   opts: ModelsStatusOptions,
   runtime: RuntimeEnv,
   signal?: AbortSignal,
-) {
+  probeSummary?: AuthProbeSummary,
+): Promise<void> {
   ensureFlagCompatibility(opts);
   if (opts.plain && opts.probe) {
     throwExpectedCliError("--probe cannot be used with --plain output.");
@@ -252,7 +253,7 @@ async function runModelsStatusCommand(
     kind: "read",
   });
   const gatewayCatalog = await readModelCatalog(cfg, workspaceAgentId, signal);
-  for (const warning of getModelCatalogWarnings(gatewayCatalog)) {
+  for (const warning of probeSummary ? [] : getModelCatalogWarnings(gatewayCatalog)) {
     runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
   }
   const agentId = explicitAgentId ? workspaceAgentId : undefined;
@@ -976,13 +977,12 @@ async function runModelsStatusCommand(
           ? undefined
           : parseProbeOption(opts.probeMaxTokens, "--probe-max-tokens", 1, "integer");
 
-      let probeSummary: Awaited<ReturnType<typeof runAuthProbes>> | undefined;
-      if (opts.probe) {
+      if (opts.probe && !probeSummary) {
         const [{ withProgressTotals }, { runAuthProbes }] = await Promise.all([
           import("../../cli/progress.js"),
           listProbeRuntimeLoader.load(),
         ]);
-        probeSummary = await withProgressTotals(
+        const summary = await withProgressTotals(
           { label: "Checking auth profiles…", total: 1 },
           async (update) => {
             return await runAuthProbes({
@@ -1004,6 +1004,7 @@ async function runModelsStatusCommand(
             });
           },
         );
+        return await runModelsStatusCommand(opts, runtime, signal, summary);
       }
 
       const providersWithOauth = providerAuth.flatMap((entry) => {

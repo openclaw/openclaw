@@ -463,6 +463,27 @@ describe("modelsStatusCommand auth overview", () => {
     },
   );
 
+  it("reports the only sign-in as usable after a requested check clears its cooldown", async () => {
+    configureStatus({
+      primary: "anthropic/claude-opus-4-6",
+      profiles: { "anthropic:default": createApiKeyCredential("anthropic", "synthetic-key") },
+    });
+    mocks.store.usageStats = {
+      "anthropic:default": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+    };
+    const before = await jsonStatus({ check: true });
+    expect(before.payload.auth.missingProvidersInUse).toEqual(["anthropic"]);
+    expect(before.runtime.exit).toHaveBeenCalledWith(1);
+    mocks.runAuthProbes.mockImplementationOnce(async ({ options }) => {
+      mocks.store.usageStats = {};
+      return { startedAt: 0, finishedAt: 0, durationMs: 0, totalTargets: 0, options, results: [] };
+    });
+    const after = await jsonStatus({ check: true, probe: true });
+    expect(after.payload.auth).toMatchObject({ missingProvidersInUse: [], unusableProfiles: [] });
+    expect(after.runtime.exit).toHaveBeenCalledWith(0);
+    expect(mocks.runAuthProbes).toHaveBeenCalledOnce();
+  });
+
   it("keeps status metadata scoped while another operation publishes metadata", async () => {
     const scope = {
       config: mocks.loadConfig(),

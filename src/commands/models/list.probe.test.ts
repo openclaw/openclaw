@@ -21,6 +21,22 @@ type RunnerParams = Parameters<
 const mocks = vi.hoisted(() => ({
   allowInferenceImport: false,
   runner: vi.fn<(params: RunnerParams) => Promise<{ text: string }>>(),
+  requestOwner: vi.fn(async (_method: string, _params: Record<string, unknown>) => ({})),
+  ownerConfigPath: vi.fn(() => process.env.OPENCLAW_CONFIG_PATH),
+}));
+
+// mock-isolation: Present a running Gateway without opening a socket or taking the state lock.
+vi.doMock("../../cli/local-state-owner.js", () => ({
+  runWithLocalStateOwner: (params: {
+    onForeignOwner: (scope: { requestOwner: typeof mocks.requestOwner }) => Promise<unknown>;
+  }) =>
+    params.onForeignOwner({
+      requestOwner: vi.fn(async (method, request) =>
+        method === "config.get"
+          ? { path: mocks.ownerConfigPath() }
+          : mocks.requestOwner(method, request),
+      ),
+    }),
 }));
 
 // mock-isolation: Probe tests use fixture-owned credentials, catalog rows, and inference dispatch without provider calls.
@@ -66,6 +82,7 @@ afterEach(async () => {
   await state.cleanup();
 });
 afterAll(() => {
+  vi.doUnmock("../../cli/local-state-owner.js");
   vi.doUnmock("../../agents/isolated-completion.js");
   vi.doUnmock("../../agents/auth-profiles.js");
 });
@@ -87,6 +104,84 @@ function probeInput(cfg: OpenClawConfig, options: Partial<ProbeParams["options"]
     options: { provider: "openai", timeoutMs: 5_000, concurrency: 1, maxTokens: 8, ...options },
   };
 }
+
+it("sends a requested check for a rate-limited key and clears only that model's cooldown after a reply", async () => {
+  const profileId = "openai:profile";
+  const agentDir = state.agentDir();
+  const load = () => authProfiles.ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+  const store = await load();
+  for (const modelId of ["gpt-5.5", "gpt-5.4"]) {
+    await authProfiles.markAuthProfileFailure({
+      store,
+      agentDir,
+      profileId,
+      modelId,
+      reason: "rate_limit",
+      retryAfterMs: 3_600_000,
+    });
+  }
+  const cooling = async (modelId: string) =>
+    authProfiles.isProfileInCooldown(await load(), profileId, undefined, modelId);
+
+  for (const [failure, status] of [
+    [{ reason: "rate_limit" }, "rate_limit"],
+    [{ reason: "format", code: "no_visible_text" }, "format"],
+  ] as const) {
+    mocks.runner.mockRejectedValueOnce({ name: "FailoverError", ...failure });
+    const failed = await probe.runAuthProbes(probeInput({}, {}));
+    expect(failed.results).toMatchObject([{ profileId, status }]);
+    expect(await cooling("gpt-5.5")).toBe(true);
+  }
+
+  mocks.runner.mockImplementationOnce(async ({ accountProbe }) => {
+    const view = accountProbe!.authStore;
+    expect(authProfiles.isProfileInCooldown(view, profileId, undefined, "gpt-5.5")).toBe(false);
+    expect(authProfiles.isProfileInCooldown(view, profileId, undefined, "gpt-5.4")).toBe(true);
+    await (accountProbe as { settle: () => Promise<void> }).settle();
+    return { text: "OK" };
+  });
+  const recovered = await probe.runAuthProbes(probeInput({}, {}));
+  expect(recovered.results).toMatchObject([{ profileId, status: "ok" }]);
+  expect([await cooling("gpt-5.5"), await cooling("gpt-5.4")]).toEqual([false, true]);
+});
+
+it("checks the selected models through the running Gateway and reports another sign-in folder", async () => {
+  const agentDir = state.agentDir();
+  const online = () =>
+    probe.runAuthProbes({
+      ...probeInput({}, { profileIds: ["openai:profile"] }),
+      agentId: "main",
+      agentDir,
+      modelCandidates: ["openai/gpt-5.4"],
+      stateOwnership: { mode: "exclusive" },
+    });
+  await online();
+  expect(mocks.requestOwner).toHaveBeenCalledExactlyOnceWith("models.probeBatch", {
+    agentId: "main",
+    agentDir,
+    providers: ["openai"],
+    modelCandidates: ["openai/gpt-5.4"],
+    provider: "openai",
+    profileIds: ["openai:profile"],
+    timeoutMs: 5_000,
+    concurrency: 1,
+    maxTokens: 8,
+  });
+  const cause = Object.assign(new Error("refused"), { details: { agentDir: "/agents/active" } });
+  mocks.requestOwner.mockRejectedValueOnce(new Error("Gateway request failed", { cause }));
+  await expect(online()).rejects.toMatchObject({
+    name: "ExpectedCliError",
+    humanOutput: expect.stringContaining("uses the sign-ins in /agents/active"),
+  });
+  mocks.requestOwner.mockClear();
+  mocks.ownerConfigPath.mockReturnValueOnce("/state/another.json");
+  await expect(online()).rejects.toMatchObject({
+    name: "ExpectedCliError",
+    humanOutput: expect.stringContaining("uses config file /state/another.json"),
+  });
+  expect(mocks.requestOwner).not.toHaveBeenCalled();
+  expect(mocks.runner).not.toHaveBeenCalled();
+});
 
 it("reports failover reasons through probe results", async () => {
   for (const [reason, expected] of [

@@ -195,7 +195,7 @@ it("does not acquire probe state from a closed caller scope", async () => {
   await parent.drain();
   const run = vi.fn(async () => undefined);
   await expect(
-    inParent(() => withAuthProbeStateOwnership({ mode: "exclusive" }, run)),
+    inParent(() => withAuthProbeStateOwnership({ mode: "exclusive" }, run, run)),
   ).rejects.toThrow("Async work scope is closed");
   expect(run).not.toHaveBeenCalled();
   await expectOwnership(false);

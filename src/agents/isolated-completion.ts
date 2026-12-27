@@ -7,6 +7,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { withTargetedRateLimitProbe } from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
+import { resolveProviderModelPolicySurface } from "../plugins/provider-model-routes.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -31,7 +32,10 @@ import {
   observeIsolatedCompletionUsage,
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
-import { IsolatedCompletionError } from "./isolated-completion-error.js";
+import {
+  CheckedModelNotConfirmedError,
+  IsolatedCompletionError,
+} from "./isolated-completion-error.js";
 import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
 import {
   createIsolatedCompletionModelAuthority,
@@ -71,8 +75,12 @@ export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
 export async function runIsolatedCompletion(
   params: RunIsolatedCompletionParams,
 ): Promise<IsolatedCompletionResult> {
-  return params.accountProbe
-    ? withTargetedRateLimitProbe(params.accountProbe, () => complete(params))
+  const { accountProbe } = params;
+  return accountProbe
+    ? withTargetedRateLimitProbe(
+        accountProbe.api ? accountProbe : { ...accountProbe, matchesBearer: undefined },
+        () => complete(params),
+      )
     : complete(params);
 }
 
@@ -485,7 +493,7 @@ async function runIsolatedCompletionOwned(
           (prepared.auth.profileId !== request.authProfileId ||
             prepared.model.provider !== provider ||
             prepared.model.id !== request.model ||
-            prepared.model.api !== accountProbe.api)
+            (accountProbe.api && prepared.model.api !== accountProbe.api))
         ) {
           throw new IsolatedCompletionError(
             "unsupported",
@@ -676,19 +684,21 @@ async function runIsolatedCompletionOwned(
       const { assistant } = result;
       const text = requireIsolatedAssistantText(assistant);
       if (accountProbe) {
+        const comparesServedModel =
+          accountProbe.api ||
+          resolveProviderModelPolicySurface(provider)?.isResponseModelEquivalent;
         if (
-          !assistant.responseModel ||
-          isProviderModelRerouted({ provider, model: request.model }, assistant) ||
+          (accountProbe.api && !assistant.responseModel) ||
+          (comparesServedModel &&
+            isProviderModelRerouted({ provider, model: request.model }, assistant)) ||
           assistant.diagnostics?.some((event) => event.type === "provider_fallback")
         ) {
-          throw new IsolatedCompletionError(
-            "output-rejected",
-            "The provider did not confirm the checked model.",
-          );
+          throw new CheckedModelNotConfirmedError();
         }
         if (!text) {
           throw new FailoverError("The requested model did not return visible text.", {
             reason: "format",
+            code: "no_visible_text",
           });
         }
       }

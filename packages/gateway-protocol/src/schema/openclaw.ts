@@ -355,6 +355,7 @@ export const SystemAgentSetupActivateParamsSchema = closedObject({
   apiKey: Type.Optional(Type.String()),
   workspace: Type.Optional(Type.String()),
   nativeSessionCatalogsEnabled: Type.Optional(Type.Boolean()),
+  activationConfirmed: Type.Optional(withSince("2026.12", Type.Literal(true))),
 });
 
 export const SystemAgentSetupActivateStartParamsSchema = closedObject({

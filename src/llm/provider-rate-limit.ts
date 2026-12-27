@@ -49,7 +49,7 @@ type Gate = {
 };
 
 type TargetedProbe = {
-  matchesBearer: (sent: string) => boolean;
+  matchesBearer?: (sent: string) => boolean;
   admission?: "waiting" | { scope: string } | "sent" | "closed";
   observed?: { key: string; gate: Gate };
 };
@@ -98,7 +98,7 @@ export async function withTargetedRateLimitProbe<T>(
     if (held && held.gate.probe !== "checking") {
       throw new Error("The provider reported a new limit during the account check.");
     }
-    if (probe.admission !== "sent") {
+    if (probe.matchesBearer && probe.admission !== "sent") {
       throw new Error("The account check did not reach the provider.");
     }
     await target.settle?.();
@@ -273,7 +273,7 @@ export function claimTargetedProbeFetch(
   headers: HeadersInit | undefined,
 ): void {
   const probe = admissionContext.getStore()?.probe;
-  if (probe) {
+  if (probe?.matchesBearer) {
     if (typeof probe.admission !== "object" || probe.admission.scope !== requestScope(model)) {
       throw new Error("A targeted account check cannot send an unadmitted provider request.");
     }

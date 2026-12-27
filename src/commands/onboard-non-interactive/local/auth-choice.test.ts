@@ -283,7 +283,7 @@ describe("applyNonInteractiveAuthChoice", () => {
     );
     expect(result).toBeNull();
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-      "Replacement credential saved but inactive. Your connection is unchanged. If the Gateway is running, stop it first and start it again afterward, even if activation fails. Test and activate the credential with:\nopenclaw --profile work models auth activate local:setup-fixture --agent main",
+      "Replacement credential saved but inactive. Your connection is unchanged. Test and activate the credential with:\nopenclaw --profile work models auth activate local:setup-fixture --agent main",
     );
   });
 

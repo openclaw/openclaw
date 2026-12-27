@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import pMap from "p-map";
@@ -23,6 +24,7 @@ import {
   upsertAuthProfileWithLock,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
+import { clearRuntimeAuthProfileStoreSnapshots } from "../../agents/auth-profiles/runtime-snapshots.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
 import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
 import {
@@ -32,7 +34,10 @@ import {
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
-import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
+import {
+  CheckedModelNotConfirmedError,
+  IsolatedCompletionError,
+} from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
 import { resolveMemorySearchEmbeddingSelection } from "../../agents/memory-search.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
@@ -48,6 +53,9 @@ import { scopeModelCatalogAuth } from "../../agents/model-catalog-auth-scope.js"
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { prepareLocalCapabilityAccountSecrets } from "../../cli/capability-cli/local-account-secrets.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import type { OwnerRequest } from "../../cli/local-state-owner.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveMergedModelProviderEntry } from "../../config/model-provider-config.js";
 import {
@@ -62,6 +70,7 @@ import {
   normalizeSecretInputString,
   resolveSecretInputRef,
 } from "../../config/types.secrets.js";
+import { resolveIdentityPathViaExistingAncestorSync as identity } from "../../infra/path-existence.js";
 import { type SecretRefResolveCache, resolveSecretRefString } from "../../secrets/resolve.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
@@ -90,6 +99,8 @@ export type AuthProbeStatus =
 
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
+  | "model_not_confirmed"
+  | "no_visible_text"
   | "usage_limit_reached"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
@@ -526,24 +537,30 @@ export async function buildProbeTargets(params: {
             rejected: false,
           });
       }
-      if (selectedProfileApi && profileModel) {
+      if (
+        profile &&
+        profileModel &&
+        !profile.setup?.replacement &&
+        store.runtimePersistedProfileIds?.includes(profileId) &&
+        !store.runtimeExternalProfileIds?.includes(profileId)
+      ) {
+        const recovery = prepareAuthProfileModelProbe({
+          store,
+          profileId,
+          modelId: profileModel.model,
+          agentDir,
+        });
         if (
-          profile?.provider === providerKey &&
-          (profile.type === "oauth" || profile.type === "token") &&
-          !profile.setup?.replacement &&
-          store.runtimePersistedProfileIds?.includes(profileId) &&
-          !store.runtimeExternalProfileIds?.includes(profileId)
+          selectedProfileApi &&
+          profile.provider === providerKey &&
+          (profile.type === "oauth" || profile.type === "token")
         ) {
-          target.recovery = {
-            ...prepareAuthProfileModelProbe({
-              store,
-              profileId,
-              modelId: profileModel.model,
-              agentDir,
-            }),
-            api: selectedProfileApi,
-          };
+          target.recovery = { ...recovery, api: selectedProfileApi };
+        } else if ("settle" in recovery) {
+          target.recovery = recovery;
         }
+      }
+      if (selectedProfileApi && profileModel) {
         const view = target.recovery?.authStore ?? store;
         if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
           const reason =
@@ -757,13 +774,61 @@ async function runEmbeddingCheck(params: {
   }
 }
 
+export type AuthProbeSummary = {
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  totalTargets: number;
+  options: AuthProbeOptions;
+  results: AuthProbeResult[];
+};
+
 type AuthProbeStateOwnership = {
   mode: "exclusive";
 };
 
+async function requestGatewayAuthProbes(
+  params: Parameters<typeof buildProbeTargets>[0],
+  requestOwner: OwnerRequest,
+): Promise<AuthProbeSummary> {
+  const { cfg, providers, modelCandidates, options } = params;
+  const agentId = params.agentId ?? resolveDefaultAgentId(cfg);
+  const agentDir = params.agentDir ?? resolveAgentDir(cfg, agentId);
+  const { requireSelectedConfigOwner } = await import("../../cli/config-cli-owner-patch.js");
+  await requireSelectedConfigOwner(requestOwner, process.env);
+  const request = (selectedDir: string) =>
+    requestOwner<AuthProbeSummary>("models.probeBatch", {
+      agentId,
+      agentDir: selectedDir,
+      providers,
+      modelCandidates,
+      ...(options.provider ? { provider: options.provider } : {}),
+      ...(options.profileIds?.length ? { profileIds: options.profileIds } : {}),
+      timeoutMs: options.timeoutMs,
+      concurrency: options.concurrency,
+      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+    });
+  const summary = await request(agentDir).catch((error: unknown) => {
+    const refusal = error instanceof Error && error.cause ? error.cause : error;
+    const details = isRecord(refusal) ? refusal.details : undefined;
+    if (!isRecord(details) || typeof details.agentDir !== "string") {
+      throw error;
+    }
+    if (identity(details.agentDir) === identity(agentDir)) {
+      return request(details.agentDir);
+    }
+    return throwExpectedCliError(
+      `The running Gateway uses the sign-ins in ${details.agentDir}, but this command selected ${agentDir}. Nothing was checked. If OPENCLAW_AGENT_DIR is set, pass --agent ${agentId} to check the Gateway's sign-ins. If you changed this agent's folder in the config, run ${formatRecoveryCommand("openclaw gateway restart")}, then check again.`,
+    );
+  });
+  clearRuntimeAuthProfileStoreSnapshots();
+  return summary;
+}
+
 export async function withAuthProbeStateOwnership<T>(
   ownership: AuthProbeStateOwnership | undefined,
   run: (signal?: AbortSignal) => Promise<T>,
+  runOnline: (requestOwner: OwnerRequest) => Promise<T>,
 ): Promise<T> {
   if (!ownership) {
     return await run();
@@ -773,8 +838,8 @@ export async function withAuthProbeStateOwnership<T>(
     method: "models status --probe",
     params: {},
     target: "model credentials",
-    onForeignOwner: "refuse",
-    onlineAlternative: "Omit --probe to read status without live checks.",
+    requireLocalBackendSharedAuth: true,
+    onForeignOwner: ({ requestOwner }) => runOnline(requestOwner),
     runLocal: async ({ signal }) => {
       const work = await createAuthProbeWork(signal);
       try {
@@ -793,8 +858,8 @@ export async function runAuthProbes(
     onSetupKeyRecovered?: () => void;
     stateOwnership?: AuthProbeStateOwnership;
   },
-) {
-  return await withAuthProbeStateOwnership(params.stateOwnership, async (abortSignal) => {
+): Promise<AuthProbeSummary> {
+  const run = async (abortSignal?: AbortSignal): Promise<AuthProbeSummary> => {
     const startedAt = Date.now();
     const startedAtMonotonic = monotonicNow();
     const plan = await buildProbeTargets(params);
@@ -953,7 +1018,11 @@ export async function runAuthProbes(
                   }),
                 );
                 if (!completionResult.text.trim()) {
-                  return buildResult("format", "The provider returned no visible text.");
+                  return buildResult(
+                    "format",
+                    "The provider returned no visible text.",
+                    "no_visible_text",
+                  );
                 }
               }
               if (target.onVerified) {
@@ -965,7 +1034,12 @@ export async function runAuthProbes(
               return buildResult("ok");
             } catch (err) {
               const described = describeFailoverError(err);
-              let reasonCode: AuthProbeReasonCode | undefined;
+              let reasonCode: AuthProbeReasonCode | undefined =
+                err instanceof CheckedModelNotConfirmedError
+                  ? "model_not_confirmed"
+                  : described.code === "no_visible_text"
+                    ? "no_visible_text"
+                    : undefined;
               if (
                 described.reason === "rate_limit" &&
                 err instanceof IsolatedCompletionError &&
@@ -1011,7 +1085,10 @@ export async function runAuthProbes(
       options: params.options,
       results: [...plan.results, ...results],
     };
-  });
+  };
+  return await withAuthProbeStateOwnership(params.stateOwnership, run, (requestOwner) =>
+    requestGatewayAuthProbes(params, requestOwner),
+  );
 }
 
 export function sortProbeResults(results: AuthProbeResult[]): AuthProbeResult[] {

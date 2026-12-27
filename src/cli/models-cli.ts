@@ -122,6 +122,7 @@ export function runAuthModelCommand<T extends object>(
     }
     const pasteApiKey = command.name() === "paste-api-key";
     const listProfiles = command.name() === "list";
+    const activate = command.name() === "activate";
     const orderGet = command.name() === "get" && command.parent?.name() === "order";
     const json = "json" in opts && opts.json === true;
     const { provider, profileId } = command.opts<{
@@ -150,7 +151,7 @@ export function runAuthModelCommand<T extends object>(
         command.name() === "paste-token"
           ? "token credentials (models.authSetApiKey cannot store token types or --expires-in)"
           : "system/agent credentials",
-      requireLocalBackendSharedAuth: pasteApiKey || listProfiles || orderGet,
+      requireLocalBackendSharedAuth: pasteApiKey || listProfiles || orderGet || activate,
       requiredCapabilities: pasteApiKey
         ? [
             GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
@@ -160,7 +161,9 @@ export function runAuthModelCommand<T extends object>(
                 ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_AGENT]
                 : []),
           ]
-        : undefined,
+        : activate
+          ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_ACTIVATE_OWNER]
+          : undefined,
       onForeignOwner: listProfiles
         ? async ({ requestOwner }) => {
             const status = await requestOwner<
@@ -182,9 +185,19 @@ export function runAuthModelCommand<T extends object>(
                 defaultRuntime,
               );
             }
-          : !pasteApiKey
-            ? "refuse"
-            : undefined,
+          : activate
+            ? async ({ requestOwner }) => {
+                const { activateSavedSignInOnGateway } =
+                  await import("../commands/models/auth-activate.js");
+                await activateSavedSignInOnGateway(
+                  { profileId: command.args[0] ?? "", agent },
+                  defaultRuntime,
+                  requestOwner,
+                );
+              }
+            : !pasteApiKey
+              ? "refuse"
+              : undefined,
       runLocal: async () => {
         const run = await load();
         return run(opts, defaultRuntime);

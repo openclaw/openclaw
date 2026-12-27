@@ -85,13 +85,13 @@ A command failure also exits nonzero, and can return an error instead of the JSO
 
 Omit `--probe-provider` and `--probe-profile` to check all profiles. An empty value for either flag stops the command before it sends any requests.
 
-`--probe` refuses while a Gateway is running. Stop it first with `openclaw gateway stop`. To check one saved Anthropic OAuth account without stopping the Gateway:
-
 ```bash
-openclaw gateway call models.probe --params '{"agentId":"main","provider":"anthropic","profileId":"anthropic:work"}'
+openclaw models status --probe --agent main --probe-profile anthropic:work
 ```
 
-This also works during a temporary rate limit. If it succeeds, the cooldown for that account and model is cleared.
+`--probe` works with or without a running Gateway. When the local Gateway is running, it checks its own sign-ins. If `OPENCLAW_AGENT_DIR` selects another folder, the command stops before checking anything. Pass `--agent <id>` to check the Gateway's sign-ins.
+
+A check also tries a saved account that is in a temporary rate-limit cooldown. If the model replies, the cooldown for that account and model is cleared. Other models and accounts keep theirs.
 
 Each check reports one of `ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, or `no_model`. A check that never reaches the model adds a reason:
 
@@ -316,7 +316,7 @@ printf "%s\n" "$OPENAI_API_KEY" | openclaw models auth paste-api-key --provider 
 
 ### Running Gateway
 
-These commands work while the local Gateway runs, and take effect without a restart: `login`, `login-github-copilot`, `paste-api-key`, `list`, and `order get`. Stop the Gateway for the other `models auth` commands.
+These commands work while the local Gateway runs, and take effect without a restart: `login`, `login-github-copilot`, `activate`, `paste-api-key`, `list`, and `order get`. Stop the Gateway for the other `models auth` commands. If automatic reload is off (`gateway.reload.mode: "off"`), also stop it before `activate`, then start it again.
 
 With the Gateway running, `login` refuses `--profile-id`, `--force`, `--set-default`, and Copilot `--yes`. Some plugin sign-in methods also need the Gateway stopped. OAuth callbacks go to the Gateway host.
 
