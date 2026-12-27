@@ -48,6 +48,7 @@ function sanitize(messages: AgentMessage[], overrides: Partial<GenericReplayHist
       signedThinkingProvider: false,
       allowProviderOwnedThinkingReplay: false,
       isOpenAIResponsesApi: true,
+      route: {},
       ...overrides,
     },
     {
@@ -176,7 +177,7 @@ describe("generic replay sanitization", () => {
     ).toBe(messages);
   });
 
-  it("applies the resolved switch timestamp without losing Responses phase metadata", async () => {
+  it("applies the resolved model route without losing Responses phase metadata", async () => {
     const source = assistant({
       timestamp: 5,
       content: [
@@ -191,7 +192,9 @@ describe("generic replay sanitization", () => {
         },
       ],
     });
-    const sanitized = await sanitize([source], { latestModelSwitchTimestamp: 10 }).run;
+    const sanitized = await sanitize([source], {
+      route: { provider: "openai", api: "openai-responses", id: "other" },
+    }).run;
     expect(sanitized[0]).toHaveProperty("content", [
       { ...text("answer"), textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
     ]);

@@ -18,7 +18,6 @@ import {
   sanitizeReplayHistoryAfterProviderHooks,
 } from "./replay-history-sanitization.js";
 import type { PreparedCompactionReplayOptions } from "./replay-history.types.js";
-import { isSameModelSnapshot, readModelSnapshotStateFromEntries } from "./replay-model-snapshot.js";
 import {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -33,22 +32,11 @@ export async function prepareCompactionReplay(
   messages: AgentMessage[] = buildSessionContext(projectSessionModelContextData(entries)).messages,
 ) {
   const { model, policy } = options;
-  const snapshot = readModelSnapshotStateFromEntries(entries);
-  const latestModelSwitchTimestamp =
-    snapshot.lastSnapshot &&
-    !isSameModelSnapshot(snapshot.lastSnapshot, {
-      timestamp: 0,
-      provider: model.provider,
-      modelApi: model.api,
-      modelId: model.id,
-    })
-      ? Date.now()
-      : snapshot.latestSwitchTimestamp;
   let generic = await sanitizeGenericReplayHistory(
     {
       ...options,
       messages: annotateCrossSessionMessages(messages),
-      latestModelSwitchTimestamp,
+      route: model,
       preserveLatestAssistantThinking: false,
     },
     {

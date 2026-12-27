@@ -27,10 +27,7 @@ import {
   MODEL_SNAPSHOT_CUSTOM_TYPE,
   type ModelSnapshotEntry,
 } from "./replay-model-snapshot.js";
-import {
-  createProviderReplaySessionState,
-  readModelSnapshotState,
-} from "./replay-session-state.js";
+import { createProviderReplaySessionState, readLastModelSnapshot } from "./replay-session-state.js";
 import {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -109,10 +106,7 @@ export async function sanitizeSessionHistory(
     params.modelApi === "openai-chatgpt-responses" ||
     params.modelApi === "azure-openai-responses";
   const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
-  const snapshotState = hasSnapshot
-    ? readModelSnapshotState(params.sessionManager)
-    : { lastSnapshot: null, latestSwitchTimestamp: null };
-  const priorSnapshot = snapshotState.lastSnapshot;
+  const priorSnapshot = hasSnapshot ? readLastModelSnapshot(params.sessionManager) : null;
   const currentSnapshot: ModelSnapshotEntry | null = hasSnapshot
     ? {
         timestamp: Date.now(),
@@ -123,9 +117,6 @@ export async function sanitizeSessionHistory(
     : null;
   const modelChanged =
     priorSnapshot && currentSnapshot ? !isSameModelSnapshot(priorSnapshot, currentSnapshot) : false;
-  const latestModelSwitchTimestamp = modelChanged
-    ? currentSnapshot?.timestamp
-    : snapshotState.latestSwitchTimestamp;
   let messages = await sanitizeGenericReplayHistory(
     {
       messages: withCrossSessionMarkers,
@@ -135,7 +126,11 @@ export async function sanitizeSessionHistory(
       signedThinkingProvider,
       allowProviderOwnedThinkingReplay,
       isOpenAIResponsesApi,
-      latestModelSwitchTimestamp,
+      route: params.model ?? {
+        provider: params.provider,
+        api: params.modelApi,
+        id: params.modelId,
+      },
       preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
     },
     {

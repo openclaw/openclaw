@@ -9,10 +9,7 @@ import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-
 import { withSessionManagerWriteAssertion } from "../sessions/session-manager-write-admission.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 import { warnSessionPersistenceDeprecation } from "../sessions/session-persistence-deprecation.js";
-import {
-  readModelSnapshotStateFromEntries,
-  type ModelSnapshotState,
-} from "./replay-model-snapshot.js";
+import { findLastModelSnapshot, type ModelSnapshotEntry } from "./replay-model-snapshot.js";
 
 export function createProviderReplaySessionState(sessionManager: SessionManager): {
   state: ProviderReplaySessionStateV2;
@@ -70,11 +67,11 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
   };
 }
 
-export function readModelSnapshotState(sessionManager: SessionManager): ModelSnapshotState {
+export function readLastModelSnapshot(sessionManager: SessionManager): ModelSnapshotEntry | null {
   try {
-    return readModelSnapshotStateFromEntries(sessionManager[sessionManagerReadTranscriptBranch]());
+    return findLastModelSnapshot(sessionManager[sessionManagerReadTranscriptBranch]());
   } catch (error) {
     rethrowIncognitoSessionError(error);
-    return { lastSnapshot: null, latestSwitchTimestamp: null };
+    return null;
   }
 }

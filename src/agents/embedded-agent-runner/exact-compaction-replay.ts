@@ -29,7 +29,7 @@ import {
 } from "../embedded-agent-helpers/images.js";
 import {
   createOpenAIResponsesReplayIdResolver,
-  dropStaleOpenAIReasoningWithAdapter,
+  dropOpenAIReasoningWithAdapter,
 } from "../embedded-agent-helpers/openai.js";
 import {
   validateReplayTurnsWithAdapter,
@@ -539,22 +539,18 @@ export async function prepareExactCompactionReplay<S>(
       inputs: (rows) => sanitizeToolCallInputsWithAdapter(rows, tools, options),
       pairing: repair,
       openAI: (rows) => {
-        const pruned = dropStaleOpenAIReasoningWithAdapter(
-          rows,
-          context.latestModelSwitchTimestamp ?? undefined,
-          {
-            role: (message) => message.role,
-            timestamp: (message) => message.parsedTimestamp,
-            content: (message) => message.content ?? [],
-            keep: (block) => block.present,
-            reasoning: (block) => block.staleOpenAIReasoning,
-            clearPairedSignature: (block) =>
-              block.type === "text" && block.hasTextSignature
-                ? { ...block, hasTextSignature: false }
-                : block,
-            replace: (message, content) => withContent(message, content, true),
-          },
-        );
+        const pruned = dropOpenAIReasoningWithAdapter(rows, {
+          role: (message) => message.role,
+          matchesRoute: (message) => message.matchesReasoningRoute === true,
+          content: (message) => message.content ?? [],
+          keep: (block) => block.present,
+          reasoning: (block) => block.staleOpenAIReasoning,
+          clearPairedSignature: (block) =>
+            block.type === "text" && block.hasTextSignature
+              ? { ...block, hasTextSignature: false }
+              : block,
+          replace: (message, content) => withContent(message, content, true),
+        });
         const resolveId = createOpenAIResponsesReplayIdResolver();
         return pruned.map((message) => {
           if (message.role === "toolResult") {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
-import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
+import { dropOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
 import { sanitizeUserFacingText } from "./embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "./internal-events.js";
@@ -205,7 +205,7 @@ describe("stripThoughtSignatures", () => {
   });
 });
 
-describe("dropStaleOpenAIReasoning", () => {
+describe("dropOpenAIReasoning", () => {
   const reasoning = {
     type: "thinking" as const,
     thinking: "internal reasoning",
@@ -215,10 +215,29 @@ describe("dropStaleOpenAIReasoning", () => {
       encrypted_content: "synthetic-completed-reasoning",
     }),
   };
-  it("drops reasoning at the model switch boundary", () => {
+  it("does not replay signed reasoning for partial or foreign routes", () => {
+    const message = {
+      ...makeAgentAssistantMessage({ timestamp: 2, content: [reasoning] }),
+      provider: "openai",
+      api: "openai-responses" as const,
+      model: "fixture",
+    };
+    const route = { provider: message.provider, api: message.api, id: message.model };
+    expect(dropOpenAIReasoning([message], route)).toEqual([message]);
+    for (const other of [
+      {},
+      { provider: message.provider },
+      { ...route, provider: "foreign" },
+      { ...route, api: "foreign" },
+      { ...route, id: "foreign" },
+    ]) {
+      expect(dropOpenAIReasoning([message], other)).toEqual([]);
+    }
+  });
+  it("drops replayable reasoning", () => {
     const answer = { type: "text" as const, text: "answer" };
     const message = makeAgentAssistantMessage({ timestamp: 2, content: [reasoning, answer] });
-    expect(dropStaleOpenAIReasoning([message], 2)).toEqual([{ ...message, content: [answer] }]);
+    expect(dropOpenAIReasoning([message])).toEqual([{ ...message, content: [answer] }]);
   });
   it("drops the paired message id when replayable reasoning is dropped", () => {
     const message = {
@@ -235,9 +254,9 @@ describe("dropStaleOpenAIReasoning", () => {
         },
       ],
     };
-    expect(
-      dropStaleOpenAIReasoning([message] as Parameters<typeof dropStaleOpenAIReasoning>[0], 2),
-    ).toEqual([{ ...message, content: [{ type: "text", text: "answer" }] }]);
+    expect(dropOpenAIReasoning([message] as Parameters<typeof dropOpenAIReasoning>[0])).toEqual([
+      { ...message, content: [{ type: "text", text: "answer" }] },
+    ]);
   });
   it("drops all paired message ids while preserving phases", () => {
     const phases = ["commentary", "final_answer"] as const;
@@ -247,7 +266,7 @@ describe("dropStaleOpenAIReasoning", () => {
       textSignature: JSON.stringify({ v: 1, id: `msg_${phase}`, phase }),
     }));
     const message = makeAgentAssistantMessage({ timestamp: 1, content: [reasoning, ...content] });
-    expect(dropStaleOpenAIReasoning([message], 2)).toEqual([
+    expect(dropOpenAIReasoning([message])).toEqual([
       {
         ...message,
         content: phases.map((phase) => ({
@@ -262,7 +281,7 @@ describe("dropStaleOpenAIReasoning", () => {
     const message = makeAgentAssistantMessage({
       content: [{ ...reasoning, thinkingSignature: "reasoning_content" }],
     });
-    expect(dropStaleOpenAIReasoning([message], 2)).toEqual([message]);
+    expect(dropOpenAIReasoning([message])).toEqual([message]);
   });
 });
 

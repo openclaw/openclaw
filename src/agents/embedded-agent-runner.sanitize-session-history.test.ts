@@ -9,7 +9,6 @@ import {
   makeMockSessionManager,
   makeInMemorySessionManager,
   makeModelSnapshotEntry,
-  makeReasoningAssistantMessages,
   type SanitizeSessionHistoryFn,
   TEST_SESSION_ID,
 } from "./embedded-agent-runner.sanitize-session-history.test-harness.js";
@@ -116,7 +115,7 @@ const user = (content: string, timestamp = nextTimestamp()): UserMessage => ({
 });
 const assistant = (
   content: AssistantMessage["content"],
-  params: Partial<Pick<AssistantMessage, "stopReason" | "usage" | "timestamp">> = {},
+  params: Partial<Pick<AssistantMessage, "model" | "stopReason" | "usage" | "timestamp">> = {},
 ): AssistantMessage => ({
   role: "assistant",
   content,
@@ -494,26 +493,61 @@ describe("sanitizeSessionHistory", () => {
     expect(out).toStrictEqual([]);
   });
 
-  it("keeps reasoning newer than the latest actual model switch", async () => {
-    const reasoningTurn = (id: string, timestamp: number) =>
+  it("keeps the current model's reasoning and drops another's, however much history was loaded", async () => {
+    const reasoningTurn = (id: string, model: string, timestamp: number) =>
       assistant(
         [
           thinking(`reasoning ${id}`, JSON.stringify({ id: `rs_${id}`, type: "reasoning" })),
-          text(id),
+          signedText(id, { id: `msg_${id}` }),
         ],
-        { timestamp },
+        { model, timestamp },
       );
-    const newer = reasoningTurn("new", 250);
-    const out = await sanitize([reasoningTurn("old", 150), user("after switch", 225), newer], {
-      modelId: "gpt-5.4",
-      sessionManager: makeInMemorySessionManager([
-        previousModel(),
-        currentModel(200),
-        currentModel(300),
-      ]),
+    const first = reasoningTurn("first", "gpt-5.4", 150);
+    const last = reasoningTurn("last", "gpt-5.4", 350);
+    const messages = [
+      first,
+      user("rate limited", 160),
+      reasoningTurn("fallback", "gpt-5.4-mini", 250),
+      user("back again", 260),
+      last,
+    ];
+    const fallback = makeModelSnapshotEntry({
+      timestamp: 200,
+      provider: "openai",
+      modelApi: "openai-responses",
+      modelId: "gpt-5.4-mini",
     });
-    expect(assistantContent(out, 0)).toEqual([text("old")]);
-    expect(assistantContent(out, 2)).toEqual(newer.content);
+    const run = (snapshots: Parameters<typeof makeInMemorySessionManager>[0]) =>
+      sanitize(messages, {
+        modelId: "gpt-5.4",
+        sessionManager: makeInMemorySessionManager(snapshots),
+      });
+    const whole = await run([currentModel(100), fallback, currentModel(300)]);
+    const afterCompaction = await run([currentModel(300)]);
+    expect(assistantContent(whole, 0)).toEqual(first.content);
+    expect(assistantContent(whole, 2)).toEqual([text("fallback")]);
+    expect(assistantContent(whole, 4)).toEqual(last.content);
+    expect(afterCompaction).toEqual(whole);
+  });
+
+  it("keeps reasoning when the selected alias differs from the recorded model", async () => {
+    const reply = assistant(
+      [
+        thinking("reasoning", JSON.stringify({ id: "rs_alias", type: "reasoning" })),
+        signedText("answer", { id: "msg_alias" }),
+      ],
+      { model: "gpt-5.4" },
+    );
+    const out = await sanitize([reply, user("next")], {
+      modelId: "gpt-5.4-codex",
+      model: makeProviderModelFixture<"openai-responses">({
+        id: "gpt-5.4",
+        provider: "openai",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    });
+    expect(assistantContent(out, 0)).toEqual(reply.content);
   });
 
   it("preserves phase metadata while dropping paired message ids after a model switch", async () => {
@@ -546,11 +580,12 @@ describe("sanitizeSessionHistory", () => {
 
   it("keeps paired openai reasoning when the active branch never switched", async () => {
     const active = currentModel(100);
-    const messages = makeReasoningAssistantMessages({
-      thinkingSignature: "json",
-      includeText: true,
-      timestamp: 1,
-    });
+    const messages = [
+      assistant([
+        thinking("reasoning", JSON.stringify({ id: "rs_test", type: "reasoning" })),
+        text("answer"),
+      ]),
+    ];
     const out = await sanitize(messages, {
       modelId: "gpt-5.4",
       sessionManager: makeInMemorySessionManager(
@@ -558,7 +593,7 @@ describe("sanitizeSessionHistory", () => {
         [active],
       ),
     });
-    expect(out).toEqual([{ ...messages[0], usage: makeZeroUsageSnapshot() }]);
+    expect(assistantContent(out, 0)).toEqual(messages[0]?.content);
   });
 
   it("keeps consecutive user turns separate for append-only Anthropic Messages replay", async () => {

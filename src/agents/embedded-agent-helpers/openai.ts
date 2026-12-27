@@ -1,4 +1,3 @@
-import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOpenAIResponsesFunctionCallId,
   shouldNormalizeOpenAIResponsesToolCallId,
@@ -148,16 +147,28 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
   return undefined;
 }
 
-/**
- * Drops reasoning from before a model route switch and clears paired message ids.
- * The transport owns orphan detection after preparing the actual replay payload.
- */
-export function dropStaleOpenAIReasoningWithAdapter<T, B>(
+type ReasoningRoute = { provider?: string; api?: string | null; id?: string };
+
+export function matchesOpenAIReasoningRoute(
+  message: Extract<AgentMessage, { role: "assistant" }>,
+  route?: ReasoningRoute,
+): boolean {
+  return Boolean(
+    route?.provider &&
+    route.api &&
+    route.id &&
+    message.provider === route.provider &&
+    message.api === route.api &&
+    message.model === route.id,
+  );
+}
+
+/** Preserve only matching reasoning, clearing paired message IDs on removal. */
+export function dropOpenAIReasoningWithAdapter<T, B>(
   messages: T[],
-  dropBefore: number | undefined,
   adapter: {
     role(message: T): string | undefined;
-    timestamp(message: T): number | undefined;
+    matchesRoute(message: T): boolean;
     content(message: T): readonly B[];
     keep(block: B): boolean;
     reasoning(block: B): boolean;
@@ -165,9 +176,6 @@ export function dropStaleOpenAIReasoningWithAdapter<T, B>(
     replace(message: T, content: B[]): T;
   },
 ): T[] {
-  if (dropBefore === undefined) {
-    return messages;
-  }
   let changed = false;
   const result: T[] = [];
   for (const message of messages) {
@@ -175,8 +183,7 @@ export function dropStaleOpenAIReasoningWithAdapter<T, B>(
       result.push(message);
       continue;
     }
-    const timestamp = adapter.timestamp(message);
-    if (timestamp !== undefined && timestamp > dropBefore) {
+    if (adapter.matchesRoute(message)) {
       result.push(message);
       continue;
     }
@@ -209,16 +216,17 @@ export function dropStaleOpenAIReasoningWithAdapter<T, B>(
   return changed ? result : messages;
 }
 
-export function dropStaleOpenAIReasoning(
+export function dropOpenAIReasoning(
   messages: AgentMessage[],
-  dropBefore?: number,
+  exceptFrom?: ReasoningRoute,
 ): AgentMessage[] {
-  return dropStaleOpenAIReasoningWithAdapter<
+  return dropOpenAIReasoningWithAdapter<
     AgentMessage,
     Extract<AgentMessage, { role: "assistant" }>["content"][number]
-  >(messages, dropBefore, {
+  >(messages, {
     role: (message) => message?.role,
-    timestamp: (message) => parseDateFirstTimestampMs(message.timestamp),
+    matchesRoute: (message) =>
+      message.role === "assistant" && matchesOpenAIReasoningRoute(message, exceptFrom),
     content: (message) => (message.role === "assistant" ? message.content : []),
     keep: (block) => Boolean(block),
     reasoning: (block) =>

@@ -23,11 +23,6 @@ import type {
   PreparedCompactionEntryFact,
   PreparedCompactionMessageSource,
 } from "../../agents/embedded-agent-runner/prepared-compaction-plan.types.js";
-import {
-  isSameModelSnapshot,
-  readModelSnapshotStateFromEntries,
-  MODEL_SNAPSHOT_CUSTOM_TYPE,
-} from "../../agents/embedded-agent-runner/replay-model-snapshot.js";
 import { createCompactionReplacementProjector } from "../../agents/sessions/compaction/preparation.js";
 import { estimateCompactedRequestTokens } from "../../agents/sessions/compaction/request-budget.js";
 import type { SessionEntry, SessionHeader } from "../../agents/sessions/session-manager-types.js";
@@ -282,7 +277,7 @@ export async function readPreparedSessionCompaction(
     if (!fact) {
       continue;
     }
-    // Only provider-owned envelopes need the selected model to validate their opaque state.
+    // Provider envelopes and signed reasoning need the selected model for replay.
     facts.push(
       fact.deferredCheckpoint
         ? collectExactReplaySourceFact(
@@ -293,29 +288,10 @@ export async function readPreparedSessionCompaction(
         : resolveExactReplaySourcePolicy(fact, operation.replay),
     );
   }
-  const snapshot = readModelSnapshotStateFromEntries(
-    source.entries.map((entry) => ({
-      type: "custom",
-      customType: MODEL_SNAPSHOT_CUSTOM_TYPE,
-      data: entry.markers.modelSnapshot,
-    })),
-  );
-  const model = operation.replay.model;
-  const latestModelSwitchTimestamp =
-    snapshot.lastSnapshot &&
-    !isSameModelSnapshot(snapshot.lastSnapshot, {
-      timestamp: 0,
-      provider: model.provider,
-      modelApi: model.api,
-      modelId: model.id,
-    })
-      ? Date.now()
-      : snapshot.latestSwitchTimestamp;
   const replay = await prepareExactCompactionReplay(
     facts,
     operation.replay,
     {
-      latestModelSwitchTimestamp,
       builtinGoogleReplay: operation.replay.builtinGoogleReplay ?? false,
       googleMarkerPresent: source.entries.some((entry) => entry.markers.googleTurnOrdering),
     },

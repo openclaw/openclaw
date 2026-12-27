@@ -80,7 +80,7 @@ import type {
   PreparedCompactionPlanResult,
 } from "./prepared-compaction-plan.types.js";
 import type { PreparedCompactionReplayOptions } from "./replay-history.types.js";
-import { readModelSnapshotStateFromEntries } from "./replay-model-snapshot.js";
+import { findLastModelSnapshot } from "./replay-model-snapshot.js";
 import {
   readToolSurfaceCheckpoint,
   selectToolSurfaceCheckpoint,
@@ -150,7 +150,7 @@ export function collectPreparedCompactionEntryFact(
             });
     }
   }
-  const snapshot = readModelSnapshotStateFromEntries([entry]).lastSnapshot;
+  const snapshot = findLastModelSnapshot([entry]);
   return {
     ...fact,
     parentId: entry.parentId,

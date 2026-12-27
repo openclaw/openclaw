@@ -12,14 +12,14 @@ export type GenericReplayHistoryParams = {
   signedThinkingProvider: boolean;
   allowProviderOwnedThinkingReplay: boolean;
   isOpenAIResponsesApi: boolean;
-  latestModelSwitchTimestamp?: number | null;
+  route: { provider?: string; api?: string | null; id?: string };
   preserveLatestAssistantThinking?: boolean;
 };
 
 /** Host-resolved route facts, not provider callbacks or mutable registry handles. */
 export type PreparedCompactionReplayOptions = Omit<
   GenericReplayHistoryParams,
-  "messages" | "latestModelSwitchTimestamp" | "preserveLatestAssistantThinking" | "allowedToolNames"
+  "messages" | "route" | "preserveLatestAssistantThinking" | "allowedToolNames"
 > & {
   allowedToolNames: string[];
   model: Model;

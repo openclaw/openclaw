@@ -111,6 +111,55 @@ async function replay(messages: AgentMessage[], config = options(), route = cont
 }
 
 describe("exact detached compaction replay", () => {
+  it("matches array replay on a return to the original Responses route without retaining signed payloads", async () => {
+    const config = options();
+    config.model = makeProviderModelFixture({
+      id: "fixture",
+      provider: "openai",
+      api: "openai-responses",
+      baseUrl: "https://example.invalid/v1",
+    });
+    config.isOpenAIResponsesApi = true;
+    Object.assign(config.policy, {
+      validateGeminiTurns: false,
+      validateAnthropicTurns: false,
+      dropReasoningFromHistory: false,
+      dropThinkingBlocks: false,
+    });
+    const turn = (model: string) => ({
+      ...assistant([
+        {
+          type: "thinking",
+          thinking: "private".repeat(50),
+          thinkingSignature: '{"id":"rs_private","type":"reasoning"}',
+        },
+        text("answer"),
+      ]),
+      model,
+      provider: config.model.provider,
+      api: config.model.api,
+    });
+    const messages = [
+      turn("fixture"),
+      user("next"),
+      turn("foreign"),
+      user("return"),
+      turn("fixture"),
+    ];
+    const actual = await replay(messages, config);
+    expect(actual.beforeHookMetrics).toEqual(
+      (await prepareCompactionReplay([], config, messages)).beforeHookMetrics,
+    );
+    expect(actual.facts.map((f) => !!f.normalized?.matchesReasoningRoute)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(JSON.stringify(actual.facts)).not.toContain("rs_private");
+  });
+
   it("matches materialized retained Interactions thoughts without copying signatures", async () => {
     const config = options();
     config.policy.preserveSignedThinkingBeforeCompaction = true;
@@ -368,7 +417,7 @@ describe("exact detached compaction replay", () => {
       owner,
       ...Array.from({ length: 7 }, (_, index) => user(`question ${index}`)),
     ];
-    const actual = await replay(messages, config, { ...context, latestModelSwitchTimestamp: 3 });
+    const actual = await replay(messages, config, context);
     expect(actual.beforeHookMetrics).toEqual({
       messageCountOriginal: 9,
       tokenCountOriginal: 25,

@@ -33,7 +33,10 @@ import {
   type RealConversationMessageFact,
 } from "../compaction-real-conversation.js";
 import { prepareAssistantReplayImageContent } from "../embedded-agent-helpers/images.js";
-import { hasOpenAIReasoningSignature } from "../embedded-agent-helpers/openai.js";
+import {
+  hasOpenAIReasoningSignature,
+  matchesOpenAIReasoningRoute,
+} from "../embedded-agent-helpers/openai.js";
 import { annotateCrossSessionMessages } from "../replay-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { isReplayableInteractionsThought } from "../thinking-signatures.js";
@@ -117,6 +120,7 @@ export type ReplayMessageFact<S> = {
   recoveryAnchor: boolean;
   checkpoint?: CompactionReplayWindowFact;
   hasProviderReplay: boolean;
+  matchesReasoningRoute?: boolean;
   result: ReplayToolResultFacts;
   resultName?: string;
   syntheticResult: boolean;
@@ -148,7 +152,6 @@ export type ExactReplayReaders<S> = {
   compareRows(request: ExactReplayEqualityRequest<S>): Promise<boolean>;
 };
 export type ExactReplayContext = {
-  latestModelSwitchTimestamp?: number | null;
   builtinGoogleReplay: boolean;
   googleMarkerPresent: boolean;
 };
@@ -372,6 +375,11 @@ function collectMessage<S>(
         })(message)
       : undefined,
     hasProviderReplay: Boolean(record.providerReplay),
+    ...(message.role === "assistant" &&
+    content?.some((block) => block.staleOpenAIReasoning) &&
+    matchesOpenAIReasoningRoute(message, options?.model)
+      ? { matchesReasoningRoute: true }
+      : {}),
     recoveryAnchor:
       message.role === "assistant" &&
       readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined,
@@ -401,7 +409,14 @@ export function collectExactReplaySourceFact<S>(
     rawPairing: collectToolPairingMessageFact(annotated),
     normalized: normalized ? collectMessage(normalized, source, annotated, options) : null,
     recovery,
-    ...(!options && message.role === "assistant" && message.providerReplay
+    ...(!options &&
+    message.role === "assistant" &&
+    (message.providerReplay ||
+      (Array.isArray(message.content) &&
+        message.content.some(
+          (block) =>
+            block?.type === "thinking" && hasOpenAIReasoningSignature(block.thinkingSignature),
+        )))
       ? { deferredCheckpoint: true as const }
       : {}),
   };
