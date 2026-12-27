@@ -129,6 +129,30 @@ describe("config write metadata stamping", () => {
     },
   );
 
+  it.each([
+    ["an agent database without a memory index", "empty", true],
+    ["an agent database that cannot be read", "unreadable", undefined],
+  ] as const)("treats an unstamped config with %s", (_name, kind, expected) => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
+    try {
+      const agentDir = path.join(stateDir, "agents", "main", "agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      const file = path.join(agentDir, "openclaw-agent.sqlite");
+      if (kind === "empty") {
+        new DatabaseSync(file).close();
+      } else {
+        fs.writeFileSync(file, "not a database, but more than a header of text");
+      }
+      const env = { OPENCLAW_STATE_DIR: stateDir };
+      expect(usesImplicitMemoryEmbeddings({}, env)).toBe(expected === undefined);
+      expect(
+        stampConfigWriteMetadata({}, undefined, {}, env).meta?.migrations?.explicitMemoryProvider,
+      ).toBe(expected);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("ignores an index built under another agent's provider choice", () => {
     const config: OpenClawConfig = {
       agents: { entries: { main: {}, work: { memory: { search: { provider: "openai" } } } } },

@@ -57,20 +57,27 @@ function listAgentDatabases(config: unknown, env: NodeJS.ProcessEnv): AgentDatab
 }
 
 function hasEmbeddingIndex(file: string): boolean {
-  const db = openExistingSqliteReadOnly(file);
   try {
-    const row = db
-      .prepare("SELECT value FROM memory_index_meta WHERE key = 'memory_index_meta_v1'")
-      .get();
-    const meta = typeof row?.value === "string" ? asNullableRecord(JSON.parse(row.value)) : null;
-    return (
-      typeof meta?.provider === "string" &&
-      meta.provider !== "none" &&
-      typeof meta.model === "string" &&
-      meta.model !== "fts-only"
-    );
-  } finally {
-    db.close();
+    const db = openExistingSqliteReadOnly(file);
+    try {
+      const row = db
+        .prepare("SELECT value FROM memory_index_meta WHERE key = 'memory_index_meta_v1'")
+        .get();
+      if (row === undefined) {
+        return false;
+      }
+      const meta = typeof row.value === "string" ? asNullableRecord(JSON.parse(row.value)) : null;
+      return (
+        typeof meta?.provider === "string" &&
+        meta.provider !== "none" &&
+        typeof meta.model === "string" &&
+        meta.model !== "fts-only"
+      );
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return !(error instanceof Error && /no such table: memory_index_meta\b/.test(error.message));
   }
 }
 
@@ -85,14 +92,10 @@ export function hasEarlierMemoryEmbeddingIndex(config: unknown, env: NodeJS.Proc
     return true;
   }
   try {
-    return listAgentDatabases(config, env).some(({ agentId, file }) => {
-      try {
-        return !configuresMemoryProvider(config, agentId) && hasEmbeddingIndex(file);
-      } catch {
-        return false;
-      }
-    });
+    return listAgentDatabases(config, env).some(
+      ({ agentId, file }) => !configuresMemoryProvider(config, agentId) && hasEmbeddingIndex(file),
+    );
   } catch {
-    return false;
+    return true;
   }
 }

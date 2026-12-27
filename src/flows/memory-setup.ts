@@ -404,7 +404,7 @@ export async function runMemorySetupFlow(
     return config;
   }
   await prompter.note(
-    `Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model. If the provider or model changes, rebuild the index explicitly with \`openclaw memory index --force\` before vector search resumes.${
+    `Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model.${
       skippedMedia.length
         ? ` For agents whose embedding model does not support ${skippedMedia.join(" or ")} files, memory will skip those files. See each agent’s memory status for details.`
         : ""
