@@ -223,6 +223,11 @@ Protect the base branch with GitHub rules so the shared account cannot merge or 
 
 - Mention the bot in the allowed team channel and confirm it replies there.
 - Open the Control UI as two people: both should see the session, its owner avatar, and each other's presence.
+- Have the second person send a short harmless prompt (for example, "Reply with OK") in the shared session and confirm a model response comes back. Seeing the session and presence does not prove the invitee can complete a model turn.
+  - No page or sign-in: check browser reachability through the ingress from [Step 1](#step-1-give-the-team-access-to-the-gateway).
+  - No session or prompt box: check the invitee's [role](/gateway/operator-scopes#named-operator-roles) and [connection permissions](/web/control-ui/security-model#connection-permissions). A view-only invite passes when the person sees the session and presence but cannot prompt.
+  - Prompt fails with a sandbox error: build the [default sandbox image](/gateway/sandboxing/images-and-setup#build-the-default-image) for roles that require sandboxing.
+  - Prompt fails with a model or account error: confirm the invitee's account under **Settings → Profile → Connected accounts** or the session's selected account - see [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 - Run `openclaw security audit` on the host and resolve anything it flags about inbound access or exposure.
 
 ### Test roles locally
