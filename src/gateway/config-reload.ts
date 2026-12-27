@@ -271,12 +271,16 @@ export function startGatewayConfigReloader(
       assertInvokerOwned?: () => void;
     },
   ) => {
-    if (candidate?.origin !== "write" && currentSourceConfig.gateway?.nodes?.ssh) {
+    if (currentSourceConfig.gateway?.nodes?.ssh) {
       const moved = findSshMachineWithMovedCredential({
         snapshot: { config: currentSourceConfig, sourceConfig: currentSourceConfig },
         submitted: sourceSnapshot.authoredConfig ?? sourceSnapshot.sourceConfig,
         effective: sourceSnapshot.sourceConfig,
         external: true,
+        verified:
+          candidate?.origin === "write"
+            ? candidate.runtimeRefresh?.verifiedSshDestinations
+            : undefined,
       });
       if (moved !== undefined) {
         throw new Error(movedSshCredentialMessage(moved));
@@ -1182,7 +1186,9 @@ export function startGatewayConfigReloader(
     path: opts.watchPath,
     includedPaths: opts.initialIncludedPaths,
     readSnapshot: () => opts.readSnapshot(currentRuntimeEnvSourceConfig),
-    subscribeToWrites: opts.subscribeToWrites,
+    subscribeToWrites: opts.subscribeToWrites
+      ? (listener) => opts.subscribeToWrites!(listener, () => currentSourceConfig)
+      : undefined,
     log: opts.log,
     onReady: (isCurrent) => {
       opts.onWatcherReady?.();

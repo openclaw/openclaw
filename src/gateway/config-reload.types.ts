@@ -109,7 +109,10 @@ export type GatewayConfigReloaderOptions = {
   promoteSnapshot?: (snapshot: ConfigFileSnapshot, reason: string) => Promise<boolean>;
   initialPluginInstallRecords?: PluginInstallRecords;
   readPluginInstallRecords?: () => Promise<PluginInstallRecords>;
-  subscribeToWrites?: (listener: (event: ConfigWriteNotification) => void) => () => void;
+  subscribeToWrites?: (
+    listener: (event: ConfigWriteNotification) => void,
+    getAcceptedSource?: () => OpenClawConfig,
+  ) => () => void;
   log: {
     info: (msg: string) => void;
     warn: (msg: string) => void;

@@ -33,13 +33,16 @@ import {
   prepareRuntimeConfigValueFact,
   type RuntimeConfigValueFact,
 } from "./runtime-snapshot-value-fact.js";
+import type { SshDestination } from "./ssh-machine-credentials.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export type RuntimeConfigSnapshotRefreshOptions = {
   assertPreflightCurrent?: () => void;
+  verifiedSshDestinations?: ReadonlyMap<string, SshDestination>;
   prepareSecrets?: <T extends PreparedConfigSecrets>(
     candidate: OpenClawConfig,
     prepare: () => Promise<T>,
+    acceptedSource?: OpenClawConfig,
   ) => Promise<T>;
   includeAuthStoreRefs?: boolean;
   requireImmediateApplication?: boolean;

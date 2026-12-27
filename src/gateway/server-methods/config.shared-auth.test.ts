@@ -227,6 +227,56 @@ describe.each(["config.patch", "config.set", "config.apply"])(
     const config = <T extends object>(settings: T) => ({
       gateway: { nodes: { ssh: { Lab: settings } } },
     });
+    it("checks the accepted machine even when a rejected edit is already on disk", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
+      const accepted = config({ ...machine, password: "original-placeholder" });
+      const saved = { ...machine, host: "other.example", password: "original-placeholder" };
+      const previous = createConfigWriteSnapshot(config(saved));
+      readConfigFileSnapshotForWriteMock.mockResolvedValue(previous);
+      const unregister = registerManagedRuntimeConfigWriteOwner(
+        previous.snapshot.path,
+        async (candidate, options) => {
+          if (options?.prepareSecrets) {
+            await options.prepareSecrets(
+              candidate,
+              () => prepareSecretsRuntimeSnapshotMock({ config: candidate }),
+              accepted,
+            );
+          }
+          return { runtimeConfig: candidate, compareConfig: candidate };
+        },
+      );
+      precommit.mockImplementation(async ({ sourceConfig, writeOptions }) => {
+        await preflightManagedRuntimeConfigWrite(
+          previous.snapshot.path,
+          sourceConfig,
+          writeOptions?.runtimeRefresh,
+          previous.snapshot,
+        );
+        await writeOptions?.preCommitRuntimePreflight?.(sourceConfig);
+        writeOptions?.assertBeforePublish?.();
+      });
+      try {
+        const { respond } = await runWrite(method, {
+          ...(method === "config.patch" ? {} : config({ ...saved, password: REDACTED_SENTINEL })),
+          logging: { level: "debug" },
+        });
+        expectRpcError(respond, { message: expect.stringContaining("replace or remove") });
+        expect(verify).not.toHaveBeenCalled();
+        expect(writeConfigFileMock).not.toHaveBeenCalled();
+        await runWrite(method, { ...config(saved), logging: { level: "debug" } });
+        expect(verify).toHaveBeenCalledOnce();
+        expect(verify.mock.calls[0]?.[0].machine.settings.host).toBe(saved.host);
+        expect(writeConfigFileMock).toHaveBeenCalledOnce();
+      } finally {
+        precommit.mockReset();
+        unregister();
+      }
+    });
+
     it("uses the managed write candidate while an older host is active", async () => {
       const ssh = await import("../../agents/bash-tools.exec-ssh.js");
       using verify = vi

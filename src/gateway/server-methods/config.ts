@@ -411,7 +411,9 @@ type ConfigWriteRequest = Parameters<typeof commitGatewayConfigWrite>[0] & {
   writer: ConfigWriter;
 };
 
-async function collectSshChecks(params: ConfigWriteRequest & { secrets: PreparedConfigSecrets }) {
+async function collectSshChecks(
+  params: ConfigWriteRequest & { secrets: PreparedConfigSecrets; accepted?: OpenClawConfig },
+) {
   const checks: ExecMachine[] = [];
   const { config, authoredConfig } = params.snapshot;
   const changedCredentials = params.nextConfig.gateway?.nodes?.ssh
@@ -424,8 +426,10 @@ async function collectSshChecks(params: ConfigWriteRequest & { secrets: Prepared
   for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
     const previous = config.gateway?.nodes?.ssh?.[name];
     const effective = params.secrets.config.gateway?.nodes?.ssh?.[name] ?? settings;
+    const accepted = params.accepted?.gateway?.nodes?.ssh?.[name];
     if (
       previous &&
+      (!params.accepted || (accepted && sameSshDestination(accepted, effective))) &&
       !changedCredentials?.(name) &&
       sameSshDestination(previous, effective) &&
       [config, authoredConfig].some((saved) =>
@@ -501,16 +505,24 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
     const prepareSecrets = async <T extends PreparedConfigSecrets>(
       candidate: OpenClawConfig,
       prepare: () => Promise<T>,
+      acceptedSource?: OpenClawConfig,
     ) => {
       writer.assertCurrent();
-      const name = findSshMachineWithMovedCredential({
-        snapshot,
-        effective: candidate,
-        submitted: params.submitted,
-        partial: params.partial,
-      });
-      if (name !== undefined) {
-        throw new InvalidConfigCandidate(movedSshCredentialMessage(name));
+      const accepted =
+        acceptedSource ?? (managed ? params.context.getCommittedRuntimeConfig?.() : undefined);
+      const baselines = accepted
+        ? [snapshot, { config: accepted, sourceConfig: accepted }]
+        : [snapshot];
+      for (const baseline of baselines) {
+        const name = findSshMachineWithMovedCredential({
+          snapshot: baseline,
+          effective: candidate,
+          submitted: params.submitted,
+          partial: params.partial,
+        });
+        if (name !== undefined) {
+          throw new InvalidConfigCandidate(movedSshCredentialMessage(name));
+        }
       }
       let secrets: T;
       try {
@@ -531,7 +543,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         );
       }
       writer.assertCurrent();
-      const checks = await collectSshChecks({ ...params, secrets });
+      const checks = await collectSshChecks({ ...params, secrets, accepted });
       if (!managed) {
         await verifySshMachines(checks, writer);
       } else if (pendingChecks) {
@@ -588,6 +600,16 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
             ...writeOptions.runtimeRefresh,
             assertPreflightCurrent: writer.assertCurrent,
             ...(managed ? { prepareSecrets } : {}),
+            ...(pendingChecks
+              ? {
+                  verifiedSshDestinations: new Map(
+                    pendingChecks.map(({ name, settings: { host, user, port } }) => [
+                      name,
+                      { host, user, port },
+                    ]),
+                  ),
+                }
+              : {}),
           },
           preCommitRuntimePreflight: async (candidate) => {
             if (managed && !degradation) {

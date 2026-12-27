@@ -532,7 +532,7 @@ export async function finishGatewayStartup(params: {
     watchPath: configSnapshot.path,
     readSnapshot: readConfigFileSnapshotForRuntimeTransaction,
     promoteSnapshot: promoteConfigSnapshotToLastKnownGood,
-    subscribeToWrites: (listener) =>
+    subscribeToWrites: (listener, getAcceptedSource) =>
       registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
         preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
@@ -558,7 +558,7 @@ export async function finishGatewayStartup(params: {
               assertCurrent: runtimeRefresh?.assertPreflightCurrent,
             });
           const prepared = await (runtimeRefresh?.prepareSecrets
-            ? runtimeRefresh.prepareSecrets(candidate.runtimeConfig, prepare)
+            ? runtimeRefresh.prepareSecrets(candidate.runtimeConfig, prepare, getAcceptedSource?.())
             : prepare());
           const previousConfig = getRuntimeConfig();
           const plan = buildGatewayReloadPlan(

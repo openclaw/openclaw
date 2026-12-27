@@ -2229,6 +2229,11 @@ describe("startGatewayConfigReloader", () => {
         expect(harness.log.error).toHaveBeenCalledWith(
           expect.stringContaining('SSH machine "Lab"'),
         );
+        const replay = { ...disk.sourceConfig, logging: { level: "debug" as const } };
+        harness.emitWrite(makeWrite(replay, "replayed"));
+        await flushReload(harness.reloader);
+        expect(harness.onHotReload).not.toHaveBeenCalled();
+        expect(harness.onRestart).not.toHaveBeenCalled();
         disk = snapshotOf(config("other.example", "replacement-placeholder"), "replaced");
         await flushWatcherChange(harness);
         expect(harness.onHotReload).toHaveBeenCalledOnce();

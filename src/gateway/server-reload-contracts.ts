@@ -200,7 +200,9 @@ export type ManagedGatewayConfigReloaderParams = Omit<
   watchPath: string;
   readSnapshot: typeof import("../config/io.js").readConfigFileSnapshotForRuntimeTransaction;
   promoteSnapshot: typeof import("../config/config.js").promoteConfigSnapshotToLastKnownGood;
-  subscribeToWrites: typeof import("../config/config.js").registerConfigWriteListener;
+  subscribeToWrites: NonNullable<
+    import("./config-reload.types.js").GatewayConfigReloaderOptions["subscribeToWrites"]
+  >;
   logReload: GatewayReloadLog & { error: (msg: string) => void };
   channelManager: ChannelManager & {
     pruneInactiveChannelAccountState: GatewayReloadHandlerParams["pruneInactiveChannelAccountState"];

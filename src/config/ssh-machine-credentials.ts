@@ -8,7 +8,7 @@ import { coerceSecretRef, type SecretInput } from "./types.secrets.js";
 
 export const SSH_MACHINE_CREDENTIALS = ["identityData", "identityPassphrase", "password"] as const;
 
-type SshDestination = { host: string; port: number; user: string };
+export type SshDestination = { host: string; port: number; user: string };
 
 export function sameSshDestination(a: SshDestination, b: SshDestination): boolean {
   return a.host === b.host && a.port === b.port && a.user === b.user;
@@ -47,6 +47,7 @@ export function findSshMachineWithMovedCredential(params: {
   snapshot: Pick<ConfigFileSnapshot, "config" | "authoredConfig" | "sourceConfig">;
   partial?: boolean;
   external?: boolean;
+  verified?: ReadonlyMap<string, SshDestination>;
 }): string | undefined {
   const gateway = asNullableRecord(asNullableRecord(params.submitted)?.gateway);
   const machines = asNullableRecord(asNullableRecord(gateway?.nodes)?.ssh);
@@ -59,7 +60,12 @@ export function findSshMachineWithMovedCredential(params: {
   for (const [name, saved] of Object.entries(config.gateway?.nodes?.ssh ?? {})) {
     const next = asNullableRecord(machines?.[name]);
     const destination = effective[name];
-    if (!destination || sameSshDestination(destination, saved)) {
+    const verified = params.verified?.get(name);
+    if (
+      !destination ||
+      sameSshDestination(destination, saved) ||
+      (verified && sameSshDestination(verified, destination))
+    ) {
       continue;
     }
     for (const field of SSH_MACHINE_CREDENTIALS) {
@@ -68,10 +74,9 @@ export function findSshMachineWithMovedCredential(params: {
       if (credential === undefined) {
         continue;
       }
-      const priorRef = params.external
-        ? (getResolvedConfigEnvSecretRef(sourceConfig, path) ??
-          getAuthoredConfigSecretRef(sourceConfig, path))
-        : null;
+      const priorRef =
+        getResolvedConfigEnvSecretRef(sourceConfig, path) ??
+        getAuthoredConfigSecretRef(sourceConfig, path);
       if (
         (params.external &&
           typeof saved[field] === "string" &&
