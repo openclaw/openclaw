@@ -649,8 +649,8 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["keeps the saved URL", "inline", undefined, "http://proxy.local", undefined],
-    ["clears the saved URL", "inline", "", undefined, undefined],
+    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline"],
+    ["clears the saved URL", "inline", "", undefined, "inline"],
     ["leaves the file alone", "file", undefined, undefined, undefined],
     ["replaces the URL in the file", "file", "http://new.local", "http://new.local", "file"],
     ["clears the URL in the file", "file", "", undefined, "file"],
@@ -658,14 +658,14 @@ describe("runNodeDaemonInstall", () => {
     "node proxy on reinstall: %s",
     async (_case, source, shell, expected, expectedSource) => {
       useLinuxPlatform();
-      vi.stubEnv("OPENCLAW_PROXY_URL", shell);
+      vi.stubEnv("OPENCLAW_PROXY_URL", shell ?? "http://gateway.local");
       mocks.service.readCommand.mockResolvedValue({
         programArguments: [NODE_RUNTIME_PATH, "node", "run"],
         environment: { OPENCLAW_PROXY_URL: "http://proxy.local" },
         environmentValueSources: { OPENCLAW_PROXY_URL: source },
       });
 
-      await runNodeDaemonInstall({ force: true });
+      await runNodeDaemonInstall({ force: true, shellProxyUrl: shell });
 
       const plan = installedPlan();
       expect(plan.environment?.OPENCLAW_PROXY_URL).toBe(expected);

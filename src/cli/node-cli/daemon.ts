@@ -86,6 +86,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   commands?: string[];
   allCommands?: boolean;
   authFromEnv?: boolean;
+  shellProxyUrl?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -414,13 +415,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
-  const proxyUrl =
-    process.env.OPENCLAW_PROXY_URL ??
-    (proxyFromFile && process.platform === "linux" ? undefined : installedEnv.OPENCLAW_PROXY_URL);
+  const keepProxyFile =
+    proxyFromFile && process.platform === "linux" && opts.shellProxyUrl === undefined;
+  const proxyUrl = opts.shellProxyUrl ?? installedEnv.OPENCLAW_PROXY_URL;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
-      OPENCLAW_PROXY_URL: proxyUrl,
+      OPENCLAW_PROXY_URL: keepProxyFile ? undefined : (proxyUrl ?? installEnv.OPENCLAW_PROXY_URL),
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:
         resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
@@ -535,7 +536,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             environment,
             environmentValueSources: {
               ...Object.fromEntries(installedCaSources),
-              ...(proxyFromFile && proxyUrl !== undefined ? { OPENCLAW_PROXY_URL: "file" } : {}),
+              ...(!keepProxyFile && proxyUrl !== undefined
+                ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
+                : {}),
               ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
                 ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installedPrivateWsSource }
                 : {}),
