@@ -75,12 +75,7 @@ it.each([
   expect(spawn).toHaveBeenCalledExactlyOnceWith(
     "node",
     ["--import", CLI_PARENT_BOUND_PRELOAD, "child.mjs"],
-    expect.objectContaining({
-      env:
-        platform === "linux" && args[1] === "run"
-          ? { ...env, OPENCLAW_GATEWAY_LAUNCHER_ESCALATION: `${process.pid}:${budget - 2_000}` }
-          : env,
-    }),
+    expect.objectContaining({ env }),
   );
   expect(forward).toBeDefined();
   forward("SIGTERM");

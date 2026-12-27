@@ -1,10 +1,12 @@
 import { performance } from "node:perf_hooks";
+import { getCliParentPid } from "../../../cli-parent-lifetime.mjs";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "../../daemon/launchd-plist.js";
 import {
   GATEWAY_SERVICE_STOP_TIMEOUT_MS,
   GATEWAY_SHUTDOWN_TIMEOUT_MS,
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
+  resolveLauncherStopTimeoutMs,
   resolveShutdownReserveMs,
   resolveSupervisorExitMarginMs,
 } from "../../infra/gateway-shutdown-budget.js";
@@ -12,14 +14,13 @@ import { readLaunchdStopTimeout } from "../../infra/launchd-stop-timeout.js";
 import { readSystemdStopTimeout } from "../../infra/systemd-stop-timeout.js";
 
 function readLinuxLauncherEscalationMs(): number | undefined {
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" || getCliParentPid() !== process.ppid) {
     return undefined;
   }
-  const [pid, value] = process.env.OPENCLAW_GATEWAY_LAUNCHER_ESCALATION?.split(":") ?? [];
-  const delay = Number(value);
-  return pid === String(process.ppid) && Number.isSafeInteger(delay) && delay > 0
-    ? delay
-    : undefined;
+  return (
+    resolveLauncherStopTimeoutMs({ platform: process.platform, foreground: true }) -
+    RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS
+  );
 }
 
 async function readNativeStopTimeout(stopping: boolean) {

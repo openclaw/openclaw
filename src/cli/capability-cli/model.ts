@@ -20,6 +20,7 @@ import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { cliGatewayTraceOptions } from "../../gateway/cli-trace.js";
 import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
@@ -465,6 +466,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const { callGateway } = await import("../../gateway/call.js");
           return await run((params, modelOverride) =>
             callGateway({
+              ...cliGatewayTraceOptions(),
               method: "agent",
               params,
               expectFinal: true,
