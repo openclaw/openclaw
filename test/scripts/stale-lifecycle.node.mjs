@@ -1145,6 +1145,16 @@ describe("Barnacle maintainer handoffs", () => {
     const scan = async (at) =>
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    const approved = "2026-09-06T00:00:00Z";
+    h.state.reviews.push({
+      ...h.state.reviews[0],
+      id: 7,
+      node_id: "review-7",
+      state: "APPROVED",
+      submittedAt: approved,
+    });
+    assert.equal((await scan(due)).since, Date.parse(approved));
+    h.state.reviews.pop();
     h.state.pr.labels = ["stale"];
     h.state.timeline.push(statusEvent(DECISION, "2026-09-04T00:00:00Z", "unlabeled"));
     assert.equal((await scan(due)).action, "warn");
@@ -1411,6 +1421,10 @@ describe("Barnacle maintainer handoffs", () => {
         priority: "remind",
       });
       const original = marker.body;
+      for (const other of ["blocked before merge.", "ready, awaiting a maintainer decision."]) {
+        marker.body = reviewHistory("2026-10-04T00:00:00Z", other) + original;
+        assert.equal((await scan(fresh + 10 * DAY)).since, fresh);
+      }
       marker.body =
         reviewHistory(
           marker.updated_at,

@@ -411,8 +411,11 @@ function reviewHistory(body, head, reviewedAt) {
       ready: entry[3] === "passed.",
       blocked: entry[3] === "blocked before merge.",
       decision:
-        entry[3] === "needs real behavior proof before merge." ||
-        entry[3] === "ready, awaiting a maintainer decision.",
+        entry[3] === "needs real behavior proof before merge."
+          ? DECISION
+          : entry[3] === "ready, awaiting a maintainer decision."
+            ? WAITING
+            : undefined,
       returned: entry[3].startsWith("needs changes"),
     });
     before = at;
@@ -443,7 +446,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   }
   const confirmations = marker.reviews
     .filter((review) =>
-      status === READY_FOR_MAINTAINER ? review.ready : review.blocked || review.decision,
+      status === READY_FOR_MAINTAINER ? review.ready : review.decision === status,
     )
     .map((review) => review.at);
   if (matchesHandoff(marker, status)) {
@@ -451,7 +454,13 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   } else if (typedOutgoing(snapshot, marker, status, since, end)) {
     confirmations.push(marker.prior);
   }
-  const initial = start;
+  const pushed = time(latestForcePush(snapshot, end)?.created_at);
+  const initial = Math.min(
+    start,
+    ...confirmations.filter(
+      (at) => at > pushed && at < start && reviewInInterval(snapshot, status, at, since),
+    ),
+  );
   for (const request of snapshot.changeRequests) {
     if (request.at <= initial || request.at > end) {
       continue;
@@ -498,7 +507,9 @@ function reviewWaitStart(snapshot, marker, since, status, end) {
       !reviews.some(
         (review) =>
           review.at >= start &&
-          (status === READY_FOR_MAINTAINER ? !review.ready : !review.blocked && !review.decision),
+          (status === READY_FOR_MAINTAINER
+            ? !review.ready
+            : !review.blocked && review.decision !== status),
       )
     ) {
       if (status !== READY_FOR_MAINTAINER) {
@@ -520,7 +531,7 @@ function reviewWaitStart(snapshot, marker, since, status, end) {
         if (outgoing && review.at > marker.prior) {
           continue;
         }
-        if (!review.blocked && !(outgoing && review.decision)) {
+        if (!review.blocked && !(outgoing && review.decision === status)) {
           break;
         }
         if (review.at <= since) {
