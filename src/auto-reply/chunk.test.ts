@@ -115,7 +115,7 @@ describe("resolveTextChunkLimit", () => {
 
 describe("chunkMarkdownText", () => {
   it("checks protected spans only in windows that can reach them", () => {
-    using scans = vi.spyOn(breakpoints, "findParenAwareBreakpoint");
+    using scans = vi.spyOn(breakpoints, "scanParenAwareBreakpoints");
     expect(chunkMarkdownText("12345678\n~~~\nx\n~~~\nnext two\nlast", 9)).toEqual([
       "12345678",
       "~~~\nx\n~~~",

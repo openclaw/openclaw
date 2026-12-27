@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { chunkText, chunkTextRanges } from "./chunk-text.js";
-import { findParenAwareBreakpoint } from "./text-breakpoints.js";
+import { scanParenAwareBreakpoints } from "./text-breakpoints.js";
 
 it("keeps grapheme boundaries and progress for fractional and NaN limits in each mode", () => {
   const common = [
@@ -59,15 +59,23 @@ it("bounds the whitespace search without losing later breaks or source offsets",
   const search = vi.spyOn(RegExp.prototype, Symbol.search);
   try {
     const multiline = text + "\nmore words";
-    expect(findParenAwareBreakpoint(multiline, 2, multiline.length)).toBe(text.length);
+    expect(scanParenAwareBreakpoints(multiline, 2, multiline.length).lastNewline).toBe(text.length);
     expect(search).not.toHaveBeenCalled();
-    expect(findParenAwareBreakpoint(text + " ", 2, text.length)).toBe(text.length - 2);
+    expect(scanParenAwareBreakpoints(text + " ", 2, text.length).lastWhitespace).toBe(
+      text.length - 2,
+    );
     expect(search.mock.calls).toEqual([[suffix]]);
   } finally {
     search.mockRestore();
   }
 
   const gap = "zz\t" + "x".repeat(32);
-  expect(findParenAwareBreakpoint(gap, 2, gap.length)).toBe(2);
-  expect(findParenAwareBreakpoint("zz\none\ttwo", 2, 10)).toBe(6);
+  expect(scanParenAwareBreakpoints(gap, 2, gap.length)).toEqual({
+    lastNewline: -1,
+    lastWhitespace: 2,
+  });
+  expect(scanParenAwareBreakpoints("zz\none\ttwo", 2, 10)).toEqual({
+    lastNewline: 2,
+    lastWhitespace: 6,
+  });
 });

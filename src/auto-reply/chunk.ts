@@ -12,7 +12,7 @@ import {
   type FenceSpan,
 } from "../../packages/markdown-core/src/fences.js";
 import { findMarkdownLinkSourceSpans } from "../../packages/markdown-core/src/link-spans.js";
-import { findParenAwareBreakpoint } from "../../packages/markdown-core/src/text-breakpoints.js";
+import { scanParenAwareBreakpoints } from "../../packages/markdown-core/src/text-breakpoints.js";
 import type { ChannelId } from "../channels/plugins/types.core.js";
 import { resolveChannelStreamingChunkMode } from "../channels/streaming-config-readers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -268,9 +268,10 @@ function splitByNewline(
 }
 
 export function chunkText(text: string, limit: number): string[] {
-  return chunkTextByBreakResolver(text, limit, (window) =>
-    findParenAwareBreakpoint(window, 0, window.length),
-  );
+  return chunkTextByBreakResolver(text, limit, (window) => {
+    const { lastNewline, lastWhitespace } = scanParenAwareBreakpoints(window, 0, window.length);
+    return lastNewline > 0 ? lastNewline : lastWhitespace;
+  });
 }
 
 export function chunkMarkdownText(text: string, limit: number): string[] {
@@ -431,7 +432,7 @@ function pickSafeBreakIndex(
     }
   }
   let fence = fenceIndex < spans.length ? spans[fenceIndex] : undefined;
-  return findParenAwareBreakpoint(
+  const { lastNewline, lastWhitespace } = scanParenAwareBreakpoints(
     text,
     start,
     end,
@@ -445,4 +446,6 @@ function pickSafeBreakIndex(
         }
       : undefined,
   );
+
+  return lastNewline > start ? lastNewline : lastWhitespace > start ? lastWhitespace : -1;
 }

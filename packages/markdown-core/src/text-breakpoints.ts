@@ -1,29 +1,33 @@
 const BREAK_SEARCH_TAIL = 16;
 
-export function findParenAwareBreakpoint(
+// All callers prefer a newline that advances the window. lastWhitespace is only
+// meaningful as a fallback when lastNewline <= start.
+export function scanParenAwareBreakpoints(
   text: string,
   start: number,
   end: number,
   skipTo?: (index: number) => number | undefined,
-): number {
+): { lastNewline: number; lastWhitespace: number } {
+  let lastNewline = -1;
+  let lastWhitespace = -1;
   if (!skipTo) {
     const window = text.slice(start, end);
     if (!window.includes("(")) {
       const newline = window.lastIndexOf("\n");
+      lastNewline = newline < 0 ? -1 : start + newline;
       if (newline > 0) {
-        return start + newline;
+        return { lastNewline, lastWhitespace };
       }
       const offset =
         window.length > BREAK_SEARCH_TAIL
           ? Math.max(0, window.indexOf(" ", window.length - BREAK_SEARCH_TAIL))
           : 0;
       const whitespace = (offset ? window.slice(offset) : window).search(/[^\S\n][\S\n]*$/);
-      return whitespace < 0 ? -1 : start + offset + whitespace;
+      lastWhitespace = whitespace < 0 ? -1 : start + offset + whitespace;
+      return { lastNewline, lastWhitespace };
     }
   }
   let depth = 0;
-  let lastNewline = -1;
-  let lastWhitespace = -1;
 
   for (let i = start; i < end; i++) {
     const skippedEnd = skipTo?.(i);
@@ -50,5 +54,5 @@ export function findParenAwareBreakpoint(
     }
   }
 
-  return lastNewline > start ? lastNewline : lastWhitespace;
+  return { lastNewline, lastWhitespace };
 }
