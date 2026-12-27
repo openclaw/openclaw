@@ -5,7 +5,6 @@ import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
-  cancelSwitchRevealAnimations?: () => void;
   agentId?: string;
   readonly conversationHidden?: boolean;
   adoptPrefetchedHistory?: (history: PrefetchedChatHistory, requestedCursor?: string) => void;
@@ -13,7 +12,6 @@ export type ChatPaneElement = HTMLElement & {
   readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
-  hasChatThread?: boolean;
   paneId?: string;
   prepareForEviction?: () => void;
   hasQueuedMessageEdit?: boolean;

@@ -94,17 +94,6 @@ export type ChatPaneInputChanges = {
 
 export abstract class ChatPaneStateOwner {
   protected readonly mobileScrollFades = createMobileSheetScrollFades();
-  private threadScrollPort: HTMLElement | null = null;
-  protected readonly registerThreadScrollPort = (port: HTMLElement) => {
-    this.threadScrollPort = port;
-    const stopFade = this.mobileScrollFades.register(port);
-    return () => {
-      if (this.threadScrollPort === port) {
-        this.threadScrollPort = null;
-      }
-      stopFade();
-    };
-  };
   readonly presentation: {
     active: boolean;
     presented: boolean;
@@ -347,34 +336,15 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
-  private get isEmptyTranscript(): boolean {
-    return (
-      !this.transcript.contentElement &&
-      !this.transcript.hasMessageRows &&
-      (this.state?.chatMessages.length ?? 0) === 0 &&
-      !this.state?.chatStream &&
-      !this.state?.chatLoading &&
-      !this.history.catalogLoading
-    );
-  }
-  get hasChatThread(): boolean {
-    return (this.routeFace ?? "chat") === "chat" && Boolean(this.threadScrollPort?.isConnected);
-  }
   get switchFrameSettled(): boolean {
-    if (!this.hasChatThread) {
-      return false;
-    }
-    return this.isEmptyTranscript
-      ? this.transcriptReady
-      : this.transcript.isPositionSettled && this.transcript.hasActiveVirtualRow;
-  }
-  cancelSwitchRevealAnimations(): void {
-    const inner = this.transcript.contentElement;
-    if (inner && typeof inner.getAnimations === "function") {
-      for (const animation of inner.getAnimations()) {
-        animation.cancel();
-      }
-    }
+    return this.element.querySelector(
+      '.chat-thread-inner--virtual:not([style*="hidden"]) .chat-virtual-row:not([data-prepared-row])',
+    )
+      ? this.transcript.isPositionSettled
+      : this.transcriptReady &&
+          !this.state?.chatMessages.length &&
+          !this.state?.chatStream &&
+          !this.history.catalogLoading;
   }
   protected readonly synchronizeForegroundTranscript = () => {
     const state = this.state;

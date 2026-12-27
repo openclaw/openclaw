@@ -439,18 +439,7 @@ export function projectTranscriptIndex(
             part.kind === "reading-indicator",
         );
       if (chain.continuations.has(item.key) || streaming) {
-        const isIndicatorPart = (part: ChatRenderItem): boolean =>
-          part.kind === "reading-indicator" ||
-          (part.kind === "stream-run" &&
-            part.parts.every((inner) => inner.kind === "reading-indicator"));
-        const indicatorOnly = parts.length > 0 && parts.every(isIndicatorPart);
-        return {
-          kind: "item",
-          key,
-          item,
-          streaming,
-          ...(indicatorOnly ? { estimatedSize: 44 } : {}),
-        };
+        return { kind: "item", key, item, streaming };
       }
       const revision = rowRevisions(item, [key, messageReactions], () => {
         const messages = groups.flatMap<unknown>((group) =>
@@ -479,26 +468,14 @@ export function projectTranscriptIndex(
           : [item];
       for (const rowItem of rendered) {
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
-        const baseRow = row(rowItem);
         const estimatedSize =
           rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
             ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
-            : rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "active"
-              ? (baseRow.estimatedSize ??
-                rowItem.parts.reduce(
-                  (height, part) =>
-                    height +
-                    (part.kind === "stream-run" &&
-                    part.parts.every((inner) => inner.kind === "reading-indicator")
-                      ? 44
-                      : estimatePart(part, fragment)),
-                  0,
-                ))
-              : rowItem.kind === "group"
-                ? estimateMessageGroupSize(rowItem)
-                : baseRow.estimatedSize;
+            : rowItem.kind === "group"
+              ? estimateMessageGroupSize(rowItem)
+              : undefined;
         rows.push({
-          ...baseRow,
+          ...row(rowItem),
           estimatedSize,
           prewarm: rowItem.kind === "group" || (fragment && !prepareIdleFrameFragments),
         });

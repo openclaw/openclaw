@@ -25,12 +25,10 @@ type PaneMethods = Pick<
   | "focusComposerInput"
   | "settleSessionSwitch"
   | "stageSelectionComment"
-  | "cancelSwitchRevealAnimations"
 > & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
   Pick<
     ChatPaneRuntime,
-    | "hasChatThread"
     | "switchFrameSettled"
     | "transcriptLoading"
     | "transcriptReady"
@@ -87,7 +85,6 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       },
     });
     for (const key of [
-      "hasChatThread",
       "switchFrameSettled",
       "transcriptLoading",
       "transcriptReady",
@@ -153,7 +150,6 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       stageSelectionComment: (host, annotation) =>
         runtimes.get(host)?.stageSelectionComment(annotation) ?? false,
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,
-      cancelSwitchRevealAnimations: (host) => runtimes.get(host)?.cancelSwitchRevealAnimations(),
       startRealtimeTalk: (host, playback) => {
         const pane = runtimes.get(host);
         const state = pane?.state;

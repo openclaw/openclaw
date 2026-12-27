@@ -49,6 +49,13 @@ function command(detail: UiCommandDetail) {
   window.dispatchEvent(event);
   return event;
 }
+function showThread(pane: HTMLElement, state: Record<string, unknown>) {
+  const thread = document.createElement("div");
+  thread.className = "chat-thread";
+  pane.append(thread);
+  Object.assign(pane, state);
+}
+
 function stubFrames() {
   const framesClock = createFrameClock();
   const frames = framesClock.frames;
@@ -998,13 +1005,11 @@ describe("chat page retained sessions", () => {
     const { page, paneFor } = await mountRetainedPage("agent:main:c", "agent:main:a");
     const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
     const paneC = expectDefined(paneFor("agent:main:c"), "cached chat C");
-    Object.assign(paneA, {
-      hasChatThread: true,
+    showThread(paneA, {
       transcriptReady: true,
       switchFrameSettled: true,
     });
-    Object.assign(paneC, {
-      hasChatThread: true,
+    showThread(paneC, {
       transcriptReady: true,
       switchFrameSettled: true,
     });
@@ -1016,8 +1021,7 @@ describe("chat page retained sessions", () => {
 
       await showSession(page, "agent:main:b");
       const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
-      Object.assign(paneB, {
-        hasChatThread: true,
+      showThread(paneB, {
         transcriptReady: false,
         transcriptLoading: true,
         switchFrameSettled: false,
@@ -1025,7 +1029,6 @@ describe("chat page retained sessions", () => {
       // Advance one hold frame so B is marked incoming while A remains held outgoing.
       [...frames.values()].at(-1)?.(16);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
-      expect(paneB.hasAttribute("inert")).toBe(true);
 
       // Supersede with already-settled retained chat C.
       const intentC = navigationIntent("agent:main:c", "chat");
@@ -1048,8 +1051,7 @@ describe("chat page retained sessions", () => {
     const frames = stubFrames();
     const { page, paneFor } = await mountRetainedPage("agent:main:a");
     const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
-    Object.assign(paneA, {
-      hasChatThread: true,
+    showThread(paneA, {
       transcriptReady: true,
       switchFrameSettled: true,
     });
@@ -1058,15 +1060,13 @@ describe("chat page retained sessions", () => {
       window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
       await showSession(page, "agent:main:b");
       const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
-      Object.assign(paneB, {
-        hasChatThread: true,
+      showThread(paneB, {
         transcriptReady: false,
         transcriptLoading: true,
         switchFrameSettled: false,
       });
       [...frames.values()].at(-1)?.(16);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
-      expect(paneB.hasAttribute("inert")).toBe(true);
 
       window.dispatchEvent(new PopStateEvent("popstate"));
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
@@ -1075,73 +1075,75 @@ describe("chat page retained sessions", () => {
     }
   });
 
-  it("keeps an invisible incoming switch-hold pane inert until it becomes visible", async () => {
+  it("hands input to the incoming chat while the previous one covers it", async () => {
     const frames = stubFrames();
     const { page, paneFor } = await mountRetainedPage("agent:main:a");
     const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
-    Object.assign(paneA, {
-      hasChatThread: true,
-      transcriptReady: true,
-      switchFrameSettled: true,
-    });
+    showThread(paneA, { switchFrameSettled: true });
 
     try {
       window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
       await showSession(page, "agent:main:b");
       const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
-      Object.assign(paneB, {
-        hasChatThread: true,
-        transcriptReady: false,
-        transcriptLoading: true,
-        switchFrameSettled: false,
-      });
-
-      // While A stays displayed and B is hidden for initial settling, B must stay inert and aria-hidden.
+      expect(paneB.hasAttribute("inert")).toBe(false);
+      showThread(paneB, { switchFrameSettled: false });
       [...frames.values()].at(-1)?.(16);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
-      expect(paneB.hasAttribute("inert")).toBe(true);
-      expect(paneB.getAttribute("aria-hidden")).toBe("true");
+      expect(paneA.hasAttribute("inert")).toBe(true);
+      expect(paneB.hasAttribute("inert")).toBe(false);
 
-      // Once B settles, releasing the hold removes inert and makes B interactive atomically.
-      Object.assign(paneB, {
-        transcriptReady: true,
-        transcriptLoading: false,
-        switchFrameSettled: true,
-      });
+      paneB.switchFrameSettled = true;
       [...frames.values()].at(-1)?.(32);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
-      expect(paneB.hasAttribute("inert")).toBe(false);
-      expect(paneB.getAttribute("aria-hidden")).toBe("false");
     } finally {
       vi.restoreAllMocks();
     }
   });
 
-  it("shows the incoming chat as soon as someone types during a switch", async () => {
+  it.each([
+    ["types", () => new KeyboardEvent("keydown", { key: "h", bubbles: true })],
+    ["tabs", () => new KeyboardEvent("keydown", { key: "Tab", bubbles: true })],
+    ["presses the chat", () => new MouseEvent("pointerdown", { bubbles: true })],
+  ])("shows the incoming chat as soon as someone %s during a switch", async (_action, input) => {
     const frames = stubFrames();
     const { page, paneFor } = await mountRetainedPage("agent:main:a");
     const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
-    Object.assign(paneA, { hasChatThread: true, switchFrameSettled: true });
+    showThread(paneA, { switchFrameSettled: true });
 
     try {
       window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
       await showSession(page, "agent:main:b");
       const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
-      Object.assign(paneB, { hasChatThread: true, switchFrameSettled: false });
+      showThread(paneB, { switchFrameSettled: false });
       [...frames.values()].at(-1)?.(16);
-      expect(paneB.hasAttribute("inert")).toBe(true);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
 
-      let inertForPane: boolean | undefined;
-      document.addEventListener(
-        "keydown",
-        () => {
-          inertForPane = paneB.hasAttribute("inert");
-        },
-        { capture: true, once: true },
-      );
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
-      expect(inertForPane).toBe(false);
+      paneB.dispatchEvent(input());
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("previews a retained chat that is still settling behind the previous one", async () => {
+    const frames = stubFrames();
+    const { page, paneFor } = await mountRetainedPage("agent:main:b", "agent:main:a");
+    const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
+    const paneB = expectDefined(paneFor("agent:main:b"), "retained chat B");
+    showThread(paneA, { switchFrameSettled: true });
+    showThread(paneB, { switchFrameSettled: false });
+
+    try {
+      const intent = navigationIntent("agent:main:b", "chat");
+      window.dispatchEvent(intent);
+      expect(intent.defaultPrevented).toBe(true);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
+      expect(paneB.classList.contains("chat-pane-cache__pane--visible")).toBe(true);
+
+      await showSession(page, "agent:main:b");
+      [...frames.values()].at(-1)?.(16);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
+      expect(paneB.hasAttribute("inert")).toBe(false);
     } finally {
       vi.restoreAllMocks();
     }

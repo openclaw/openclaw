@@ -69,9 +69,6 @@ export function createChatTranscript(
     get hasMessageRows(): boolean {
       return sessionVirtualizer?.hasMessageRows ?? false;
     },
-    get hasActiveVirtualRow(): boolean {
-      return sessionVirtualizer?.hasActiveVirtualRow ?? false;
-    },
     get awaitingStartRow(): boolean {
       const key = sessionVirtualizer?.searchReturn.firstMessageKey;
       return Boolean(
@@ -110,9 +107,6 @@ export function createChatTranscript(
     },
     get scrollElement(): HTMLDivElement | null {
       return sessionVirtualizer?.scrollElement ?? null;
-    },
-    get contentElement(): HTMLDivElement | null {
-      return sessionVirtualizer?.contentElement ?? null;
     },
     get messageElements() {
       return sessionVirtualizer?.messageElements;
