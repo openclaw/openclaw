@@ -129,6 +129,10 @@ export function createReplyInputAdmission(params: {
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
               originatingChannel: followupRun.originatingChannel,
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
+              wake:
+                provenance?.kind === "internal_system" && entry.resumeAfterRestart?.wakePolicy
+                  ? followupRun
+                  : undefined,
             })
           : undefined;
       if (

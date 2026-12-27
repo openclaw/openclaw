@@ -4,6 +4,7 @@ import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { intersectRuntimeToolGrants } from "../agents/tool-policy-match.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -11,6 +12,11 @@ import {
   deleteSessionEntryLifecycle,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import {
+  projectSessionLifecyclePatch,
+  type SessionLifecyclePatchInput,
+} from "../config/sessions/session-run-lifecycle-projection.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
@@ -994,6 +1000,13 @@ it.each([
   ["agent:other:task-fix-login-s1a2b3c4d", true],
   ["agent:other:task:fix-login", true],
   ["agent:other:dashboard:fix-login", true],
+  ["", false],
+  ["  ", false],
+  ["main", false],
+  ["agent:other:main", false],
+  ["agent:other:cron:job", false],
+  ["agent:other:acp:job", false],
+  ["agent:other:subagent:job", false],
   ["agent:other:notes-fix-login", false],
   ["agent:other:tasks-list", false],
   ["agent:other:dashboard-fix-login", false],
@@ -1017,6 +1030,87 @@ it.each([
     }
   }),
 );
+
+it("binds a wake start only to the current eligible run and preserves its restrictions", () =>
+  withRecovery(async (fixture) => {
+    using source = await restoreFixture(fixture);
+    const canonicalKey = "agent:other:dashboard:command";
+    const request = {
+      sessionKey: canonicalKey,
+      entry: undefined,
+      runId: "wake",
+      authority: source.authority,
+      originatingChannel: "webchat",
+      permissionCeiling: "guarded",
+      wake: {
+        run: { permissionMode: "read-only" },
+        toolsAllow: intersectRuntimeToolGrants(["read", "exec"], ["read"]),
+      },
+    } as const;
+    expect(
+      captureChatRunRecoveryStart({ ...request, originatingChannel: "discord" }),
+    ).toBeUndefined();
+    expect(captureChatRunRecoveryStart({ ...request, authority: undefined })).toBeUndefined();
+    for (const [wake, toolGrants] of [
+      [{ run: {} }, []],
+      [{ ...request.wake, disableTools: true }, [[]]],
+    ] as const) {
+      expect(
+        captureChatRunRecoveryStart({ ...request, wake })?.resumeAfterRestart.wakePolicy,
+      ).toMatchObject({ toolGrants });
+    }
+    const execWake = captureChatRunRecoveryStart(request)?.resumeAfterRestart;
+    const start: SessionLifecyclePatchInput = {
+      canonicalKey,
+      currentLifecycleGeneration: "current",
+      event: { runId: "wake", ts: 20, data: { phase: "start", startedAt: 20 } },
+      exactCronRun: false,
+      execWake,
+    };
+    const entry = { sessionId: "command", updatedAt: 10 };
+    const project = (fields: Partial<InternalSessionEntry>, event = start.event) =>
+      projectSessionLifecyclePatch({ ...entry, ...fields }, { ...start, event }).patch;
+    expect(project({ lastRunId: "launch" })).toMatchObject({
+      lifecycleRunId: "wake",
+      resumeAfterRestart: {
+        sourceRunId: "wake",
+        admittedSource: { kind: "gateway", permissionCeiling: "guarded" },
+        wakePolicy: {
+          settings: { permissionMode: "read-only" },
+          toolGrants: [["read", "exec"], ["read"]],
+        },
+      },
+    });
+    for (const admittedSource of [
+      { kind: "unavailable" },
+      { kind: "local-owner", snapshot: { profileId: "gateway-owner", scopes: ["operator.read"] } },
+      {
+        kind: "channel-owner",
+        sender: { channelId: "discord", accountId: "default", senderId: "sender" },
+      },
+    ] satisfies NonNullable<InternalSessionEntry["resumeAfterRestart"]>["admittedSource"][]) {
+      expect(
+        projectSessionLifecyclePatch(entry, { ...start, execWake: { ...execWake, admittedSource } })
+          .patch?.resumeAfterRestart,
+      ).toBeUndefined();
+    }
+    for (const fields of [
+      { createdVia: "spawn" },
+      { archivedAt: 15 },
+      { incognito: true },
+      { modelSelectionLocked: true },
+      { resumeAfterRestart: { sourceRunId: "wake" } },
+    ] satisfies Partial<InternalSessionEntry>[]) {
+      expect(project(fields)?.resumeAfterRestart).toBeUndefined();
+    }
+    for (const runId of [undefined, "", " ", "other"]) {
+      expect(project({}, { ...start.event, runId })?.resumeAfterRestart).toBeUndefined();
+    }
+    for (const status of ["killed", "timeout", "interrupted", "done"] as const) {
+      expect(project({ lastRunId: "wake", status })).toBeNull();
+    }
+    expect(project({}, { ts: 21, data: {} })).toBeNull();
+  }));
 
 it.each(["connection", "stop", "revocation"] as const)(
   "checks queued recovery start after original socket closure (%s)",

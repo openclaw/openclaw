@@ -13,6 +13,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
+import { intersectRuntimeToolGrants } from "../agents/tool-policy-match.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -866,6 +867,10 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
+              producerPolicy: marker.wakePolicy && {
+                settings: marker.wakePolicy.settings,
+                toolsAllow: intersectRuntimeToolGrants(...marker.wakePolicy.toolGrants),
+              },
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });

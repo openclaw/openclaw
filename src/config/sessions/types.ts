@@ -559,6 +559,10 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     sourceRunId?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
+    wakePolicy?: {
+      settings: Pick<SessionEntry, "permissionMode" | "toolOverrides">;
+      toolGrants: readonly import("../../shared/tool-grant.js").ToolGrant[];
+    };
     memoryImport?: {
       kind: "memory";
       sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
