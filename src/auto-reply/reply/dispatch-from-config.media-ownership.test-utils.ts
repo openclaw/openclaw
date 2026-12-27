@@ -15,12 +15,12 @@ import {
 } from "./dispatch-from-config.shared.test-harness.js";
 import {
   describe0BeforeEach0,
-  dispatchReplyFromConfig,
   firstRouteReplyCall,
   globalBeforeAll0,
   installThreadingTestPlugin,
   setNoAbort,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -28,9 +28,9 @@ beforeAll(globalBeforeAll0);
 
 describe("reply media delivery ownership", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   it("keeps dispatched media inside a direct chat's sandbox when history is shared with main", async () => {
-    setNoAbort();
     const state = await createOpenClawTestState({ layout: "state-only" });
     try {
       const real =
@@ -62,12 +62,10 @@ describe("reply media delivery ownership", () => {
         AccountId: "default",
         SenderId: "900",
       });
-      await dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher,
-        replyResolver: async () => ({ text: "hi", mediaUrls: [hostFile] }),
-      });
+      await dispatchTestReply(ctx, cfg, dispatcher, async () => ({
+        text: "hi",
+        mediaUrls: [hostFile],
+      }));
       const delivered = vi.mocked(dispatcher.sendFinalReply).mock.calls.map(([payload]) => payload);
       expect(delivered).toHaveLength(1);
       expect(delivered.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
@@ -80,8 +78,6 @@ describe("reply media delivery ownership", () => {
   it.each(["internal", "explicit", "inherited"] as const)(
     "keeps media staging with the actual %s reply owner",
     async (route) => {
-      setNoAbort();
-      mocks.routeReply.mockClear();
       installThreadingTestPlugin({ id: "imessage" });
       const dispatcher = createDispatcher();
       const original = "/workspace/chart.png";
@@ -119,12 +115,8 @@ describe("reply media delivery ownership", () => {
         expect(opts?.mediaNormalizationOwner).toBe(route === "internal" ? "gateway" : undefined);
         return { text: "hi", mediaUrls: [original] };
       };
-      await dispatchReplyFromConfig({
-        ctx,
-        cfg: emptyConfig,
-        dispatcher,
-        replyResolver,
-        replyOptions: { mediaNormalizationOwner: "gateway" },
+      await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver, {
+        mediaNormalizationOwner: "gateway",
       });
       if (route === "internal") {
         expect(mocks.routeReply).not.toHaveBeenCalled();

@@ -578,16 +578,6 @@ describe("runDaemonRestart health checks", () => {
     expectNoCalls(service.readCommand, loadConfig, resolveGatewayPort);
   });
 
-  it("stops a running disabled systemd unit through the service manager", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    service.readRuntime.mockResolvedValue({ status: "running" });
-
-    await runDaemonStop({ json: true });
-
-    expectPartialCall(service.stop, { env: process.env, stdout: process.stdout });
-    expect(findVerifiedGatewayListenerPidsOnPortSync).not.toHaveBeenCalled();
-  });
-
   it("stops the active lock port when the configured port has drifted", async () => {
     findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([]);
     readActiveGatewayLockIdentity.mockResolvedValue({
@@ -637,6 +627,30 @@ describe("runDaemonRestart health checks", () => {
     expect(probeGateway).toHaveBeenCalledTimes(1);
     expect(waitForGatewayHealthyListener).toHaveBeenCalledTimes(1);
     expectNoCalls(waitForGatewayHealthyRestart, terminateStaleGatewayPids, service.restart);
+  });
+
+  it("names the replacement port when an unmanaged restart times out", async () => {
+    const { defaultRuntime } = await import("../../runtime.js");
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
+    mockUnmanagedRestart({ runPostRestartCheck: true });
+    callGatewayCli.mockResolvedValue({ pid: 4200 });
+    waitForGatewayHealthyListener.mockResolvedValue({
+      healthy: false,
+      portUsage: { port: 19_773, status: "free", listeners: [], hints: [] },
+    });
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+    const { formatCliCommand } = await import("../command-format.js");
+    const error = await expectRestartError(runDaemonRestart());
+
+    expect(error.message).toContain("Gateway restart timed out");
+    expect(error.hints).toEqual([
+      formatCliCommand("openclaw gateway status --deep --no-probe --port 19773"),
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("waiting for gateway port 19773 to become healthy"),
+    );
   });
 
   it("rejects denied Darwin recovery when no unmanaged listener exists", async () => {
@@ -859,6 +873,34 @@ describe("runDaemonRestart health checks", () => {
       });
     }
 
+    it("suggests a deep status check when the restarted Gateway is not confirmed", async () => {
+      const { formatCliCommand } = await import("../command-format.js");
+      const { defaultRuntime } = await import("../../runtime.js");
+      const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      readActiveGatewayLockPort.mockResolvedValue(19_455);
+      readActiveGatewayLockIdentity.mockResolvedValue({
+        ...createGatewayLockIdentity(),
+        port: 19_455,
+      });
+      waitForGatewayHealthyListener.mockResolvedValue({
+        healthy: false,
+        portUsage: { port: 19_456, status: "busy", listeners: [{}], hints: [] },
+        probeError: "The process on port 19456 is not confirmed as the restarted Gateway",
+      });
+
+      await expectRestartError(runDaemonRestart({ json: true }));
+
+      expectPartialCall(writeJson, {
+        action: "restart",
+        ok: false,
+        error: expect.stringContaining("Gateway restart timed out"),
+        hints: [
+          "diag: unhealthy port",
+          formatCliCommand("openclaw gateway status --deep --no-probe --port 19456"),
+        ],
+      });
+    });
+
     it("restarts through the exact running Gateway without candidate state access", async () => {
       const lockIdentity = { ...createGatewayLockIdentity(), port: 19_455 };
       readActiveGatewayLockPort.mockResolvedValue(19_455);
@@ -1009,29 +1051,15 @@ describe("runDaemonRestart health checks", () => {
       service.readCommand.mockResolvedValue(null);
       readActiveGatewayLockIdentity.mockResolvedValue(undefined);
     });
-    it.each(["restart command", "stop command", "stop runtime"])(
-      "does not fall back after uncertain %s cleanup",
-      async (inspection) => {
-        if (inspection === "stop runtime") {
-          vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-        }
+    it.each(["restart", "stop"])(
+      "does not fall back after uncertain %s command cleanup",
+      async (action) => {
         const cleanupError = new CommandProcessCleanupError();
-        if (inspection === "stop runtime") {
-          service.readRuntime.mockRejectedValueOnce(cleanupError);
-        } else {
-          service.readCommand.mockRejectedValueOnce(cleanupError);
-        }
+        service.readCommand.mockRejectedValueOnce(cleanupError);
         await expect(
-          (inspection === "restart command" ? runDaemonRestart : runDaemonStop)({ json: true }),
+          (action === "restart" ? runDaemonRestart : runDaemonStop)({ json: true }),
         ).rejects.toBe(cleanupError);
         expectNoCalls(runServiceRestart, signalVerifiedGatewayPidSync);
-        if (inspection === "stop runtime") {
-          expectNoCalls(
-            readActiveGatewayLockIdentity,
-            service.readCommand,
-            findVerifiedGatewayListenerPidsOnPortSync,
-          );
-        }
       },
     );
 

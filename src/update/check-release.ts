@@ -1,5 +1,6 @@
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
@@ -23,7 +24,6 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { describeStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
@@ -33,16 +33,10 @@ export type CheckReleaseResult = {
   reason?: string;
   surfaces: ReleaseSurface[];
   warnings?: { code: string; message: string }[];
-  stateDatabase?: ReturnType<typeof describeStateDatabaseCheck>;
 };
 
-export async function checkRelease(
-  options: {
-    env?: NodeJS.ProcessEnv;
-    configPath?: string;
-  } = {},
-): Promise<CheckReleaseResult> {
-  const env = { ...(options.env ?? process.env) };
+export async function checkRelease(): Promise<CheckReleaseResult> {
+  const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
   const refuse = (reason: string): CheckReleaseResult => ({
@@ -62,7 +56,7 @@ export async function checkRelease(
     }
   }
   try {
-    const deps = normalizeConfigIoDeps({ env, configPath: options.configPath, observe: false });
+    const deps = normalizeConfigIoDeps({ env, observe: false });
     const configPath = resolveConfigPathForDeps(deps);
     const parsed = parseConfigJson5(readConfigFileIfPresent(deps, configPath) ?? "{}");
     if (!parsed.ok) {
@@ -83,8 +77,6 @@ export async function checkRelease(
       }).readConfigFileSnapshotForWrite();
       const projected = await withArtifactPreservingStateReads(async () => {
         if (!snapshot.includedPaths?.length) {
-          const { projectLegacyConfigForUpdateAdmission } =
-            await import("../commands/doctor-automatic-heartbeat-repair.js");
           return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
         }
         const plan = planLegacyConfigWithPluginContracts(
@@ -126,7 +118,7 @@ export async function checkRelease(
       }
       config = projected;
     }
-    const { metadataRows, targets } = await preflightStateUpgrade(env, config);
+    const { metadataRows } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -164,9 +156,7 @@ export async function checkRelease(
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError
-          ? refuse(coreError.error!)
-          : { ok: true, surfaces, warnings, stateDatabase: describeStateDatabaseCheck(targets) };
+        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
       });
     });
   } catch (error) {

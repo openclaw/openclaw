@@ -2,7 +2,8 @@ import childProcess from "node:child_process";
 import fsSync from "node:fs";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
-import { hasErrnoCode, isErrno } from "../infra/errno.ts";
+import { listProcesses } from "@openclaw/proc-safe/inspect";
+import { isErrno } from "../infra/errno.ts";
 import { resolveDiagnosticProcessEnv } from "../infra/process-env.ts";
 import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.ts";
 import { readFreeBsdProcessStartTime } from "./freebsd-process-identity.ts";
@@ -31,7 +32,19 @@ function readDarwinNativeIdentity(
   }
 }
 
-function readNativeLiveness(pid: number): boolean | undefined {
+type SignalProbe = "success" | "EPERM" | "ESRCH" | "unknown";
+
+function probePid(pid: number): SignalProbe {
+  try {
+    process.kill(pid, 0);
+    return "success";
+  } catch (error) {
+    const code = isErrno(error) ? error.code : undefined;
+    return code === "EPERM" || code === "ESRCH" ? code : "unknown";
+  }
+}
+
+function readNativeLiveness(pid: number, probe: SignalProbe): boolean | undefined {
   if (
     !["darwin", "win32", "freebsd"].includes(process.platform) ||
     (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD)
@@ -42,11 +55,16 @@ function readNativeLiveness(pid: number): boolean | undefined {
     const identity = readProcessIdentity(pid);
     return identity !== null && !identity.exited;
   } catch (error) {
-    if (
-      error instanceof ProcSafeError &&
-      (error.code === "helper-unavailable" || error.code === "unsupported-platform")
-    ) {
+    if (!(error instanceof ProcSafeError)) {
+      return true;
+    }
+    if (error.code === "helper-unavailable" || error.code === "unsupported-platform") {
       return undefined;
+    }
+    if (probe === "EPERM" && process.platform === "win32" && error.code === "access-denied") {
+      try {
+        return listProcesses({ pids: [pid], timeoutMs: PROCESS_START_TIMEOUT_MS }).length > 0;
+      } catch {}
     }
     return true;
   }
@@ -76,15 +94,6 @@ function exitedLinuxStatus(pid: number, status: string): boolean | undefined {
   );
 }
 
-function isMissingPid(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
-  }
-  return false;
-}
-
 function isExitedLinuxProcess(pid: number): boolean {
   if (!hasLinuxProcfs()) {
     return false;
@@ -95,7 +104,7 @@ function isExitedLinuxProcess(pid: number): boolean {
       return exited;
     }
   } catch {}
-  return isMissingPid(pid);
+  return probePid(pid) === "ESRCH";
 }
 
 export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
@@ -105,10 +114,9 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
   if (!isValidPid(pid)) {
     return true;
   }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
+  const probe = probePid(pid);
+  if (probe !== "success") {
+    return probe === "ESRCH";
   }
   try {
     const exited = exitedLinuxStatus(
@@ -119,41 +127,31 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
       return exited;
     }
   } catch {}
-  return isMissingPid(pid);
+  return probePid(pid) === "ESRCH";
 }
 
 export function isPidAlive(pid: number): boolean {
   if (!isValidPid(pid)) {
     return false;
   }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    const code = isErrno(error) ? error.code : undefined;
-    if (code !== "EPERM") {
-      return code === "ESRCH" ? (readNativeLiveness(pid) ?? false) : false;
-    }
+  const probe = probePid(pid);
+  if (probe === "unknown") {
+    return false;
   }
-  return readNativeLiveness(pid) ?? !isExitedLinuxProcess(pid);
+  return readNativeLiveness(pid, probe) ?? (probe !== "ESRCH" && !isExitedLinuxProcess(pid));
 }
 
 export function isPidDefinitelyDead(pid: number): boolean {
   if (!isValidPid(pid)) {
     return true;
   }
-  let missing = false;
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    const code = isErrno(error) ? error.code : undefined;
-    if (code !== "ESRCH" && !(process.platform === "win32" && code === "EPERM")) {
-      return false;
-    }
-    missing = code === "ESRCH";
+  const probe = probePid(pid);
+  if (probe === "unknown" || (probe === "EPERM" && process.platform !== "win32")) {
+    return false;
   }
-  const native = readNativeLiveness(pid);
+  const native = readNativeLiveness(pid, probe);
   return native === undefined
-    ? (missing && process.platform !== "freebsd") || isExitedLinuxProcess(pid)
+    ? (probe === "ESRCH" && process.platform !== "freebsd") || isExitedLinuxProcess(pid)
     : !native;
 }
 

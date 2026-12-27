@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { createProcessAdapterEvents } from "./adapters/process-events.js";
 import { createProcessSupervisor } from "./supervisor.js";
 import { createStubChildAdapter } from "./supervisor.test-support.js";
@@ -7,10 +8,7 @@ const spawn = vi.hoisted(() => vi.fn());
 // mock-isolation: This fixture controls root exit and output closure independently.
 vi.mock("./adapters/child.js", () => ({ createChildAdapter: spawn }));
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it
   .skipIf(process.platform === "win32")

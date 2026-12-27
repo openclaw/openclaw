@@ -1,4 +1,7 @@
+import { Value } from "typebox/value";
 import { afterEach, aroundEach, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
+import { HelloOkSchema } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   issueDeviceBootstrapToken,
@@ -21,6 +24,7 @@ import { createPresencePublisher } from "../presence-events.js";
 vi.mock("../health-state.js", () => ({
   buildGatewaySnapshot: vi.fn(() => ({
     presence: [],
+    uptimeMs: 0,
     health: {},
     stateVersion: { presence: 1, health: 1 },
   })),
@@ -103,7 +107,7 @@ function createBootstrapState(paired: PairedDevice, bootstrapTokenCandidate: str
 }
 
 function createFailedHelloContext(
-  sendFrame: () => Promise<void> = rejectHello,
+  sendFrame: (frame: unknown) => Promise<void> = rejectHello,
   broadcast = vi.fn(),
 ) {
   return {
@@ -209,6 +213,15 @@ it.each([false, true])(
     releaseHandoff.resolve();
     try {
       await hello;
+      expect(context.sendFrame).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            features: expect.objectContaining({
+              capabilities: expect.arrayContaining(["session-side-chat-v1"]),
+            }),
+          }),
+        }),
+      );
       expect(context.runDetachedConnectWork).toHaveBeenCalledOnce();
       expect((await getPairedDevice(paired.deviceId))?.displayName).toBe(paired.displayName);
     } finally {
@@ -332,4 +345,68 @@ it.each([
     }
     await expect(verifyDeviceBootstrapToken(verifyParams)).resolves.toEqual({ ok: true });
   }
+});
+
+it("emits legacy, full and compact feature catalogs through the hello response", async () => {
+  const sendHello = async (helloFeatureCatalogRevision?: string, caps?: string[]) => {
+    const base = createFailedHelloContext(async () => {});
+    const context = {
+      ...base,
+      helloFeatureCatalogRevision,
+      connectParams: { ...base.connectParams, caps },
+      handler: { ...base.handler, gatewayMethods: ["chat.history"], events: ["chat"] },
+    };
+    const state = {
+      resolvedAuth: { mode: "none" },
+      authResult: { ok: true, method: "none" },
+      authMethod: "none",
+      role: "operator",
+      scopes: [],
+      bootstrapDeviceTokens: [],
+    };
+    await sendGatewayHello(context as never, state as never, {});
+    expect(context.sendFrame).toHaveBeenCalledOnce();
+    const [frame] = context.sendFrame.mock.calls[0] as unknown as [
+      { payload: import("../../../../packages/gateway-protocol/src/index.js").HelloOk },
+    ];
+    // Validate the serialized response, where undefined fields are omitted.
+    const wirePayload = JSON.stringify(frame.payload);
+    const payload = JSON.parse(wirePayload) as typeof frame.payload;
+    expect(
+      [...Value.Errors(HelloOkSchema, payload)].map(({ instancePath, message }) => ({
+        instancePath,
+        message,
+      })),
+    ).toEqual([]);
+    return payload;
+  };
+  const legacy = await sendHello();
+  const full = await sendHello("");
+  const { catalogRevision, ...legacyFeatures } = full.features;
+  expect(catalogRevision).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(legacy.features).toEqual(legacyFeatures);
+  expect(legacy.features).toMatchObject({ methods: ["chat.history"], events: ["chat"] });
+
+  const compact = await sendHello(catalogRevision);
+  expect(compact.features).toEqual({
+    methods: [],
+    events: [],
+    catalogRevision,
+    catalogUnchanged: true,
+  });
+  const { catalogRevision: _revision, ...invalid } = compact.features;
+  for (const features of [
+    invalid,
+    { ...compact.features, methods: ["chat.history"] },
+    { ...compact.features, capabilities: [] },
+  ]) {
+    expect(Value.Check(HelloOkSchema, { ...compact, features })).toBe(false);
+  }
+
+  const changed = await sendHello(catalogRevision, [
+    GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS,
+  ]);
+  expect(changed.features.catalogRevision).not.toBe(catalogRevision);
+  expect(changed.features.catalogUnchanged).toBeUndefined();
+  expect(changed.features.capabilities).toContain(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS);
 });

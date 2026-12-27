@@ -27,6 +27,8 @@ export {
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();
 
+export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
+
 function refreshErrorText(error: Error, field: "name" | "message" | "stack", fallback: string) {
   try {
     return String(error[field]);
@@ -42,6 +44,7 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
     return existing;
   }
   const kind = [
+    PreparedModelRuntimeCatalogSupersededError,
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
     PreparedModelRuntimePluginGenerationRetiredError,
@@ -74,12 +77,14 @@ export function isPreparedModelRuntimeMissingOwnerError(
   return error instanceof PreparedModelRuntimeOwnerNotPublishedError && !error.admissionBlocked;
 }
 
+export class PreparedModelRuntimeInputSupersededError extends PreparedModelRuntimePublicationSupersededError {}
+
 export function assertPreparedModelRuntimeInputCurrent(
   input: PreparedModelRuntimeInput,
   isCurrent: (() => boolean) | undefined,
 ): void {
   if (isCurrent && !isCurrent()) {
-    throw new PreparedModelRuntimePublicationSupersededError(
+    throw new PreparedModelRuntimeInputSupersededError(
       `prepared model runtime publication was superseded for ${input.agentDir}`,
     );
   }

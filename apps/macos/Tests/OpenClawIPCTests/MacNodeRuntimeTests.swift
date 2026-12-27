@@ -190,7 +190,6 @@ struct MacNodeRuntimeTests {
         var performCallCount = 0
         var releaseCallCount = 0
         var releasedExecutionScopes: [UUID] = []
-        var receivedExecutionScopes: [UUID] = []
         var locationStatus: CLAuthorizationStatus
         var receivedLifecycleGenerations: [UInt64] = []
         var receivedReleaseGenerations: [UInt64] = []
@@ -290,7 +289,6 @@ struct MacNodeRuntimeTests {
             desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> OpenClawComputerActResult
         {
             try self.desktopAvailability.validate(desktopPermit)
-            self.receivedExecutionScopes.append(desktopPermit.inputScopeId)
             self.performCallCount += 1
             self.receivedParams = params
             self.receivedLifecycleGenerations.append(lifecycleGeneration)

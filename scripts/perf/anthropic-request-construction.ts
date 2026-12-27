@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session, type HeapProfiler, type Profiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
-import path from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import type { AnthropicOptions } from "../../packages/ai/src/provider-options.js";
 import type { Context, Model } from "../../packages/llm-core/src/types.js";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
@@ -59,10 +59,7 @@ const intervalMs = parseStrictIntegerOption({
   min: 0,
   label: "interval-ms",
 });
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.js");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 if (values.restored) {
   const { measureRestoredAnthropicSession } = await import("./anthropic-restored-session.js");
   await measureRestoredAnthropicSession({ iterations, allocation: values.allocation });

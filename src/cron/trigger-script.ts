@@ -24,9 +24,9 @@ import {
   type ResolvedConversationCapabilityProfile,
 } from "../agents/conversation-capability-profile.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  resolveEmbeddedAttemptToolConstructionPlan,
-} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  resolveHostToolConstructionPlan,
+} from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
@@ -59,6 +59,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
@@ -78,7 +79,7 @@ import {
 import type { CronServiceDeps } from "./service/state.js";
 import { observePrAutoFix, prAutoFixFailureCode } from "./session-pr-auto-fix.js";
 import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
-import { cronScriptReferencesMcp } from "./tools-allow.js";
+import { cronScriptReferencesMcp, resolveCronRunToolsAllow } from "./tools-allow.js";
 import { createCronScriptToolExecutor, triggerStateNamespace } from "./trigger-script-headless.js";
 import { acquireCronScriptMcpTools, type CronScriptMcpTools } from "./trigger-script-mcp.js";
 import {
@@ -142,7 +143,7 @@ type PrepareTriggerRuntime = (params: {
   runtimeConfig: OpenClawConfig;
   jobId: string;
   agentId?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   callerOrigin?: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -240,11 +241,12 @@ async function prepareTriggerRuntime(
       preparationSignal?.throwIfAborted();
       const effectiveWorkspace =
         sandbox?.enabled && sandbox.workspaceAccess !== "rw" ? sandbox.workspaceDir : workspaceDir;
-      const toolPlan = resolveEmbeddedAttemptToolConstructionPlan({
+      const toolPlan = resolveHostToolConstructionPlan({
         toolsEnabled: true,
         toolsAllow: params.toolsAllow,
       });
       preparationSignal?.throwIfAborted();
+      const runtimeToolAllowlist = toolGrantNames(toolPlan.runtimeToolAllowlist);
       const scheduledToolPolicy = resolveScheduledToolPolicyContext({
         toolsAllow: params.toolsAllow,
         scheduledToolPolicy: params.scheduledToolPolicy,
@@ -272,8 +274,8 @@ async function prepareTriggerRuntime(
             cwd: effectiveWorkspace,
             spawnWorkspaceDir: workspaceDir,
             sandboxToolPolicy: sandbox?.enabled ? sandbox.tools : undefined,
-            runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,
-            inheritRuntimeToolAllowlist: Boolean(toolPlan.runtimeToolAllowlist),
+            runtimeToolAllowlist,
+            inheritRuntimeToolAllowlist: Boolean(runtimeToolAllowlist),
             scheduledToolPolicy,
           });
           capabilityProfiles.set(admitted, profile);
@@ -309,14 +311,15 @@ async function prepareTriggerRuntime(
               config,
               allowGatewaySubagentBinding: true,
               includeCoreTools: toolPlan.includeCoreTools,
-              runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,
-              inheritRuntimeToolAllowlist: Boolean(toolPlan.runtimeToolAllowlist),
+              exactToolGrant: isExactToolGrant(params.toolsAllow) ? params.toolsAllow : undefined,
+              runtimeToolAllowlist,
+              inheritRuntimeToolAllowlist: Boolean(runtimeToolAllowlist),
               scheduledToolPolicy,
               conversationCapabilityProfile: await resolveCapabilityProfile(admitted, authority),
               toolConstructionPlan: toolPlan.codingToolConstructionPlan,
             })
           : [];
-        return applyEmbeddedAttemptToolsAllow(allTools, params.toolsAllow, {
+        return applyEmbeddedToolGrant(allTools, params.toolsAllow, {
           toolMeta: (tool) => getPluginToolMeta(tool),
         });
       };
@@ -495,11 +498,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         params.deliveryAttemptFence,
       );
       const { job } = params;
+      const toolsAllow = resolveCronRunToolsAllow(job);
       if (operator && !job.requiresOperatorSource) {
-        assertCronScriptToolScopes(operator.authority, job.payload.toolsAllow);
+        assertCronScriptToolScopes(operator.authority, toolsAllow);
       }
       const activation = job.requiresOperatorSource
-        ? authorizeCronScriptTools(operator?.authority, job.payload.toolsAllow)
+        ? authorizeCronScriptTools(operator?.authority, toolsAllow)
         : undefined;
       if (params.occurrence.childParent?.sandbox === "required") {
         throw new TypeError(
@@ -510,11 +514,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
         agentId: job.agentId,
-        toolsAllow: job.payload.toolsAllow ?? (activation ? ["*"] : undefined),
+        toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
           : resolveCronScheduledToolPolicy({
-              toolsAllow: job.payload.toolsAllow,
+              toolsAllow,
               scheduledToolPolicy: job.scheduledToolPolicy,
               owner: job.owner,
             }),

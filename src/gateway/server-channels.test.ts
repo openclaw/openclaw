@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { ChannelIngressUnavailableError } from "../channels/message/ingress-unavailable.js";
 import type {
   ChannelAccountLinkState,
@@ -717,15 +718,9 @@ describe("server-channels auto restart", () => {
   it("retains pending-start cleanup ownership after a strict stop timeout", async () => {
     const preparing = createDeferred();
     const releasePreparation = createDeferred();
-    const stopping = createDeferred();
-    const releaseStop = createDeferred();
+    const stoppingGate = createEnteredGate();
     const startAccount = vi.fn(stayRunning);
-    const stopAccount = vi
-      .fn(async () => {})
-      .mockImplementationOnce(async () => {
-        stopping.resolve();
-        await releaseStop.promise;
-      });
+    const stopAccount = vi.fn(async () => {}).mockImplementationOnce(stoppingGate.wait);
     const manager = setupChannel({
       startAccount,
       stopAccount,
@@ -743,7 +738,7 @@ describe("server-channels auto restart", () => {
       stopped = manager
         .stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false, strict: true })
         .catch((error: unknown) => error);
-      await stopping.promise;
+      await stoppingGate.entered;
       releasePreparation.resolve();
       await starting;
       expect(startAccount).not.toHaveBeenCalled();
@@ -758,7 +753,7 @@ describe("server-channels auto restart", () => {
       await flushMicrotasks();
       expect(joined).toBe(false);
       expect(stopAccount).toHaveBeenCalledOnce();
-      releaseStop.resolve();
+      stoppingGate.release();
       await expect(joinedStop).resolves.toBeUndefined();
       expect(stopAccount).toHaveBeenCalledOnce();
       await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
@@ -766,34 +761,52 @@ describe("server-channels auto restart", () => {
       expect(startAccount).toHaveBeenCalledOnce();
     } finally {
       releasePreparation.resolve();
-      releaseStop.resolve();
+      stoppingGate.release();
       await Promise.allSettled([starting, stopped, joinedStop]);
     }
   });
 
-  it("reports unfinished work to a strict caller joining a non-strict stop", async () => {
-    const releaseTask = createDeferred();
-    const stopAccount = vi.fn(async () => {});
-    const manager = setupChannel({ startAccount: async () => releaseTask.promise, stopAccount });
-    await manager.startChannels();
-    await flushMicrotasks();
-    const firstStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
-    const strictStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, {
-      manual: false,
-      strict: true,
-    });
-    const rejected = expect(strictStop).rejects.toThrow("still owns running work");
-    try {
-      await vi.advanceTimersByTimeAsync(5_000);
-      await firstStop;
-      await rejected;
-      expect(stopAccount).toHaveBeenCalledOnce();
-    } finally {
-      releaseTask.resolve();
+  it.each(["task", "preparation"] as const)(
+    "reports unfinished %s to a strict caller joining a non-strict stop",
+    async (pending) => {
+      const preparing = createDeferred();
+      const releasePreparation = createDeferred();
+      const releaseTask = createDeferred();
+      const stopAccount = vi.fn(async () => {});
+      const manager = setupChannel({
+        startAccount: async () => releaseTask.promise,
+        stopAccount,
+        isConfigured: async () => {
+          if (pending === "preparation") {
+            preparing.resolve();
+            await releasePreparation.promise;
+          }
+          return true;
+        },
+      });
+      const starting = manager.startChannels();
+      await (pending === "preparation" ? preparing.promise : starting);
       await flushMicrotasks();
-      await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-    }
-  });
+      const firstStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
+      const strictStop = manager
+        .stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false, strict: true })
+        .catch((error: unknown) => error);
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        await firstStop;
+        expect(await strictStop).toEqual(
+          expect.objectContaining({ message: expect.stringContaining("still owns running work") }),
+        );
+        expect(stopAccount).toHaveBeenCalledOnce();
+      } finally {
+        releasePreparation.resolve();
+        releaseTask.resolve();
+        await starting;
+        await flushMicrotasks();
+        await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
+      }
+    },
+  );
 
   it("keeps a timed-out stop hook failure authoritative after late task settlement", async () => {
     const releaseTask = createDeferred();
@@ -929,8 +942,7 @@ describe("server-channels auto restart", () => {
     "does not recreate an account removed while %s awaits its stop",
     async (recovery) => {
       let accountIds = ["removed"];
-      const stopStarted = createDeferred();
-      const releaseStop = createDeferred();
+      const stopStartedGate = createEnteredGate();
       const startAccount = vi.fn(async (context: ChannelGatewayContext<TestAccount>) => {
         context.setStatus({
           accountId: context.accountId,
@@ -943,10 +955,7 @@ describe("server-channels auto restart", () => {
         listAccountIds: () => accountIds,
         resolveAccount: () => ({ enabled: true, configured: true }),
         startAccount,
-        stopAccount: async () => {
-          stopStarted.resolve();
-          await releaseStop.promise;
-        },
+        stopAccount: stopStartedGate.wait,
       });
       await manager.startChannels();
       const errors: string[] = [];
@@ -968,9 +977,9 @@ describe("server-channels auto restart", () => {
         if (monitor) {
           await vi.advanceTimersByTimeAsync(31 * 60_000);
         }
-        await stopStarted.promise;
+        await stopStartedGate.entered;
         accountIds = [];
-        releaseStop.resolve();
+        stopStartedGate.release();
         if (thaw) {
           expect(await thaw).toEqual([]);
         }
@@ -981,7 +990,7 @@ describe("server-channels auto restart", () => {
         expect(firstStartAccountContext(startAccount).abortSignal.aborted).toBe(true);
         expect(manager.getRuntimeSnapshot().channelAccounts.discord?.removed).toBeUndefined();
       } finally {
-        releaseStop.resolve();
+        stopStartedGate.release();
         monitor?.shutdown();
         await thaw;
       }
@@ -2126,13 +2135,9 @@ describe("server-channels auto restart", () => {
     async (phase) => {
       const preparing = createDeferred();
       const release = createDeferred();
-      const cleanupStarted = createDeferred();
-      const releaseCleanup = createDeferred();
+      const cleanupStartedGate = createEnteredGate();
       if (phase === "runtime") {
-        hoisted.startChannelApprovalHandlerBootstrap.mockResolvedValueOnce(async () => {
-          cleanupStarted.resolve();
-          await releaseCleanup.promise;
-        });
+        hoisted.startChannelApprovalHandlerBootstrap.mockResolvedValueOnce(cleanupStartedGate.wait);
       }
       const originalStart = vi.fn(stayRunning);
       const replacementStart = vi.fn(stayRunning);
@@ -2181,10 +2186,10 @@ describe("server-channels auto restart", () => {
         await flushMicrotasks();
         release.resolve();
         if (phase === "runtime") {
-          await cleanupStarted.promise;
+          await cleanupStartedGate.entered;
           await waitForImmediate();
           expect(replacementStart).not.toHaveBeenCalled();
-          releaseCleanup.resolve();
+          cleanupStartedGate.release();
         }
         expect(await completion).toMatchObject({
           error: { message: expect.stringContaining("plugins are reloading; retry") },
@@ -2199,7 +2204,7 @@ describe("server-channels auto restart", () => {
       } finally {
         resume("rollback");
         release.resolve();
-        releaseCleanup.resolve();
+        cleanupStartedGate.release();
         await Promise.allSettled([original, ...replacements]);
       }
     },
@@ -2403,6 +2408,35 @@ describe("server-channels auto restart", () => {
     });
     expect(resolveAccountAsync).not.toHaveBeenCalled();
   });
+
+  it.each(["channel", "account"] as const)(
+    "honors %s disablement when an adapter resolves an unlisted account",
+    async (scope) => {
+      let enabled = false;
+      const startAccount = vi.fn(stayRunning);
+      const manager = setupChannel(
+        { listAccountIds: () => [], startAccount },
+        {
+          getRuntimeConfig: () => ({
+            channels: {
+              discord: scope === "channel" ? { enabled } : { accounts: { work: { enabled } } },
+            },
+          }),
+        },
+      );
+
+      await expect(manager.startChannel("discord", "work", { manual: true })).resolves.toEqual(
+        new Map([["work", { status: "skipped", reason: "disabled" }]]),
+      );
+      expect(startAccount).not.toHaveBeenCalled();
+
+      enabled = true;
+      await expect(manager.startChannel("discord", "work", { manual: true })).resolves.toEqual(
+        new Map([["work", { status: "handed-off" }]]),
+      );
+      expect(startAccount).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps an explicitly admitted account visible when plugin enumeration omits it", async () => {
     const admitted = new Map<string, ChannelGatewayContext<TestAccount>>();

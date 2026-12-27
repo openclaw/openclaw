@@ -166,6 +166,7 @@ export function createAgentViewTestProps(
       runtimeSessionMatchesSelectedAgent: false,
       onProfileChange: () => undefined,
       onOverridesChange: () => undefined,
+      onMachinesChange: () => true,
     },
     pinnedAgentIds: [],
     onRefresh: () => undefined,

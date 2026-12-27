@@ -5,6 +5,7 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { listChats, showChat } from "./chat-switch.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Native plugin composer seams" });
@@ -57,6 +58,10 @@ const fixture = `export default { id: "composer-fixture", activate(host) {
       const task = composer.startTask({ title: "Sending" });
       proof.outcomes.push(await task.propose(${JSON.stringify(PROPOSED)}, { title: "Fixture send", send: true }));
     },
+  });
+  host.ui.registerAction({
+    id: "files", label: "Check files", icon: "pencilLine", placement: "composer",
+    run({ composer }) { proof.outcomes.push(String(composer.hasAttachments)); },
   });
   host.ui.registerAction({
     id: "replace", label: "Replace draft", icon: "pencil", placement: "composer",
@@ -398,20 +403,10 @@ suite.define(() => {
       await page.getByRole("button", { name: "Resumable rewrite", exact: true }).click();
       const working = page.locator('.agent-chat__composer-task[data-state="working"]');
       await working.getByText("Resuming").waitFor();
-      await gateway.setSessionsListResponse({
-        sessions: [
-          { key: sessionKey, kind: "direct", label: "First", updatedAt: 2 },
-          { key: otherSessionKey, kind: "direct", label: "Second", updatedAt: 1 },
-        ],
-      });
-      const go = (url: string) =>
-        page.evaluate((target) => {
-          history.pushState(null, "", target);
-          window.dispatchEvent(new PopStateEvent("popstate"));
-        }, url);
-      await go(controlUiSessionUrl(suite.server.baseUrl, otherSessionKey));
+      await listChats(gateway, [sessionKey, otherSessionKey]);
+      await showChat(page, suite.server.baseUrl, otherSessionKey);
       await expect.poll(() => working.count()).toBe(0);
-      await go(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await showChat(page, suite.server.baseUrl, sessionKey);
       await working.getByText("Resuming").waitFor();
       await working.getByText(/^1m 0\ds$/).waitFor();
       await page.waitForFunction(() =>
@@ -419,6 +414,33 @@ suite.define(() => {
       );
       const shown = page.locator(".agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => shown.inputValue()).toBe(PROPOSED);
+    });
+  });
+
+  it("tells an action whether its chat's composer holds files, across chat switches", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const { gateway } = await open(page);
+      const check = page.getByRole("button", { name: "Check files", exact: true });
+      await check.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false"]);
+      await page.locator(".agent-chat__input .agent-chat__file-input").setInputFiles({
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("composer notes"),
+      });
+      await page.getByText("notes.txt").first().waitFor();
+      await check.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false", "true"]);
+      await listChats(gateway, [sessionKey, otherSessionKey]);
+      const shown = page.locator('button[aria-label="Check files"]:visible');
+      await showChat(page, suite.server.baseUrl, otherSessionKey);
+      await expect.poll(() => page.locator(":text('notes.txt'):visible").count()).toBe(0);
+      await shown.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false", "true", "false"]);
+      await showChat(page, suite.server.baseUrl, sessionKey);
+      await page.locator(":text('notes.txt'):visible").first().waitFor();
+      await shown.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false", "true", "false", "true"]);
     });
   });
 
@@ -438,18 +460,8 @@ suite.define(() => {
       await rewrite.click();
       await finish(page);
       await page.getByRole("region", { name: "Fixture rewrite" }).waitFor();
-      await gateway.setSessionsListResponse({
-        sessions: [
-          { key: sessionKey, kind: "direct", label: "First", updatedAt: 2 },
-          { key: otherSessionKey, kind: "direct", label: "Second", updatedAt: 1 },
-        ],
-      });
-      const other = controlUiSessionUrl(suite.server.baseUrl, otherSessionKey);
-      await page.evaluate((url) => {
-        history.pushState(null, "", url);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }, other);
-      await page.waitForURL(other);
+      await listChats(gateway, [sessionKey, otherSessionKey]);
+      await showChat(page, suite.server.baseUrl, otherSessionKey);
       await expect.poll(() => outcomes(page)).toEqual(["dismissed", "dismissed"]);
       expect(await page.locator(".agent-chat__composer-task").count()).toBe(0);
     });

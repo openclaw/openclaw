@@ -18,7 +18,7 @@ export async function assertUpdateDatabaseEngineContexts(
     ) {
       throw new UpdatePreMutationError(
         "database-engine-preflight",
-        "Update refused: the target does not support the configured PostgreSQL families. Reverse-port to SQLite with the current binary before updating, or stay on the current version. See https://docs.openclaw.ai/reference/database-engines.",
+        "Update refused: the target does not support the configured PostgreSQL families. Reverse-port to SQLite with the current binary before updating, or stay on the current version. See https://docs.openclaw.ai/gateway/postgresql.",
       );
     }
   }
@@ -67,7 +67,7 @@ export async function assertUpdateDatabaseEngineContexts(
     const refuse: (detail: string) => never = (detail) => {
       throw new UpdatePreMutationError(
         "database-engine-preflight",
-        `Update refused: ${detail}. Reverse-port to SQLite with the current binary before updating, or stay on the current version. See https://docs.openclaw.ai/reference/database-engines.`,
+        `Update refused: ${detail}. Reverse-port to SQLite with the current binary before updating, or stay on the current version. See https://docs.openclaw.ai/gateway/postgresql.`,
       );
     };
     if (!supportsPostgres) {

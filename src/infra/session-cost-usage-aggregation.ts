@@ -39,6 +39,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   rebuildRows?: SessionCostUsageRollupRow[];
   sessionActor?: SessionActorStorageBinding;
   waitForRefresh?: boolean;
+  publish?: boolean;
 }): Promise<"refreshed" | "busy"> {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
@@ -75,7 +76,7 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.kind !== "refresh") {
         throw new Error("Invalid usage refresh worker result");
       }
-      if (result.changed) {
+      if (result.changed || params.publish) {
         publishSessionCostUsageUpdated(agentId);
       }
       if (result.missingTranscripts) {

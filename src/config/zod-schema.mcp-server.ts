@@ -82,10 +82,7 @@ export const McpServerSchema = z
       "client_key",
     ] as const) {
       if (Object.hasOwn(data, key)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `Unrecognized key: "${key}"`,
-        });
+        ctx.addIssue({ code: "unrecognized_keys", keys: [key] });
       }
     }
     const codex = data.codex;

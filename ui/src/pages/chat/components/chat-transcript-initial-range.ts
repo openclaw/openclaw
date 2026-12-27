@@ -163,7 +163,13 @@ export class TranscriptInitialRange {
     const virtualizer = this.virtualizer();
     const keys = forecast.rowKeys(virtualizer, this.forecastViewport(), rows, this.preparedRowKeys);
     const arriving = !this.pending && !this.preparingEnd ? active : [];
-    this.hold = forecast.hold(virtualizer, arriving, keys, this.rowsMeasured);
+    this.hold = forecast.hold(
+      virtualizer,
+      arriving,
+      keys,
+      this.rowsMeasured,
+      this.isReaderMoving(),
+    );
     return {
       activeRowKeys: new Set([...active, ...this.endIndexes()].map((index) => rows[index]!.key)),
       preparingRowKey: this.preparingRowKey,

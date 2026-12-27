@@ -10,7 +10,36 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
+import { buildStatusMessage, statusModelRefs } from "./status-message.test-support.js";
 import { createStatusModelResolver } from "./status-model-auth.js";
+
+it("reports an expired selected sign-in with a recovery command", async () => {
+  const result = await statusAuth({
+    config: {
+      auth: { order: { openai: ["openai:private@example.test"] } },
+    },
+    agentId: "research",
+    runtimeId: "openclaw",
+    profiles: {
+      "openai:private@example.test": oauthProfile({ refreshExpiresAt: 1 }),
+      "openai:unused": oauthProfile(),
+    },
+  });
+  expect(result.authLabel).toBe("sign-in expired");
+  const text = buildStatusMessage({
+    modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.4" }),
+    agent: { model: "openai/gpt-5.4" },
+    agentId: "research",
+    modelAuth: result.authLabel,
+    selectedUnavailableReason: result.unavailableReason,
+  });
+  expect(text).toContain(
+    "🔑 Auth: openai sign-in expired · run openclaw models auth login --provider openai --agent research",
+  );
+  expect(text).toContain("🌐 Endpoint: selected unavailable");
+  expect(text).not.toContain("private@example.test");
+});
 
 const cfg: OpenClawConfig = {
   plugins: { entries: { codex: { enabled: true } } },
@@ -42,6 +71,7 @@ function noModelExecution(): never {
   throw new Error("Status must not execute a model");
 }
 function statusAuth(options: {
+  agentId?: string;
   mode?: "api_key" | "oauth";
   runtimeId?: string;
   authLabelOverride?: string;
@@ -86,7 +116,7 @@ function statusAuth(options: {
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: options.profiles ?? {} } });
   return createStatusModelResolver({
     cfg: config,
-    agentId: "main",
+    agentId: options.agentId ?? "main",
     agentDir: owner.agentDir,
     workspaceDir: "/tmp/status-workspace",
     sessionEntry: options.sessionEntry,
@@ -104,10 +134,7 @@ beforeEach(() => {
   vi.stubEnv("OPENAI_API_KEY", undefined);
   vi.spyOn(openaiRoutes, "resolveOpenAIModelRoutes").mockReturnValue(dualRoutes);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   ["api_key", undefined, "api-key (codex)", "https://api.openai.com/v1"],

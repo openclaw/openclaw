@@ -211,7 +211,7 @@ private struct AutomationList: View {
             }
         }
         .sheet(item: self.$example) { example in
-            AutomationEditor(gateway: self.gateway, agentID: self.agentID, template: example.draft()) { _ in
+            AutomationEditor(gateway: self.gateway, agentID: self.agentID, example: example) { _ in
                 self.introduced = true
                 Task { await self.load() }
             }

@@ -103,9 +103,9 @@ it.each(["present", "missing", "failed"] as const)(
 );
 
 it("disables persistence after an open failure and never rejects", async () => {
-  const openStore = vi.fn(() => {
+  const openStore = () => {
     throw new Error("sqlite unavailable");
-  });
+  };
   const { cache, logError } = createCache(openStore, 60_000);
   await expect(cache.register("k", { at: 1 })).resolves.toBeUndefined();
   expect([cache.peek("k"), await cache.lookup("missing")]).toEqual([true, false]);

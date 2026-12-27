@@ -3,7 +3,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  asFiniteNumber,
+  asNonNegativeFiniteNumber,
   parseDateStringTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -105,10 +105,10 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   if (!raw || typeof raw !== "object") {
     return undefined;
   }
-  const input = asFiniteNumber(raw.input_tokens);
-  const output = asFiniteNumber(raw.output_tokens);
-  const cacheRead = asFiniteNumber(raw.cache_read_input_tokens);
-  const cacheWrite = asFiniteNumber(raw.cache_creation_input_tokens);
+  const input = asNonNegativeFiniteNumber(raw.input_tokens);
+  const output = asNonNegativeFiniteNumber(raw.output_tokens);
+  const cacheRead = asNonNegativeFiniteNumber(raw.cache_read_input_tokens);
+  const cacheWrite = asNonNegativeFiniteNumber(raw.cache_creation_input_tokens);
   if (
     input === undefined &&
     output === undefined &&
@@ -120,7 +120,11 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   return {
     ...(input !== undefined ? { input } : {}),
     ...(output !== undefined ? { output } : {}),
-    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    // Imported sessions bypass the live CLI recorder. Keep missing telemetry
+    // distinct from a measured miss when history is projected again.
+    ...(cacheRead !== undefined
+      ? { cacheRead }
+      : { cacheTelemetry: { state: "unavailable" as const } }),
     ...(cacheWrite !== undefined ? { cacheWrite } : {}),
   };
 }
@@ -332,6 +336,7 @@ export function parseClaudeCliHistoryEntry(
     if (isClaudeCliInterrupt(entry, content)) {
       return null;
     }
+    let recoveredImageTurnKey: string | undefined;
     const reseedState = options.reseedState;
     const promptTextCandidates = resolveClaudeCliPromptTextCandidates(entry, content);
     if (
@@ -347,6 +352,7 @@ export function parseClaudeCliHistoryEntry(
           if (candidate.blockIndex === undefined || !Array.isArray(content)) {
             return null;
           }
+          recoveredImageTurnKey = readCliImageTurnContext(candidate.text);
           const nextContent = removeContentBlock(content, candidate.blockIndex);
           if (!nextContent) {
             return null;
@@ -382,12 +388,20 @@ export function parseClaudeCliHistoryEntry(
       }
     }
     const candidates = resolveClaudeCliPromptTextCandidates(entry, content);
-    const internalSourceTool =
-      candidates.length === 1 ? resolveClaudeCliInternalSourceTool(candidates[0]!.text) : undefined;
+    const prompt = candidates.length === 1 ? candidates[0] : undefined;
+    const internalSourceTool = prompt ? resolveClaudeCliInternalSourceTool(prompt.text) : undefined;
     const cliImageTurnKey =
-      typeof content === "string" ? readCliImageTurnContext(content) : undefined;
-    if (cliImageTurnKey && typeof content === "string") {
-      content = stripCliImageTurnContext(content, cliImageTurnKey);
+      recoveredImageTurnKey ?? (prompt ? readCliImageTurnContext(prompt.text) : undefined);
+    if (prompt && cliImageTurnKey) {
+      const text = stripCliImageTurnContext(prompt.text, cliImageTurnKey);
+      if (typeof content === "string") {
+        content = text;
+      } else if (prompt.blockIndex !== undefined) {
+        const block = content[prompt.blockIndex];
+        if (isRecord(block)) {
+          block.text = text;
+        }
+      }
     }
     const sourceTool = isClaudeCliTaskNotification(entry, content)
       ? "claude_cli_task_notification"

@@ -12,6 +12,7 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 type SystemPromptUpdate = {
   systemPrompt: string;
   update?: RuntimeContextCustomMessage;
+  updateFor?: (history: readonly unknown[]) => RuntimeContextCustomMessage | undefined;
   commit?: () => void;
 };
 
@@ -63,9 +64,7 @@ export function installAttemptPermissionPrompt(input: {
         let prepared: SystemPromptUpdate | undefined;
         if (refresh || prepareSystemPromptUpdate) {
           const currentPrompt = prompt ?? activeSession.agent.state.systemPrompt;
-          const freshPrompt = refresh
-            ? refresh(currentPrompt, Boolean(prepareSystemPromptUpdate))
-            : currentPrompt;
+          const freshPrompt = refresh ? refresh(currentPrompt) : currentPrompt;
           prepared = prepareSystemPromptUpdate
             ? await prepareSystemPromptUpdate(
                 freshPrompt,
@@ -95,8 +94,10 @@ export function installAttemptPermissionPrompt(input: {
             if (prepared) {
               prepared.commit?.();
               setActiveSessionSystemPrompt(prepared.systemPrompt);
-              if (prepared.update) {
-                activeSession[agentSessionQueuePromptContext](prepared.update);
+              const update =
+                prepared.updateFor?.(activeSession.agent.state.messages) ?? prepared.update;
+              if (update) {
+                activeSession[agentSessionQueuePromptContext](update);
               }
             }
           };

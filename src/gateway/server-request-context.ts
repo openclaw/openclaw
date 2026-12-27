@@ -82,7 +82,6 @@ type GatewayRequestContextRuntime = Pick<
   | "gatewayComputerService"
   | "githubPublicationService"
   | "validateAgentRuntimeApprovalAuthority"
-  | "terminalSessions"
   | "agentRunSeq"
   | "chatRunState"
   | "addChatRun"
@@ -139,6 +138,10 @@ type GatewayRequestContextRuntime = Pick<
     transportBridge: Pick<
       GatewayCoreRuntime["transportBridge"],
       "getPortalService" | "getMcpAppSandboxPort" | "ensureSandboxHostPort"
+    >;
+    terminalSessions?: Pick<
+      GatewayCoreRuntime["terminalSessions"],
+      "current" | "gatewayLocalTerminalBlockReason"
     >;
     terminalLaunchPolicy: Pick<GatewayCoreRuntime["terminalLaunchPolicy"], "resolve" | "isEnabled">;
     approvalSessionEvents: { replay: GatewayRequestContext["listSessionPendingApprovals"] };
@@ -579,7 +582,10 @@ export function createGatewayRequestContext(
     ...(runtime.githubPublicationService
       ? { githubPublicationService: runtime.githubPublicationService }
       : {}),
-    terminalSessions: runtime.terminalSessions,
+    get terminalSessions() {
+      return runtime.terminalSessions?.current;
+    },
+    gatewayLocalTerminalBlockReason: runtime.terminalSessions?.gatewayLocalTerminalBlockReason,
     agentRunSeq: runtime.agentRunSeq,
     chatRunState: runtime.chatRunState,
     addChatRun: runtime.addChatRun,

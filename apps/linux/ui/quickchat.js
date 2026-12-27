@@ -1382,7 +1382,7 @@ async function send(openDashboard) {
     clearPendingChat();
     updateSendButton();
     if (openDashboard) {
-      void showDashboard();
+      void showDashboard(result.runId);
     }
     acceptedTimer = window.setTimeout(() => {
       accepted = false;
@@ -1406,9 +1406,9 @@ async function send(openDashboard) {
   }
 }
 
-async function showDashboard() {
+async function showDashboard(runId = null) {
   try {
-    await invoke("quickchat_show_dashboard");
+    await invoke("quickchat_show_dashboard", { runId });
   } catch (error) {
     sendError = friendlyError(error, "Could not open OpenClaw.");
     renderStatus();

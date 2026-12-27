@@ -213,12 +213,12 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
     service: resolveGatewayService(),
     renderFailureHints: renderGatewayServiceUninstallHints,
     opts,
-    stopBeforeUninstall: true,
+    stopBeforeUninstall: process.platform !== "darwin",
     assertNotLoadedAfterUninstall: true,
   });
 }
 
-async function tryAdoptManagedGatewayPackage(
+export async function tryAdoptManagedGatewayPackage(
   service: GatewayService,
   action: "start" | "restart",
   json: boolean,
@@ -426,18 +426,7 @@ export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
     renderFailureHints: renderGatewayServiceStopHints,
     opts,
     stopWhenNotLoaded: process.platform === "darwin" && Boolean(opts.disable),
-    onNotLoaded: async ({ stdout }) => {
-      if (process.platform === "linux") {
-        const runtime = await service.readRuntime(process.env).catch(ignoreNonCleanupCommandError);
-        if (runtime?.status === "running") {
-          await service.stop({
-            env: process.env,
-            stdout,
-            onMutation: createGatewayLifecycleMutationAudit({ action: "stop" }),
-          });
-          return { result: "stopped" };
-        }
-      }
+    onNotLoaded: async () => {
       assertGatewayServiceFallbackAllowed("unmanaged stop");
       const lock = await readActiveGatewayLockIdentity().catch(() => undefined);
       const ctx = lock
@@ -644,12 +633,16 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
 
         const diagnostics = renderGatewayPortHealthDiagnostics(health);
         const waitSeconds = unmanagedRestartWait?.timeoutSeconds ?? restartWaitSeconds;
-        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${unmanagedPort} to become healthy.`;
+        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${health.portUsage.port} to become healthy.`;
         reportHealthFailure([timeoutLine], diagnostics);
 
         fail(
           `Gateway restart timed out after ${waitSeconds}s waiting for health checks.`,
-          [formatCliCommand("openclaw gateway status --deep"), formatCliCommand("openclaw doctor")],
+          [
+            formatCliCommand(
+              `openclaw gateway status --deep --no-probe --port ${health.portUsage.port}`,
+            ),
+          ],
           activationAccepted ? "restart-health-failed" : undefined,
         );
         throw new Error("unreachable after gateway restart health failure");

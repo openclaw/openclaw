@@ -9,11 +9,12 @@ import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -21,6 +22,10 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -182,6 +187,7 @@ export function createFollowupRunner(
     let withheld = false;
     let withheldError: unknown;
     let refusal: OperatorRefusalError | undefined;
+    let refusalNotice: string | undefined;
     const hasSurvivingSources = () => {
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       return Boolean(
@@ -196,13 +202,28 @@ export function createFollowupRunner(
     let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
+    const followupExecRequestOwners = new Set<ExecRequestOwner>(
+      queued.run.internalEventExecution?.execRequestOwners ?? [],
+    );
+    const onExecRequestOwnersCaptured = (owners: readonly ExecRequestOwner[]) => {
+      for (const owner of owners) {
+        if (terminalReplySent) {
+          owner.unansweredUserReply = false;
+        } else {
+          followupExecRequestOwners.add(owner);
+        }
+      }
+    };
     const onObservedReplyDelivery = async (terminal = true) => {
+      const firstTerminal = terminal && !terminalReplySent;
       terminalReplySent ||= terminal;
-      if (visibleReplySent) {
-        return;
+      if (terminal) {
+        setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
       }
       visibleReplySent = true;
-      await defaults.opts?.onObservedReplyDelivery?.();
+      if (firstTerminal) {
+        await defaults.opts?.onObservedReplyDelivery?.();
+      }
     };
     const deliverProgress = async (
       turn: AdmittedFollowupTurn,
@@ -265,6 +286,7 @@ export function createFollowupRunner(
             turn.session.current(),
           );
       }
+      const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
       executionEntered = true;
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
         executeFollowupTurn({
@@ -272,6 +294,7 @@ export function createFollowupRunner(
           defaults,
           onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
           onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+          onExecRequestOwnersCaptured,
         }),
       );
       disposition = { kind: "consumed" };
@@ -321,6 +344,7 @@ export function createFollowupRunner(
             turn,
             defaults,
             execution,
+            admittedGoalBudget,
             completion: turnCompletion,
           });
           const resolved = await resolveFollowupDeliveryDecision({
@@ -368,6 +392,7 @@ export function createFollowupRunner(
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
           enqueueTurnSuccessor({
+            admittedGoalId: admittedGoalBudget?.id,
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
@@ -392,6 +417,11 @@ export function createFollowupRunner(
       refusal = admittedTurn
         ? undefined
         : causes.find((cause) => cause instanceof OperatorRefusalError);
+      // An automatic successor carries no user input; name the stopped continuation instead.
+      refusalNotice =
+        refusal && (queued.planFollowup || queued.goalContinuation)
+          ? operatorRefusalText(refusal.refusal, "continue this work automatically")
+          : refusal?.message;
       const authorityLost =
         queued.operatorAuthority?.signal?.aborted === true ||
         refusal !== undefined ||
@@ -422,7 +452,7 @@ export function createFollowupRunner(
           ...(authorityLost
             ? {
                 notice:
-                  refusal?.message ??
+                  refusalNotice ??
                   `withheld: ${truncateSessionRunError(sanitizeSessionRunError(error), 512)}`,
               }
             : {}),
@@ -501,6 +531,7 @@ export function createFollowupRunner(
                 runId,
                 error,
                 notice,
+                ...(refusalNotice ? { summaryAsTitle: true as const } : {}),
               }),
           });
         } else {
@@ -536,7 +567,7 @@ export function createFollowupRunner(
               completion,
             });
           } else if (
-            refusal &&
+            refusalNotice &&
             !sourceDisposition &&
             queued.run.sessionEventOrigin?.deliver !== false &&
             isRoutableChannel(origin) &&
@@ -560,7 +591,7 @@ export function createFollowupRunner(
             const result =
               sendPolicy === "allow"
                 ? await routeReply({
-                    payload: { text: refusal.message, isError: true },
+                    payload: { text: refusalNotice, isError: true },
                     channel: origin,
                     to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,

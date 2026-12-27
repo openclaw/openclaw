@@ -232,6 +232,30 @@ suite.define(() => {
     },
   );
 
+  it("keeps an empty SSH selection distinct from access to all saved machines", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const machines = { Cedar: { host: "cedar.example", port: 22, user: "operator" } };
+      const exec = { mode: "ask", allowMachines: ["Cedar"] };
+      const config = {
+        agents: { entries: { main: { tools: { exec } } } },
+        gateway: { nodes: { ssh: machines } },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      await gateway.deferNext("config.set");
+      await page.getByRole("switch", { name: "Cedar", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: { entries: { main: { tools: { exec: { mode: "ask", allowMachines: [] } } } } },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+    });
+  });
+
   it.each(["switch", "phone name"])("edits inherited skills via %s", async (target) => {
     const options = createControlUiE2eContextOptions();
     const context =

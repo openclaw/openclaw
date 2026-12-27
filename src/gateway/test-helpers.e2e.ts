@@ -22,7 +22,7 @@ import {
   closeGatewayTestWebSocket,
 } from "../../test/helpers/gateway-websocket.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import {
   type DeviceIdentity,
@@ -328,7 +328,7 @@ export async function startGatewayWithClient(
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
     connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
-    dangerouslyAllowSessionsAsUser?: GatewayServerOptions["dangerouslyAllowSessionsAsUser"];
+    dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
     tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
@@ -344,7 +344,6 @@ export async function startGatewayWithClient(
     await writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
     const secureClaim = params.secure
@@ -361,7 +360,7 @@ export async function startGatewayWithClient(
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
         sidecarStartup: params.sidecarStartup,
-        dangerouslyAllowSessionsAsUser: params.dangerouslyAllowSessionsAsUser,
+        dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
         hotReloadRecovery: params.hotReloadRecovery,
         channelAutostartSuppression: params.channelAutostartSuppression,
         tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,

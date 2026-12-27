@@ -8,7 +8,6 @@ import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-re
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
-  inspectSharedAuthLegacyRowsReadOnlyAsync,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
@@ -16,6 +15,7 @@ import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
   resolveConfiguredAgentDatabaseTargets,
+  selectConfiguredAgentDatabaseOwner,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
 import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
@@ -26,10 +26,14 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
-import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
+import {
+  isSqliteCorruptionError,
+  isSqliteNotADatabaseError,
+} from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
 import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
@@ -56,7 +60,10 @@ import {
 } from "../infra/state-migrations.retired-files.js";
 import { listRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
 import { resolveLegacyConfigHealthPath } from "../infra/state-migrations.runtime-state.js";
-import { resolveSharedAuthMigrationSources } from "../infra/state-migrations.shared-auth-store.js";
+import {
+  readSharedAuthSourceRows,
+  resolveSharedAuthMigrationSources,
+} from "../infra/state-migrations.shared-auth-store.js";
 import { detectLegacyTuiLastSessions } from "../infra/state-migrations.tui-last-session.js";
 import { detectLegacyWebPush } from "../infra/state-migrations.web-push.js";
 import { detectLegacyWorkspaceState } from "../infra/state-migrations.workspace-setup.js";
@@ -66,6 +73,12 @@ import {
   type PluginMetadataStateRow,
 } from "../plugins/plugin-metadata-state.kernel.js";
 import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/database-backup.js";
+import {
+  AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  isAgentDatabaseCorruptionLatched,
+  skipUnownedAgentDatabaseCorruption,
+} from "./agent-database-admission.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
   isArtifactPreservingStateRead,
@@ -97,6 +110,7 @@ export type StateUpgradeInventory = {
   registeredAgents: { agentId: string; path: string }[];
   legacySources?: boolean;
   stateAppVersion?: string;
+  skipCorruptAgentStores?: boolean;
 };
 
 function readVersion(
@@ -127,6 +141,7 @@ export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  { skipCorruptAgentStores = false }: { skipCorruptAgentStores?: boolean } = {},
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -135,7 +150,10 @@ export async function discoverDatabases(
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
     const pathname = path.resolve(inputPath);
-    if (targets.some((target) => target.path === pathname)) {
+    if (
+      targets.some((target) => target.path === pathname) ||
+      (skipCorruptAgentStores && agentId && isAgentDatabaseCorruptionLatched(pathname))
+    ) {
       return;
     }
     const stat = fs.statSync(pathname, { throwIfNoEntry: false });
@@ -190,7 +208,39 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
-      if (isSqliteNotADatabaseError(error)) {
+      if (agentId && isSqliteCorruptionError(error)) {
+        const owner = selectConfiguredAgentDatabaseOwner(
+          resolveConfiguredAgentDatabaseTargets(config, {
+            env,
+            registeredDatabases: registeredAgents,
+          }),
+          pathname,
+          agentId,
+        );
+        if (skipCorruptAgentStores) {
+          if (owner) {
+            classifyAgentDatabaseFailure(owner, pathname, error, { env });
+          } else {
+            skipUnownedAgentDatabaseCorruption(pathname, error, env);
+          }
+          return;
+        }
+        throw Object.assign(
+          new Error(
+            `Cannot inspect database ${pathname}. ${owner ? formatAgentDatabaseCorruptionRepairHint(owner, error) : "Run openclaw doctor with the current version before retrying the update."}`,
+            { cause: error },
+          ),
+          { sourcePath: pathname },
+        );
+      }
+      if (skipCorruptAgentStores && agentId) {
+        const refused = classifyAgentDatabaseFailure(agentId, pathname, error, { env });
+        if (refused instanceof AgentDatabaseAdmissionError) {
+          return;
+        }
+        throw refused;
+      }
+      if (isSqliteNotADatabaseError(error) || isSqliteCorruptionError(error)) {
         throw new Error(
           `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
           { cause: error },
@@ -242,7 +292,13 @@ export async function discoverDatabases(
       await add("agent", target.path, target.agentId);
     }
   }
-  const inventory = { targets, metadataRows, stateAppVersion, registeredAgents };
+  const inventory = {
+    targets,
+    metadataRows,
+    stateAppVersion,
+    registeredAgents,
+    skipCorruptAgentStores,
+  };
   if (!targets.some((target) => target.version === 0)) {
     return inventory;
   }
@@ -259,7 +315,7 @@ export async function hasLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  { targets, registeredAgents }: StateUpgradeInventory,
+  { targets, registeredAgents, skipCorruptAgentStores }: StateUpgradeInventory,
 ): Promise<boolean> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
@@ -344,7 +400,7 @@ export async function hasLegacyStateSources(
       ].some((agentDir) => listLegacyAuthProfileSources({ agentDir, env }).length > 0);
     if (!hasLegacySource) {
       const ownership = inspectSharedAuthStoreOwnership(env);
-      for (const { sourcePath } of authSources) {
+      for (const { sourcePath, ownerId } of authSources) {
         if (hasPendingSharedAuthCleanup(env, sourcePath, { artifactPreservingReadOnly: true })) {
           hasLegacySource = true;
           break;
@@ -354,10 +410,21 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+          const rows = await readSharedAuthSourceRows(
+            { sourcePath, ownerId },
+            {
+              config,
+              env,
+              skipCorruptAgentStores,
+              artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+            },
+          ).catch((error: unknown) => {
+            if (skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
+              return { store: null, state: null };
+            }
+            throw error;
           });
-          if (rows.store || rows.state) {
+          if (rows?.store || rows?.state) {
             hasLegacySource = true;
             break;
           }

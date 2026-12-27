@@ -39,13 +39,10 @@ describe("session titles with inbound Gateway metadata", () => {
     envSnapshot.restore();
   });
 
-  test.each([
-    { backend: "sqlite", content: "string" },
-    { backend: "sqlite", content: "text blocks" },
-  ] as const)(
-    "uses the user message, not metadata, for $backend $content transcripts",
-    async ({ backend, content }) => {
-      const sessionId = `session-title-${backend}-${content.replaceAll(" ", "-")}`;
+  test.each([{ content: "string" }, { content: "text blocks" }] as const)(
+    "uses the user message, not metadata, for sqlite $content transcripts",
+    async ({ content }) => {
+      const sessionId = `session-title-sqlite-${content.replaceAll(" ", "-")}`;
       const messageText = `${senderMetadata}\n\nHelp me investigate the flaky deployment`;
       const userContent =
         content === "string" ? messageText : [{ type: "text" as const, text: messageText }];

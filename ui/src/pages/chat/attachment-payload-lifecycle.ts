@@ -2,6 +2,7 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 
 export type AttachmentPayload = {
   blob?: Blob;
+  bytes?: ArrayBuffer;
   dataUrl?: string;
   previewUrl?: string;
   videoPoster?: {

@@ -10,6 +10,7 @@ import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../commands/test-runtime-config-helpers.js";
+import { formatUncaughtError } from "../infra/errors.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import * as exitCleanup from "../infra/process-exit-cleanup.js";
 import * as exec from "../process/exec.js";
@@ -233,6 +234,43 @@ console.log("service-path-import-ok");`,
       });
     }
   });
+  it.skipIf(process.platform === "win32")(
+    "reads a plain unquoted environment value as the wrapper shell does",
+    async () => {
+      const { plistPath, envFile, wrapper } = fixture("plist-env-unquoted", {});
+      const options = {
+        requireEffective: true,
+        expectedEnvironmentWrapperPath: wrapper,
+        expectedEnvironmentFilePath: envFile,
+      };
+      await writePlist(plistPath, {
+        programArguments: ["/bin/sh", wrapper, envFile, ...programArguments],
+      });
+      await writeFile(envFile, "export PLAIN=sk-a_1/b:c=d \nexport QUOTED='kept'\n", 0o600);
+      const shell = spawnSync("/bin/sh", ["-c", '. "$1"; printf %s "$PLAIN"', "sh", envFile], {
+        encoding: "utf8",
+      });
+      const command = await readCommand(plistPath, options);
+      expect(shell.stdout).toBe("sk-a_1/b:c=d");
+      expect(command?.environment).toEqual({ PLAIN: shell.stdout, QUOTED: "kept" });
+      for (const [line, problem] of [
+        ...["$(id)", "two words", " other", "~/x", "a;b", "a\\b", "*", "'a'b", ""].map((value) => [
+          `export LITELLM_KEY=${value}`,
+          "Unsupported value for LITELLM_KEY in the service environment file.",
+        ]),
+        ["SECRET=hidden", "Unsupported syntax on line 2 in the service environment file."],
+      ]) {
+        await writeFile(envFile, `# comment\n${line}\n`, 0o600);
+        const error = await readCommand(plistPath, options).catch((reason: unknown) => reason);
+        expect(formatUncaughtError(error)).toContain(problem);
+        expect(formatUncaughtError(error)).toContain("replace the line with export NAME='value'");
+        expect(formatUncaughtError(error)).not.toContain(line);
+      }
+      await writeFile(envFile, "# comment\nexport SECRET='hidden'\n", 0o600);
+      const repaired = await readCommand(plistPath, options);
+      expect(repaired?.environment).toEqual({ SECRET: "hidden" });
+    },
+  );
   it("observes Program instead of a generated-looking argv executable", async () => {
     const { plistPath, wrapper, envFile } = fixture("program-wrapper", {});
     await writeFile(envFile, "export FIXTURE='value'\n", 0o600);
@@ -475,13 +513,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       0o755,
     );
     const sibling = path.join(path.dirname(replacement), "openclaw");
-    await save(`${operator}:${previous}:/usr/bin:/bin`, path.join(previous, "bun"));
+    const hostBin = dirs.make("launchd-host-cli-");
+    await writeFile(path.join(hostBin, "openclaw"), "#!/bin/sh\necho host\n", 0o755);
+    await save(`${operator}:${previous}:${hostBin}:/usr/bin:/bin`, path.join(previous, "bun"));
     await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const restarted = await readLaunchAgentProgramArguments(env);
     mockProcessPlatform("darwin");
     const executable = vi.spyOn(process, "execPath", "get").mockReturnValue(replacement);
     vi.spyOn(process, "argv", "get").mockReturnValue([replacement, entry, "gateway"]);
+    const fixtureBin = (dir: string) => dir.startsWith(`${env.HOME}${path.sep}`);
     const withGateway = async (
       environment: NodeJS.ProcessEnv | undefined,
       check: () => void | Promise<void>,
@@ -491,9 +532,22 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         cleanup = close;
         return vi.fn();
       });
-      await withEnvAsync({ OPENCLAW_PATH_BOOTSTRAPPED: undefined, ...environment }, async () => {
+      const gatewayEnv = {
+        OPENCLAW_PATH_BOOTSTRAPPED: undefined,
+        ...environment,
+        PNPM_HOME: hostBin,
+        PATH: (environment?.PATH ?? process.env.PATH ?? "")
+          .split(path.delimiter)
+          .filter(fixtureBin)
+          .join(path.delimiter),
+      };
+      await withEnvAsync(gatewayEnv, async () => {
         try {
           ensureOpenClawCliOnPath();
+          process.env.PATH = (process.env.PATH ?? "")
+            .split(path.delimiter)
+            .filter((dir, index) => index === 0 || fixtureBin(dir))
+            .join(path.delimiter);
           await check();
         } finally {
           cleanup?.();

@@ -79,22 +79,24 @@ extension OpenClawChatSQLiteTranscriptCache {
 
     /// Quick Chat edits text independently of the full composer's text and attachments.
     /// Both use the same gateway-scoped draft table and ordered writes.
-    private nonisolated static func quickChatDraftKey(_ target: OpenClawChatSessionTarget) -> String {
-        "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
+    private nonisolated static func quickChatDraftKey(_ target: OpenClawChatSessionTarget?) -> String {
+        guard let target else { return "quick-chat\u{0}" }
+        return "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
     }
 
     public nonisolated func flushComposerDraftWrites() async {
         await self.databases.composerDraftWrites.tail?.value
     }
 
-    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget) async -> String? {
+    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget?) async -> String? {
         await self.flushComposerDraftWrites()
         return await self.loadComposerDraft(key: Self.quickChatDraftKey(target))?.text
     }
 
     public nonisolated func saveQuickChatDraft(
         _ text: String,
-        for target: OpenClawChatSessionTarget,
+        for target: OpenClawChatSessionTarget?,
+        resolvingDefault: Bool = false,
         completion: @escaping @MainActor @Sendable (Bool) -> Void)
     {
         let key = Self.quickChatDraftKey(target)
@@ -103,10 +105,15 @@ extension OpenClawChatSQLiteTranscriptCache {
                 completion(false)
                 return
             }
-            if text.utf8.elementsEqual(draft.text.utf8) {
+            let moving = resolvingDefault && target != nil
+            if !moving, text.utf8.elementsEqual(draft.text.utf8) {
                 completion(true)
             } else {
-                await completion(self.saveComposerDraftText(key: key, text: text, revision: draft.revision &+ 1))
+                await completion(self.saveComposerDraftText(
+                    key: key,
+                    text: text,
+                    revision: draft.revision &+ 1,
+                    movingFrom: moving ? (Self.quickChatDraftKey(nil), []) : nil))
             }
         }
     }
@@ -155,11 +162,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         }
     }
 
-    /// Touches `composer_drafts` only; attachment blobs are never rewritten.
-    /// Two composers on one key (macOS windows) are last writer wins.
-    /// False means the row was not written, so the caller still owns the text.
     @discardableResult
-    func saveComposerDraftText(key: String, text: String, revision: UInt64) async -> Bool {
+    func saveComposerDraftText(
+        key: String,
+        text: String,
+        revision: UInt64,
+        movingFrom source: (key: String, positions: [Int])? = nil) async -> Bool
+    {
         await self.writeComposerDraft("text save") { db, gatewayID in
             try db.execute(
                 sql: """
@@ -171,6 +180,19 @@ extension OpenClawChatSQLiteTranscriptCache {
                     updated_at = excluded.updated_at
                 """,
                 arguments: [gatewayID, key, text, Int64(bitPattern: revision), Date().timeIntervalSince1970])
+            if let source {
+                for position in source.positions {
+                    try db.execute(
+                        sql: """
+                        UPDATE composer_draft_attachments SET draft_key = ?
+                        WHERE gateway_id = ? AND draft_key = ? AND position = ?
+                        """,
+                        arguments: [key, gatewayID, source.key, position])
+                }
+                try db.execute(
+                    sql: "DELETE FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
+                    arguments: [gatewayID, source.key])
+            }
             try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
         }
     }

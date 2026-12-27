@@ -10,38 +10,6 @@ const enModelControls = {
       nativeLogin: "Native login",
       default: "Default",
       defaultModel: "Default model",
-      routes: {
-        claudeCli: {
-          label: "Claude CLI · native",
-          detail:
-            "Uses Claude CLI with its native login or selected account. API-key accounts have separate API charges.",
-        },
-        anthropicApi: {
-          label: "API · OpenClaw",
-          detail:
-            "Uses the Anthropic API through OpenClaw. API charges are separate from Claude subscriptions.",
-        },
-        anthropicConfigured: {
-          label: "Configured route",
-          detail:
-            "Uses the API or Claude CLI, depending on the runtime and account. Billing follows that account.",
-        },
-      },
-      completionRoutes: {
-        api: {
-          label: "API · OpenClaw",
-          detail:
-            "Uses the provider’s API connection with OpenClaw’s runtime. API usage is billed to that provider account.",
-        },
-        cli: {
-          label: "{runtime} · native",
-          detail: "Uses {runtime} and its signed-in account. API-key accounts incur API charges.",
-        },
-        harness: {
-          label: "{runtime}",
-          detail: "Runs through the {runtime} agent runtime and the account it uses.",
-        },
-      },
       decisionLabel: "Decision model",
       decisionDisabled: "Disabled",
       decisionInherit: "Use global default · {model}",
@@ -82,6 +50,7 @@ const enModelControls = {
       contextWindowAria: "Context window: {state}",
       contextActiveAndMax: "{active} active · {maximum} max",
       chatOnly: "No tools",
+      audioInput: "Audio input",
       chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
       refreshingSettings: "Refreshing session settings…",
       thinkingPermissionDenied: "You need write access to this session to change Effort.",
@@ -94,6 +63,8 @@ const enModelControls = {
       claudeCliNotReady: "These Claude CLI models aren’t available to select.",
       noPermittedModels: "No models are permitted by your admin.",
       selectionRequired: "Choose a model",
+      lockedSelection:
+        "This session is locked to an unavailable model. Start a new session with a permitted model.",
       restrictedModelsHelp: "Your admin chooses which models are available.",
       emptyModelsAction: "Manage models",
       providerModels: "{provider} models",

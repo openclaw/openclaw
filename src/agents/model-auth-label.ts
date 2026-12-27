@@ -13,7 +13,11 @@ import {
   resolveAuthProfileDisplayLabel,
   resolveAuthProfileOrder,
 } from "./auth-profiles.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
+import {
+  describeIneligibleProviderAuth,
+  INELIGIBLE_PROVIDER_AUTH_LABELS,
+  isStoredCredentialCompatibleWithAuthProvider,
+} from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { readCodexCliCredentialsCached } from "./cli-credentials.js";
 import {
@@ -140,6 +144,17 @@ function resolveModelAuthLabelFromStore(
     const label = isUserModelAuthProfileId(profileId)
       ? "personal account"
       : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
+    if (
+      profileId === profileOverride &&
+      describeIneligibleProviderAuth({
+        cfg: params.cfg,
+        store,
+        provider: profile.provider,
+        requiredAuthProfileId: profileId,
+      })
+    ) {
+      continue;
+    }
     const mode = profile.type === "api_key" ? "api-key" : profile.type;
     return `${mode}${label ? ` (${label})` : ""}`;
   }
@@ -194,6 +209,21 @@ function resolveModelAuthLabelFromStore(
   });
   if (customKey) {
     return `api-key (models.json)`;
+  }
+
+  for (const provider of acceptedProviderKeys) {
+    const unavailable = describeIneligibleProviderAuth({
+      cfg: params.cfg,
+      store,
+      provider,
+      requiredAuthProfileId:
+        resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
+          ? profileOverride
+          : undefined,
+    });
+    if (unavailable) {
+      return INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode];
+    }
   }
 
   return "unknown";

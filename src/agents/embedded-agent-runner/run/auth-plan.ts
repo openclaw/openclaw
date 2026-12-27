@@ -50,11 +50,14 @@ export async function loadRunAuthProfileStore(params: {
   lockedProfileId?: string;
   preferredProfileId?: string;
 }> {
+  const requestedProfileId = params.authProfileId?.trim() || undefined;
+  const lockedProfileId = params.authProfileIdSource === "user" ? requestedProfileId : undefined;
   const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;
-  const openClawNativeCodexResponsesNeedsAuthBootstrap =
-    !params.pluginHarnessOwnsTransport &&
+  const canLoadOpenAIOverlayDirectly =
     usesOpenAIAuthRouting &&
-    params.modelApi === "openai-chatgpt-responses";
+    (params.modelApi === "openai-chatgpt-responses" ||
+      !requestedProfileId ||
+      lockedProfileId !== undefined);
   const resolveExternalCliAuthScope = (store?: AuthProfileStore) =>
     resolveExternalCliAuthOverlayScopeFromSelection({
       provider: params.provider,
@@ -68,7 +71,7 @@ export async function loadRunAuthProfileStore(params: {
     });
   let externalCliAuthScope = params.pluginHarnessOwnsTransport
     ? { ignoreAutoPreferredProfile: false }
-    : openClawNativeCodexResponsesNeedsAuthBootstrap
+    : canLoadOpenAIOverlayDirectly
       ? {
           providerIds: [OPENAI_PROVIDER_ID],
           ignoreAutoPreferredProfile: false,
@@ -106,8 +109,6 @@ export async function loadRunAuthProfileStore(params: {
         authStoreOptions,
       )));
 
-  const requestedProfileId = params.authProfileId?.trim() || undefined;
-  const lockedProfileId = params.authProfileIdSource === "user" ? requestedProfileId : undefined;
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
       ? undefined

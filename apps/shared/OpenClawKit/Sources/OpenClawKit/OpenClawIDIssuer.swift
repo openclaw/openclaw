@@ -1,6 +1,6 @@
 import Foundation
 
-public enum OpenClawIDIssuerError: Error, Sendable, Equatable {
+enum OpenClawIDIssuerError: Error, Sendable, Equatable {
     case malformed, issuerMismatch, refused
     /// The issuer no longer accepts the refresh token: it was revoked, expired or already spent.
     case invalidGrant

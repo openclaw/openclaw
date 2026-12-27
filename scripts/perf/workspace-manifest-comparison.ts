@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import type { prepareWorkspaceReconciliation } from "../../src/gateway/worker-environments/workspace-manifest-comparison.js";
 import type { applyWorkspaceSourceOverlay } from "../../src/gateway/worker-environments/workspace-manifest-overlay.js";
 import type { WorkerWorkspaceManifest } from "../../src/gateway/worker-environments/workspace-manifest.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const modulePath = path.resolve(process.argv[2]!);
 const count = Number(process.argv[3] ?? 10_000);
@@ -94,8 +94,7 @@ const elapsedMs = performance.now() - start;
 const cpu = process.cpuUsage(startCpu);
 let allocatedBytes: number | undefined;
 if (mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 await setImmediate();

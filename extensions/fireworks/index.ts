@@ -151,11 +151,7 @@ export default defineSingleProviderPluginEntry({
           usage.input -= cache.read;
           usage.cacheRead = cache.read;
           usage.cacheTelemetry = { state: "available" };
-          const billedTotal = usage.cost.total;
           calculateCost(model, usage);
-          if (usage.cost.totalOrigin === "provider-billed") {
-            usage.cost.total = billedTotal;
-          }
         });
       };
     },

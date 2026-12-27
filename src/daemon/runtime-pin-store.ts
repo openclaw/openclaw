@@ -17,7 +17,6 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
@@ -243,7 +242,6 @@ function admitDaemonRuntimePinStore<T>(
       );
     }
     assertSqliteSchemaContains(db, "Runtime pin store", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
-    assertSqliteIntegrity(db, "Runtime pin store");
     publishSqliteDatabaseAdmission(db, schemaAdmission, true);
   }
   return writable ? runSqliteImmediateTransactionSync(db, () => operation(db)) : operation(db);

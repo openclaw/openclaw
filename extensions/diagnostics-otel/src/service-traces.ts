@@ -2,6 +2,7 @@ import {
   context as otelContextApi,
   isSpanContextValid,
   trace,
+  type Link,
   type SpanContext,
   type SpanKind,
   type Tracer,
@@ -51,6 +52,7 @@ export function createDiagnosticsTraceRuntime(
       endTimeMs?: number;
       kind?: SpanKind;
       startTimeMs?: number;
+      links?: Link[];
     } = {},
   ) => {
     const endTimeMs = options.endTimeMs ?? Date.now();
@@ -66,6 +68,7 @@ export function createDiagnosticsTraceRuntime(
         attributes: redactOtelAttributes(attributes),
         ...(options.kind !== undefined ? { kind: options.kind } : {}),
         ...(startTime !== undefined ? { startTime } : {}),
+        ...(options.links?.length ? { links: options.links } : {}),
       },
       options.parentContext ?? undefined,
     );
@@ -163,24 +166,15 @@ export function createDiagnosticsTraceRuntime(
       return undefined;
     }
     const owner = trustedSpanAliasOwner(evt);
-    const activeSpan =
-      (traceContext.spanId
-        ? (activeTrustedSpans.get(traceContext.spanId) ??
-          activeTrustedSpanAlias(traceContext.spanId, owner))
-        : undefined) ??
-      (traceContext.parentSpanId
-        ? (activeTrustedSpans.get(traceContext.parentSpanId) ??
-          activeTrustedSpanAlias(traceContext.parentSpanId, owner))
-        : undefined);
-    if (activeSpan) {
-      return trace.setSpanContext(otelContextApi.active(), activeSpan.spanContext());
-    }
-    const retainedSpanContext =
-      retainedTrustedSpanContext(traceContext, traceContext.spanId, owner) ??
-      retainedTrustedSpanContext(traceContext, traceContext.parentSpanId, owner);
-    return retainedSpanContext
-      ? trace.setSpanContext(otelContextApi.active(), retainedSpanContext)
-      : undefined;
+    const resolveSpan = (spanId: string | undefined) => {
+      if (!spanId) {
+        return undefined;
+      }
+      const active = activeTrustedSpans.get(spanId) ?? activeTrustedSpanAlias(spanId, owner);
+      return active?.spanContext() ?? retainedTrustedSpanContext(traceContext, spanId, owner);
+    };
+    const span = resolveSpan(traceContext.spanId) ?? resolveSpan(traceContext.parentSpanId);
+    return span ? trace.setSpanContext(otelContextApi.active(), span) : undefined;
   };
   const exportedSpanContextForDiagnosticTraceContext = (
     traceContext: DiagnosticTraceContext,

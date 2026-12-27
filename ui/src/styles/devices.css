@@ -58,22 +58,6 @@
   display: block;
 }
 
-.settings-section__header.settings-section__header:has(.device-entry__pair) {
-  flex-flow: row wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-5);
-
-  .settings-section__copy {
-    flex: 0 1 auto;
-  }
-
-  .settings-section__actions {
-    width: auto;
-    margin-inline-start: auto;
-  }
-}
-
 .device-entry__body {
   display: grid;
   gap: var(--space-4);
@@ -362,4 +346,60 @@ textarea.device-allowlist__input.settings-input {
   .device-fact--wide > dd {
     margin-block-start: calc(-1 * var(--space-1));
   }
+}
+
+.device-pair-setup > [hidden] {
+  display: none;
+}
+
+.device-connection-method {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-top: var(--space-3);
+}
+
+.device-connection-method .settings-segmented__btn {
+  flex: 1;
+  gap: var(--space-2);
+}
+
+.device-connection-method svg,
+.ssh-machine-note svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.ssh-machine-form {
+  display: grid;
+  gap: var(--space-4);
+  width: 100%;
+}
+
+.ssh-machine-form .field,
+.ssh-machine-form .settings-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.ssh-machine-form small {
+  font-size: var(--control-ui-text-sm);
+  color: var(--muted);
+}
+
+.ssh-machine-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px;
+  gap: var(--space-3);
+}
+
+.ssh-machine-note {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.5;
 }

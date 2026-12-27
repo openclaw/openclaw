@@ -171,7 +171,7 @@ export function ModelProvidersContent(props: {
   );
 }
 
-export type ModelProvidersPageProps = {
+type ModelProvidersPageProps = {
   routeData?: ModelProvidersRouteData;
   loaderPending?: boolean;
 };
@@ -190,7 +190,7 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
   return <ModelProvidersContent controller={controller} firstRun />;
 }
 
-export function ModelProvidersPageBody(props: ModelProvidersPageProps) {
+function ModelProvidersPageBody(props: ModelProvidersPageProps) {
   const firstRun = createMemo(() => props.routeData?.firstRun === true);
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>

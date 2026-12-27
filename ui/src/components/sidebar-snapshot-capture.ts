@@ -3,7 +3,6 @@ import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { loadSettings } from "../app/settings.ts";
 import type { AuthenticatedUser } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { presenceViewerLastActivity, profilePresenceViewer } from "../lib/presence-users.ts";
 import { navigationDestination } from "../plugins/navigation-sections.ts";
 import { readSidebarBrandPresentation, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
@@ -12,6 +11,7 @@ import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasSidebarListFilter } from "./session-data-events.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
+import { isIncognitoInboxEntry, newInboxCount } from "./sidebar-attention-entries.ts";
 import { resolveSidebarOnline, sidebarOnlineOrder } from "./sidebar-online-state.ts";
 import {
   parseSidebarSnapshot,
@@ -67,11 +67,15 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
     return false;
   }
   if (host.sidebarAgentsMode === "roster") {
-    const roster = rosterActivityStore(context).snapshot;
-    return (
+    if (host.sessionData.rosterLoadFailed) {
+      return true;
+    }
+    const roster = host.sessionData.rosterSnapshot;
+    return Boolean(
+      roster &&
       (roster.membershipReady || roster.error !== null) &&
       !roster.loading &&
-      roster.involvingMe === host.sidebarSessionOwnerFilter().involvingMe
+      roster.involvingMe === host.sidebarSessionOwnerFilter().involvingMe,
     );
   }
   if (hasSidebarListFilter(host)) {
@@ -99,13 +103,13 @@ export function captureSidebarSnapshotModel(
   }
   const zone = host.reconciledSidebarZone(rows);
   const ownerId = host.sessionOwnerFilterId;
-  const roster = rosterActivityStore(context).snapshot;
+  const roster = host.sessionData.rosterSnapshot;
   if (
     host.sidebarSnapshot ||
     host.sessionData.sessionListError !== null ||
     context.sessions.state.error !== null ||
     (host.navigationView === "online" && host.sessionData.ownerCounts.error !== null) ||
-    (host.sidebarAgentsMode === "roster" && roster.error !== null) ||
+    (host.sidebarAgentsMode === "roster" && roster?.error !== null) ||
     (context.plugins.registryStatus !== "complete" && !host.sidebarPluginSnapshot)
   ) {
     return null;
@@ -122,6 +126,8 @@ export function captureSidebarSnapshotModel(
       : resolveSidebarSessionRowSubtitle(host, row),
     state: sidebarSessionBadgeFacts(host.sessionPullRequests, row),
   });
+  const attention = context.sidebarAttention;
+  const seen = attention.seen;
   return parseSidebarSnapshot({
     routingDefaults: {
       mainKey: agents.mainKey,
@@ -153,9 +159,15 @@ export function captureSidebarSnapshotModel(
         (!isIncognitoSessionKey(entry.key) && !context.sessions.deletionState(entry.key))
       );
     }),
-    issuesCount: snapshotIssuesCount(context.sidebarAttention.entries),
+    issuesCount: snapshotIssuesCount(attention.entries),
+    ...(seen && {
+      issuesNewCount: newInboxCount(
+        attention.entries.filter((entry) => !isIncognitoInboxEntry(entry)),
+        seen,
+      ),
+    }),
     ...snapshotSections(sections, host.collapsedSessionSections, presentation),
-    cards: roster.cards,
+    cards: roster?.cards ?? [],
     collapsedAgentIds:
       loadSettings(context.gateway.connection.gatewayUrl).sidebarCollapsedAgentIds ?? [],
     plugins,

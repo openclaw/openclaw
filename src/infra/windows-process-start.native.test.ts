@@ -1,5 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { ProcSafeError } from "@openclaw/proc-safe/errors";
+import { readProcessIdentity } from "@openclaw/proc-safe/identity";
+import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { isPidAlive, isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { GATEWAY_OWNER_HEARTBEAT_STALE_MS } from "./gateway-lock-payload.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 
 it("keeps the PID identity source closure loadable by native Node without a workspace resolver", () => {
@@ -59,5 +66,55 @@ it.skipIf(process.platform !== "win32")(
       { env: {}, encoding: "utf8", timeout: 10000 },
     );
     expect(stdout.trim()).toBe("native identity matches");
+  },
+);
+
+const temp = useAutoCleanupTempDirTracker(afterEach);
+vi.mock("@openclaw/proc-safe/identity", { spy: true });
+
+it.runIf(process.platform === "win32")(
+  "requires an expired heartbeat and a missing Windows PID when handle access is denied",
+  async ({ onTestFinished }) => {
+    const { readActiveGatewayLockIdentity, resolveGatewayLockPaths } =
+      await import("./gateway-lock.js");
+    const child = spawnSync(process.execPath, ["-e", ""], { timeout: 5000, windowsHide: true });
+    expect(child.status).toBe(0);
+    const lockDir = temp.make("openclaw-denied-pid-");
+    const env = {
+      OPENCLAW_STATE_DIR: lockDir,
+      OPENCLAW_CONFIG_PATH: path.join(lockDir, "openclaw.json"),
+    };
+    const { configLockPath, configPath } = resolveGatewayLockPaths(env, lockDir);
+    const inspect = () => readActiveGatewayLockIdentity({ env, lockDir, requireInspection: true });
+    const stale = new Date(Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1000);
+    const deny = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    const identity = vi.mocked(readProcessIdentity).mockImplementation(() => {
+      throw new ProcSafeError("access-denied", "hidden");
+    });
+    onTestFinished(() => {
+      deny.mockRestore();
+      identity.mockRestore();
+    });
+    for (const pid of [process.pid, child.pid]) {
+      const record = JSON.stringify({
+        pid,
+        configPath,
+        createdAt: stale.toISOString(),
+        port: 18789,
+      });
+      fs.writeFileSync(configLockPath, record);
+      await expect(inspect()).rejects.toThrow("cannot verify Gateway ownership");
+      fs.utimesSync(configLockPath, stale, stale);
+      const dead = pid === child.pid;
+      expect([isPidAlive(pid), isPidDefinitelyDead(pid)]).toEqual([!dead, dead]);
+      if (dead) {
+        await expect(inspect()).resolves.toBeUndefined();
+      } else {
+        await expect(inspect()).rejects.toThrow("cannot verify Gateway ownership");
+      }
+      expect(fs.readFileSync(configLockPath, "utf8")).toBe(record);
+    }
   },
 );

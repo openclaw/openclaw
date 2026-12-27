@@ -23,9 +23,9 @@ export const SessionsCreateParamsSchema = closedObject({
   idempotencyKey: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   surface: Type.Optional(
-    Type.Literal("plugin-dock", {
+    Type.Union([Type.Literal("plugin-dock"), Type.Literal("side-chat")], {
       description:
-        "Immutable presentation surface for a new operator-created dock conversation. Preserves creator identity and permissions; ignored when adopting an existing session.",
+        "Immutable origin for a new operator-created conversation. Side chat requires a parent fork. Preserves creator identity and permissions; ignored when adopting an existing session.",
     }),
   ),
   label: Type.Optional(SessionLabelString),

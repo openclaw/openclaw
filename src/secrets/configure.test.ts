@@ -57,6 +57,21 @@ it("does not load auth-profiles when running providers-only", async () => {
   );
 });
 
+it.each(["", "ops 中文"])(
+  "rejects --agent %j instead of configuring another agent's credentials",
+  async (agentId) => {
+    mocks.io.mockReturnValue({
+      readConfigFileSnapshotForWrite: async () => ({
+        snapshot: { valid: true, config: { agents: { entries: { ops: {} } } }, resolved: {} },
+      }),
+    });
+    await expect(
+      runSecretsConfigureInteractive({ skipProviderSetup: true, agentId }),
+    ).rejects.toThrow(`Unknown agent id "${agentId}". Known agents: ops.`);
+    expect(mocks.auth).not.toHaveBeenCalled();
+  },
+);
+
 it("adds a plugin preset provider through providers-only configure", async () => {
   const { rootDir, manifestRegistry } = createPluginSecretProviderFixture();
   tempDirs.push(rootDir);

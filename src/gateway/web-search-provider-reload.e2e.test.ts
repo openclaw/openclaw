@@ -5,7 +5,7 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listLoadedRuntimePluginIds } from "../plugins/active-runtime-registry.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -163,7 +163,6 @@ it(
       await fs.writeFile(configPath, JSON.stringify(cfg, null, 2) + "\n");
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
       const { port } = portClaim;
       const server = await startClaimedGateway(portClaim, () =>

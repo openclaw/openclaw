@@ -27,6 +27,8 @@ export type SubagentCoordinationDisplayResolver = {
 };
 
 export type ReadRecentSessionMessagesOptions = {
+  /** Limit the usage sample to messages after the last reset or compaction. */
+  sinceUsageBoundary?: boolean;
   maxMessages: number;
   maxBytes?: number;
   maxLines?: number;
@@ -94,7 +96,8 @@ export type SessionTranscriptSourceCursor = {
 } & ({ kind: "kept" | "active" | "off-path" } | { kind: "archive"; path: string; source: string });
 
 export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & {
-  mode: "page";
+  /** A probe returns only positive candidates. Missing IDs require an ordinary page read. */
+  mode: "page" | "probe-active-ids";
   includeOffPathMessages?: boolean;
   messageIds?: readonly string[];
   cursor?: SessionTranscriptSourceCursor;
@@ -161,11 +164,27 @@ export type SessionTranscriptPageReader = Pick<
   | "subagentCoordination"
 >;
 
+export type VisibleMessageCursorGuard = {
+  scopeToken: string;
+  indexedSeq: number;
+  boundaryActivePosition: number | undefined;
+  postStart: number;
+  keptCount: number;
+  visibleTotal: number;
+  lastVisibleSeq: number | undefined;
+};
+
 export type SessionTranscriptVisitor = {
   visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
     visit: (message: unknown, seq: number) => void,
+    isDone?: () => boolean,
   ): Promise<number>;
+  readVisibleMessageBySeqAsync?: (
+    scope: SessionTranscriptReadScope,
+    seq: number,
+    guard?: VisibleMessageCursorGuard,
+  ) => Promise<{ message: unknown; seq: number } | undefined>;
 };
 
 export type SessionTranscriptProjectionSelection =

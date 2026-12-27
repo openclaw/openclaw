@@ -140,7 +140,7 @@ function expectSuccessfulRun(result: RunResult | undefined) {
 async function invokeWithNativeAuth(
   source: string,
   inheritedEnv: Record<string, string>,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   setRuntimeConfigSnapshot({ tools: { exec: { security: "full", ask: "off" } } });
   const { executable, runArgv } = await nativeCliFixture(source);
@@ -430,7 +430,7 @@ process.stdout.write(JSON.stringify({
     },
   );
 
-  it.each(["--session-id", "--resume"])("replaces system prompt file with %s", async (flag) => {
+  it.each(["--session-id", "--resume"])("refreshes the prompt file with %s", async (flag) => {
     const executable = await executableScript(`
 const fs = require("node:fs");
 const argv = process.argv.slice(2);
@@ -459,7 +459,13 @@ process.stdin.on("end", () => {
     const promptPath = result.stderr.match(/^prompt=(.+)$/mu)?.[1];
     expect(promptPath).toBeTruthy();
     const parsed = JSON.parse(progress) as { argv: string[] };
-    expect(parsed.argv).toEqual([...argv, "--system-prompt-file", promptPath]);
+    expect(parsed.argv).toEqual([
+      ...argv,
+      "--system-prompt-file",
+      promptPath,
+      "--system-prompt-snapshot",
+      "off",
+    ]);
     await expect(fs.stat(promptPath ?? "")).rejects.toMatchObject({ code: "ENOENT" });
   });
 

@@ -5,11 +5,7 @@ import {
   type AssistantMessageEvent,
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { CliPluginInvocationResources } from "../../../cli/plugin-invocation-resources.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
@@ -49,6 +45,7 @@ import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
@@ -59,6 +56,11 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import {
+  clearPromptCacheObservations,
+  declarePromptHistoryRewrite,
+} from "../prompt-cache-observability.js";
+import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
 import { abortable } from "./abortable.js";
@@ -104,7 +106,126 @@ function createFixture(
   );
 }
 
+it("reuses the fresh post-compaction measurement without forgetting missing cache telemetry", async () => {
+  const model = { ...testModel, api: "openai-completions" as const };
+  const fixture = await createFixture(() => {
+    const stream = createAssistantMessageEventStream();
+    stream.end(createAssistant(model, "ok"));
+    return stream;
+  });
+  const guards = fixture.streamGuards;
+  const { agent } = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
+  const request = async (content: string, promptTokens: number) => {
+    const context = { messages: [{ role: "user" as const, content, timestamp: 1 }] };
+    const { previousRequest } = await guards.onModelRequest(model, context);
+    const stream = await agent.streamFn(model, context, { signal: fixture.controller.signal });
+    await stream.result();
+    guards.onModelUsage({
+      input: promptTokens,
+      output: 5,
+      cacheTelemetry: { state: "unavailable" },
+      contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 5 },
+    });
+    return previousRequest?.contextTokens;
+  };
+  const { sessionId, sessionKey } = fixture.attempt;
+  clearPromptCacheObservations(sessionId);
+  try {
+    await request("original", 8000);
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 1000)).toBeUndefined();
+    expect(await request("summary", 1200)).toBe(1005);
+    expect(guards.getPromptCacheObservation()).toMatchObject({
+      cacheRead: undefined,
+      changes: [{ code: "compaction" }],
+    });
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 900)).toBeUndefined();
+  } finally {
+    clearPromptCacheObservations(sessionId);
+  }
+});
+
+it.each([
+  { cold: false, fresh: true },
+  { cold: false, fresh: false },
+  { cold: true, fresh: false },
+  { cold: true, fresh: true },
+])(
+  "prices a pinned next turn using only measurements after compaction (cold=$cold, fresh=$fresh)",
+  async ({ cold, fresh }) => {
+    const { attempt, streamGuards, input, controller } = await createFixture(() => {
+      const stream = createAssistantMessageEventStream();
+      stream.end(createAssistant(testModel, "measured"));
+      return stream;
+    });
+    const user = { role: "user" as const, content: "continue", timestamp: 1 };
+    const retained = createAssistant(testModel, "retained", "stop", 22000);
+    const messages = [{ ...user, content: "summary" }, retained, user];
+    clearPromptCacheObservations(attempt.sessionId);
+    try {
+      if (!cold) {
+        await streamGuards.onModelRequest(testModel, { messages: [user] });
+        declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      }
+      await streamGuards.onModelRequest(testModel, { messages });
+      const stream = await input.prepared.sessionRuntime.agentSession.activeSession.agent.streamFn(
+        testModel,
+        { messages },
+        { signal: controller.signal },
+      );
+      await stream.result();
+      if (fresh) {
+        const answer = createAssistant(testModel, "measured", "stop", 1100);
+        streamGuards.onModelUsage({
+          input: 1100,
+          output: 1,
+          cacheTelemetry: { state: "unavailable" },
+          contextUsage: answer.usage.contextUsage,
+        });
+        messages.push(answer);
+      } else {
+        streamGuards.onModelUsage(undefined);
+      }
+      const next = await createFixture(() => createAssistantMessageEventStream());
+      next.input.prepared.sessionRuntime.state.systemPromptSeries = "pinned";
+      const observed = await next.streamGuards.onModelRequest(testModel, {
+        messages: [...messages, { ...user, content: "next" }],
+      });
+      expect(observed.previousRequest?.contextTokens).toBe(fresh ? 1101 : undefined);
+    } finally {
+      clearPromptCacheObservations(attempt.sessionId);
+    }
+  },
+);
+
 describe("installed replay repair ownership", () => {
+  it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {
+    const source = createAssistantMessageEventStream();
+    const fixture = await createFixture(() => source);
+    const waits: string[] = [];
+    fixture.input.setup.recordPrepWait = (name) => waits.push(name);
+    const summaryStarted = createDeferred();
+    const compacting = fixture.streamGuards.measureRequestBoundaryCompaction(async () => {
+      const stream = await checkpointSummaryRequest.run(true, fixture.open);
+      summaryStarted.resolve();
+      await stream.result();
+    });
+    try {
+      await Promise.race([summaryStarted.promise, compacting]);
+      expect(fixture.input.setup.emitPrepStageSummary).not.toHaveBeenCalled();
+      source.end(createAssistant(testModel, [{ type: "text", text: "Synthetic checkpoint" }]));
+      await compacting;
+      expect(waits).toEqual(["model-dispatch.compaction-summary"]);
+      expect(fixture.input.setup.emitPrepStageSummary).toHaveBeenCalledExactlyOnceWith(
+        "model-dispatch",
+      );
+    } finally {
+      source.end();
+      await compacting;
+    }
+  });
+
   it("does not join absent replay repairs for streamed deltas", async () => {
     const originalWrap = streamWrappers.wrapStreamObjectSettlement;
     const join = vi.fn<() => Promise<unknown>>();
@@ -434,7 +555,7 @@ it.for(["caller cancellation", "reclamation"] as const)(
     });
     setDiagnosticsEnabledForProcess(true);
     startDiagnosticRunActivityTracking();
-    const enteredProvider = createDeferred();
+    const enteredProvider = createTestCheckpoint();
     const providerAborted = createDeferred();
     const releaseProvider = createDeferred();
     const work = new AsyncWorkScope();
@@ -643,12 +764,9 @@ it.for(["caller cancellation", "reclamation"] as const)(
       void active.catch(() => {});
       const activeSettled = observeSettlement(active);
       const ownerSettled = observeSettlement(operation.ownerSettlement);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          enteredProvider.promise,
-          active,
-          "Watchdog attempt settled before entering the provider",
-        ),
+      await enteredProvider.waitBefore(
+        active,
+        "Watchdog attempt settled before entering the provider",
         signal,
       );
       if (!prepared || !attemptControls || !lateTranscriptWrite) {

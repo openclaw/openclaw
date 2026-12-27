@@ -15,6 +15,7 @@ import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.
 import { hasPersistedMedia } from "../../sessions/user-turn-media.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import {
   isOpenClawAutomationResultMessage,
   isExcludedFromModelReplay,
@@ -156,9 +157,6 @@ function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
 function normalizeAssistantReplayMessage(
   message: AssistantReplayMessage,
 ): AssistantReplayMessage | null {
-  if (isExcludedFromModelReplay(message)) {
-    return null;
-  }
   if (
     isStreamErrorFallbackContent(message.content) &&
     (message.stopReason === "error" ||
@@ -300,7 +298,7 @@ export function createReplayAnswerPredicate(
     if (failed && resolveFailedAssistantReplay(message, { pairingAware: true }) === "drop") {
       return false;
     }
-    const normalized = normalizeReplayMessage(message);
+    const normalized = isExcludedFromModelReplay(message) ? null : normalizeReplayMessage(message);
     if (!normalized || normalized.role !== "assistant") {
       return (
         (!failed &&
@@ -318,7 +316,11 @@ export function createReplayAnswerPredicate(
   };
 }
 
-export function normalizeAssistantReplayContent(messages: AgentMessage[]): AgentMessage[] {
+export function normalizeAssistantReplayContent(
+  transcript: AgentMessage[],
+  currentTurn?: AgentMessage,
+): AgentMessage[] {
+  const messages = projectTranscriptForModel(transcript, currentTurn);
   let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
   const sequence = normalizeReplaySequence<AgentMessage, AssistantReplayMessage["content"][number]>(
     messages,
@@ -404,7 +406,19 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
     total = input + output + cacheRead + cacheWrite,
   ] = values;
   const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
-  return { input, output, cacheRead, cacheWrite, total, ...(totalOrigin ? { totalOrigin } : {}) };
+  const status =
+    cost.status === "complete" || cost.status === "partial" || cost.status === "unavailable"
+      ? cost.status
+      : undefined;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    total,
+    ...(status ? { status } : {}),
+    ...(totalOrigin ? { totalOrigin } : {}),
+  };
 }
 
 function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[] {
@@ -598,7 +612,7 @@ export async function sanitizeGenericReplayHistory(
 ): Promise<AgentMessage[]> {
   const { policy } = params;
   return sanitizeGenericReplayWithAdapter(params, {
-    normalize: normalizeAssistantReplayContent,
+    normalize: (messages) => normalizeAssistantReplayContent(messages, params.currentTurn),
     images: (messages) =>
       sanitizers.sanitizeSessionMessagesImages(messages, "session:history", {
         sanitizeMode: policy.sanitizeMode,

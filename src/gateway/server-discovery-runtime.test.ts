@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
 import { createUnavailableRuntime } from "../plugins/api-builder.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
@@ -584,21 +585,19 @@ describe("startGatewayDiscovery", () => {
   });
 
   it("consumes a shared advertisement once when overlapping updates retire it", async () => {
-    const entered = createDeferredCore();
-    const released = createDeferredCore();
-    releases.push(() => released.resolve());
+    const gate = createEnteredGate();
+    releases.push(() => gate.release());
     const stop = vi.fn(() => {
-      entered.resolve();
-      return released.promise;
+      return gate.hold();
     });
     const service = makeDiscoveryService("retained", { stop });
     const discovery = await startDiscovery([service]);
     const retaining = discovery.update({ gatewayDiscoveryServices: [service] });
     const disabling = discovery.update({ mdnsMode: "off" });
     joins.push(retaining, disabling);
-    await entered.promise;
+    await gate.entered;
     expect(stop).toHaveBeenCalledOnce();
-    released.resolve();
+    gate.release();
     await Promise.all([retaining, disabling]);
     expect(stop).toHaveBeenCalledOnce();
     expect(service.advertise).toHaveBeenCalledOnce();

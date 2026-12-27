@@ -21,6 +21,7 @@ import { sanitizeResponsesImagePayload } from "../../packages/ai/src/transports/
 import type { Context, Model } from "../../packages/llm-core/src/types.js";
 import { transformTransportMessages } from "../../src/agents/transport-message-transform.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -172,10 +173,7 @@ function runTurn(session: number) {
   }
 }
 async function collect() {
-  for (let pass = 0; pass < 4; pass++) {
-    await nextTurn();
-    globalThis.gc!();
-  }
+  await collectGarbage(4);
   const spaces = getHeapSpaceStatistics();
   return {
     heapUsed: process.memoryUsage().heapUsed,

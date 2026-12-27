@@ -358,9 +358,23 @@ describe("createVerifiedSqliteSnapshot", () => {
         sourcePath,
         targetPath,
         onStage: (stage, phase) => stages.push(`${stage}:${phase}`),
+        captureSource: {
+          stage: async () => {
+            stages.push("trajectory:stage");
+          },
+          validate: async () => {
+            stages.push("trajectory:validate");
+          },
+          captureSource: async (begin) => {
+            stages.push("trajectory:cut");
+            begin();
+          },
+        },
       });
       expect(stages).toContain("source-acquisition:start");
       expect(stages).toContain("source-acquisition:done");
+      expect(stages).toContain("trajectory:stage");
+      expect(stages).toContain("trajectory:validate");
       expect(hidJournal).toBe(hideJournal);
       assert(sourceBefore.equals(await fs.readFile(sourcePath)), "source");
       assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
@@ -389,6 +403,43 @@ describe("createVerifiedSqliteSnapshot", () => {
       assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
       await expect(fs.readFile(superJournalPath)).resolves.toEqual(superJournalBefore);
       await expect(fs.access(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects log drift during hot rollback source preparation",
+    async () => {
+      createHotRollbackJournal(sourcePath);
+      const log = path.join(tempDir, "trajectory.log");
+      await fs.writeFile(log, "before\n");
+      const sourceBefore = await fs.readFile(sourcePath);
+      const journalBefore = await fs.readFile(`${sourcePath}-journal`);
+      let staged = "";
+      let mutated = false;
+      await expectSnapshotFailureWithoutTarget(/Trajectory files changed during backup capture/u, {
+        captureSource: {
+          stage: async () => {
+            staged = await fs.readFile(log, "utf8");
+          },
+          validate: async () => {
+            if ((await fs.readFile(log, "utf8")) !== staged) {
+              throw new Error("Trajectory files changed during backup capture");
+            }
+          },
+          captureSource: async (begin) => begin(),
+        },
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "start") {
+            queueMicrotask(() => {
+              fsSync.appendFileSync(log, "later\n");
+              mutated = true;
+            });
+          }
+        },
+      });
+      expect(mutated).toBe(true);
+      expect(await fs.readFile(sourcePath)).toEqual(sourceBefore);
+      expect(await fs.readFile(`${sourcePath}-journal`)).toEqual(journalBefore);
     },
   );
 

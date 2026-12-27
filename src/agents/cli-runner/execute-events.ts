@@ -39,6 +39,7 @@ import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
@@ -86,12 +87,17 @@ export function createCliEventHandlers(params: {
   let compactionActive = false;
   let nativeCompaction: NonNullable<CliOutput["nativeCompaction"]> | undefined;
   let onCompactionActiveChange: (() => void) | undefined;
-  const signaledPhases = new Set<"tool_execution_started" | "assistant_output_started">();
-  const signalExecutionPhase = (phase: "tool_execution_started" | "assistant_output_started") => {
+  type ExecutionPhase =
+    | "model_call_started"
+    | "tool_execution_started"
+    | "assistant_output_started";
+  const signaledPhases = new Set<ExecutionPhase>();
+  const signalExecutionPhase = (phase: ExecutionPhase) => {
     if (signaledPhases.has(phase)) {
       return;
     }
     signaledPhases.add(phase);
+    settleRecreatedNotice(runParams.sessionKey, runParams);
     runParams.onExecutionPhase?.({
       phase,
       provider: runParams.provider,
@@ -321,10 +327,19 @@ export function createCliEventHandlers(params: {
     }
     if (emitLiveEvents) {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
-      const resultContentSource = tracked
-        ? (context.resultContentSourceByToolName?.get(strippedName) ??
-          loopbackOutcome?.resultContentSource)
-        : undefined;
+      const resultContentSource =
+        tracked && loopbackOutcome?.outcome !== "blocked"
+          ? (context.resultContentSourceByToolName?.get(strippedName) ??
+            loopbackOutcome?.resultContentSource ??
+            (context.backendResolved
+              .projectNativeToolAuthority?.([event.name])
+              .some((capability) => capability === "web_search" || capability === "web_fetch")
+              ? "network"
+              : undefined))
+          : undefined;
+      if (resultContentSource && context.turnTaint) {
+        context.turnTaint.observed = true;
+      }
       const startedArgs = startedCall?.args;
       const planUpdate =
         tracked &&
@@ -610,6 +625,10 @@ export function createCliEventHandlers(params: {
       return;
     }
     if (modelProgress) {
+      signalExecutionPhase("model_call_started");
+      if (text || delta) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking");
     }
     if (text || delta) {
@@ -624,6 +643,10 @@ export function createCliEventHandlers(params: {
 
   const emitCliThinkingProgress = ({ progressTokens, modelProgress }: CliThinkingProgress) => {
     if (!params.toolTracking.shouldSuppressAssistantOutput() && modelProgress) {
+      signalExecutionPhase("model_call_started");
+      if (progressTokens > 0) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking_tokens");
     }
     observedCliActivity = true;
@@ -638,6 +661,7 @@ export function createCliEventHandlers(params: {
   return {
     emitLiveEvents,
     assistantSource,
+    signalModelCallStarted: () => signalExecutionPhase("model_call_started"),
     emitCliToolInputDelta,
     emitCliDisplayToolUseStart: (event: CliToolUseStartDelta) => emitToolUseStart(event, false),
     emitCliDisplayToolResult: (event: CliToolResultDelta) => emitToolResult(event, false),

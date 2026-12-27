@@ -7,6 +7,18 @@ struct ChatInfoAvatar: View {
     let size: CGFloat
 
     var body: some View {
+        ChatInfoAvatarPicture(image: self.image, badge: self.badge, size: self.size)
+            .clipShape(Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+struct ChatInfoAvatarPicture: View {
+    let image: UIImage?
+    let badge: String
+    let size: CGFloat
+
+    var body: some View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
@@ -16,8 +28,7 @@ struct ChatInfoAvatar: View {
             }
         }
         .frame(width: self.size, height: self.size)
-        .background(Color(.sRGB, red: 56 / 255, green: 57 / 255, blue: 54 / 255)).clipShape(Circle())
-        .accessibilityHidden(true)
+        .background(Color(.sRGB, red: 56 / 255, green: 57 / 255, blue: 54 / 255)).clipped()
     }
 }
 
@@ -59,7 +70,7 @@ extension ChatInfoSection where Trailing == EmptyView {
 }
 
 /// Environment and the catalog states share the leading column and grouped row insets.
-private struct ChatInfoIconRow<Content: View>: View {
+struct ChatInfoIconRow<Content: View>: View {
     let symbol: String
     let tint: Color
     @ViewBuilder let content: () -> Content

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecuteV2,
@@ -48,6 +49,30 @@ import { prepareCliWorktreeCapability } from "./worktree-capability.js";
 
 function denyTool(message: string): CliBackendToolPermissionResult {
   return { behavior: "deny", message };
+}
+
+export function buildCliToolHookContext(context: PreparedCliRunContext) {
+  const run = context.params;
+  const requester = buildHarnessHostRequester(run);
+  return {
+    ...(run.agentId ? { agentId: run.agentId } : {}),
+    ...(run.config ? { config: run.config } : {}),
+    cwd: context.cwd ?? context.workspaceDir,
+    workspaceDir: context.workspaceDir,
+    ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
+    sessionId: run.sessionId,
+    runId: run.runId,
+    ...(run.trigger ? { trigger: run.trigger } : {}),
+    ...(run.approvalReviewerDeviceId
+      ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
+      : {}),
+    ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
+    ...(Object.keys(requester).length > 0 ? { requester } : {}),
+    turnSourceChannel: run.messageChannel ?? run.messageProvider,
+    turnSourceTo: run.chatId ?? run.currentChannelId,
+    turnSourceAccountId: run.agentAccountId,
+    turnSourceThreadId: run.currentThreadTs,
+  };
 }
 
 function createPluginToolPermissionHandler(params: {
@@ -111,32 +136,13 @@ function createPluginToolPermissionHandler(params: {
       }
     }
 
-    const requester = buildHarnessHostRequester(run);
     const hookResult = await runBeforeToolCallHookForRun(
       {
         toolName: canonicalToolName,
         params: policyInput,
         ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
         signal,
-        ctx: {
-          ...(run.agentId ? { agentId: run.agentId } : {}),
-          ...(run.config ? { config: run.config } : {}),
-          cwd: params.context.cwd ?? params.context.workspaceDir,
-          workspaceDir: params.context.workspaceDir,
-          ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
-          sessionId: run.sessionId,
-          runId: run.runId,
-          ...(run.trigger ? { trigger: run.trigger } : {}),
-          ...(run.approvalReviewerDeviceId
-            ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
-            : {}),
-          ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
-          ...(Object.keys(requester).length > 0 ? { requester } : {}),
-          turnSourceChannel: run.messageChannel ?? run.messageProvider,
-          turnSourceTo: run.chatId ?? run.currentChannelId,
-          turnSourceAccountId: run.agentAccountId,
-          turnSourceThreadId: run.currentThreadTs,
-        },
+        ctx: buildCliToolHookContext(params.context),
       },
       run.admittedRunContext?.operationalRunInstance,
     );
@@ -292,6 +298,7 @@ export async function executePluginOwnedProcess(params: {
   sessionId?: string;
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
+  parsedTerminalCount?: () => number;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -454,6 +461,10 @@ export async function executePluginOwnedProcess(params: {
       context: params.context,
       signal,
     });
+    const prepare = scheduledNoticePrompt(run.runId);
+    if (prepare) {
+      await prepare("transport");
+    }
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -531,14 +542,6 @@ export async function executePluginOwnedProcess(params: {
         outstanding.replayUnsafe = true;
         throw new Error("CLI plugin runtime emitted an invalid structured stream event.");
       }
-      if (next.value.type === "result" && next.value.openclaw_interim_result !== true) {
-        terminalResult =
-          terminalResult === "error" ||
-          next.value.is_error === true ||
-          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
-            ? "error"
-            : "success";
-      }
       if (
         next.value.type === "system" &&
         next.value.subtype === "background_tasks_changed" &&
@@ -547,7 +550,17 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
+      const before = params.parsedTerminalCount?.();
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
+      if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
+        terminalResult =
+          terminalResult === "error" ||
+          next.value.is_error === true ||
+          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
+            ? "error"
+            : "success";
+      }
       outstanding.observed = true;
       if (
         !(next.value.type === "system" && next.value.subtype === "init") &&

@@ -7,6 +7,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
@@ -34,13 +35,14 @@ import type { exitVitestBySignal } from "./lib/vitest-process.mts";
 import {
   createVitestReportOwner,
   canParallelizeVitestOutput,
+  writeEmptyVitestListing,
   type VitestReportOwner,
 } from "./lib/vitest-report-owner.mts";
 import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
   selectVitestWorkerPreset,
-  shouldUseRuntimeOnlyVitestWorkers,
+  canUseRuntimeVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
@@ -50,7 +52,11 @@ import {
 } from "./lib/vitest-shard-timings.mts";
 import { getVitestWorkerDescriptor } from "./lib/vitest-worker-descriptor.mts";
 import { createVitestWorkerRun, type VitestWorkerRun } from "./lib/vitest-worker-run.mts";
-import { resolveVitestSpawnParams, spawnWatchedVitestProcess } from "./run-vitest.mts";
+import {
+  resolveVitestSpawnParams,
+  spawnWatchedVitestProcess,
+  type VitestCliLaunch,
+} from "./run-vitest.mts";
 import {
   applyDefaultVitestCachePaths,
   applyDefaultVitestNoOutputTimeout,
@@ -81,7 +87,11 @@ type VitestRunSpec = BaseVitestRunSpec & {
   continueOnFailure?: boolean;
   reportIndex?: number;
   workerRun?: VitestWorkerRun;
+  cliLaunch?: VitestCliLaunch;
   cacheAssignment?: VitestCacheAssignment;
+  fsModuleCache?: boolean;
+  recordDependencies?: boolean;
+  nonRunCommand?: boolean;
 };
 type VitestCommandOutcome = Awaited<ReturnType<typeof runPnpmSpecCommand>>;
 
@@ -118,10 +128,12 @@ async function runPnpmSpecCommand(
   pnpmArgs: string[],
   workerRun?: VitestWorkerRun,
   homeMode?: Parameters<typeof spawnWatchedVitestProcess>[0]["homeMode"],
+  cliLaunch?: VitestCliLaunch,
 ) {
   let noOutputTimedOut = false;
   const { completion, getForwardedSignal } = spawnWatchedVitestProcess({
     workerRun,
+    cliLaunch,
     homeMode,
     pnpmArgs,
     env: spec.env,
@@ -175,7 +187,13 @@ async function runVitestSpec(
     }
     const attempt = reports?.attempt(spec.reportIndex!, spec.pnpmArgs);
     try {
-      const result = await runPnpmSpecCommand(spec, attempt?.args ?? spec.pnpmArgs, spec.workerRun);
+      const result = await runPnpmSpecCommand(
+        spec,
+        attempt?.args ?? spec.pnpmArgs,
+        spec.workerRun,
+        undefined,
+        spec.cliLaunch,
+      );
       observe(result);
       attempt?.complete(result);
       return { ...result, groupJoined: preflightJoined && result.groupJoined };
@@ -232,7 +250,15 @@ async function runLoggedVitestSpec(
   }
   return {
     ...result,
-    timing: createShardTimingSample(spec, durationMs),
+    timing: createShardTimingSample(
+      {
+        ...spec,
+        nonRunCommand: hasNonRunVitestSubcommand(
+          spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+        ),
+      },
+      durationMs,
+    ),
   };
 }
 
@@ -276,14 +302,27 @@ async function runVitestSpecs(
     run: async (spec, index) => {
       let result: Awaited<ReturnType<typeof runLoggedVitestSpec>>;
       try {
-        result = await withCacheSlot(spec, (assigned) =>
-          runLoggedVitestSpec(assigned, reports, (outcome) => {
+        result = await withCacheSlot(spec, (assigned) => {
+          if (termination.signal) {
+            cleanupVitestRunSpec(assigned);
+            const code = signalExitCode(termination.signal);
+            termination.exitCode = mergeVitestExitCodes(termination.exitCode, code);
+            return Promise.resolve({
+              code,
+              signal: termination.signal,
+              exitedNormally: false,
+              noOutputTimedOut: false,
+              groupJoined: true,
+              timing: null,
+            });
+          }
+          return runLoggedVitestSpec(assigned, reports, (outcome) => {
             termination.exitCode = mergeVitestExitCodes(termination.exitCode, outcome.code);
             if (!outcome.noOutputTimedOut) {
               termination.signal ??= outcome.signal;
             }
-          }),
-        );
+          });
+        });
       } catch (error) {
         stopScheduling = true;
         throw error;
@@ -332,6 +371,7 @@ export async function runTestProjects(
   exitBySignal: typeof exitVitestBySignal,
   args: string[] = process.argv.slice(2),
   env: NodeJS.ProcessEnv = process.env,
+  cliLaunch?: VitestCliLaunch,
 ) {
   const suiteStartedAt = performance.now();
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -339,7 +379,10 @@ export async function runTestProjects(
     return;
   }
   const baseEnv = resolveVitestProcessEnv(env);
-  const { targetArgs, forwardedArgs } = parseTestProjectsArgs(args, process.cwd());
+  const { targetArgs, forwardedArgs, nonTargetArgs, nativeCommand } = parseTestProjectsArgs(
+    args,
+    process.cwd(),
+  );
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
   if (unmatchedExplicitTargets.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
@@ -367,7 +410,11 @@ export async function runTestProjects(
           env: baseEnv,
           includeFilePath: null,
           includePatterns: null,
-          pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
+          pnpmArgs: createVitestArgs({
+            ...plan,
+            env: baseEnv,
+            nativeCommand,
+          }),
           preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
         }))
@@ -380,6 +427,7 @@ export async function runTestProjects(
     ? loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv)
     : null;
   for (const spec of rawRunSpecs) {
+    spec.cliLaunch = cliLaunch;
     if (!spec.includeFilePath && inheritedIncludePatterns !== null) {
       spec.timingIncludePatterns = inheritedIncludePatterns;
     }
@@ -396,10 +444,30 @@ export async function runTestProjects(
 
   if (runSpecs.length === 0) {
     printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    const listingCode = await writeEmptyVitestListing(forwardedArgs, process.cwd());
+    if (listingCode !== null) {
+      process.exitCode = listingCode;
+      printTestSummary(
+        listingCode === 0 ? "passed" : "failed",
+        0,
+        performance.now() - suiteStartedAt,
+      );
+      return;
+    }
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);
     return;
   }
 
+  if (cliLaunch?.maxInvocations !== undefined && runSpecs.length > cliLaunch.maxInvocations) {
+    throw new Error(
+      `Profiling needs ${runSpecs.length} test invocations. Narrow the selection or use an explicit --config for a native multi-project run.`,
+    );
+  }
+  if (cliLaunch && runSpecs.some((spec) => spec.preflightPnpmArgs)) {
+    throw new Error(
+      "Profiling does not provision test environments; prepare the suite prerequisites and use an explicit --config.",
+    );
+  }
   const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
   prepareProtocolValidators(
     "available",
@@ -413,7 +481,10 @@ export async function runTestProjects(
     !runSpecs.some((spec) => spec.watchMode) &&
     !hasNonRunVitestSubcommand(forwardedArgs)
   ) {
-    const execution = parseVitestExecutionArgs(["run", ...forwardedArgs], parseCLI);
+    const execution = parseVitestExecutionArgs(
+      nativeCommand === "run" ? forwardedArgs : ["run", ...forwardedArgs],
+      parseCLI,
+    );
     const filters = changedTargetArgs ?? execution?.filter ?? [];
     if (
       execution &&
@@ -475,6 +546,12 @@ export async function runTestProjects(
     const admitted = runSpecs.map((spec) => {
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
+      spec.fsModuleCache = execution?.options.fsModuleCache;
+      spec.recordDependencies = execution?.options.experimental?.recordDependencies;
+      spec.nonRunCommand = hasNonRunVitestSubcommand(nonTargetArgs);
+      if (!execution || execution.options.fsModuleCachePath !== undefined) {
+        spec.cacheAssignment = { kind: "caller" };
+      }
       if (!execution) {
         spec.preflightPnpmArgs = null;
       }
@@ -520,7 +597,7 @@ export async function runTestProjects(
       return;
     }
     if (compiled.length) {
-      const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
+      const supportsPreset = (selection: typeof canUseRuntimeVitestWorkers) =>
         compiled.every(
           ({ spec, cliArgs, execution }) =>
             execution &&
@@ -540,7 +617,7 @@ export async function runTestProjects(
         baseEnv,
         getVitestWorkerDescriptor(),
         selectVitestWorkerPreset(
-          supportsPreset(shouldUseRuntimeOnlyVitestWorkers),
+          supportsPreset(canUseRuntimeVitestWorkers),
           supportsPreset(shouldUseToolingOnlyVitestWorkers),
           getVitestWorkerDescriptor()?.preset,
         ),
@@ -584,6 +661,14 @@ export async function runTestProjects(
       !runSpecs.some((spec) => spec.watchMode);
     const isParallelShardRun =
       isFullSuiteRun || isFullExtensionsProjectRun(runSpecs) || isExplicitParallelMultiConfigRun;
+    const hostedCi = baseEnv.GITHUB_ACTIONS === "true";
+    const consoleDefaults =
+      !hostedCi &&
+      !runSpecs.some((spec) => /e2e|package-contract|tui-pty/u.test(spec.config)) &&
+      runnable.every(({ execution }) => {
+        const { api, inspect, inspectBrk } = execution!.options;
+        return !api && !inspect && !inspectBrk;
+      });
     const automatic =
       exactTargetRun &&
       runSpecs.length > 1 &&
@@ -592,7 +677,7 @@ export async function runTestProjects(
       baseEnv.OPENCLAW_TEST_PROJECTS_SERIAL !== "1" &&
       shouldUseDetachedVitestProcessGroup() &&
       runnable.every(({ execution }) =>
-        canParallelizeVitestOutput(execution!.options, reports !== null),
+        canParallelizeVitestOutput(execution!.options, reports !== null, consoleDefaults),
       ) &&
       runSpecs.every((spec) => spec.cacheAssignment?.kind === "scheduler");
     let scheduledSpecs = runSpecs;
@@ -600,6 +685,7 @@ export async function runTestProjects(
       ? resolveCiVitestPlanConcurrency(runSpecs.length, {
           logicalCpuCount: os.availableParallelism(),
           totalMemoryBytes: os.totalmem(),
+          ...(hostedCi ? {} : { memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes }),
         })
       : isParallelShardRun
         ? resolveParallelFullSuiteConcurrency(runSpecs.length, baseEnv)

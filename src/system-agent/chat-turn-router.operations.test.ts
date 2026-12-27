@@ -24,7 +24,7 @@ import { createInferenceConfigFixture } from "./inference-config.test-support.js
 import { SystemAgentOperationExitError } from "./operations-execution-helpers.js";
 import * as operations from "./operations.js";
 
-const createEngine = (options: Parameters<typeof createChatEngine>[0] = {}) =>
+const createEngine = (options: Parameters<typeof createChatEngine>[0]) =>
   createChatEngine(options, true);
 
 const nativeExecuteOperation = operations.executeSystemAgentOperation;

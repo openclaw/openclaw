@@ -18,6 +18,13 @@ export function stableConfigStringify(value: unknown): string {
     .join(",")}}`;
 }
 
+export function orderedRuntimeConfig(config: OpenClawConfig) {
+  const providers = config.models?.providers;
+  return providers && Object.keys(providers).length > 1
+    ? { ...config, models: { ...config.models, providers: Object.entries(providers) } }
+    : config;
+}
+
 export function configSnapshotsMatch(left: OpenClawConfig, right: OpenClawConfig): boolean {
   if (left === right) {
     return true;
@@ -39,11 +46,11 @@ const immutableConfigTexts = new WeakMap<OpenClawConfig, string>();
 
 function stableConfigText(config: OpenClawConfig): string {
   if (!isDeeplyFrozenPlainData(config)) {
-    return stableConfigStringify(config);
+    return stableConfigStringify(orderedRuntimeConfig(config));
   }
   let text = immutableConfigTexts.get(config);
   if (text === undefined) {
-    text = stableConfigStringify(config);
+    text = stableConfigStringify(orderedRuntimeConfig(config));
     immutableConfigTexts.set(config, text);
   }
   return text;

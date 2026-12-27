@@ -99,6 +99,13 @@ jobs:
           contents-private-key: ${{ secrets.CLAWSWEEPER_APP_PRIVATE_KEY }}
           pull-request-private-key: ${{ secrets.MANTIS_GITHUB_APP_PRIVATE_KEY }}
 
+      - name: Report exhausted stale-input retry
+        if: steps.retry.outcome == 'success' && steps.retry.outputs['deferred-reason'] == 'stale-input'
+        shell: bash
+        run: |
+          echo "::error::Timing refit publication was deferred twice because source inputs changed; rerun CI Test Timings Refit to collect and validate against current main."
+          exit 1
+
       - name: Upload collection report after failure
         if: ${{ failure() && !cancelled() && steps.collect.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

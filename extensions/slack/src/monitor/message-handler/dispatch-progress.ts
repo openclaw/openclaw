@@ -734,6 +734,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     useDraftProgressCard,
     useNativeProgressStreaming,
     progressDraftActive,
+    canRenderPlanProgress: progressDraftActive && !compactProgress,
     preambleOnlyProgress,
     suppressDefaultToolProgressMessages:
       quietProgress || progressDraft.suppressDefaultToolProgressMessages,

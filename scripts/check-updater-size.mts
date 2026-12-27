@@ -8,6 +8,8 @@ import {
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   parseRatchetScalar,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -182,9 +184,11 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
     );
   }
   if (count > budget) {
-    throw new Error(
-      `updater production size ${count} exceeds budget ${budget} by ${count - budget}; remove production lines from ${UPDATER_ROOT} instead of raising the budget or moving logic elsewhere`,
-    );
+    const message = `updater production size ${count} exceeds budget ${budget} by ${count - budget}; remove production lines from ${UPDATER_ROOT} instead of raising the budget or moving logic elsewhere`;
+    if (reportsMainRatchets(args)) {
+      reportRatchetWarnings(BUDGET_PATH, [{ title: "Updater size budget", entries: [message] }]);
+    }
+    throw new Error(message);
   }
   return count;
 }

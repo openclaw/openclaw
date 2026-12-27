@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SESSION_CREATE_IDEMPOTENCY_RETENTION_MS } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { DEDUPE_MAX } from "../server-constants.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { idempotentSessionCreate } from "./session-create-idempotency.js";
 import type {
   GatewayRequestContext,
@@ -72,11 +73,7 @@ function expectCached(respond: RespondFn, key: string) {
 }
 
 function expectRejected(respond: RespondFn, code: string, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code, ...(message ? { message } : {}) }),
-  );
+  expectRpcError(respond, { code, ...(message ? { message } : {}) });
 }
 
 it("replays reordered requests and added authorization without accepting downgraded scopes", async () => {

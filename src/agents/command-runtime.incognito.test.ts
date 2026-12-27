@@ -1,4 +1,5 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -26,6 +27,7 @@ import {
 import { loadSessionTranscriptEvents as loadTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { updateSessionStoreAfterAgentRun } from "./command/session-store.js";
 import { createCliDispatchTranscriptRecorder } from "./embedded-agent-runner/cli-backend-dispatch-transcript.js";
 import {
   createInternalSessionEffectsCleanup,
@@ -73,9 +75,13 @@ afterAll(async () => {
   memorySessionActorOwners.closeDatabase(other);
 });
 
-async function create(name: string, patch: Partial<SessionEntry> = {}, owner = actor) {
+async function create(
+  name: string,
+  patch: Partial<SessionEntry> = {},
+  owner = actor,
+  sessionKey = `agent:main:dashboard:incognito-${name}`,
+) {
   const controller = new AbortController();
-  const sessionKey = `agent:main:dashboard:incognito-${name}`;
   const entry: SessionEntry = {
     sessionId: name,
     lifecycleRevision: "original",
@@ -132,6 +138,48 @@ const patchedModel = {
     prevModelOverrideRouteResolution: "resolved",
   },
 } satisfies Partial<SessionEntry>;
+
+it.each(["agent:main:dashboard:incognito-finished", "agent:main:explicit-memory"])(
+  "finishes %s on its memory owner without reserving a database writer",
+  async (key) => {
+    const { target, entry, run, read } = await create(
+      "finished",
+      { lastActivityAt: 50 },
+      actor,
+      key,
+    );
+    const reservations = channel("openclaw.agent-database.reservation");
+    const observe = vi.fn();
+    reservations.subscribe(observe);
+    try {
+      await run(() =>
+        updateSessionStoreAfterAgentRun({
+          ...target,
+          agentDir: path.dirname(target.storePath),
+          cfg: {},
+          sessionStore: { [target.sessionKey]: entry },
+          defaultProvider: "openai",
+          defaultModel: "gpt-4.1",
+          result: {
+            meta: {
+              durationMs: 1,
+              agentMeta: {
+                sessionId: target.sessionId,
+                provider: "openai",
+                model: "gpt-4.1",
+                contextTokens: 8192,
+              },
+            },
+          },
+        }),
+      );
+    } finally {
+      reservations.unsubscribe(observe);
+    }
+    expect(read()).toMatchObject({ lastActivityAt: 50, contextTokens: 8192, incognito: true });
+    expect(observe).not.toHaveBeenCalled();
+  },
+);
 
 it("settles queued CLI records on their captured actor after abort and outside the binding", async () => {
   const { target, run, abort } = await create("cli-records", { activeWriterRunId: "cli-run" });

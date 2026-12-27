@@ -145,6 +145,7 @@ describe("addGatewayServiceCommands", () => {
           retainedOwnerBinding: true,
           originalDefinitionBinding: true,
           originalRuntimePinBinding: true,
+          ...(process.platform === "linux" ? { residentPackageStaging: true } : {}),
           ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
         }),
       );

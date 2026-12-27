@@ -91,7 +91,7 @@ it("keeps a pasted-text card in /steer arguments instead of uploading it", async
 it("consumes a pasted-text card when a command retains the composer's files", async () => {
   const pasted = "Background note.\n".repeat(80).trimEnd();
   const file = createStagedAttachment("btw-file");
-  const openSessionCompanion = vi.fn();
+  const openSessionCompanion = vi.fn(() => true);
   const host = makeChatHost({
     requestHandlers: {},
     chatMessage: "/btw explain this",

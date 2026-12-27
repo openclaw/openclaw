@@ -33,6 +33,14 @@ type ComposerKeyDownDeps = {
   goalComposer: GoalComposer;
 };
 
+function matchesSendShortcut(event: KeyboardEvent, sendShortcut: ChatSendShortcut): boolean {
+  return (
+    event.key === "Enter" &&
+    !event.shiftKey &&
+    (sendShortcut === "enter" || event.metaKey || event.ctrlKey)
+  );
+}
+
 export function createComposerKeyDownHandler({
   prediction,
   acceptPrediction,
@@ -82,12 +90,7 @@ export function createComposerKeyDownHandler({
       } else if (event.key === "Escape") {
         event.preventDefault();
         goalComposer.cancel();
-      } else if (
-        event.key === "Enter" &&
-        !event.shiftKey &&
-        (sendShortcut === "enter" || event.metaKey || event.ctrlKey) &&
-        canSubmitDraft(target.value)
-      ) {
+      } else if (matchesSendShortcut(event, sendShortcut) && canSubmitDraft(target.value)) {
         event.preventDefault();
         submitDraft(target.value, event);
       }
@@ -140,7 +143,11 @@ export function createComposerKeyDownHandler({
       }
     }
 
-    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && props.onHistoryKeydown) {
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      props.onHistoryKeydown &&
+      !target.readOnly
+    ) {
       const key = event.key;
       const selection = {
         key,
@@ -184,9 +191,12 @@ export function createComposerKeyDownHandler({
       return;
     }
 
-    const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
-    if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
-      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
+    if (matchesSendShortcut(event, sendShortcut)) {
+      if (
+        event.repeat ||
+        state.slashMenu.state.pendingSkillPick ||
+        state.pendingRecallRevision === state.editRevision
+      ) {
         event.preventDefault();
         return;
       }
@@ -199,7 +209,7 @@ export function createComposerKeyDownHandler({
           props.canSend &&
           !props.submitDisabledReason &&
           props.onQueueSteer
-            ? steerableQueuedMessage(props.displayQueue ?? props.queue)
+            ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {
           event.preventDefault();
@@ -248,6 +258,7 @@ export function stopRunFromEscape({
 export function handleQueueEditKeydown(
   event: KeyboardEvent,
   edit: ChatComposerProps["queuedEdit"],
+  sendShortcut: ChatSendShortcut = "enter",
 ): void {
   if (keepMobileReturnNative(event)) {
     return;
@@ -259,7 +270,7 @@ export function handleQueueEditKeydown(
     event.preventDefault();
     event.stopPropagation();
     edit?.onCancel();
-  } else if (event.key === "Enter" && !event.shiftKey) {
+  } else if (matchesSendShortcut(event, sendShortcut)) {
     event.preventDefault();
     edit?.onEditSubmit?.();
   }

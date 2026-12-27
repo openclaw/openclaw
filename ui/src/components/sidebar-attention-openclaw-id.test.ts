@@ -15,6 +15,7 @@ import type {
 } from "../lib/openclaw-id/types.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { bindJoinRequestPrompt } from "./openclaw-id/join-request-prompt.tsx";
+import { inboxSeenId, isNewInboxEntry } from "./sidebar-attention-entries.ts";
 import {
   createStore,
   cronPage,
@@ -28,11 +29,21 @@ const status: OpenClawIdStatusResult = {
   remoteAccessSetup: "local",
   accountSignIn: "popup",
   owner: true,
-  link: { linked: true, clawId: "test-claw", hostname: "test.claw.example" },
+  link: {
+    linked: true,
+    clawId: "test-claw",
+    hostname: "test.claw.example",
+    rootPub: "ed25519:root",
+  },
   services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
 };
 const superseded = { state: "failed", code: "binding_superseded", message: "superseded" } as const;
 let store: SidebarAttentionStore | undefined;
+const newAfterVisit = () => {
+  const entries = store?.entries ?? [];
+  const visited = new Set(entries.flatMap((entry) => inboxSeenId(entry) ?? []));
+  return entries.map((entry) => isNewInboxEntry(entry, visited));
+};
 let endFeature = () => {};
 let unbindPrompt = () => {};
 beforeEach(() => {
@@ -150,8 +161,53 @@ it.each(["keys_missing", "key_mismatch"] as const)(
       ]),
     );
     expect(h.request.mock.calls.some(([method]) => method === "openclawId.people")).toBe(false);
+    expect(newAfterVisit()).toEqual([true]);
   },
 );
+
+it.each([
+  [
+    "held_elsewhere",
+    "Another copy of this claw is running",
+    "stop the Gateway on the old computer",
+  ],
+  ["stale", "This copy of the claw is out of date", "Stop this Gateway"],
+] as const)("explains a %s standby copy ahead of key warnings", async (reason, label, fix) => {
+  setup(async () => ({
+    ...status,
+    link: { linked: false },
+    status: { state: "standby", reason, hostname: "test.claw.example" },
+  }));
+  await waitForFast(() =>
+    expect(store?.entries).toMatchObject([
+      {
+        type: "attention",
+        kind: "openClawIdStandby",
+        severity: "error",
+        requiresAction: true,
+        dismissal: null,
+        label,
+        action: { kind: "openClawIdStandby" },
+      },
+    ]),
+  );
+  const detail = store?.entries[0]?.type === "attention" ? store.entries[0].detail : "";
+  expect(detail).toContain("test.claw.example");
+  expect(detail).toContain(fix);
+  expect(newAfterVisit()).toEqual([true]);
+});
+
+it("does not alarm while the first registration answer is pending", async () => {
+  const h = setup(async () => ({ ...status, status: { state: "standby", reason: "checking" } }));
+  await waitForFast(() =>
+    expect(h.request.mock.calls.some(([method]) => method === "openclawId.status")).toBe(true),
+  );
+  expect(
+    store?.entries.some(
+      (entry) => entry.type === "attention" && entry.kind === "openClawIdStandby",
+    ),
+  ).toBe(false);
+});
 
 it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
@@ -267,6 +323,7 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
   );
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
   expect(document.querySelector(".exec-approval-queue")?.textContent).toBe("1 more waiting");
+  expect(newAfterVisit()).toEqual([false, false]);
 });
 
 it("prompts once per new request and clears when requests resolve or expire", async () => {
@@ -421,4 +478,40 @@ it("shows each recovery use with a literal time and dismisses only that use acro
   await waitForFast(() => expect(reloaded.request).toHaveBeenCalledWith("openclawId.people", {}));
   await Promise.resolve();
   expect(store!.entries).toEqual([]);
+});
+
+it("routes v2 member and node reviews to Access without persisting codes or reading legacy People", async () => {
+  const now = Date.now();
+  const request = vi.fn(async (method: string) => {
+    if (method === "openclawId.status") {
+      return { ...tunnelOwner, link: { linked: true, clawId: "v2" } };
+    }
+    if (method === "openclawId.enrollment.pending") {
+      return { pending: null };
+    }
+    if (method !== "openclawId.membership") {
+      throw new Error("Unexpected read");
+    }
+    return {
+      role: "owner",
+      clawId: "v2",
+      revision: 1,
+      digest: "head",
+      invites: ["member", "node"].map((kind) => ({
+        kind,
+        inviteId: kind,
+        label: kind,
+        expiresAtMs: now + 60000,
+        pending: { requestedAtMs: now, code: "private-code" },
+      })),
+    };
+  });
+  const attention = await readSidebarOpenClawIdAttention(client(request));
+  expect(attention?.items(now).map((item) => item.action)).toMatchObject([
+    { routeId: "access", search: "?request=member%3Amember" },
+    { routeId: "access", search: "?request=node%3Anode" },
+  ]);
+  expect(JSON.stringify(attention?.items(now))).not.toContain("private-code");
+  expect(attention?.items(now + 60000)).toEqual([]);
+  expect(request.mock.calls.flat()).not.toContain("openclawId.people");
 });

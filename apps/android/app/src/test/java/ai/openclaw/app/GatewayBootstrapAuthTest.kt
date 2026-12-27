@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptCache
+import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
 import ai.openclaw.app.gateway.DeviceAuthPayload
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
@@ -21,6 +22,9 @@ import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.GatewayTlsTestObservation
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
+import ai.openclaw.app.gateway.admitBrowserOperator
+import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
 import ai.openclaw.app.gateway.tlsTestCauses
 import ai.openclaw.app.node.ConnectionManager
@@ -30,7 +34,9 @@ import ai.openclaw.app.protocol.OpenClawLocationCommand
 import ai.openclaw.app.protocol.OpenClawTalkCommand
 import ai.openclaw.app.ui.GatewayConnectPlan
 import ai.openclaw.app.ui.GatewaySavedAuthAction
+import ai.openclaw.app.ui.canFinishNodeCapabilityApproval
 import ai.openclaw.app.ui.canFinishOnboarding
+import ai.openclaw.app.ui.nodeCapabilityApprovalNeedsUserAction
 import ai.openclaw.app.ui.resolveGatewayConnectConfig
 import ai.openclaw.app.ui.resolveScannedSetupCodeResult
 import ai.openclaw.app.voice.MicCaptureManager
@@ -64,6 +70,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
@@ -285,6 +292,109 @@ class GatewayBootstrapAuthTest {
       }
     }
 
+  @Test fun admittedOperatorCanLeavePairingWhileOptionalNodeIsPending() =
+    runBlocking {
+      withOnboardingGateway(operatorReady = true) { runtime, gateway, _ ->
+        withTimeout(5_000) { gateway.nodeRequested.await() }
+        withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected } }
+        assertFalse(runtime.nodeConnected.value)
+        val ready = canFinishOnboarding(runtime.gatewayConnectionDisplay.value, gateway.server.endpoint.stableId)
+        assertTrue("An admitted operator must not wait indefinitely for optional node approval", ready)
+        assertFalse(nodeCapabilityApprovalNeedsUserAction(runtime.nodeCapabilityApproval.value))
+      }
+    }
+
+  @Test fun admittedNodeCannotStandInForTheOperator() =
+    runBlocking {
+      withOnboardingGateway(operatorReady = false) { runtime, gateway, _ ->
+        withTimeout(5_000) { gateway.operatorRequested.await() }
+        withTimeout(5_000) { runtime.nodeConnected.first { it } }
+        assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+        assertFalse(canFinishOnboarding(runtime.gatewayConnectionDisplay.value, gateway.server.endpoint.stableId))
+      }
+    }
+
+  @Test fun anotherReadySavedGatewayCannotCompleteTheOriginalTarget() =
+    runBlocking {
+      withOnboardingGateway(operatorReady = true) { runtime, original, prefs ->
+        val originalId = original.server.endpoint.stableId
+        withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected && it.targetStableId == originalId } }
+        val second = OnboardingGateway(true)
+        try {
+          val endpoint = second.server.endpoint
+          connectOnboardingGateway(runtime, second, "synthetic-second", replaceAuth = false)
+          val display = withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected && it.targetStableId == endpoint.stableId } }
+          assertFalse(canFinishOnboarding(display, originalId))
+          assertTrue(canFinishOnboarding(display, endpoint.stableId))
+          assertEquals(2, prefs.gatewayRegistry.entries.value.size)
+        } finally {
+          second.server.close()
+        }
+      }
+    }
+
+  private suspend fun withOnboardingGateway(
+    operatorReady: Boolean,
+    action: suspend (NodeRuntime, OnboardingGateway, SecurePrefs) -> Unit,
+  ) {
+    val (runtime, prefs) = createNeutralizedRuntime()
+    val gateway = OnboardingGateway(operatorReady)
+    try {
+      connectOnboardingGateway(runtime, gateway, "synthetic-shared", replaceAuth = true)
+      action(runtime, gateway, prefs)
+    } finally {
+      gateway.server.close()
+    }
+  }
+
+  private suspend fun connectOnboardingGateway(
+    runtime: NodeRuntime,
+    gateway: OnboardingGateway,
+    token: String,
+    replaceAuth: Boolean,
+  ) {
+    val endpoint = gateway.server.endpoint
+    val operation = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+    assertTrue(
+      runtime.configureGatewayAndConnect(endpoint, auth(token = token), operation, replaceAuth, clearComposer = {}) {
+        runtime.prefs.saveGatewayCredentials(endpoint.stableId, token = token)
+        runtime.prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      },
+    )
+  }
+
+  private class OnboardingGateway(
+    operatorReady: Boolean,
+  ) {
+    val nodeRequested = CompletableDeferred<Unit>()
+    val operatorRequested = CompletableDeferred<Unit>()
+    val server =
+      GatewayWireTestServer { request ->
+        {
+          when (request.method) {
+            "connect" -> {
+              val role = request.params["role"]!!.jsonPrimitive.content
+              val scopes = request.params["scopes"]?.toString() ?: "[]"
+              if (role == "node") nodeRequested.complete(Unit) else operatorRequested.complete(Unit)
+              if ((role == "operator") == operatorReady) {
+                request.reply("""{"auth":{"deviceToken":"synthetic-$role-token","role":"$role","scopes":$scopes},"features":{"methods":["agents.list"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}""")
+              } else {
+                request.reject(ErrorShape("NOT_PAIRED", "pairing required", GatewayErrorDetails("PAIRING_REQUIRED", false, null, requestId = "synthetic-$role-request")))
+              }
+            }
+
+            "agents.list" -> {
+              request.reply("""{"agents":[{"id":"main","name":"Synthetic"}],"defaultId":"main"}""")
+            }
+
+            else -> {
+              request.reply("{}")
+            }
+          }
+        }
+      }
+  }
+
   @Test
   fun nodeFirstBootstrapBecomesReadyWhenOperatorConnects() {
     assertReadyAfterBothSessionsConnect(nodeFirst = true)
@@ -362,10 +472,10 @@ class GatewayBootstrapAuthTest {
       }
 
       fun ready(): Boolean =
-        canFinishOnboarding(
-          isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
+        canFinishNodeCapabilityApproval(
+          isOperatorConnected = runtime.gatewayConnectionDisplay.value.isConnected,
           isNodeConnected = runtime.nodeConnected.value,
-          nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
+          approval = runtime.nodeCapabilityApproval.value,
         )
 
       try {
@@ -980,9 +1090,9 @@ class GatewayBootstrapAuthTest {
       val prompt = waitForGatewayTrustPrompt(runtime)
       assertEquals("setup-bootstrap-token", prompt.auth.bootstrapToken)
 
-      runtime.acceptGatewayTrustPrompt(prompt)
+      val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(prompt) }
 
-      assertEquals("setup-bootstrap-token", waitForDesiredBootstrapToken(runtime, "nodeSession"))
+      assertEquals("setup-bootstrap-token", readField<String?>(desired, "bootstrapToken"))
       assertEquals("ab".repeat(32), prefs.loadGatewayTlsFingerprint(endpoint.stableId))
       assertEquals("ab".repeat(32), runtime.gatewayControlPage.value?.tlsFingerprintSha256)
       assertNull(desiredBootstrapToken(runtime, "operatorSession"))
@@ -1039,9 +1149,8 @@ class GatewayBootstrapAuthTest {
       val freshSelection = runtime.switchToGateway(endpoint.stableId) as GatewayTargetSelection.Selected
       assertTrue("A fresh explicit connection must be admitted after Decline", freshSelection.isCurrent())
       assertFalse(selection.isCurrent())
-      runtime.acceptGatewayTrustPrompt(freshPrompt)
 
-      val desired = waitForDesiredConnection(runtime, "nodeSession")
+      val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(freshPrompt) }
       val tls = readField<GatewayTlsParams>(desired, "tls")
       assertEquals(newFingerprint, tls.expectedFingerprint)
       assertEquals(basicProxy, tls.requireSystemTrust)
@@ -1070,8 +1179,7 @@ class GatewayBootstrapAuthTest {
       assertNull(desiredConnection(runtime, "operatorSession"))
       assertEquals(previouslyConnected, prompt.systemTrustLost)
       if (previouslyConnected) {
-        runtime.acceptGatewayTrustPrompt(prompt)
-        val desired = waitForDesiredConnection(runtime, "nodeSession")
+        val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(prompt) }
         assertEquals("bb".repeat(32), readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
         assertEquals("bb".repeat(32), prefs.loadGatewayTlsFingerprint(endpoint.stableId))
         assertEquals("test-token-placeholder", readField<String?>(desired, "token"))
@@ -1166,9 +1274,8 @@ class GatewayBootstrapAuthTest {
     val selection = runBlocking { runtime.switchToGateway(endpoint.stableId) } as GatewayTargetSelection.Selected
     assertTrue(selection.isCurrent())
 
-    runtime.useSystemGatewayTrustPrompt(prompt)
+    val desired = approveGatewayTrust(runtime) { runtime.useSystemGatewayTrustPrompt(prompt) }
 
-    val desired = waitForDesiredConnection(runtime, "nodeSession")
     val tls = readField<GatewayTlsParams>(desired, "tls")
     assertNull(tls.expectedFingerprint)
     assertEquals(basicProxy, tls.requireSystemTrust)
@@ -1393,20 +1500,15 @@ class GatewayBootstrapAuthTest {
       assertTrue(oldPrompt.systemTrustAvailable)
       val oldSelection = runtime.switchToGateway(oldEndpoint.stableId) as GatewayTargetSelection.Selected
       val switchMutex = readField<Mutex>(runtime, "gatewaySwitchMutex")
-      val scope = readField<CoroutineScope>(runtime, "scope")
       switchMutex.lock()
       val next = async(start = CoroutineStart.UNDISPATCHED) { runtime.switchToGateway(nextEndpoint.stableId) }
-      val beforeApproval =
-        scope.coroutineContext.job.children
-          .toSet()
       val approvalJobs: List<Job>
       try {
         assertFalse(next.isCompleted)
-        if (useSystemTrust) runtime.useSystemGatewayTrustPrompt(oldPrompt) else runtime.acceptGatewayTrustPrompt(oldPrompt)
         approvalJobs =
-          scope.coroutineContext.job.children
-            .filterNot(beforeApproval::contains)
-            .toList()
+          runtimeJobsStartedBy(runtime) {
+            if (useSystemTrust) runtime.useSystemGatewayTrustPrompt(oldPrompt) else runtime.acceptGatewayTrustPrompt(oldPrompt)
+          }
       } finally {
         switchMutex.unlock()
       }
@@ -2079,8 +2181,7 @@ class GatewayBootstrapAuthTest {
     assertEquals("Manual pin entry must not wait for another stalled probe", 1, probes.get())
 
     val manualFingerprint = "cd".repeat(32)
-    runtime.acceptGatewayTrustPrompt(prompt, manualFingerprint)
-    val desired = waitForDesiredConnection(runtime, "nodeSession")
+    val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(prompt, manualFingerprint) }
     assertEquals(manualFingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
     assertEquals(manualFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
   }
@@ -2128,6 +2229,31 @@ class GatewayBootstrapAuthTest {
       assertEquals("other-token", prefs.loadGatewayCredentials(other).token)
       assertNull(authStore.loadToken(target, deviceId, "node"))
       assertEquals("other-node-token", authStore.loadToken(other, deviceId, "node"))
+    }
+
+  @Test
+  fun browserIdentityRetirementClearsOnlyTargetOfflineChat() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val prefs = testPrefs(app)
+      val owner = ReverseProxyBrowserSessions(prefs, BrowserSessionLifecycleTest.Profiles())
+      val transcriptCache = RecordingTranscriptCache()
+      val runtime = trackRuntime(NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner, externalTranscriptCache = transcriptCache))
+      val target = GatewayEndpoint.manual("target.example.test", 443, tlsEnabled = true)
+      val other = GatewayEndpoint.manual("other.example.test", 443, tlsEnabled = true)
+      for (endpoint in listOf(target, other)) prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      val url = gatewayProxyDestination(target)
+      owner.admitBrowserOperator(owner.begin(url), target)
+      val registrations = prefs.gatewayRegistry.entries.value
+      val identity = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
+      val store = DeviceAuthStore(prefs)
+      store.saveToken(other.stableId, identity, "node", "other-principal-token")
+      drainWithMainLooper { runtime.signOutBrowserSession(url, retry = false) }
+      assertFalse(owner.hasSession(url))
+      assertEquals(listOf(target.stableId), transcriptCache.clearedGatewayIds)
+      assertEquals(registrations, prefs.gatewayRegistry.entries.value)
+      assertEquals(identity, DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId)
+      assertEquals("other-principal-token", store.loadToken(other.stableId, identity, "node"))
     }
 
   @Test
@@ -3105,6 +3231,28 @@ class GatewayBootstrapAuthTest {
     error("Expected pending gateway trust prompt")
   }
 
+  private fun approveGatewayTrust(
+    runtime: NodeRuntime,
+    approve: () -> Unit,
+  ): Any {
+    val switchMutex = readField<Mutex>(runtime, "gatewaySwitchMutex")
+    runBlocking {
+      val approvalJobs = switchMutex.withLock { runtimeJobsStartedBy(runtime, approve) }
+      withTimeout(5_000) { approvalJobs.joinAll() }
+    }
+    return checkNotNull(desiredConnection(runtime, "nodeSession")) { "Trust approval must connect the node session" }
+  }
+
+  private fun runtimeJobsStartedBy(
+    runtime: NodeRuntime,
+    action: () -> Unit,
+  ): List<Job> {
+    val runtimeJob = readField<CoroutineScope>(runtime, "scope").coroutineContext.job
+    val previousJobs = runtimeJob.children.toSet()
+    action()
+    return runtimeJob.children.filterNot(previousJobs::contains).toList()
+  }
+
   private fun createTestRuntime(app: android.app.Application): NodeRuntime = trackRuntime(NodeRuntime(app, testPrefs(app)))
 
   private fun createVoiceRuntime(
@@ -3273,17 +3421,6 @@ class GatewayBootstrapAuthTest {
     value: Any?,
   ) {
     findTestField(target, name).set(target, value)
-  }
-
-  private fun waitForDesiredBootstrapToken(
-    runtime: NodeRuntime,
-    sessionFieldName: String,
-  ): String {
-    repeat(50) {
-      desiredBootstrapToken(runtime, sessionFieldName)?.let { return it }
-      Thread.sleep(10)
-    }
-    error("Expected desired bootstrap token for $sessionFieldName")
   }
 
   private fun <T> readField(

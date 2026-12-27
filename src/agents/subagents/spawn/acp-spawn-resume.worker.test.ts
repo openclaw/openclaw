@@ -1,7 +1,6 @@
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { runManagerInitializeSession } from "../../../acp/control-plane/manager.initialize-session.js";
 import { ManagerRuntimeHandleCache } from "../../../acp/control-plane/manager.runtime-handle-cache.js";
@@ -25,6 +24,7 @@ import * as entryReader from "../../../config/sessions/session-entry-read-runtim
 import type { SessionAcpMeta } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 
 it("resolves resume ownership off-thread, preserving backend, order, and lifecycle fences", async () => {
   await withOpenClawTestState({ scenario: "minimal", label: "acp-resume" }, async (state) => {
@@ -256,8 +256,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
         cancel: async () => {},
         close: async () => {},
       };
-      const prepared = createDeferred();
-      const release = createDeferred();
+      const preparedGate = createEnteredGate();
       const runtimeHandles = new ManagerRuntimeHandleCache();
       const retained: { revalidateResume?: () => Promise<() => void> } = {};
       const operation = withAcpResumeSessionAuthorization(authorization, (revalidateResume) => {
@@ -280,8 +279,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
             requireRuntimeBackend: () => ({ id: "fixture", runtime }),
             loadSessionEntryAsync: async (params) => {
               const entry = await readAcpSessionEntryAsync(params);
-              prepared.resolve();
-              await release.promise;
+              await preparedGate.hold();
               return entry;
             },
           },
@@ -295,7 +293,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
       );
       let restoreRead: (() => void) | undefined;
       try {
-        await awaitGateBeforeSettlement(prepared.promise, operation, "manager did not prepare");
+        await preparedGate.waitForEntry(operation, "manager did not prepare");
         const scope = { agentId: "coder", sessionKey: source.sessionKey, env: state.env };
         const reassign = () =>
           replaceSessionEntry(scope, {
@@ -332,7 +330,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
           restoreRead = () => changedOwner.mockRestore();
         }
       } finally {
-        release.resolve();
+        preparedGate.release();
       }
       const result = await outcome.finally(() => restoreRead?.());
       expect(result.ok, mutation).toBe(mutation === "unchanged");

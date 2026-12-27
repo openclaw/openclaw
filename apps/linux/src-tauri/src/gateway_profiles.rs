@@ -132,7 +132,7 @@ fn credential_error(error: keyring::Error) -> String {
     // typed macOS status code above is safe to include in the user message.
     match error {
         keyring::Error::TooLong(_, _) => "These saved Gateways exceed the system credential store's size limit. Shorten or remove an entry, then try again.".to_string(),
-        keyring::Error::NoDefaultStore => "The system credential store is unavailable. Check that your keychain or credential vault is configured, then restart OpenClaw-Tauri.".to_string(),
+        keyring::Error::NoDefaultStore => "The system credential store is unavailable. Check that your keychain or credential vault is configured, then restart OpenClaw.".to_string(),
         keyring::Error::BadEncoding(_) | keyring::Error::BadDataFormat(_, _) | keyring::Error::BadStoreFormat(_) => CORRUPT.to_string(),
         _ => "Could not access saved Gateways in the system credential store. Check that your keychain or credential vault is available, then try again.".to_string(),
     }
@@ -372,10 +372,9 @@ impl GatewayProfiles {
                     let mut registry: Registry =
                         serde_json::from_slice(&bytes).map_err(|_| CORRUPT)?;
                     if registry.version != 1 {
-                        return Err(format!(
-                            "Saved Gateways require a different OpenClaw-Tauri version (registry {}). The existing credential record has been preserved.",
-                            registry.version
-                        ));
+                        return Err(
+                            "This version of OpenClaw can’t open your saved Gateways. Update the app and try again. Nothing was deleted.".to_string(),
+                        );
                     }
                     let mut ids = HashSet::new();
                     for saved in &registry.profiles {
@@ -672,6 +671,7 @@ mod tests {
         ] {
             let message = credential_error(error);
             assert!(!message.contains("fixture-secret"));
+            assert!(!message.contains("Tauri"));
             assert!(!message.to_lowercase().contains("unlock"));
         }
     }

@@ -4,12 +4,13 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
+import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
 } from "./mcp-connection-resolver.js";
+import { resolveMcpTraceparentOrigin } from "./mcp-transport-config.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
@@ -78,6 +79,13 @@ export function loadSessionMcpConfig(params: {
       Object.hasOwn(mcpServers, serverName),
     ),
   );
+  const origins = params.cfg?.mcp?.traceparentOrigins;
+  const traceparentOrigins =
+    origins &&
+    Object.keys(mcpServers).flatMap((name) => {
+      const origin = resolveMcpTraceparentOrigin(params.cfg?.mcp, name);
+      return origin ? [[name, origin]] : [];
+    });
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
@@ -91,12 +99,25 @@ export function loadSessionMcpConfig(params: {
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
+        ...(traceparentOrigins?.length ? { traceparentOrigins } : {}),
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
       }),
     ),
   };
+}
+
+export function listSessionMcpNamespaces(
+  { loaded, safeServerNamesByServer }: ReturnType<typeof loadSessionMcpConfig>,
+  serverNames = Object.keys(loaded.mcpServers),
+) {
+  return serverNames.flatMap((name) => {
+    const safe = Object.hasOwn(loaded.mcpServers, name)
+      ? safeServerNamesByServer.get(name)
+      : undefined;
+    return safe ? [safe + TOOL_NAME_SEPARATOR] : [];
+  });
 }
 
 export function resolveSessionMcpConfigSummary(params: {

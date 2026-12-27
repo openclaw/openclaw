@@ -6,6 +6,11 @@ import {
   it,
   createProjector,
 } from "./event-projector.test-harness.js";
+import * as h from "./event-projector.test-harness.js";
+import {
+  createTranscriptMirrorTestHarness,
+  readMirrorMessages,
+} from "./transcript-mirror.test-harness.js";
 
 function execOutput(callId: string, error: string) {
   return {
@@ -160,6 +165,248 @@ describe("Codex Code Mode transcript projection", () => {
     const result = fixture.result(projector);
     expect(result.messagesSnapshot.filter((message) => message.role === "toolResult")).toEqual([
       expect.objectContaining({ toolCallId: callId, toolName: "exec", isError: true }),
+    ]);
+  });
+});
+
+const { createSqliteMirrorTarget } = createTranscriptMirrorTestHarness();
+
+type Projector = Awaited<ReturnType<typeof h.createProjector>>;
+const CELL = "call_0123456789abcdef";
+const nestedId = (n: number) => `exec-1111111${n}-2222-4333-8444-555555555555`;
+
+function raw(projector: Projector, item: Record<string, unknown>) {
+  return fixture.notify(projector, "rawResponseItem/completed", { item });
+}
+
+function cellOutput(status: "completed" | "failed", ...body: string[]) {
+  return [`Script ${status}\nWall time 0.1 seconds\nOutput:\n`, ...body].map((text) => ({
+    type: "input_text",
+    text,
+  }));
+}
+
+function runShell(projector: Projector, callId: string, command: string) {
+  projector.recordDynamicToolCall({ callId, tool: "exec", arguments: { command } });
+  projector.recordDynamicToolResult({
+    callId,
+    tool: "exec",
+    success: true,
+    contentItems: [{ type: "inputText", text: command.replace(/^printf /u, "") }],
+  });
+}
+
+async function createMirroredProjector() {
+  const target = await createSqliteMirrorTarget("codex-code-mode-");
+  const projector = await h.createProjector({
+    ...(await h.createParams()),
+    ...target,
+    sessionTarget: target,
+  });
+  return { projector, target };
+}
+
+const toolResults = (projector: Projector) =>
+  fixture.result(projector).messagesSnapshot.filter((message) => message.role === "toolResult");
+
+const toolCalls = (projector: Projector) =>
+  fixture
+    .result(projector)
+    .messagesSnapshot.flatMap((message) =>
+      message.role === "assistant"
+        ? message.content.flatMap((block) =>
+            block.type === "toolCall"
+              ? [{ id: block.id, name: block.name, parent: block.parentToolCallId }]
+              : [],
+          )
+        : [],
+    );
+
+function startCell(projector: Projector, callId = CELL) {
+  return raw(projector, {
+    type: "custom_tool_call",
+    call_id: callId,
+    name: "exec",
+    input: "text(await tools.openclaw_direct__exec({command: 'printf hello'}))",
+  });
+}
+
+describe("Codex Code Mode nested OpenClaw tools", () => {
+  it.each([
+    { scenario: "one call", commands: ["printf hello"] },
+    { scenario: "several calls", commands: ["printf a", "printf b"] },
+  ])("nests $scenario under the cell that ran it", async ({ commands }) => {
+    const { projector, target } = await createMirroredProjector();
+    await startCell(projector);
+    commands.forEach((command, index) => runShell(projector, nestedId(index), command));
+    const output = cellOutput("completed", "hello");
+    await raw(projector, { type: "custom_tool_call_output", call_id: CELL, output });
+    await projector.transcriptCheckpoint.flush();
+
+    expect(toolCalls(projector)).toEqual([
+      { id: CELL, name: "exec", parent: undefined },
+      ...commands.map((_, index) => ({ id: nestedId(index), name: "exec", parent: CELL })),
+    ]);
+    expect(toolResults(projector).map((message) => message.toolCallId)).toEqual([
+      ...commands.map((_, index) => nestedId(index)),
+      CELL,
+    ]);
+    expect((await readMirrorMessages(target)).at(-1)).toEqual({
+      role: "toolResult",
+      text: JSON.stringify(output, null, 2),
+    });
+  });
+
+  it("leaves dynamic calls the model makes directly unlinked", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector);
+    runShell(projector, "call_direct", "printf hello");
+
+    expect(toolCalls(projector).at(-1)).toEqual({
+      id: "call_direct",
+      name: "exec",
+      parent: undefined,
+    });
+  });
+
+  it("leaves nested calls unlinked when two cells are running", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector, "call_first");
+    await startCell(projector, "call_second");
+    runShell(projector, nestedId(0), "printf hello");
+
+    expect(toolCalls(projector).at(-1)).toEqual({
+      id: nestedId(0),
+      name: "exec",
+      parent: undefined,
+    });
+  });
+
+  it("keeps a yielded cell running until a wait settles it", async () => {
+    const projector = await h.createProjector();
+    const yielded = [
+      {
+        type: "input_text",
+        text: "Script running with cell ID 7\nWall time 10.0 seconds\nOutput:\n",
+      },
+    ];
+    await startCell(projector, "call_first");
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: "call_first",
+      output: yielded,
+    });
+    await startCell(projector, "call_second");
+    runShell(projector, nestedId(0), "printf late");
+    await raw(projector, {
+      type: "function_call",
+      call_id: "call_wait",
+      name: "wait",
+      arguments: JSON.stringify({ cell_id: "7" }),
+    });
+    await raw(projector, {
+      type: "function_call_output",
+      call_id: "call_wait",
+      output: cellOutput("completed"),
+    });
+    runShell(projector, nestedId(1), "printf hello");
+
+    expect(toolCalls(projector).filter((call) => call.id.startsWith("exec-"))).toEqual([
+      { id: nestedId(0), name: "exec", parent: undefined },
+      { id: nestedId(1), name: "exec", parent: "call_second" },
+    ]);
+  });
+
+  it("settles only pending scripts on local yield and preserves unrelated failures", async () => {
+    const projector = await h.createProjector();
+    for (const id of ["first", "second", "late"]) {
+      await startCell(projector, id);
+    }
+    const yieldCall = { callId: nestedId(0), tool: "sessions_yield", arguments: {} };
+    projector.recordDynamicToolCall(yieldCall);
+    projector.recordDynamicToolCall({ callId: nestedId(1), tool: "exec", arguments: {} });
+    projector.recordDynamicToolResult({ ...yieldCall, success: true, contentItems: [] });
+    projector.locallyReleasedYieldCallId = yieldCall.callId;
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: "late",
+      output: cellOutput("failed", "Script error"),
+    });
+
+    expect(toolCalls(projector)).toContainEqual({
+      id: yieldCall.callId,
+      name: yieldCall.tool,
+      parent: undefined,
+    });
+    expect(toolResults(projector)).toMatchObject([
+      { toolCallId: yieldCall.callId, isError: false },
+      { toolCallId: "late", isError: true },
+      ...["first", "second"].map((toolCallId) => ({
+        toolCallId,
+        details: { status: "interrupted", reason: "sessions_yield" },
+        __openclaw: { toolOutput: { outcome: "unknown" } },
+      })),
+      { toolCallId: nestedId(1), isError: true, details: { reason: "missing_tool_result" } },
+    ]);
+  });
+
+  it("stops linking once the cell has returned", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector);
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: CELL,
+      output: cellOutput("completed"),
+    });
+    runShell(projector, nestedId(0), "printf hello");
+
+    expect(toolCalls(projector).at(-1)).toEqual({
+      id: nestedId(0),
+      name: "exec",
+      parent: undefined,
+    });
+  });
+
+  it("does not make a script whose id looks nested its own parent", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector, nestedId(9));
+    runShell(projector, nestedId(0), "printf hello");
+
+    expect(toolCalls(projector)).toEqual([
+      { id: nestedId(9), name: "exec", parent: undefined },
+      { id: nestedId(0), name: "exec", parent: nestedId(9) },
+    ]);
+  });
+
+  it("saves a recognized wrapper before its native command when the turn stops", async () => {
+    const projector = await h.createProjector();
+    await raw(projector, {
+      type: "custom_tool_call",
+      call_id: CELL,
+      name: "exec",
+      input: 'text(await tools.exec_command({cmd: "sleep 600"}));',
+    });
+    await projector.handleNotification(h.pendingCommandStarted(nestedId(0)));
+    await projector.handleNotification(h.turnWithStatus("interrupted"));
+
+    expect(toolCalls(projector)).toEqual([
+      { id: CELL, name: "exec", parent: undefined },
+      { id: nestedId(0), name: "bash", parent: CELL },
+    ]);
+    expect(toolResults(projector)).toContainEqual(
+      expect.objectContaining({ toolCallId: CELL, toolName: "exec", isError: true }),
+    );
+  });
+
+  it("closes an interrupted cell whose nested call already ran", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector);
+    runShell(projector, nestedId(0), "printf hello");
+    await projector.handleNotification(h.turnWithStatus("interrupted"));
+
+    expect(toolResults(projector)).toEqual([
+      expect.objectContaining({ toolCallId: nestedId(0), toolName: "exec", isError: false }),
+      expect.objectContaining({ toolCallId: CELL, toolName: "exec", isError: true }),
     ]);
   });
 });

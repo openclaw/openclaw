@@ -11,6 +11,7 @@ import * as gitExec from "../../infra/git-exec.js";
 import * as execRunner from "../../process/exec-runner.js";
 import * as processExec from "../../process/exec.js";
 import type { SpawnResult } from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -34,10 +35,7 @@ const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
 const commit = (cwd: string, message: string) =>
   git(cwd, ...gitIdentity, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", message);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("Git ref mutation ownership", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);

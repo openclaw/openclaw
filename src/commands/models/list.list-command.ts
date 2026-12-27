@@ -1,8 +1,8 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
@@ -55,12 +55,29 @@ async function runModelsListCommand(
     includeDetails: true,
     ...(opts.refresh ? { refresh: true } : {}),
   };
+  let refreshUnfinished = false;
   let result = await readSelectedGatewayModelCatalog(
     cfg,
     params,
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
-  );
+  ).catch(async (error: unknown) => {
+    if (!opts.refresh) {
+      throw error;
+    }
+    const { refresh: _refresh, ...savedParams } = params;
+    const saved = await readSelectedGatewayModelCatalog(
+      cfg,
+      { ...savedParams, preparedOnly: true },
+      undefined,
+      signal,
+    ).catch(() => undefined);
+    if (!saved) {
+      throw error;
+    }
+    refreshUnfinished = true;
+    return saved;
+  });
   let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
@@ -175,6 +192,12 @@ async function runModelsListCommand(
   for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
   }
+  if (opts.refresh && (refreshUnfinished || result.pendingProviders?.length)) {
+    const names = sanitizeTerminalText(result.pendingProviders?.join(", ") ?? "");
+    runtime.error(
+      `Model discovery did not finish${names ? ` for ${names}` : ""}. This list may be incomplete. Run openclaw models list again in a moment.`,
+    );
+  }
   if (result.refreshFailed) {
     runtime.error(
       "Model discovery could not refresh all providers. Showing the available published model list.",
@@ -183,7 +206,7 @@ async function runModelsListCommand(
   const rows = result.models
     .filter((model) => !opts.local || model.local === true)
     .map((model): ModelRow => ({
-      key: modelKey(model.provider, model.id),
+      key: buildModelCatalogRef(model.provider, model.id),
       name: model.name,
       input: model.input?.join("+") || "-",
       contextWindow: model.contextWindow ?? null,

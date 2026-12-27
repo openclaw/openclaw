@@ -2124,10 +2124,8 @@ impl DesktopState {
                     state.update_tray(&snapshot);
                     if snapshot.reachable {
                         if let Ok(ready) = gateway::dashboard(&cli, snapshot) {
-                            let client = app.state::<gateway_ws::GatewayClient>();
-                            if !client.resume_if_configured(&ready.gateway_ws) {
-                                client.configure(&app, ready.gateway_ws);
-                            }
+                            app.state::<gateway_ws::GatewayClient>()
+                                .configure(&app, ready.gateway_ws);
                             if preserve_dashboard {
                                 state.update_tray(&ready.snapshot);
                                 break;
@@ -3122,7 +3120,8 @@ fn replace_main_webview_for_target(
         .map_err(|error| format!("Could not measure the window: {error}"))?;
     // Replace only the dashboard document, retaining the native window, tray and geometry.
     if let Some(previous) = previous {
-        native_browser_platform::detach_surface(&previous)?;
+        #[cfg(target_os = "linux")]
+        native_browser::hide_tabs_before_dashboard_replacement(&previous);
         previous
             .close()
             .map_err(|error| format!("Could not replace the page: {error}"))?;
@@ -3254,9 +3253,13 @@ fn dashboard_document_ready(
         return;
     }
     native_browser_bridge::page_load(view.clone(), false, document_token);
+    let primary = app
+        .state::<gateway_windows::GatewayWindows>()
+        .main_is_primary();
     let mut navigation = state.inner.navigation.lock().expect("navigation");
     let monitor = navigation.finish_settings_handoff();
     let snapshot = remote_generation
+        .or_else(|| primary.then_some(navigation.watch_generation))
         .and_then(|generation| navigation.record_remote_page_load(generation, true));
     drop(navigation);
     if let Some(snapshot) = snapshot {

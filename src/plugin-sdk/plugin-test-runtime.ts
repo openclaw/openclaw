@@ -123,6 +123,7 @@ async function admitPluginHarnessRunForTest(params: {
 export async function createAgentHarnessHostCapabilitiesForTest(params: {
   attempt: AgentHarnessHostTestAttempt;
   pluginId: string;
+  readAudio?: boolean;
   nativeModelPolicySupport?: "exact";
   operatorSource?: PluginHarnessTestOperatorSource;
 }) {
@@ -135,6 +136,7 @@ export async function createAgentHarnessHostCapabilitiesForTest(params: {
   const host = createAgentHarnessHostCapabilities({
     attempt: { ...params.attempt, admittedRunContext },
     pluginId: params.pluginId,
+    readAudio: params.readAudio,
     nativeModelPolicySupport: params.nativeModelPolicySupport,
   });
   harnessHostAdmissionsForTest.set(host.capabilities, admission);
@@ -391,6 +393,7 @@ export {
   runSetupWizardPrepare,
   type WizardPrompter,
 } from "../test-utils/plugin-setup-wizard.js";
+export { createExporterDiagnosticsForTest } from "../plugins/service-diagnostics.test-support.js";
 export { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 export { registerSkillsChangeListener } from "../skills/runtime/refresh-state.js";
 type AdmittedHostCapabilityTestFixtureFactory =

@@ -12,6 +12,7 @@ import { captureChatAbortRegistrationGuard } from "../chat-abort-lifecycle-inter
 import { appendChatCanvasBlocksToMessage } from "../chat-display-projection.canvas.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
 import { captureNotificationRunFacts } from "../notification-run-facts.js";
+import { projectChatTerminalMessage } from "../server-chat-live-text.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   extractAssistantDisplayText,
@@ -217,19 +218,24 @@ export function createChatSendLateReplyFinalizer(
             ? { state: "error", errorMessage: completion.error, errorKind: completion.errorKind }
             : {
                 state: completion.kind === "aborted" ? "aborted" : "final",
-                ...((completion.kind === "aborted" && buffered.text && !buffered.suppress) ||
-                canvasOnly
+                ...(canvasOnly
                   ? {
                       message: appendChatCanvasBlocksToMessage(
-                        {
-                          role: "assistant",
-                          content: canvasOnly ? [] : [{ type: "text", text: buffered.text }],
-                          timestamp: Date.now(),
-                        },
+                        { role: "assistant", content: [], timestamp: Date.now() },
                         canvas,
                       ),
                     }
-                  : {}),
+                  : completion.kind === "aborted" && buffered.text && !buffered.suppress
+                    ? {
+                        message: projectChatTerminalMessage({
+                          runId,
+                          text: buffered.text,
+                          displayText: buffered.displayText,
+                          timestamp: Date.now(),
+                          canvasBlocks: canvas,
+                        }),
+                      }
+                    : {}),
               }),
         });
       }

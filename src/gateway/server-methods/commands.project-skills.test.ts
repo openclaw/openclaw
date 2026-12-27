@@ -4,8 +4,11 @@ import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
+import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
+import * as discovery from "../../skills/runtime/refresh.js";
 import { writeSkill } from "../../skills/test-support/e2e-test-helpers.js";
 import { registerNodeSkillWorkspace } from "../../skills/test-support/node-skill-workspace.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import * as commandsListResult from "./commands-list-result.js";
 import { commandsHandlers } from "./commands.js";
@@ -38,6 +41,7 @@ async function listCommands(
   params: Record<string, unknown>,
   scopes = CREATOR_SCOPES,
   getRuntimeConfig: () => OpenClawConfig = () => cfg,
+  profileId?: string,
 ) {
   let result: { ok: boolean; payload?: unknown; error?: { code?: string } } | undefined;
   await commandsHandlers["commands.list"]!({
@@ -47,7 +51,10 @@ async function listCommands(
       result = { ok, payload, error };
     },
     context: { getRuntimeConfig } as never,
-    client: { connect: { scopes } } as never,
+    client: {
+      connect: { scopes },
+      ...(profileId ? { authenticatedUserProfile: { profileId } } : {}),
+    } as never,
     isWebchatConnect: () => false,
   });
   return result!;
@@ -59,6 +66,72 @@ function skillCommands(result: { ok: boolean; payload?: unknown; error?: unknown
     .filter((command) => command.source === "skill")
     .map((command) => ({ name: command.name, description: command.description }));
 }
+
+test("draft catalogs keep enabled library defaults private through publication", async () => {
+  await withSkillState(async (root) => {
+    const workspace = path.join(root, "uninitialized-workspace");
+    const project = await initializeRepository(root, "project");
+    await putSkill(path.join(project, "skills"), "project-fixture");
+    const registered = await registerProjectRegistry({ path: project });
+    const cfg = agentConfig(workspace);
+    const alice = ensureProfileForEmail("alice@example.test");
+    const bob = ensureProfileForEmail("bob@example.test");
+    const authority = (profileId: string) => ({
+      profileId,
+      scopes: CREATOR_SCOPES,
+      getConfig: () => cfg,
+      assertCurrent: () => {},
+    });
+    const save = (profileId: string, slug: string) =>
+      saveSkillLibrary(authority(profileId), {
+        slug,
+        content: `---\nname: ${slug}\ndescription: ${slug}\n---\nHelp with ${slug}.\n`,
+        expectedRevision: null,
+      });
+    const aliceSkill = await save(alice.id, "alice-guide");
+    const bobSkill = await save(bob.id, "bob-guide");
+    const change = (action: "disable" | "enable" | "share" | "unshare") =>
+      mutateSkillLibrary(authority(alice.id), {
+        skillId: aliceSkill.entry.skillId,
+        expectedRevision: aliceSkill.entry.revision,
+        action,
+      });
+    const names = async (profileId?: string, projectId?: string) =>
+      skillCommands(
+        await listCommands(cfg, { projectId }, CREATOR_SCOPES, undefined, profileId),
+      ).map((command) => command.name);
+    using plans = vi.spyOn(discovery, "prepareSkillSourcePlan");
+    using files = vi.spyOn(discovery, "runSkillLibraryFilesystemTask");
+    expect(await names(alice.id)).toEqual([aliceSkill.entry.name]);
+    expect(plans).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
+    expect(await names(bob.id)).toEqual([bobSkill.entry.name]);
+    expect(await names()).toEqual([]);
+    expect((await names(alice.id, registered.id)).toSorted()).toEqual(
+      [aliceSkill.entry.name, "project_fixture"].toSorted(),
+    );
+    await change("disable");
+    expect(await names(alice.id)).toEqual([]);
+    expect(await names(alice.id, registered.id)).toEqual(["project_fixture"]);
+    await change("enable");
+    for (const projectId of [undefined, registered.id]) {
+      await change("share");
+      expect(await names(bob.id, projectId)).toContain(aliceSkill.entry.name);
+      const build = commandsListResult.buildCommandsListResult;
+      using _ = vi
+        .spyOn(commandsListResult, "buildCommandsListResult")
+        .mockImplementation(async (input) => {
+          const result = await build(input);
+          await change("unshare");
+          return result;
+        });
+      expect(
+        await listCommands(cfg, { projectId }, CREATOR_SCOPES, undefined, bob.id),
+      ).toMatchObject({ ok: false, payload: undefined, error: { code: "UNAVAILABLE" } });
+    }
+    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
 
 test("New session command discovery previews admitted project skills under runtime rules", async () => {
   await withSkillState(async (root) => {

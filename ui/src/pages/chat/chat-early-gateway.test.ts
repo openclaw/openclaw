@@ -18,6 +18,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 
 beforeEach(() => {
@@ -56,13 +57,7 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     status: "running" as const,
   };
   const history: ChatHistoryResult = {
-    messages: [
-      {
-        role: "user",
-        content: "Initial question",
-        __openclaw: { id: "boot-question", seq: 1 },
-      },
-    ],
+    messages: [untimedMessage("user", "Initial question", { id: "boot-question", seq: 1 })],
     sessionId: row.sessionId,
     sessionInfo: row,
     inFlightRun: { runId, text: "", startedAt: 1 },
@@ -87,7 +82,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "sessions.branches.list": { branches: [] },
     "question.list": { questions: [] },
     "session.suggestions.list": { suggestions: [] },
-    "sessions.companion.state": { exchanges: [] },
   });
   const {
     sessionKey: _key,
@@ -135,11 +129,10 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       ...payload,
       state: "final",
       seq: 3,
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "Buffered answer." }],
-        __openclaw: { id: "boot-answer", runId },
-      },
+      message: untimedMessage("assistant", [{ type: "text", text: "Buffered answer." }], {
+        id: "boot-answer",
+        runId,
+      }),
     },
   });
 

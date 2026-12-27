@@ -61,6 +61,7 @@ export function resolveManifestToolProfileNames(
 export type ConversationCapabilityProfileParams = {
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   operatorAuthority?: AdmittedRunOperatorAuthority | null;
   conversationId?: string | null;

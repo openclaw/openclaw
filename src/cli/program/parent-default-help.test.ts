@@ -21,7 +21,7 @@ describe("applyParentDefaultHelpAction (#73077)", () => {
     program.exitOverride();
     const parent = program.command("parent").description("test parent");
     parent.exitOverride();
-    parent.command("list").action(() => {});
+    parent.command("list");
     return parent;
   }
 

@@ -450,6 +450,7 @@ export function createGatewayChatMetadataRuntime(params: {
       request.requesterProfileId,
       request.readScope?.sessionKey,
       request.readScope?.sessionEntry,
+      request.readScope?.turnModel,
     ]);
     const rebuilding =
       pending !== undefined ||

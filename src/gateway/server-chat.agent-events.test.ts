@@ -69,6 +69,10 @@ vi.mock("./session-utils-store-worker.js", () => ({
 
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
@@ -1688,6 +1692,17 @@ describe("agent event handler", () => {
       absent: "errorMessage",
     },
     {
+      name: "stalled agent",
+      sessionKey: "session-stalled-agent",
+      data: {
+        aborted: true,
+        stopReason: "aborted",
+        error: "the agent made no progress, so OpenClaw stopped it",
+      },
+      expected: { state: "aborted", stopReason: "aborted" },
+      absent: "errorMessage",
+    },
+    {
       name: "timeout without error text",
       sessionKey: "session-idle",
       data: { aborted: true, stopReason: "timeout", timeoutPhase: "idle" },
@@ -1902,9 +1917,14 @@ describe("agent event handler", () => {
     expect(h.agentRunSeq.has("run-terminal-late-lifecycle")).toBe(false);
   });
 
-  it.each(["command", "reply"] as const)(
-    "projects subscribed provider errors through %s ownership",
-    async (owner) => {
+  it.each(
+    (["command", "reply"] as const).flatMap((owner) =>
+      [true, false].map((direct) => ({ owner, direct })),
+    ),
+  )(
+    "projects subscribed provider errors through $owner ownership with direct=$direct",
+    async ({ owner, direct }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct } } });
       const runId = "run-provider-error";
       const h = createHarness();
       const chatTerminals = () =>
@@ -1983,7 +2003,7 @@ describe("agent event handler", () => {
           providerRuntimeFailureKind: "timeout",
           providerErrorType: "server_error",
           httpStatus: 502,
-          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
+          ...(direct ? { providerErrorMessagePreview: "Upstream unavailable x-api-key: ***" } : {}),
         });
         const callbackTerminal = onAgentEvent.mock.calls.find(
           ([event]) => event.stream === "lifecycle" && event.data.error,
@@ -1992,14 +2012,16 @@ describe("agent event handler", () => {
           provider: "openai",
           model: "gpt-5.6-luna",
           httpStatus: 502,
-          providerErrorMessagePreview: wire.errorDetail.providerErrorMessagePreview,
+          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
         });
-        expect(runtimeTerminal.data.errorObservation).toEqual(
-          callbackTerminal.data.errorObservation,
-        );
+        expect(runtimeTerminal.data.errorObservation).toEqual(wire.errorDetail);
+        if (!direct) {
+          expect(JSON.stringify([wire, runtimeTerminal])).not.toContain("Upstream unavailable");
+        }
         expect(serialized).not.toContain("synthetic-provider-credential");
         expect(JSON.stringify(callbackTerminal.data.errorObservation)).not.toContain("rawError");
       } finally {
+        clearRuntimeConfigSnapshot();
         subscription.unsubscribe();
         await unlisten();
         await h.handler.dispose();
@@ -2046,6 +2068,29 @@ describe("agent event handler", () => {
       await h.handler.dispose();
     }
   });
+
+  it.each([
+    { stopReason: "aborted", delegated: false },
+    { stopReason: "timeout", delegated: true },
+  ])(
+    "keeps one chat terminal owner for an unlinked $stopReason event",
+    async ({ stopReason, delegated }) => {
+      const runId = "unlinked-terminal";
+      const sessionKey = "agent:main:unlinked-terminal";
+      const delegateChatError = vi.fn(() => true);
+      const h = createHarness({ delegateChatError, resolveSessionKeyForRun: () => sessionKey });
+      onTestFinished(() => h.handler.dispose());
+      registerAgentRunContext(runId, { sessionKey });
+      await h.emit(runId, "lifecycle", {
+        phase: "error",
+        aborted: true,
+        stopReason,
+        executionSettled: true,
+      });
+      expect(h.chat().map(([, payload]) => payload.state)).toEqual(delegated ? [] : ["aborted"]);
+      expect(delegateChatError).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    },
+  );
 
   it("publishes the settled rewrite without the original error preview", async () => {
     const runId = "plugin-rewrite";
@@ -2947,6 +2992,35 @@ describe("agent event handler", () => {
       observe(fallback);
       expect(changes()).toHaveLength(2);
       expect(changes()[1]).toMatchObject({ session: { activeModel: "fallback" } });
+    });
+
+    it("retries an unchanged incognito model when the first snapshot had no row", () => {
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      const sessionKey = "agent:main:dashboard:incognito-model";
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(0);
+      observe(PRIMARY_MODEL, sessionKey);
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(1);
+      expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
+    });
+
+    it("withholds a rowless model change for an alias of a private session", () => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        session: { mainKey: "dashboard:incognito-model" },
+      });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(0);
+      expect(logErrorMock).not.toHaveBeenCalled();
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(1);
     });
 
     it("retries an unchanged model snapshot after publication fails", async () => {

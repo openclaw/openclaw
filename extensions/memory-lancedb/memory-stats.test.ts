@@ -83,7 +83,20 @@ afterEach(async () => {
   await Promise.allSettled(transport.pending);
   transport.controller = new AbortController();
   transport.onOutput = undefined;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it.each([false, true])("selects standalone stats mode (embedded: %s)", async (embedded) => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  vi.stubGlobal(
+    "__openclawStandaloneIsEmbeddedModule",
+    (file: string) => embedded && file.endsWith("memory-stats.worker.ts"),
+  );
+  await readStats("fixture://empty");
+  expect(vi.mocked(runUtf8CommandWithTimeout).mock.lastCall?.[1]).toMatchObject({
+    env: { BUN_BE_BUN: embedded ? "0" : "1" },
+  });
 });
 
 it("stats preserves agent scope and takes no custody", async () => {

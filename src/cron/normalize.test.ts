@@ -3,7 +3,11 @@ import {
   validateCronAddParams,
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { normalizeCronJobCreate, normalizeCronJobPatch } from "./normalize.js";
+import {
+  normalizeCronJobCreate,
+  normalizeCronJobInput,
+  normalizeCronJobPatch,
+} from "./normalize.js";
 import { mergeCronPayload } from "./service/payload-merge.js";
 import type { CronPayload } from "./types.js";
 
@@ -177,12 +181,20 @@ it.each<[UnknownRecord, UnknownRecord | undefined]>([
   }
   expect(requesterGetter).not.toHaveBeenCalled();
 });
+const zonedAt = (iso: string, at: string, tz: string): [UnknownRecord, UnknownRecord] => [
+  { kind: "at", at: iso },
+  { at, tz },
+];
 it.each<[UnknownRecord, UnknownRecord]>([
   [CRON_SCHEDULE, { tz: " " }],
   [
     { kind: "at", at: "2026-01-12T18:00:00.000Z" },
     { ...STALE_SCHEDULE, kind: "at" },
   ],
+  zonedAt("2026-11-10T01:00:00.000Z", "2026-11-10T09:00:00", "Asia/Shanghai"),
+  zonedAt("2026-11-01T05:30:00.000Z", "2026-11-01T01:30:00", "America/New_York"),
+  zonedAt("2026-11-10T07:00:00.000Z", "2026-11-10T09:00:00+02:00", "Asia/Shanghai"),
+  zonedAt("2026-11-10T09:00:00.000Z", "2026-11-10T09:00:00", ""),
   [
     { ...EVERY_SCHEDULE, anchorMs: 123 },
     {
@@ -219,10 +231,20 @@ it.each<[UnknownRecord, number, number | undefined]>([
   expect(child(normalizePatch({ schedule }), "schedule").staggerMs).toBe(patched);
 });
 
-it("rejects invalid explicit cron stagger before create or patch defaults", () => {
-  const schedule = { kind: "cron", expr: "0 * * * *", staggerMs: "abc" };
-  expect(() => createMain({ schedule })).toThrow(/staggerMs/);
-  expect(() => normalizePatch({ schedule })).toThrow(/staggerMs/);
+it.each([
+  [{ kind: "cron", expr: "0 * * * *", staggerMs: "abc" }, /staggerMs/],
+  [{ kind: "at", at: "2026-11-10T09:00:00", tz: "Asia/Nowhere" }, /IANA timezone/],
+  [{ kind: "at", at: "2026-03-08T02:30:00", tz: "America/New_York" }, /DST/],
+])("rejects unresolvable schedule %j on create and patch", (schedule, message) => {
+  expect(() => createMain({ schedule })).toThrow(message);
+  expect(() => normalizePatch({ schedule })).toThrow(message);
+});
+it("keeps loading a stored at job as UTC even when it carries a valid tz", () => {
+  const schedule = { kind: "at", at: "2026-11-10T09:00:00", tz: "Asia/Shanghai" };
+  expect(normalizeCronJobInput({ schedule })?.schedule).toEqual({
+    kind: "at",
+    at: "2026-11-10T09:00:00.000Z",
+  });
 });
 
 it("normalizes trigger scripts and preserves patch clears", () => {
@@ -340,6 +362,46 @@ it("defaults command jobs while retaining argv bytes and normalizing execution o
   expect(validateCronAddParams(normalized)).toBe(true);
 });
 
+it.each<[UnknownRecord, RegExp]>([
+  [{ kind: "command", argv: [] }, /argv/],
+  [{ kind: "command", argv: ["printf", "new", ""] }, /argv/],
+  [{ kind: "command", argv: "echo hi" }, /argv/],
+  [{ kind: "command", argv: null }, /argv/],
+  [{ kind: "command", cwd: "   " }, /cwd/],
+  [{ kind: "command", input: 7 }, /input/],
+  [{ ...AGENT_TURN, model: " " }, /model/],
+  [{ ...AGENT_TURN, thinking: false }, /thinking/],
+  [{ ...AGENT_TURN, fallbacks: [7] }, /fallbacks/],
+  [{ ...AGENT_TURN, toolsAllow: "read" }, /toolsAllow/],
+  [{ ...AGENT_TURN, toolsAllow: ["read", 7] }, /toolsAllow/],
+  [{ ...AGENT_TURN, fallbacks: ["openai/gpt-5-mini", " "] }, /fallbacks/],
+  [{ ...AGENT_TURN, allowUnsafeExternalContent: "yes" }, /allowUnsafeExternalContent/],
+  [{ text: "hi", lightContext: true, model: " " }, /model/],
+  [{ text: "hi", lightContext: true, thinking: false }, /thinking/],
+  [{ text: "hi", lightContext: true, fallbacks: [7] }, /fallbacks/],
+  [
+    { text: "hi", lightContext: true, allowUnsafeExternalContent: "yes" },
+    /allowUnsafeExternalContent/,
+  ],
+  [{ text: " report ", model: " ", thinking: " " }, /model/],
+])("rejects explicitly invalid payload %j on create and update", (payload, match) => {
+  const job = { ...AGENT_JOB, name: "edited", payload };
+  expect(() => normalizeCronJobPatch(job)).toThrow(match);
+  expect(() => normalizeCronJobCreate(job)).toThrow(match);
+});
+
+it("allows partial command patches without argv and strips stale argv on non-command payloads", () => {
+  const payload = { kind: "command", cwd: "/repo" };
+  expect(normalizeCronJobPatch({ payload })?.payload).toEqual(payload);
+  expect(
+    normalizeCronJobPatch({ payload: { ...payload, argv: undefined } })?.payload,
+  ).toStrictEqual(payload);
+  for (const kind of ["agentTurn", "systemEvent", "script"] as const) {
+    const cleaned = normalizeCronJobPatch({ payload: { kind, argv: [] } })?.payload;
+    expect(cleaned).not.toHaveProperty("argv");
+  }
+});
+
 it("normalizes negative agentTurn timeouts without inventing no-timeout", () => {
   expect(createDefaulted({ ...AGENT_TURN, timeoutSeconds: -5 }).payload).not.toHaveProperty(
     "timeoutSeconds",
@@ -384,11 +446,10 @@ it.each<[UnknownRecord, UnknownRecord]>([
     { message: " \tCheck the inbox.\r\n  NO_REPLY when quiet.\n ", text: "text" },
   ],
   [
-    { message: 7, text: null, model: {}, thinking: false, fallbacks: [7], toolsAllow: "read" },
+    { message: 7, text: null, model: {}, thinking: false, fallbacks: [7] },
     { message: 7, text: null },
   ],
   [{ outputMaxBytes: 0, toolBudget: -1 }, {}],
-  [{ text: " report ", model: " ", thinking: " " }, { text: "report" }],
 ])("normalizes partial payload %j", (input, expected) => {
   expect(normalizePatch({ payload: input }).payload).toStrictEqual(expected);
 });

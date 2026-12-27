@@ -36,7 +36,6 @@ describe("logger helpers", () => {
     expect(logVerboseLocal).not.toHaveBeenCalled();
 
     setVerbose(true);
-    logVerboseLocal.mockClear();
     logDebug("loud");
     expect(logVerboseLocal).toHaveBeenCalled();
     logVerboseLocal.mockRestore();

@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { NODE_MESSAGE_PROVIDER_TOOLS } from "../agents/agent-tools.message-provider-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -15,6 +16,7 @@ import {
 } from "../infra/system-events.js";
 import { wrapExternalContent } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import {
   captureNodeEventConfig,
   compactNodeEventText,
@@ -109,6 +111,7 @@ export async function handleNodeNotificationEvent(
     opts?.assertSessionEventCurrent?.();
   };
   const expectedTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
+    producerPolicy: { toolsAllow: exactToolGrant([...NODE_MESSAGE_PROVIDER_TOOLS]) },
     assertCaptureCurrent: assertAcceptanceCurrent,
     assertCurrent: source?.assertCurrent,
   });

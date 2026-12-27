@@ -55,7 +55,7 @@ import {
   hasActiveSecretsRuntimeAuthStorePath,
   graftActiveSecretsRuntimeAuthState,
   getPreparedSecretsRuntimeSnapshotRefreshContext,
-  prepareSecretsRuntimeDisplaySnapshot,
+  prepareCredentialNeutralSnapshot,
   prepareSecretsRuntimeSnapshotRestoreState,
   setPreparedSecretsRuntimeSnapshotRefreshContext,
   type PreparedSecretsRuntimeSnapshot,
@@ -144,11 +144,11 @@ export async function prepareSecretsRuntimeSnapshot(
 }
 
 async function prepareSnapshot(
-  params: PrepareSecretsRuntimeSnapshotParams,
+  params: PrepareSecretsRuntimeSnapshotParams & { providerAuthOnly?: boolean },
 ): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
-  const displaySnapshot =
+  const reusedSnapshot =
     !params.assignmentConfig &&
     params.includeConfigRefs !== false &&
     !params.agentDirs &&
@@ -156,7 +156,7 @@ async function prepareSnapshot(
     !params.loadAuthStore &&
     !params.loadablePluginOrigins &&
     !params.forceColdRefKeys?.size
-      ? prepareSecretsRuntimeDisplaySnapshot({
+      ? prepareCredentialNeutralSnapshot({
           config: params.config,
           env: runtimeEnv,
           includeAuthStoreRefs: params.includeAuthStoreRefs ?? true,
@@ -164,8 +164,8 @@ async function prepareSnapshot(
             params.manifestRegistry ?? params.pluginMetadataSnapshot?.manifestRegistry,
         })
       : null;
-  if (displaySnapshot) {
-    return displaySnapshot;
+  if (reusedSnapshot) {
+    return reusedSnapshot;
   }
   const authStoreCredentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
   const authStoreSnapshotsRevision = getRuntimeAuthProfileStoreSnapshotsRevision();
@@ -321,19 +321,20 @@ async function prepareSnapshot(
     assignmentResolution.resolvedValues,
   );
 
-  const webTools = includeConfigRefs
-    ? await resolveRuntimeWebTools({
-        sourceConfig,
-        resolvedConfig,
-        context,
-        allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
-        forceColdRefKeys: params.forceColdRefKeys,
-      })
-    : {
-        metadata: createEmptyRuntimeWebToolsMetadata(),
-        degradedOwners: [],
-        secretOwners: [],
-      };
+  const webTools =
+    includeConfigRefs && !params.providerAuthOnly
+      ? await resolveRuntimeWebTools({
+          sourceConfig,
+          resolvedConfig,
+          context,
+          allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
+          forceColdRefKeys: params.forceColdRefKeys,
+        })
+      : {
+          metadata: createEmptyRuntimeWebToolsMetadata(),
+          degradedOwners: [],
+          secretOwners: [],
+        };
   const snapshot = {
     sourceConfig,
     config: resolvedConfig,
@@ -425,15 +426,14 @@ function coercePreflightRefresh(
 async function prepareActiveSecretsRuntimeRefresh(
   sourceConfig: OpenClawConfig,
   includeAuthStoreRefs?: boolean,
-  snapshotConfig: OpenClawConfig = sourceConfig,
+  providerAuthConfig?: OpenClawConfig,
 ): Promise<PreparedSecretsRuntimeRefresh | null> {
   const expectedRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-  const displaySnapshot =
-    snapshotConfig === sourceConfig
-      ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
-      : null;
-  if (displaySnapshot) {
-    return { snapshot: displaySnapshot, expectedRevision };
+  const reusedSnapshot = !providerAuthConfig
+    ? prepareCredentialNeutralSnapshot({ config: sourceConfig, includeAuthStoreRefs })
+    : null;
+  if (reusedSnapshot) {
+    return { snapshot: reusedSnapshot, expectedRevision };
   }
   const activeRefreshContext = getActiveSecretsRuntimeRefreshContext();
   const activeSnapshot = getActiveSecretsRuntimeSnapshotState();
@@ -441,9 +441,10 @@ async function prepareActiveSecretsRuntimeRefresh(
     return null;
   }
   return {
-    snapshot: await prepareSecretsRuntimeSnapshot({
+    snapshot: await prepareSnapshot({
       config: sourceConfig,
-      assignmentConfig: snapshotConfig,
+      assignmentConfig: providerAuthConfig ?? sourceConfig,
+      providerAuthOnly: providerAuthConfig !== undefined,
       env: activeRefreshContext.env,
       agentDirs: resolveRefreshAgentDirs(sourceConfig, activeRefreshContext),
       explicitAgentDirs: activeRefreshContext.explicitAgentDirs,

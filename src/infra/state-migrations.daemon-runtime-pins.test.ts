@@ -71,10 +71,7 @@ function seedSource(rows: DaemonRuntimePinRow[]): void {
     }
   });
 }
-function seedTarget(
-  row: DaemonRuntimePinRow,
-  source: string | null = resolveOpenClawStateSqlitePath(env),
-) {
+function seedTarget(row: DaemonRuntimePinRow, source: string | null) {
   withDaemonRuntimePinStore(env, true, (db) => {
     db.prepare("INSERT INTO daemon_runtime_pins VALUES (?, ?, ?)").run(
       row.state_key,

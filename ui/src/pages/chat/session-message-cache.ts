@@ -86,6 +86,7 @@ export function projectChatTranscriptMetadata(row: GatewaySessionRow): ChatTrans
     abortedLastRun: row.abortedLastRun,
     contextTokens: row.contextTokens,
     sessionId: row.sessionId,
+    forkSource: row.forkSource,
     archived: row.archived,
     archivedAt: row.archivedAt,
     archivedBy: row.archivedBy,
@@ -738,6 +739,16 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
     weight -= cache.get(oldestKey)?.weight ?? 0;
     cache.delete(oldestKey);
   }
+  if (cache.get(updatedKey)?.snapshot.rowDisplay) {
+    trimChatThumbnails(cache, updatedKey);
+  }
+  const current = cache.get(updatedKey);
+  if (current) {
+    chatCacheObservers.get(cache)?.write(updatedKey, current.snapshot, current.weight);
+  }
+}
+
+function trimChatThumbnails(cache: ChatMessageCache, updatedKey: string): void {
   const budget = { count: MAX_CHAT_THUMBNAILS, bytes: MAX_CHAT_THUMBNAIL_BYTES };
   for (const [key, cached] of [...cache].toReversed()) {
     const snapshot = boundChatThumbnails(cached.snapshot, budget);
@@ -750,9 +761,5 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
         }
       }
     }
-  }
-  const current = cache.get(updatedKey);
-  if (current) {
-    chatCacheObservers.get(cache)?.write(updatedKey, current.snapshot, current.weight);
   }
 }

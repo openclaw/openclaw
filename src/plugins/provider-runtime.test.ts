@@ -1036,7 +1036,12 @@ describe("provider-runtime", () => {
         stablePrefix: "provider overlay",
         sectionOverrides: {
           execution_bias: ctx.baseOverlay?.stablePrefix ? "saw built-in overlay" : "missing",
+          tool_call_style: "overlay",
         },
+      }),
+      resolveSystemPromptContribution: () => ({
+        stablePrefix: "provider overlay",
+        sectionOverrides: { tool_call_style: "contribution" },
       }),
     });
 
@@ -1050,7 +1055,8 @@ describe("provider-runtime", () => {
     });
 
     expect(contribution?.stablePrefix).toContain("<persona_latch>");
-    expect(contribution?.stablePrefix).toContain("provider overlay");
+    expect(contribution?.stablePrefix?.match(/provider overlay/gu)).toHaveLength(1);
+    expect(contribution?.sectionOverrides?.tool_call_style).toBe("contribution");
     expect(contribution?.sectionOverrides?.execution_bias).toBe("saw built-in overlay");
   });
 

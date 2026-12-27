@@ -277,6 +277,10 @@ suite.define(() => {
         const href = await sessionLink.getAttribute("href");
         expect(href).toBeTruthy();
         const destination = new URL(href!, page.url());
+        await page.mouse.move(1, 1);
+        await page.getByRole("tooltip").waitFor({ state: "hidden" });
+        await page.keyboard.press("Escape");
+        await expectCount(card).toBe(0);
         await sessionLink.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe(destination.pathname);
         await expect.poll(() => new URL(page.url()).search).toBe(destination.search);

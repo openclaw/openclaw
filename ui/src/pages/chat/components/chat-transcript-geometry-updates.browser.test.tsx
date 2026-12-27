@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { action } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
 import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import "../../../styles.css";
@@ -419,8 +419,9 @@ it("settles a correction held by a stationary touch when the finger lifts", asyn
   viewport.dispatchEvent(
     new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
   );
-  await settleLayout();
-  expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  await waitForSolid(() => {
+    expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  });
   expect(viewport.scrollTop).toBe(645);
   expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
 });
@@ -876,6 +877,29 @@ it.each([
   } finally {
     cancelAnimationFrame(frame);
   }
+});
+
+it("fills the viewport before paint when incoming rows are shorter than estimated", async () => {
+  const { viewport } = await mountPane(false, 27);
+  const centers = [];
+  for (const delta of [1800, 270, -270]) {
+    scrollReader(viewport, viewport.scrollTop + delta);
+    await new Promise(requestAnimationFrame);
+    const bounds = viewport.getBoundingClientRect();
+    const rows = [...viewport.querySelectorAll(".chat-virtual-row")]
+      .filter((row) => getComputedStyle(row).opacity !== "0")
+      .map((row) => ({ row, bounds: row.getBoundingClientRect() }));
+    for (const fraction of [0.1, 0.5, 0.9]) {
+      const line = bounds.top + bounds.height * fraction;
+      const match = rows.find(({ bounds: box }) => box.top <= line && line < box.bottom);
+      expect(match, `row at ${fraction} after scrolling ${delta}px`).toBeDefined();
+      if (fraction === 0.5) {
+        centers.push(match?.row.getAttribute("data-index"));
+      }
+    }
+  }
+  expect(centers[1]).not.toBe(centers[0]);
+  expect(centers[2]).toBe(centers[0]);
 });
 
 it("keeps a pending native jump when outgoing rows resize before paint", async () => {

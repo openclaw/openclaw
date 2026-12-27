@@ -1,11 +1,21 @@
 await vi.hoisted(() => import("./launchd-ancestry.test-support.js"));
 import "./launchd-fs.mocks.test-support.js";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import nodePath from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
+import {
+  normalizeStateDirEnv,
+  resolveConfigPathCandidate,
+  resolveStateDir,
+} from "../config/paths.js";
+import { loadGlobalRuntimeDotEnvFilesCore } from "../infra/dotenv-global-core.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import type { PortListener } from "../infra/ports-types.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { writeLauncher } from "../update/launcher.js";
 import {
   ENV,
   DOMAIN,
@@ -13,6 +23,7 @@ import {
   GUI_UNAVAILABLE,
   setLaunchAgentPlist,
   setGatewayPlist,
+  setRemovalLaunchAgent,
   launchdRestartHandoffState,
   launchdSystemState,
   cleanStaleGatewayProcessesSync,
@@ -27,12 +38,14 @@ import {
   isPidDefinitelyDead,
 } from "./launchd-ancestry.test-support.js";
 import * as currentService from "./launchd-current-service.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import * as launchdExec from "./launchd-exec.js";
 import {
   installLaunchAgent as installNativeLaunchAgent,
   stageLaunchAgent,
 } from "./launchd-install.js";
 import {
+  capturePassThroughOutput,
   captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
@@ -61,7 +74,9 @@ import {
   stopLaunchAgent,
   uninstallLaunchAgent,
 } from "./launchd.js";
+import { buildServiceEnvironment } from "./service-env.js";
 import { publishServiceFile } from "./service-stage.js";
+import { standaloneManifestFixture } from "./standalone-manifest.test-support.js";
 
 const ENV_FILE = "/Users/test/.openclaw/service-env/ai.openclaw.gateway.env";
 const WRAPPER = "/Users/test/.openclaw/service-env/ai.openclaw.gateway-env-wrapper.sh";
@@ -265,6 +280,531 @@ describe("launchd bootstrap repair", () => {
 });
 
 describe("launchd uninstall", () => {
+  beforeEach(() => setRemovalLaunchAgent());
+
+  it.each([
+    "app",
+    "tunnel",
+    "caller node marker",
+    "other profile",
+    "other state",
+    "inherited state",
+    "unreadable",
+    "foreign loaded",
+    "Program override",
+    "runtime env",
+    "dependency command",
+    "bun cwd foreign",
+    "bun cwd owned",
+    "lexical selector",
+    "lexical entrypoint",
+    "bun filesystem owned",
+    "bun filesystem foreign",
+    "standalone",
+    "resident",
+    "edited resident",
+    "dangling symlink",
+    "unverifiable job",
+    "owned",
+    "absent",
+  ])("only removes its own Gateway (%s)", async (kind) => {
+    const profile =
+      kind === "app" || kind === "caller node marker"
+        ? "mac"
+        : kind === "tunnel"
+          ? "ssh-tunnel"
+          : "work";
+    const resident = kind === "resident" || kind === "edited resident";
+    const env = {
+      HOME: resident ? state.fsRoot : ENV.HOME,
+      OPENCLAW_PROFILE: profile,
+      ...(kind === "lexical selector"
+        ? { OPENCLAW_STATE_DIR: nodePath.join(state.fsRoot, "other", "work") }
+        : {}),
+      ...(kind === "caller node marker" ? { OPENCLAW_SERVICE_KIND: "node" } : {}),
+    };
+    const label = "ai.openclaw." + profile;
+    const plistPath = resolveLaunchAgentPlistPath(env);
+    const root = nodePath.join(state.fsRoot, "package");
+    const entry =
+      kind === "dependency command"
+        ? nodePath.join(root, "node_modules", "other-tool", "cli.js")
+        : nodePath.join(root, "openclaw.mjs");
+    const bunCwd = kind === "bun cwd foreign" || kind === "bun cwd owned";
+    const bunFilesystem = kind === "bun filesystem owned" || kind === "bun filesystem foreign";
+    const worker = nodePath.join(state.fsRoot, "worker");
+    const standalone = nodePath.join(state.fsRoot, "standalone", "bun");
+    const prefix = nodePath.join(state.fsRoot, ".openclaw", "git-install");
+    const launcher = nodePath.join(prefix, "openclaw-launcher.mjs");
+    const args =
+      kind === "app" || kind === "caller node marker"
+        ? ["/Applications/OpenClaw.app/Contents/MacOS/OpenClaw"]
+        : kind === "tunnel"
+          ? ["/usr/bin/ssh", "-N", "gateway.example"]
+          : kind === "standalone"
+            ? [standalone, "gateway"]
+            : resident
+              ? ["/usr/bin/node", launcher, "gateway"]
+              : bunCwd
+                ? [
+                    "/usr/bin/bun",
+                    "--cwd",
+                    kind === "bun cwd owned" ? root : worker,
+                    "./dist/index.js",
+                    "gateway",
+                  ]
+                : kind === "lexical entrypoint" || bunFilesystem
+                  ? [
+                      bunFilesystem ? "/usr/bin/bun" : "/usr/bin/node",
+                      "link/../dist/index.js",
+                      "gateway",
+                    ]
+                  : [
+                      "/usr/bin/node",
+                      ...(kind === "runtime env" ? ["--env-file=/other/env"] : []),
+                      entry,
+                      "gateway",
+                    ];
+    setRemovalLaunchAgent(env, label, args, {
+      HOME: env.HOME!,
+      OPENCLAW_PROFILE: kind === "other profile" ? "other" : profile,
+      ...(kind === "other state" ? { OPENCLAW_STATE_DIR: "/other/state" } : {}),
+      ...(kind === "lexical selector" ? { OPENCLAW_STATE_DIR: "link/../work" } : {}),
+    });
+    if (bunCwd || kind === "lexical entrypoint" || bunFilesystem) {
+      for (const [directory, name] of [
+        [root, "openclaw"],
+        [worker, "worker"],
+      ] as const) {
+        fsSync.mkdirSync(nodePath.join(directory, "dist"), { recursive: true });
+        fsSync.writeFileSync(nodePath.join(directory, "package.json"), JSON.stringify({ name }));
+        fsSync.writeFileSync(nodePath.join(directory, "dist", "index.js"), "");
+      }
+    }
+    if (kind === "lexical entrypoint" || bunFilesystem) {
+      const targetRoot = kind === "bun filesystem foreign" ? worker : root;
+      const launchRoot = kind === "bun filesystem foreign" ? root : worker;
+      fsSync.mkdirSync(nodePath.join(targetRoot, "child"), { recursive: true });
+      fsSync.symlinkSync(
+        nodePath.join(targetRoot, "child"),
+        nodePath.join(launchRoot, "link"),
+        "dir",
+      );
+    }
+    if (kind === "lexical selector") {
+      const target = nodePath.join(state.fsRoot, "other", "child");
+      for (const directory of [target, nodePath.join(root, "work"), env.OPENCLAW_STATE_DIR!]) {
+        fsSync.mkdirSync(directory, { recursive: true });
+      }
+      fsSync.symlinkSync(target, nodePath.join(root, "link"), "dir");
+      const startupEnv = { HOME: env.HOME!, OPENCLAW_STATE_DIR: "link/../work" };
+      withUserPathBaseDirectory(root, () => normalizeStateDirEnv(startupEnv));
+      expect(startupEnv.OPENCLAW_STATE_DIR).toBe(nodePath.join(root, "work"));
+    }
+    if (bunCwd || kind === "lexical selector" || kind === "lexical entrypoint" || bunFilesystem) {
+      const workingDirectory =
+        kind === "bun cwd owned" || kind === "lexical entrypoint" || kind === "bun filesystem owned"
+          ? worker
+          : root;
+      state.files.set(
+        plistPath,
+        state.files
+          .get(plistPath)!
+          .replace(
+            "<key>ProgramArguments</key>",
+            `<key>WorkingDirectory</key><string>${workingDirectory}</string><key>ProgramArguments</key>`,
+          ),
+      );
+      state.printOutput += `\nworking directory = ${workingDirectory}`;
+    }
+    if (kind === "dependency command") {
+      fsSync.mkdirSync(nodePath.dirname(entry), { recursive: true });
+      fsSync.writeFileSync(
+        nodePath.join(nodePath.dirname(entry), "package.json"),
+        JSON.stringify({ name: "other-tool" }),
+      );
+      fsSync.writeFileSync(entry, "");
+    }
+    if (kind === "standalone") {
+      fsSync.mkdirSync(nodePath.dirname(standalone), { recursive: true });
+      fsSync.writeFileSync(standalone, "");
+      fsSync.writeFileSync(
+        nodePath.join(nodePath.dirname(standalone), "manifest.json"),
+        JSON.stringify(standaloneManifestFixture("aot", "bun", "2026.10.25", "1.4.4")),
+      );
+    }
+    if (resident) {
+      const release = nodePath.join(prefix, "releases", "current", "openclaw");
+      fsSync.mkdirSync(nodePath.join(release, "dist"), { recursive: true });
+      fsSync.writeFileSync(
+        nodePath.join(release, "package.json"),
+        JSON.stringify({ name: "openclaw", type: "module" }),
+      );
+      fsSync.writeFileSync(nodePath.join(release, "dist", "index.js"), "");
+      fsSync.symlinkSync(release, nodePath.join(prefix, "openclaw"), "junction");
+      await writeLauncher(prefix);
+      if (kind === "edited resident") {
+        state.files.set(launcher, "#!/usr/bin/env node\nprocess.exit(0);\n");
+      }
+      fsSync.writeFileSync(launcher, state.files.get(launcher)!);
+    }
+    if (kind === "unreadable") {
+      state.files.set(plistPath, "not a plist");
+    }
+    if (kind === "dangling symlink" || kind === "absent") {
+      state.serviceLoaded = false;
+      state.serviceRunning = false;
+      if (kind === "dangling symlink") {
+        state.files.set(plistPath, "dangling-launchagent-symlink");
+      } else {
+        state.files.delete(plistPath);
+      }
+    }
+    if (kind === "inherited state") {
+      state.printOutput += "\ninherited environment = {\n\tOPENCLAW_STATE_DIR => /other/state\n}";
+    }
+    if (kind === "foreign loaded") {
+      state.printOutput = state.printOutput.replace(
+        "program = /usr/bin/node",
+        "program = /usr/bin/ssh",
+      );
+    }
+    if (kind === "Program override") {
+      state.files.set(
+        plistPath,
+        state.files
+          .get(plistPath)!
+          .replace(
+            "<key>ProgramArguments</key>",
+            "<key>Program</key><string>/usr/bin/ssh</string><key>ProgramArguments</key>",
+          ),
+      );
+    }
+    const execute = launchdExec.execLaunchctl;
+    using launchctl =
+      kind === "unverifiable job" ? vi.spyOn(launchdExec, "execLaunchctl") : undefined;
+    if (launchctl) {
+      let prints = 0;
+      launchctl.mockImplementation(async (launchctlArgs, ...rest) => {
+        if (launchctlArgs[0] === "print" && ++prints === 2) {
+          return { code: 1, stdout: "", stderr: "inspection denied", termination: "exit" };
+        }
+        return execute(launchctlArgs, ...rest);
+      });
+    }
+    const before = {
+      plist: state.files.get(plistPath),
+      loaded: state.serviceLoaded,
+      running: state.serviceRunning,
+    };
+    const removal = uninstallLaunchAgent(launchAgentControlFixture(env));
+    if (
+      [
+        "owned",
+        "bun cwd owned",
+        "bun filesystem owned",
+        "standalone",
+        "resident",
+        "absent",
+      ].includes(kind)
+    ) {
+      await removal;
+      expect(state.serviceLoaded).toBe(false);
+      expect(state.files.has(plistPath)).toBe(false);
+    } else {
+      await expect(removal).rejects.toThrow("LaunchAgent was left unchanged");
+      expect(state.serviceLoaded).toBe(before.loaded);
+      expect(state.serviceRunning).toBe(before.running);
+      expect(state.files.get(plistPath)).toBe(before.plist);
+      expect(state.launchctlCalls.some((call) => call[0] === "bootout")).toBe(false);
+    }
+  });
+
+  it.each([
+    "redirected",
+    "pinned",
+    "matching",
+    "matching custom",
+    "fallback",
+    "unreadable",
+    "reselected",
+    "restored fallback",
+    "bun automatic selector",
+    "bun automatic pinned",
+    "bun automatic unrelated",
+    "bun automatic profile",
+    "bun automatic home",
+    "bun automatic disabled",
+    "bun automatic flag value",
+    "bun automatic local",
+    "bun automatic mode",
+    "bun automatic options",
+  ] as const)("respects trusted dotenv selection before removal (%s)", async (kind) => {
+    const home = state.fsRoot;
+    const bun = kind.startsWith("bun automatic");
+    const workingDirectory = nodePath.join(home, "package");
+    const profile = kind === "fallback" || kind === "restored fallback" ? "default" : "work";
+    const initialStateDir = nodePath.join(
+      home,
+      profile === "default" ? ".openclaw" : ".openclaw-work",
+    );
+    const stateDir = kind === "reselected" ? nodePath.join(home, "selected") : initialStateDir;
+    const canonicalConfig = nodePath.join(stateDir, "openclaw.json");
+    const otherConfig = nodePath.join(home, "other.json");
+    const customConfig = nodePath.join(home, "custom", "openclaw.json");
+    const foreignState = nodePath.join(home, "foreign");
+    const custom = kind === "matching custom" || kind === "restored fallback";
+    const environment = {
+      HOME: home,
+      OPENCLAW_PROFILE: profile,
+      ...(kind === "reselected" || kind === "restored fallback"
+        ? {}
+        : { OPENCLAW_STATE_DIR: stateDir }),
+      ...(["pinned", "bun automatic pinned", "bun automatic home"].includes(kind)
+        ? { OPENCLAW_CONFIG_PATH: canonicalConfig }
+        : {}),
+      ...(kind === "bun automatic mode" ? { NODE_ENV: "production" } : {}),
+      ...(kind === "bun automatic options"
+        ? { BUN_OPTIONS: `--cwd ${nodePath.join(home, "other-runtime")}` }
+        : {}),
+    };
+    const env = {
+      ...environment,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: custom ? customConfig : canonicalConfig,
+    };
+    const label = profile === "default" ? "ai.openclaw.gateway" : "ai.openclaw.work";
+    const plistPath = resolveLaunchAgentPlistPath(env);
+    let plist = setRemovalLaunchAgent(
+      env,
+      label,
+      bun
+        ? [
+            "/usr/bin/bun",
+            ...(kind === "bun automatic disabled"
+              ? ["--cwd", workingDirectory, "--no-env-file"]
+              : kind === "bun automatic flag value"
+                ? ["--title", "--no-env-file"]
+                : []),
+            nodePath.join(workingDirectory, "openclaw.mjs"),
+            ...(kind === "bun automatic profile" ? ["--profile", "work"] : []),
+            "gateway",
+          ]
+        : undefined,
+      environment,
+    );
+    if (bun) {
+      plist = plist.replace(
+        "<key>ProgramArguments</key>",
+        `<key>WorkingDirectory</key><string>${workingDirectory}</string><key>ProgramArguments</key>`,
+      );
+      state.files.set(plistPath, plist);
+      state.printOutput += `\nworking directory = ${workingDirectory}`;
+    }
+    const stateEnvPath = nodePath.join(initialStateDir, ".env");
+    const fallbackEnvPath = nodePath.join(home, ".config", "openclaw", "gateway.env");
+    const filePath = bun
+      ? nodePath.join(
+          kind === "bun automatic options"
+            ? nodePath.join(home, "other-runtime")
+            : workingDirectory,
+          kind === "bun automatic local"
+            ? ".env.local"
+            : kind === "bun automatic mode"
+              ? ".env.production.local"
+              : ".env",
+        )
+      : kind === "fallback"
+        ? fallbackEnvPath
+        : stateEnvPath;
+    const writeDotenv = (pathname: string, contents: string) => {
+      fsSync.mkdirSync(nodePath.dirname(pathname), { recursive: true });
+      fsSync.writeFileSync(pathname, contents);
+      state.files.set(pathname, contents);
+    };
+    if (kind === "unreadable") {
+      fsSync.mkdirSync(filePath, { recursive: true });
+      state.dirs.add(filePath);
+    } else {
+      writeDotenv(
+        filePath,
+        kind === "bun automatic unrelated"
+          ? "TEST_UNRELATED=fixture\nhome=ignored\nPREFIX=/ordinary/prefix\n"
+          : kind === "bun automatic home"
+            ? "OPENCLAW_HOME=" + nodePath.join(home, "other-home") + "\n"
+            : kind === "reselected"
+              ? "OPENCLAW_STATE_DIR=" + stateDir + "\n"
+              : "OPENCLAW_CONFIG_PATH=" +
+                (custom ? customConfig : kind === "matching" ? canonicalConfig : otherConfig) +
+                "\n",
+      );
+    }
+    if (kind === "reselected") {
+      writeDotenv(nodePath.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=" + otherConfig + "\n");
+    }
+    if (kind === "restored fallback") {
+      writeDotenv(fallbackEnvPath, "OPENCLAW_STATE_DIR=" + initialStateDir + "\n");
+      writeDotenv(
+        nodePath.join(home, "custom", ".env"),
+        "OPENCLAW_STATE_DIR=" + foreignState + "\n",
+      );
+    }
+    const startupEnv: NodeJS.ProcessEnv = { ...environment };
+    const loaded = loadGlobalRuntimeDotEnvFilesCore({ env: startupEnv, stateEnvPath });
+    if (kind === "reselected") {
+      loadGlobalRuntimeDotEnvFilesCore({
+        env: startupEnv,
+        stateEnvPath: nodePath.join(stateDir, ".env"),
+      });
+    }
+    if (kind === "restored fallback") {
+      for (const key of loaded.gatewayEnvAppliedKeys) {
+        delete startupEnv[key];
+      }
+      loadGlobalRuntimeDotEnvFilesCore({
+        env: startupEnv,
+        stateEnvPath,
+        additionalEnvPaths: [nodePath.join(home, "custom", ".env")],
+      });
+    }
+    expect(resolveConfigPathCandidate(startupEnv, () => home)).toBe(
+      custom
+        ? customConfig
+        : ["redirected", "fallback", "reselected"].includes(kind)
+          ? otherConfig
+          : canonicalConfig,
+    );
+    expect(resolveStateDir(startupEnv, () => home)).toBe(
+      kind === "restored fallback" ? foreignState : stateDir,
+    );
+
+    const removal = uninstallLaunchAgent(launchAgentControlFixture(env));
+    if (
+      [
+        "pinned",
+        "matching",
+        "matching custom",
+        "bun automatic pinned",
+        "bun automatic unrelated",
+        "bun automatic disabled",
+      ].includes(kind)
+    ) {
+      await removal;
+      expect(state.serviceLoaded).toBe(false);
+      expect(state.files.has(plistPath)).toBe(false);
+    } else {
+      await expect(removal).rejects.toThrow("LaunchAgent was left unchanged");
+      expect(state.serviceLoaded).toBe(true);
+      expect(state.serviceRunning).toBe(true);
+      expect(state.files.get(plistPath)).toBe(plist);
+      expect(state.launchctlCalls.some((call) => call[0] === "bootout")).toBe(false);
+    }
+  });
+
+  it.each(["saved", "loaded"] as const)(
+    "preserves a worker hidden by Program and wrapper-looking argv (%s)",
+    async (source) => {
+      const args = [
+        LAUNCH_AGENT_ENV_WRAPPER_SHELL,
+        WRAPPER,
+        ENV_FILE,
+        "/usr/bin/node",
+        nodePath.join(state.fsRoot, "package", "openclaw.mjs"),
+        "gateway",
+      ];
+      const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
+        "<key>ProgramArguments</key>",
+        "<key>Program</key><string>/usr/bin/node</string><key>ProgramArguments</key>",
+      );
+      const worker = "setInterval(() => {}, 1000);\n";
+      state.files.set(WRAPPER, worker);
+      state.files.set(ENV_FILE, LAUNCH_AGENT_ENV_FILE_HEADER + "\n");
+      state.printOutput = state.printOutput.replace(
+        "program = " + LAUNCH_AGENT_ENV_WRAPPER_SHELL,
+        "program = /usr/bin/node",
+      );
+      if (source === "saved") {
+        state.files.set(PLIST, plist);
+      } else {
+        state.files.delete(PLIST);
+      }
+
+      await expect
+        .soft(uninstallLaunchAgent(control()))
+        .rejects.toThrow("LaunchAgent was left unchanged");
+      expect({
+        loaded: state.serviceLoaded,
+        running: state.serviceRunning,
+        plist: state.files.get(PLIST),
+        worker: state.files.get(WRAPPER),
+        environment: state.files.get(ENV_FILE),
+        bootout: state.launchctlCalls.some((call) => call[0] === "bootout"),
+      }).toEqual({
+        loaded: true,
+        running: true,
+        plist: source === "saved" ? plist : undefined,
+        worker,
+        environment: LAUNCH_AGENT_ENV_FILE_HEADER + "\n",
+        bootout: false,
+      });
+    },
+  );
+
+  it.each(["generated", "explicit", "edited", "program override"] as const)(
+    "only removes its own Gateway through an installed %s wrapper",
+    async (kind) => {
+      const entry = nodePath.join(state.fsRoot, "package", "openclaw.mjs");
+      const custom = nodePath.join(state.fsRoot, "openclaw-doppler");
+      fsSync.writeFileSync(custom, '#!/bin/sh\nexec openclaw "$@"\n', { mode: 0o755 });
+      state.files.delete(PLIST);
+      state.printOutput = "";
+      state.serviceLoaded = false;
+      state.serviceRunning = false;
+      await installNativeLaunchAgent({
+        ...defaultLaunchAgentFixture(ENV),
+        programArguments:
+          kind === "explicit" ? [custom, "gateway"] : ["/usr/bin/node", entry, "gateway"],
+        environment: buildServiceEnvironment({
+          env: { ...ENV, ...(kind === "explicit" ? { OPENCLAW_WRAPPER: custom } : {}) },
+          platform: "darwin",
+          runtime: "node",
+          port: 18789,
+        }),
+      });
+      const replacement = "export CUSTOM='keep'\n";
+      if (kind === "program override") {
+        state.files.set(ENV_FILE, replacement);
+        const args = ["ignored-argv-zero", ENV_FILE, "/usr/bin/node", entry, "gateway"];
+        const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
+          "<key>ProgramArguments</key>",
+          "<key>Program</key><string>" + WRAPPER + "</string><key>ProgramArguments</key>",
+        );
+        state.files.set(PLIST, plist);
+        state.printOutput = state.printOutput.replace(
+          "program = ignored-argv-zero",
+          "program = " + WRAPPER,
+        );
+      }
+      const before = state.files.get(PLIST);
+      if (kind === "edited") {
+        state.files.set(WRAPPER, "#!/bin/sh\nexec /usr/bin/ssh -N gateway.example\n");
+        await expect(uninstallLaunchAgent(control())).rejects.toThrow(
+          "LaunchAgent was left unchanged",
+        );
+        expect(state.serviceLoaded).toBe(true);
+        expect(state.files.get(PLIST)).toBe(before);
+        expect(state.launchctlCalls.some((call) => call[0] === "bootout")).toBe(false);
+      } else {
+        await uninstallLaunchAgent(control());
+        expect(state.serviceLoaded).toBe(false);
+        expect(state.files.has(PLIST)).toBe(false);
+        expect(state.files.has(WRAPPER)).toBe(false);
+        const expectedEnv = kind === "program override" ? replacement : undefined;
+        expect(state.files.get(ENV_FILE)).toBe(expectedEnv);
+        expect(fsSync.existsSync(custom)).toBe(true);
+      }
+    },
+  );
   it.each([
     { operation: "lstat", code: "EACCES" },
     { operation: "rename", code: "ENOENT" },
@@ -272,11 +812,18 @@ describe("launchd uninstall", () => {
     "reports $operation $code without leaking the plist path",
     async ({ operation, code }) => {
       if (operation === "rename") {
-        state.files.set(PLIST, "RunAtLoad=true");
+        setRemovalLaunchAgent();
       }
-      vi.mocked(fs[operation]).mockRejectedValueOnce(
-        Object.assign(new Error(`${code}: ${operation} '${PLIST}'`), { code }),
-      );
+      const failure = Object.assign(new Error(`${code}: ${operation} '${PLIST}'`), { code });
+      using lstat = operation === "lstat" ? vi.spyOn(fs, "lstat") : undefined;
+      if (lstat) {
+        const inspect = expectDefined(lstat.getMockImplementation(), "fixture lstat");
+        lstat.mockImplementation((file, ...options) =>
+          file === PLIST ? Promise.reject(failure) : inspect(file, ...options),
+        );
+      } else {
+        vi.mocked(fs.rename).mockRejectedValueOnce(failure);
+      }
       const uninstall = uninstallLaunchAgent(control());
       await expect(uninstall).rejects.toThrow(`LaunchAgent removal failed (${code})`);
       await expect(uninstall).rejects.not.toThrow(PLIST);
@@ -289,7 +836,7 @@ describe("launchd uninstall", () => {
   it.each(["mkdir", "rename"] as const)(
     "removes the booted-out plist when Trash %s is denied without Full Disk Access",
     async (operation) => {
-      state.files.set(PLIST, "RunAtLoad=true");
+      setRemovalLaunchAgent();
       vi.mocked(fs[operation]).mockRejectedValueOnce(
         Object.assign(new Error(`EPERM: operation not permitted, ${operation}`), { code: "EPERM" }),
       );
@@ -301,7 +848,7 @@ describe("launchd uninstall", () => {
 
   it("moves the plist into the Trash without replacing an earlier same-name item", async () => {
     const earlier = "/Users/test/.Trash/ai.openclaw.gateway.plist";
-    state.files.set(PLIST, "RunAtLoad=true");
+    setRemovalLaunchAgent();
     state.files.set(earlier, "earlier");
 
     await expect(uninstallLaunchAgent(control())).resolves.toBeUndefined();
@@ -311,7 +858,7 @@ describe("launchd uninstall", () => {
   });
 
   it("preserves the plist when launchctl cannot boot out the service", async () => {
-    state.files.set(PLIST, "RunAtLoad=true");
+    setRemovalLaunchAgent();
     state.bootoutError = "launchctl bootout permission denied";
 
     await expect(uninstallLaunchAgent(control())).rejects.toThrow(
@@ -320,10 +867,25 @@ describe("launchd uninstall", () => {
     expect(state.files.has(PLIST)).toBe(true);
   });
 
+  it.each([
+    ["gateway", { OPENCLAW_PROFILE: "work" }, "gateway-work.log"],
+    ["node", { OPENCLAW_LOG_PREFIX: "node" }, "node.log"],
+  ] as const)("says where the %s service log stays", async (kind, extra, fileName) => {
+    let output = "";
+    const stdout = capturePassThroughOutput((text) => (output += text));
+    state.serviceLoaded = false;
+    state.files.clear();
+
+    await uninstallLaunchAgent({ env: { ...ENV, ...extra }, stdout }, kind);
+
+    expect(output).toContain("Service log is not removed");
+    expect(output).toContain(`/Users/test/Library/Logs/openclaw/${fileName}`);
+  });
+
   it.each(["stopped symlink", "concurrently removed"])(
     "keeps removal idempotent for a %s LaunchAgent",
     async (kind) => {
-      state.files.set(PLIST, "RunAtLoad=true");
+      setRemovalLaunchAgent();
       if (kind === "stopped symlink") {
         state.serviceLoaded = false;
         state.bootoutError = "Boot-out failed: 5: Input/output error";

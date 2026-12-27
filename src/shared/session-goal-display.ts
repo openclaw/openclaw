@@ -50,9 +50,11 @@ export function formatGoalStatusLabel(status: SessionGoal["status"]): string {
   return GOAL_STATUS_LABELS[status];
 }
 
-export function formatGoalSummary(goal: SessionGoal): string {
+export function formatGoalSummary(
+  goal: SessionGoal,
+  status = formatGoalStatusLabel(goal.status),
+): string {
   const usage = formatGoalUsage(goal);
-  const status = formatGoalStatusLabel(goal.status);
   return usage ? `${status} (${usage})` : status;
 }
 
@@ -81,7 +83,7 @@ export function formatGoalElapsed(elapsedMs: number): string {
   return `${period} ${hours % 24}h ${minutes}m`;
 }
 
-export function formatGoalDetail(goal: SessionGoal): string {
+export function formatGoalDetail(goal: SessionGoal, status?: string): string {
   const note = goal.lastStatusNote ? ` - ${goal.lastStatusNote}` : "";
-  return `${formatGoalSummary(goal)}: ${goal.objective}${note}`;
+  return `${formatGoalSummary(goal, status)}: ${goal.objective}${note}`;
 }

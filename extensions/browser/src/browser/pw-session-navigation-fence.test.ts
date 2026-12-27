@@ -19,6 +19,10 @@ async function fence(
     assertCurrent?: () => void;
     standingSsrfPolicy?: SsrFPolicy;
     handleDocument?: Parameters<typeof installNavigationAuthorityFence>[3];
+    browserSession?: EventEmitter & {
+      send: (method: string, params?: unknown) => Promise<unknown>;
+    };
+    browser?: { newBrowserCDPSession: () => Promise<unknown> };
   } = {},
 ) {
   const send = vi.fn(async (method: string, _params?: unknown) => {
@@ -36,7 +40,14 @@ async function fence(
     detach,
   });
   const page = Object.assign(new EventEmitter(), {
-    context: () => ({ newCDPSession: async () => session }),
+    context: () => ({
+      browser: () =>
+        options.browser ??
+        (options.browserSession
+          ? { newBrowserCDPSession: async () => options.browserSession }
+          : null),
+      newCDPSession: async () => session,
+    }),
     isClosed: options.isClosed ?? (() => false),
   });
   const errors: unknown[] = [];
@@ -226,6 +237,210 @@ describe("navigation authority fence lifecycle", () => {
         errorReason: "BlockedByClient",
       });
       expect(send).toHaveBeenCalledWith("Fetch.continueRequest", { requestId: "public" });
+    });
+  });
+
+  describe("browser-level iframe documents", () => {
+    const browserSession = () => {
+      const send = vi.fn(async (_method: string, _params?: unknown) => ({}));
+      const detach = vi.fn(async () => {});
+      return { send, detach, session: Object.assign(new EventEmitter(), { send, detach }) };
+    };
+    const document = (requestId: string, url: string) => ({
+      requestId,
+      frameId: "child",
+      resourceType: "Document",
+      request: { url, headers: {} },
+    });
+
+    it("decides a browser-level document again after the tab refused the same frame and URL", async () => {
+      const browser = browserSession();
+      const { send, session, dispose } = await fence({
+        standingSsrfPolicy: { dangerouslyAllowPrivateNetwork: false },
+        browserSession: browser.session,
+      });
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.enable", expect.anything()),
+      );
+      expect(await dispose()).toBeUndefined();
+      session.emit("Page.frameAttached", { frameId: "child", parentFrameId: "main" });
+      session.emit("Fetch.requestPaused", document("tab", "http://127.0.0.1/denied"));
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "tab",
+          errorReason: "Aborted",
+        }),
+      );
+      browser.session.emit("Fetch.requestPaused", document("browser", "http://127.0.0.1/denied"));
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "browser",
+          errorReason: "Aborted",
+        }),
+      );
+      expect(browser.send).not.toHaveBeenCalledWith("Fetch.continueRequest", expect.anything());
+    });
+
+    it("releases the browser-level session with the last fenced tab and starts a fresh one", async () => {
+      const sessions = [browserSession(), browserSession()];
+      let opened = 0;
+      const browser = { newBrowserCDPSession: async () => sessions[opened++]?.session };
+      const first = await fence({ browser });
+      await vi.waitFor(() =>
+        expect(sessions[0]?.send).toHaveBeenCalledWith("Fetch.enable", expect.anything()),
+      );
+      expect(await first.dispose()).toBeUndefined();
+      expect(sessions[0]?.detach).not.toHaveBeenCalled();
+      first.page.emit("close");
+      expect(sessions[0]?.detach).toHaveBeenCalled();
+      const second = await fence({ browser });
+      expect(opened).toBe(2);
+      await vi.waitFor(() =>
+        expect(sessions[1]?.send).toHaveBeenCalledWith("Fetch.enable", expect.anything()),
+      );
+      expect(sessions[1]?.detach).not.toHaveBeenCalled();
+      expect(await second.dispose()).toBeUndefined();
+    });
+
+    it("leaves no browser-level session behind when the page closes during its first setup", async () => {
+      const browser = browserSession();
+      const page = Object.assign(new EventEmitter(), {
+        context: () => ({
+          browser: () => ({ newBrowserCDPSession: async () => browser.session }),
+          newCDPSession: async () => {
+            throw new Error("Target page, context or browser has been closed");
+          },
+        }),
+        isClosed: () => true,
+      });
+      await expect(
+        installNavigationAuthorityFence(page as unknown as Page, {}, () => {}),
+      ).rejects.toThrow("has been closed");
+      const enabled = browser.send.mock.calls.some(([method]) => method === "Fetch.enable");
+      expect(enabled && browser.detach.mock.calls.length === 0).toBe(false);
+    });
+
+    it("retries a failed browser-level startup for the next fenced tab", async () => {
+      const retried = browserSession();
+      let opened = 0;
+      const browser = {
+        newBrowserCDPSession: async () => {
+          opened += 1;
+          if (opened === 1) {
+            throw new Error("Target closed");
+          }
+          return retried.session;
+        },
+      };
+      const first = await fence({ browser });
+      expect(await first.dispose()).toBeUndefined();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      const second = await fence({ browser });
+      expect(opened).toBe(2);
+      await vi.waitFor(() =>
+        expect(retried.send).toHaveBeenCalledWith("Fetch.enable", expect.anything()),
+      );
+      expect(await second.dispose()).toBeUndefined();
+    });
+
+    it("detaches a browser-level session whose Fetch.enable hangs and does not start another on that connection", async () => {
+      vi.useFakeTimers();
+      const detach = vi.fn(async () => {});
+      const hung = Object.assign(new EventEmitter(), {
+        send: async (method: string) =>
+          method === "Fetch.enable" ? await new Promise(() => {}) : {},
+        detach,
+      });
+      let opened = 0;
+      const browser = {
+        newBrowserCDPSession: async () => {
+          opened += 1;
+          return hung;
+        },
+      };
+      const first = await fence({ browser });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await first.dispose()).toBeUndefined();
+      expect(detach).toHaveBeenCalled();
+      const second = await fence({ browser });
+      expect(opened).toBe(1);
+      expect(await second.dispose()).toBeUndefined();
+    });
+
+    it("fences the tab without waiting for a browser-level startup that never answers", async () => {
+      vi.useFakeTimers();
+      let answerEnable = () => {};
+      const enableAnswered = new Promise<void>((resolve) => {
+        answerEnable = resolve;
+      });
+      const detach = vi.fn(async () => {});
+      const browser = Object.assign(new EventEmitter(), {
+        send: async (method: string) => (method === "Fetch.enable" ? await enableAnswered : {}),
+        detach,
+      });
+      const { send, dispose } = await fence({ browserSession: browser });
+      expect(send).toHaveBeenCalledWith("Fetch.enable", expect.anything());
+      expect(await dispose()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(detach).toHaveBeenCalled();
+      answerEnable();
+    });
+
+    it("keeps a starting browser-level session for a tab fenced before the first tab closed", async () => {
+      const browser = browserSession();
+      let open = (_session: unknown) => {};
+      const opening = new Promise((resolve) => {
+        open = resolve;
+      });
+      const connection = { newBrowserCDPSession: async () => await opening };
+      const first = await fence({ browser: connection });
+      const second = await fence({
+        browser: connection,
+        standingSsrfPolicy: { dangerouslyAllowPrivateNetwork: false },
+      });
+      expect(await first.dispose()).toBeUndefined();
+      first.page.emit("close");
+      open(browser.session);
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.enable", expect.anything()),
+      );
+      expect(browser.detach).not.toHaveBeenCalled();
+      expect(await second.dispose()).toBeUndefined();
+      second.session.emit("Page.frameAttached", { frameId: "child", parentFrameId: "main" });
+      browser.session.emit("Fetch.requestPaused", document("browser", "http://127.0.0.1/denied"));
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "browser",
+          errorReason: "Aborted",
+        }),
+      );
+    });
+
+    it("hands an action's browser-level iframe document to the action's handler", async () => {
+      const browser = browserSession();
+      const seen: boolean[] = [];
+      const { session, dispose } = await fence({
+        browserSession: browser.session,
+        handleDocument: async (route, request) => {
+          seen.push(request.isTopLevel());
+          await route.abort();
+        },
+      });
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.enable", expect.anything()),
+      );
+      session.emit("Page.frameAttached", { frameId: "child", parentFrameId: "main" });
+      browser.session.emit("Fetch.requestPaused", document("browser", "http://127.0.0.1/frame"));
+      await vi.waitFor(() =>
+        expect(browser.send).toHaveBeenCalledWith("Fetch.failRequest", {
+          requestId: "browser",
+          errorReason: "Failed",
+        }),
+      );
+      expect(seen).toEqual([false]);
+      expect(await dispose()).toBeUndefined();
     });
   });
 

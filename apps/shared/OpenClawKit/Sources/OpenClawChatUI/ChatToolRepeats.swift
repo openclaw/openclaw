@@ -25,6 +25,8 @@ struct ChatToolRepeats: Equatable {
         #if os(iOS)
         // Each refusal names its own Mac and permission, so its notice never joins another attempt.
         guard item.permissionRequest == nil else { return nil }
+        // A reviewed call shows its own decision and exit status, so it never joins another attempt.
+        guard item.reviews.isEmpty else { return nil }
         #endif
         let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
         let tool = call.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -311,6 +313,7 @@ struct ChatTranscriptPresentation {
                   case let .message(input) = full.rows[row], input.id == history.messages[cut].id
             else { return nil }
             let messages = history.messages[..<cut]
+            guard !messages.contains(where: { $0.installerAutomationReceipt != nil }) else { return nil }
             self.messageCount = cut
             self.rowCount = row
             self.boundary = input.id
@@ -407,11 +410,20 @@ extension ChatTranscriptPresentation.HistorySource {
         let messages = subset ?? self.messages
         #if os(iOS)
         let refusals = self.liveRefusals
+        let reviewed = self.calls.filter { !$0.approvalReviews.isEmpty }
         let messagesWithTools = self.calls.isEmpty ? messages : ChatAssistantRunGroup.orderedParts(
             messages.map(ChatTranscriptRow.message),
             tools: self.calls).compactMap { part -> OpenClawChatMessage? in
             switch part {
-            case let .row(.message(message)): return Self.attaching(refusals, to: message)
+            case let .row(.message(recorded)):
+                var message = Self.attaching(refusals, to: recorded)
+                if !reviewed.isEmpty {
+                    message.presentationHasLiveReview = reviewed.contains { call in
+                        message.workRunID == call.runID && message.content
+                            .contains { $0.isToolCall && $0.id == call.id }
+                    }
+                }
+                return message
             case let .tool(call):
                 var block = OpenClawChatMessageContent(
                     type: "toolCall",
@@ -421,13 +433,15 @@ extension ChatTranscriptPresentation.HistorySource {
                 block.parentToolCallId = call.parentToolCallID
                 // A live refusal keeps its own place before history records the result.
                 block.details = refusals["\(call.runID ?? ""):\(call.id)"]
-                return OpenClawChatMessage(
+                var message = OpenClawChatMessage(
                     id: call.presentationID,
                     role: "assistant",
                     content: [block],
                     timestamp: call.startedAt,
                     transcriptRunID: call.runID,
                     activity: call.activity.map { [$0] })
+                message.presentationHasLiveReview = !call.approvalReviews.isEmpty
+                return message
             default: return nil
             }
         }
@@ -494,6 +508,7 @@ extension ChatTranscriptPresentation.Inputs {
             isMessageVisible: isMessageVisible)
         let inspectionRows = rows
         #if os(iOS)
+        if !self.history.searchActive { ChatMCPConnectAction.attach(to: &rows) }
         // Before folding: a line that says what picked the turn up bounds the work on each side of it.
         rows = ChatDelegatedActivity.inserting(in: rows, isVisible: isMessageVisible)
         #endif
@@ -545,6 +560,9 @@ extension ChatToolRepeats {
         _ messages: [OpenClawChatMessage],
         searchActive: Bool) -> (messages: [OpenClawChatMessage], repeats: Self)
     {
+        #if os(iOS)
+        let messages = ChatCreatedAutomations.project(messages)
+        #endif
         let merged = ChatTranscriptRow.retiringDispatchEnvelopes(in: ChatTranscriptRow.mergeToolResults(in: messages))
         #if os(iOS)
         let repeats = searchActive ? Self.none : Self.project(merged)

@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
@@ -15,12 +17,17 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   readDaemonRuntimePinForInstall: pinSnapshotMock,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -83,6 +90,16 @@ vi.mock("../../commands/daemon-install-runtime-warning.js", async (importOrigina
   ...(await importOriginal<typeof import("../../commands/daemon-install-runtime-warning.js")>()),
   emitNodeRuntimeWarning: mocks.emitNodeRuntimeWarning,
 }));
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -117,6 +134,7 @@ vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
 }));
 
 const installedCommand = () => installedPlan().programArguments;
+const launcherDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function installedPlan() {
   expect(mocks.service.install).toHaveBeenCalledOnce();
@@ -151,10 +169,7 @@ beforeEach(() => {
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("runNodeDaemonInstall", () => {
   const originalArgv = process.argv;
@@ -186,8 +201,56 @@ describe("runNodeDaemonInstall", () => {
       commands: ["fixture.read"],
     });
     mocks.isSystemdUserServiceAvailable.mockResolvedValue(true);
-    mocks.resolveSystemdUserServiceAccount.mockReturnValue("pi");
+    mocks.resolveSystemdUserServiceAccount.mockResolvedValue("pi");
     mocks.readSystemdUserLingerStatus.mockResolvedValue({ user: "pi", linger: "no" });
+  });
+
+  describe("inside a distrobox container", () => {
+    beforeEach(() => {
+      useLinuxPlatform();
+      setHostUserRuntime("shared");
+      for (const [key, value] of Object.entries(distroboxTestEnv)) {
+        vi.stubEnv(key, value);
+      }
+    });
+
+    afterEach(() => {
+      setHostUserRuntime("absent");
+    });
+
+    it("refuses a new node service before writing it", async () => {
+      await runNodeDaemonInstall({});
+
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Node install blocked: OpenClaw is running inside the distrobox container "dev-box"',
+        ),
+      );
+      expect(pinMigrationMock).not.toHaveBeenCalled();
+      expect(mocks.service.install).not.toHaveBeenCalled();
+    });
+
+    it("names the container refusal in JSON output", async () => {
+      await runNodeDaemonInstall({ json: true });
+
+      expectJson({ ok: false, result: "container-shares-host-manager" });
+      expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.service.install).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a wrapper starts it", { OPENCLAW_WRAPPER: "/home/test/.local/bin/openclaw-dev-box" }, null],
+      ["the service already exists", {}, { programArguments: ["/opt/node", "node", "run"] }],
+    ])("installs when %s", async (_case, env, existing) => {
+      for (const [key, value] of Object.entries(env)) {
+        vi.stubEnv(key, value);
+      }
+      mocks.service.readCommand.mockResolvedValue(existing);
+
+      await runNodeDaemonInstall({ force: true });
+
+      expect(installedCommand().length).toBeGreaterThan(0);
+    });
   });
 
   it.each([
@@ -256,6 +319,7 @@ describe("runNodeDaemonInstall", () => {
     [undefined, "/managed/wrapper"],
     ["", "/managed/wrapper"],
     ["/invoked/wrapper", "/managed/wrapper"],
+    ["./relative/wrapper", undefined],
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
@@ -281,6 +345,131 @@ describe("runNodeDaemonInstall", () => {
       );
     }
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      selected ? path.resolve(selected) : undefined,
+    );
+  });
+
+  const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
+  it.each([
+    ["keeps it for the same Gateway", undefined, "1", plaintextGateway, "1", undefined],
+    ["removes it for an empty value", "", "1", plaintextGateway, undefined, undefined],
+    [
+      "drops it for another host",
+      undefined,
+      "1",
+      ["--host", "other.internal", "--port", "18789", "--no-tls"],
+      undefined,
+      undefined,
+    ],
+    [
+      "drops it for another path",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path", "/old"],
+      undefined,
+      undefined,
+    ],
+    [
+      "drops it for an endpoint it cannot read",
+      undefined,
+      "1",
+      [...plaintextGateway, "--context-path=/old"],
+      undefined,
+      undefined,
+    ],
+    ["keeps an inactive value inactive", undefined, " 1", plaintextGateway, undefined, undefined],
+    [
+      "adds nothing when it was not set",
+      undefined,
+      undefined,
+      plaintextGateway,
+      undefined,
+      undefined,
+    ],
+    ["keeps it in its environment file", undefined, "1", plaintextGateway, "1", "file"],
+  ] as const)(
+    "private plaintext Gateway opt-in: %s",
+    async (_case, shell, installed, endpoint, expected, source) => {
+      vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", shell);
+      mocks.loadNodeHostConfig.mockResolvedValue({
+        gateway: { host: "gateway.internal", port: 18789, tls: false },
+      });
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [
+          NODE_RUNTIME_PATH,
+          "/opt/openclaw/dist/index.js",
+          "node",
+          "run",
+          ...endpoint,
+        ],
+        environment: installed ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installed } : {},
+        ...(source
+          ? { environmentValueSources: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: source } }
+          : {}),
+      });
+      await runNodeDaemonInstall({ force: true });
+      const plan = installedPlan();
+      expect(plan.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(expected);
+      expect(plan.environmentValueSources?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(source);
+    },
+  );
+
+  it.each([
+    ["keeps a wrapper", "wrapper", {}],
+    ["keeps a wrapper under an explicit runtime", "wrapper", { runtime: "node" as const }],
+    ["does not save a standalone build", "standalone", {}],
+    ["refuses a missing launcher", "missing", {}],
+    ["installs a chosen runtime over a missing launcher", "missing", { runtime: "node" as const }],
+    ["refuses an unidentified launcher", "bad-manifest", {}],
+    ["clears an unidentified launcher", "cleared", {}],
+    ["clears a wrapper named like a runtime", "cleared-node", {}],
+  ] as const)("%s from an earlier install", async (_case, kind, opts) => {
+    const dir = launcherDirs.make("openclaw-node-launcher-");
+    const launcher = path.join(dir, kind === "cleared-node" ? "node" : "openclaw");
+    if (kind === "standalone" || kind === "bad-manifest" || kind === "cleared") {
+      writeFileSync(
+        path.join(dir, "manifest.json"),
+        kind !== "standalone"
+          ? "{}"
+          : JSON.stringify({
+              schemaVersion: 1,
+              mode: "jit",
+              executable: { path: "openclaw" },
+              runtime: { path: "runtime" },
+              openclaw: { version: "2026.12.21" },
+              bun: { version: "1.4.4" },
+            }),
+      );
+    }
+    if (kind === "missing") {
+      vi.spyOn(fs, "stat").mockRejectedValueOnce(new Error("ENOENT"));
+    }
+    if (kind === "cleared" || kind === "cleared-node") {
+      vi.stubEnv("OPENCLAW_WRAPPER", "");
+    }
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [launcher, "node", "run", "--host", "gateway.local"],
+      environment: {},
+    });
+    await runNodeDaemonInstall({ force: true, ...opts });
+    if ((kind === "missing" && !("runtime" in opts)) || kind === "bad-manifest") {
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `starts through ${launcher}, which ${kind === "missing" ? "is no longer an executable file" : "could not be identified"}`,
+        ),
+      );
+      expect(mocks.service.install).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind !== "standalone") {
+      expect(installedCommand()[0] === launcher).toBe(kind === "wrapper");
+    }
+    expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
+      kind === "wrapper" ? launcher : undefined,
+    );
   });
 
   it.each([undefined, "fixture-secret"])(
@@ -359,6 +548,202 @@ describe("runNodeDaemonInstall", () => {
       CF_ACCESS_CLIENT_ID: "file",
       CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
     });
+  });
+
+  it.each([
+    { name: "keeps credentials the saved Gateway still references", expected: "installed" },
+    { name: "prefers credentials from the shell", shell: "rotated", expected: "rotated" },
+    { name: "drops credentials the saved Gateway no longer references", removed: true },
+    { name: "drops credentials installed for another Gateway", installedHost: "old host" },
+  ])("on reinstall $name", async ({ shell, removed, installedHost, expected }) => {
+    const env = (value?: string) => ({
+      CF_ACCESS_CLIENT_ID: value && `${value}-id`,
+      CF_ACCESS_CLIENT_SECRET: value && `${value}-secret`,
+    });
+    const ref = (id: string) => ({ source: "env", provider: "default", id });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "node",
+        "run",
+        "--host",
+        installedHost ?? "saved-gateway.local",
+        "--port",
+        "443",
+        "--tls",
+        "--display-name",
+        "--port=8443",
+      ],
+      environment: {
+        CF_ACCESS_CLIENT_ID: "installed-id",
+        CF_ACCESS_CLIENT_SECRET: "installed-secret",
+        OPENCLAW_GATEWAY_TOKEN: "stale-token",
+      },
+    });
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "saved-gateway.local",
+        port: 443,
+        tls: true,
+        ...(removed
+          ? {}
+          : {
+              cloudflareAccess: {
+                clientId: ref("CF_ACCESS_CLIENT_ID"),
+                clientSecret: ref("CF_ACCESS_CLIENT_SECRET"),
+              },
+            }),
+      },
+    });
+
+    await withEnvAsync({ ...env(shell), OPENCLAW_GATEWAY_TOKEN: undefined }, () =>
+      runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment).toMatchObject({
+      ...env(expected),
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+    });
+  });
+
+  it.each([
+    { name: "keeps the installed CA", expected: "/opt/installed.pem" },
+    { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
+    {
+      name: "drops the CA when the shell clears it",
+      ca: "",
+      expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
+    },
+    {
+      name: "keeps the installed CA over the bundle the CLI added for nvm",
+      ca: "/etc/ssl/certs/ca-certificates.crt",
+      ready: "1",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA over a Gateway egress proxy CA",
+      ca: "/state/secret-egress-proxy/gateway-1/trust-bundle.pem",
+      expected: "/opt/installed.pem",
+    },
+    {
+      name: "keeps the installed CA in its environment file",
+      source: "file" as const,
+      expected: "/opt/installed.pem",
+    },
+  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/installed.pem" },
+      ...(source ? { environmentValueSources: { NODE_EXTRA_CA_CERTS: source } } : {}),
+    });
+
+    await withEnvAsync(
+      { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
+      () => runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_EXTRA_CA_CERTS).toBe(source);
+  });
+
+  it.each([
+    { name: "keeps the installed system CA setting", expected: "1" },
+    { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
+    {
+      name: "keeps the installed system CA setting in its environment file",
+      source: "file" as const,
+      expected: "1",
+      expectedSource: "file" as const,
+    },
+    {
+      name: "leaves an empty system CA setting in its environment file alone",
+      installed: "",
+      source: "file" as const,
+      expected: "",
+    },
+  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { NODE_USE_SYSTEM_CA: installed },
+      ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
+    });
+
+    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
+
+    expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
+    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
+  });
+
+  it.each<{
+    name: string;
+    service?: Record<string, string>;
+    shell?: Record<string, string>;
+    stops?: boolean;
+    keep?: string;
+    force?: boolean;
+  }>([
+    {
+      name: "stops when only the shell has a home",
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: "reinstall the node with OPENCLAW_HOME unset",
+    },
+    {
+      name: "stops when only the service has a home",
+      service: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: `reinstall the node with OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} set`,
+    },
+    {
+      name: "stops when the service has a state directory and the shell a home",
+      service: { OPENCLAW_STATE_DIR: "a/.openclaw" },
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: `OPENCLAW_STATE_DIR=${quoteCliArg(path.resolve("a", ".openclaw"))} set and OPENCLAW_HOME unset`,
+    },
+    { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
+    {
+      name: "accepts another home with the same state directory",
+      service: { OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      shell: { OPENCLAW_HOME: "b", OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      stops: false,
+    },
+    {
+      name: "without --force leaves a loaded service alone",
+      shell: { OPENCLAW_HOME: "b" },
+      force: false,
+    },
+  ])("on reinstall $name", async ({ shell, service, stops, keep, force = true }) => {
+    const env = (values: Record<string, string> = {}): Record<string, string> =>
+      Object.fromEntries(
+        Object.entries({ HOME: "a", ...values }).map(([key, value]) => [key, path.resolve(value)]),
+      );
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: env(service),
+      managedDefinition: {
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: env(),
+      },
+    });
+
+    await withEnvAsync(
+      { OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: undefined, ...env(shell) },
+      () => runNodeDaemonInstall({ force }),
+    );
+
+    expect(mocks.service.install).toHaveBeenCalledTimes(stops === false ? 1 : 0);
+    expect(mocks.runtime.exit).toHaveBeenCalledTimes(stops ? 1 : 0);
+    if (stops) {
+      const message = mocks.runtime.error.mock.calls.join("\n");
+      expect(message).toContain(path.resolve("a", ".openclaw"));
+      expect(message).toContain(path.resolve("b", ".openclaw"));
+      expect(mocks.runtime.log.mock.calls.join("\n")).toContain(keep);
+    }
   });
 
   it.each([
@@ -455,7 +840,7 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force, json });
     const warning =
-      "Systemd lingering is disabled for pi. The node service will stop when you log out. Run: sudo loginctl enable-linger pi";
+      "Systemd lingering is disabled for pi. The node service can stop after the last login session ends. Run: sudo loginctl enable-linger pi";
     const message = force
       ? expect.stringContaining("Service command:")
       : "Node service already loaded.";
@@ -506,6 +891,14 @@ describe("runNodeDaemonStatus", () => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue(null);
     mocks.service.readRuntime.mockResolvedValue({ status: "running" });
+  });
+
+  it("keeps spaces and empty arguments distinct in the service command", async () => {
+    useLinuxPlatform();
+    const programArguments = ["node", "Build Box", ""];
+    mocks.service.readCommand.mockResolvedValue({ programArguments });
+    await runNodeDaemonStatus();
+    expect(output("log")).toContain("Command: node 'Build Box' ''");
   });
 
   it.each([

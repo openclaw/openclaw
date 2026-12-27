@@ -1,6 +1,6 @@
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { ComposerQuestionDock } from "./chat-composer-question.tsx";
 import { questionPanelIn } from "./chat-question-card.test-support.ts";
@@ -22,6 +22,54 @@ beforeEach(() => {
 afterEach(() => {
   container.remove();
   styles.remove();
+});
+
+it("keeps keyboard choices and the next question in view in a scrolling dock", async () => {
+  await page.viewport(400, 800);
+  const options = Array.from({ length: 16 }, (_, index) => ({ label: `Project ${index + 1}` }));
+  const firstPrompt = ["Which project goes first?", ...options.map(({ label }) => label)].join(
+    "\n\n",
+  );
+  const panel: QuestionPanelProps = {
+    model: {
+      requestKey: "project-review",
+      title: "Project review",
+      message: options.map(({ label }) => label + " is ready for review.").join("\n\n"),
+      questions: [
+        { questionId: "first", header: "First", question: firstPrompt, options },
+        { questionId: "second", header: "Second", question: "Which project goes next?", options },
+      ],
+      collapsed: false,
+      disabled: false,
+      drafts: new Map(),
+    },
+    onSubmit: vi.fn(),
+  };
+  mountSolid(() => createComponent(ComposerQuestionDock, { panel }), { container });
+  const host = await questionPanelIn(container);
+  const group = host.querySelector<HTMLElement>('[role="group"]')!;
+  const expectInView = (element: Element) => {
+    const bounds = group.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
+    expect.soft(rect.top).toBeGreaterThanOrEqual(bounds.top);
+    expect.soft(rect.bottom).toBeLessThanOrEqual(bounds.bottom);
+  };
+  const radios = host.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  const last = radios[radios.length - 1]!;
+  radios[0]!.focus();
+  await userEvent.keyboard("{End}");
+  expect(document.activeElement).toBe(last);
+  expect(last.getAttribute("aria-checked")).toBe("true");
+  expectInView(last);
+  await page.getByRole("button", { name: "Next" }).click();
+  const prompt = host.querySelector(".chat-question-panel__prompt")!;
+  expect(prompt.textContent?.trim()).toBe("Which project goes next?");
+  expectInView(prompt);
+  await page.getByRole("button", { name: "Back" }).click();
+  const opening = host.querySelector(".chat-question-panel__prompt p")!;
+  expect(opening.textContent).toBe("Which project goes first?");
+  expectInView(opening);
+  expect(panel.onSubmit).not.toHaveBeenCalled();
 });
 
 it.each([320, 400, 440, 480])(

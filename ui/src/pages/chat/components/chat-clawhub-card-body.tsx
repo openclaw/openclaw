@@ -328,9 +328,13 @@ export function ChatClawHubCardBody(
               author: detail.owner?.handle ?? undefined,
               pluginId: undefined,
               description: detail.skill.summary ?? undefined,
-              official: detail.skill.isOfficial === true,
+              official:
+                detail.skill.isOfficial ??
+                (card.official &&
+                  detail.registry === card.registry &&
+                  detail.installRef === card.skillRef),
               installed,
-              canInstall: detail.skill.isOfficial === true && !installed,
+              canInstall: !installed,
               restricted: false,
               disabled: false,
             };
@@ -491,10 +495,15 @@ export function ChatClawHubCardBody(
     }
   }
   const statusLabel = () => {
-    if (installing()) {
-      return t("chat.clawhub.installing");
-    }
     const progress = installProgress();
+    if (progress && progress.finishedAt === undefined) {
+      const activity =
+        progress.activities.findLast((step) => step.status === "started") ??
+        progress.activities.at(-1);
+      return activity
+        ? t(`pluginsPage.installProgress.${activity.stage}.${activity.status}`)
+        : t("chat.clawhub.installing");
+    }
     if (progress?.failure) {
       return progress.retry?.kind === "install"
         ? t("chat.clawhub.installFailed")
@@ -734,14 +743,19 @@ export function ChatClawHubCardBody(
                           </Show>
                           <Show
                             when={
-                              signedInPluginId() &&
+                              readyStatus()?.kind === "plugin" &&
+                              readyStatus()?.installed &&
+                              !readyStatus()?.disabled &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
                               !installProgress()?.failure
                             }
                           >
-                            <Icon name="check" style={{ width: "16px", height: "16px" }} />
+                            <Icon
+                              name="check"
+                              style={{ width: "16px", height: "16px", color: "var(--ok)" }}
+                            />
                           </Show>
                           <span class="text-ellipsis" title={statusLabel()}>
                             {statusLabel()}

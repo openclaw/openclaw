@@ -12,11 +12,15 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     "api_key_rejected",
     "api_key_expired",
     "free_tier_client_restricted",
+    "gateway_credential_missing",
+    "gateway_provider_not_in_session",
   ]) {
     const cause = readRunFailureCause({ provider: "fixture", providerErrorCode: code });
     expect(cause).toEqual({ provider: "fixture", code });
     expect(readRunFailureCause(cause)).toEqual(cause);
   }
+  const mixed = { provider: "p", code: "api_key_expired", providerErrorCode: "api_key_rejected" };
+  expect(readRunFailureCause(mixed)?.code).toBe("api_key_rejected");
   expect(
     readRunFailureCause({
       provider: "fixture",
@@ -24,7 +28,12 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
       failoverReason: "rate_limit",
       rateLimitResetAt: 9e15,
       providerErrorCode: "private-provider-code",
+      providerRuntimeFailureKind: "private-runtime-detail",
+      httpStatus: Number.POSITIVE_INFINITY,
     }),
+  ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
+  expect(
+    readRunFailureCause({ provider: "fixture", failoverReason: "rate_limit", httpStatus: 429 }),
   ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
   expect(
     readRunFailureCause({
@@ -115,6 +124,24 @@ describe("desktop failure detail", () => {
   });
 });
 
+it("preserves HTTP and access-error precedence over connection diagnostics", () => {
+  const facts = { failoverReason: "timeout", providerRuntimeFailureKind: "connection" };
+  for (const httpStatus of [502, 504]) {
+    const observation = { ...facts, provider: "fixture", httpStatus };
+    const cause = readRunFailureCause(observation);
+    expect(cause?.httpStatus).toBe(httpStatus);
+    expect(readProviderRunFailurePresentation(observation)?.title).toBe(
+      "The AI service is having trouble.",
+    );
+    expect(readProviderRunFailurePresentation(cause)?.title).toBe(
+      "The AI service is having trouble.",
+    );
+  }
+  expect(readProviderRunFailurePresentation({ ...facts, code: "api_key_rejected" })?.title).toBe(
+    "API key rejected",
+  );
+});
+
 it("keeps guidance for a model that was not found without a callable picker", () => {
   expect(readProviderRunFailurePresentation({ failoverReason: "model_not_found" })).toMatchObject({
     description: expect.stringContaining("Choose another model"),
@@ -200,6 +227,24 @@ describe("provider notice presentation", () => {
         title: "API key rejected",
         description: "Check or replace the key OpenClaw uses.",
         recoveries: ["open_models"],
+      },
+    ],
+    [
+      { code: "gateway_provider_not_in_session", failoverReason: "auth" },
+      {
+        title: "Provider outside this session",
+        description:
+          "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+        recoveries: ["retry"],
+      },
+    ],
+    [
+      { code: "gateway_credential_missing", failoverReason: "auth" },
+      {
+        title: "Credentials not found",
+        description:
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        recoveries: ["retry"],
       },
     ],
     [

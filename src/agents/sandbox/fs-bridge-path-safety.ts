@@ -5,6 +5,7 @@ import { openRootFile, type RootFileOpenResult } from "../../infra/boundary-file
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { assertNotOpenClawIdKey } from "../openclaw-id-key-path.js";
 import type { SandboxFsMount } from "./fs-bridge.types.js";
 import { resolveSandboxFsMount, type SandboxResolvedFsPath } from "./fs-paths.js";
 import {
@@ -233,6 +234,7 @@ export class SandboxFsPathGuard {
         `Sandbox path escapes allowed mounts; cannot ${action}: ${resolved.containerPath}`,
       );
     }
+    assertNotOpenClawIdKey(resolved.canonicalHostPath);
     return {
       target: {
         ...target,
@@ -277,6 +279,12 @@ export class SandboxFsPathGuard {
       signal: options.signal,
     });
     const canonicalMount = this.resolveRequiredMount(canonicalContainerPath, options.action);
+    assertNotOpenClawIdKey(
+      path.resolve(
+        canonicalMount.canonicalHostRoot,
+        path.posix.relative(canonicalMount.containerRoot, canonicalContainerPath),
+      ),
+    );
     if (
       options.requireWritable === "subtree" &&
       this.containerOnlyMounts.some((mask) =>
@@ -400,19 +408,6 @@ export class SandboxFsPathGuard {
     return anchoredTarget.canonicalParentPath === "/"
       ? `/${anchoredTarget.basename}`
       : `${anchoredTarget.canonicalParentPath}/${anchoredTarget.basename}`;
-  }
-
-  async resolveAnchoredPinnedDirectoryEntry(
-    target: SandboxResolvedFsPath,
-    action: string,
-    signal?: AbortSignal,
-  ): Promise<PinnedSandboxDirectoryEntry> {
-    const containerPath = await this.resolveCanonicalContainerPath({
-      containerPath: target.containerPath,
-      allowFinalSymlinkForUnlink: false,
-      signal,
-    });
-    return this.resolvePinnedDirectoryEntry({ ...target, containerPath }, action);
   }
 
   resolvePinnedDirectoryEntry(
