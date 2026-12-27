@@ -803,17 +803,19 @@ export async function prepareModelsListResult({
           preparedRecordingCatalog.set(result.models, {
             projector,
             params: projectorParams,
-            project({ id, name, provider }, runtime, native, owner = projector) {
+            project({ id, name, provider }, preferred, native, owner = projector) {
               const rows = snapshotEntries.filter((m) => m.id === id && m.provider === provider);
-              const donor = rows[0] ?? { id, name, provider };
-              const variants = preparedCatalog.variantsOf(donor) ?? rows;
-              const read = owner.prepareRuntimeVariant(donor, runtime, variants, native);
+              const row = rows[0] ?? { id, name, provider };
+              const variants = preparedCatalog.variantsOf(row) ?? rows;
+              const present =
+                owner === projector ? projectPublic : createPublicProjector(owner, catalog);
+              const base = () => present(row, owner.evaluateEntry(row, variants)).agentRuntime?.id;
+              const runtime = preferred === "auto" ? (base() ?? "openclaw") : preferred;
+              const read = owner.prepareRuntimeVariant(row, runtime, variants, native);
               const { entry, evaluation: auth, sourceEntry: route } = read();
               const verified = !native || route.nativeRuntime === runtime;
               const ids =
                 verified && owner.runtimeChoices(route, native ? [route] : variants, "compatible");
-              const present =
-                owner === projector ? projectPublic : createPublicProjector(owner, catalog);
               return ids && ids.includes(runtime) ? present(entry, auth, runtime) : undefined;
             },
           });

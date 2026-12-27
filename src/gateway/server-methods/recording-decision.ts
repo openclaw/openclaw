@@ -142,15 +142,15 @@ export function recordingDecision(input: {
         ? { cfg, provider }
         : undefined,
     );
-  const select = (ref: typeof requested, account = facts?.projector) => {
+  const select = (ref: typeof requested, owner = facts?.projector) => {
     const direct = findSelectedCatalogEntry({ catalog: catalog.models, ...ref });
-    const cli = !direct && account?.cliRuntimeBindings.find((b) => b.runtime === ref.provider);
+    const cli = !direct && owner?.cliRuntimeBindings.find((b) => b.runtime === ref.provider);
     const row = cli ? findModelInCatalog(catalog.models, cli.provider, ref.model) : direct;
-    const runtime = cli ? cli.runtime : (runtimeFor(ref.provider, ref.model) ?? "auto");
-    const named = account !== facts?.projector;
+    const preferred = cli ? cli.runtime : runtimeFor(ref.provider, ref.model);
+    const runtime = preferred && !isDefaultAgentRuntimeId(preferred) ? preferred : "auto";
+    const named = owner !== facts?.projector;
     const offered = named || nativeAuth ? undefined : row;
-    const auto = isDefaultAgentRuntimeId(runtime);
-    if (!row || (!named && auto) || offered?.agentRuntime?.id === runtime) {
+    if (!row || (!named && runtime === "auto") || offered?.agentRuntime?.id === runtime) {
       return offered;
     }
     const match = offered?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
@@ -158,8 +158,7 @@ export function recordingDecision(input: {
       const { id, provider, name, alias, tags, providerName, providerIcon } = row;
       return { id, provider, name, alias, tags, providerName, providerIcon, ...match };
     }
-    const id = auto ? (row.agentRuntime?.id ?? "openclaw") : runtime;
-    const choice = (named || (session && !cli)) && facts?.project(row, id, nativeAuth, account);
+    const choice = (named || (session && !cli)) && facts?.project(row, runtime, nativeAuth, owner);
     return choice ? input.present(choice) : undefined;
   };
   if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {

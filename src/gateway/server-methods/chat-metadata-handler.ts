@@ -232,10 +232,9 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
       throw error;
     }
   },
-  (error, { req, respond, params }) => {
+  (error, { req, respond, params: { mode } }) => {
     const busy = error instanceof ChatMetadataStartingError;
-    const composer = params.mode === "composer";
-    if (busy || (composer && runtime.isPreparedModelRuntimeMissingOwnerError(error))) {
+    if (busy || (mode === "composer" && runtime.isPreparedModelRuntimeMissingOwnerError(error))) {
       respond(
         false,
         undefined,
