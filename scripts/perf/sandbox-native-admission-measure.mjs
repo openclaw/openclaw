@@ -54,8 +54,8 @@ const { values } = parseArgs({
     "sandbox-image": { type: "string", default: "localhost/openclaw-sandbox:trixie-slim" },
     output: { type: "string" },
     retain: { type: "boolean", default: false },
-    "overlap-only": { type: "boolean", default: false },
-    "legacy-source": { type: "string" },
+    "upgrade-only": { type: "boolean", default: false },
+    "shared-upgrade": { type: "boolean", default: false },
   },
 });
 assert.equal(process.platform, "linux");
@@ -63,7 +63,7 @@ assert(["docker", "podman"].includes(values.backend));
 assert(["legacy", "current"].includes(values.layout));
 const backend = values.backend;
 const fixtureArm = values.layout === "current" ? "after" : "stable";
-assert(!values["legacy-source"] || (backend === "podman" && values.layout === "legacy"));
+assert(!values["shared-upgrade"] || values.layout === "legacy");
 let dockerHost = process.env.DOCKER_HOST;
 if (backend === "docker") {
   dockerHost = `unix://${await resolveSandboxBenchmarkDockerSocket(dockerHost)}`;
@@ -84,8 +84,8 @@ const entries = number("entries");
 const repetitions = number("repetitions");
 assert(managed <= count && entries >= count);
 assert(
-  !values["overlap-only"] || values["legacy-source"],
-  "Overlap proof requires --legacy-source",
+  !values["upgrade-only"] || values["shared-upgrade"],
+  "Upgrade-only proof requires --shared-upgrade",
 );
 const output = path.resolve(values.output);
 assert(!existsSync(output));
@@ -531,6 +531,21 @@ const dockerOrphanChecks = (rows) =>
       row.code === 0 &&
       row.args.some((arg) => arg.startsWith("label=openclaw.streamStore=")),
   ).length;
+async function measuredFiles(sessionKey, expected) {
+  const startedAtMs = Date.now();
+  const began = performance.now();
+  const response = await rpc("sessions.files.get", {
+    sessionKey,
+    path: path.basename(workspaceMarker(expected)),
+  });
+  const ms = performance.now() - began;
+  const finishedAtMs = Date.now();
+  assert.equal(response.file.content, expected.sessionKey);
+  if (expected.workspaceSource !== "managed-worktree") {
+    assert.equal(response.root, expected.workspaceDir);
+  }
+  return { startedAtMs, finishedAtMs, ms };
+}
 async function measured(name, sessionKey, expected) {
   await connect();
   const beforeResources = cpuClock && (await gatewayResources());
@@ -672,15 +687,9 @@ async function assertPreserved(saved, retainedIds = []) {
     const row = rows.find((x) => x.containerName === old.name);
     assert(row, "Private runtime registration disappeared");
     assertSandboxUpgradeRegistration(row, old);
-    if (old.workspaceSource === "managed-worktree") {
-      const marker = workspaceMarker(old);
-      assert((await fs.lstat(marker)).isFile(), "Managed workspace marker changed type");
-      assert.equal(
-        await fs.readFile(marker, "utf8"),
-        old.sessionKey,
-        "Managed workspace file changed",
-      );
-    }
+    const marker = workspaceMarker(old);
+    assert((await fs.lstat(marker)).isFile(), "Workspace marker changed type");
+    assert.equal(await fs.readFile(marker, "utf8"), old.sessionKey, "Workspace file changed");
   }
   assert.equal(
     commands().filter((x) => x.operation === "export").length,
@@ -833,10 +842,7 @@ try {
   for (const row of rows) {
     const c = inspect(row.containerName);
     owned.add(c.Id);
-    assert.equal(
-      c.Config.Labels["openclaw.sharedWorkspaceCutover"],
-      values.layout === "current" ? "1" : undefined,
-    );
+    assert.equal(c.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
     saved.push({
       ...row,
       id: c.Id,
@@ -847,12 +853,9 @@ try {
   const managedRows = saved.filter((row) => row.workspaceSource === "managed-worktree");
   assert.equal(managedRows.length, managed);
   const dataRoot = await fs.realpath(data);
-  for (const row of managedRows) {
+  for (const row of saved) {
     const workspace = await fs.realpath(row.workspaceDir);
-    assert(
-      workspace.startsWith(`${dataRoot}${path.sep}`),
-      "Managed workspace escaped the test state",
-    );
+    assert(workspace.startsWith(`${dataRoot}${path.sep}`), "Workspace escaped the test state");
     await fs.writeFile(workspaceMarker(row), row.sessionKey, { flag: "wx" });
   }
   const runtimeFor = (sessionKey) => {
@@ -896,7 +899,7 @@ try {
     managedEntries: (await fs.readdir(path.join(data, "state", "sandboxes"))).length,
     running: saved.filter((x) => x.running).length,
   });
-  if (!values["overlap-only"]) {
+  if (!values["upgrade-only"]) {
     cpuClockReader = spawn(
       "python3",
       [
@@ -932,12 +935,12 @@ for line in sys.stdin:
     ...inactive.map((row) => row.lastUsedAtMs + SANDBOX_IDLE_STOP_MS + 1),
   );
   const requireIdleWork =
-    !values["overlap-only"] &&
+    !values["upgrade-only"] &&
     pairs > 1 &&
     getSandboxIdleEligibleNames(inactive, lastInactiveDeadline).length >
       SANDBOX_MAX_IDLE_STOPS_PER_PASS;
   let excludedPairs = 0;
-  for (let sample = requireIdleWork ? -1 : 0; sample < (values["overlap-only"] ? 0 : pairs);) {
+  for (let sample = requireIdleWork ? -1 : 0; sample < (values["upgrade-only"] ? 0 : pairs);) {
     const contention = sample < 0;
     if (contention) {
       await delay(Math.max(0, lastInactiveDeadline - Date.now()));
@@ -970,10 +973,17 @@ for line in sys.stdin:
       const startupEngineWaitMs = performance.now() - startupEngineWait;
       await connect();
       const measurementReadyMs = performance.now() - startedAt;
+      const filesKey = key(managed < count ? managed : 0);
+      const filesRuntime = runtimeFor(filesKey);
+      const firstFiles = !contention && (await measuredFiles(filesKey, filesRuntime));
       const first = await measured("first", key(0), runtimeFor(key(0)));
+      const warmFiles = [];
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
+        if (!contention) {
+          warmFiles.push(await measuredFiles(filesKey, filesRuntime));
+        }
       }
       const load = os.loadavg();
       await stop(gateway, true);
@@ -1012,6 +1022,10 @@ for line in sys.stdin:
         measurementReadyMs,
         readyResources,
         startupEngineWaitMs,
+        ...(firstFiles && {
+          firstFiles: withSandboxChatEngineActivity(firstFiles, allCommands),
+          warmFiles: warmFiles.map((files) => withSandboxChatEngineActivity(files, allCommands)),
+        }),
         first: withSandboxChatEngineActivity(first, allCommands),
         warm: warm.map((chat) => withSandboxChatEngineActivity(chat, allCommands)),
         allCounts: counts(allCommands),
@@ -1072,117 +1086,134 @@ for line in sys.stdin:
     samples.every((row) => !row.idleEligible.length && !row.idleSettled.length),
     "Ordinary chat comparisons include idle pruning",
   );
-  if (values["legacy-source"]) {
+  if (values["shared-upgrade"]) {
+    assert(managed < count, "Shared upgrade proof needs a private standalone workspace");
     await reset(saved);
-    const legacySource = path.resolve(values["legacy-source"]);
-    const original = runtimeFor(key(0));
+    const privateRuntime = runtimeFor(key(managed));
+    const legacyRoot = path.join(data, "state", "sandboxes");
+    assert.equal(path.dirname(privateRuntime.workspaceDir), legacyRoot);
+    const privateMarker = randomUUID();
+    const privateFile = path.join(privateRuntime.workspaceDir, "private-upgrade-marker.txt");
+    await fs.writeFile(privateFile, privateMarker, { flag: "wx" });
+    await fs.writeFile(path.join(legacyRoot, "shared-upgrade-marker.txt"), "previous shared work", {
+      flag: "wx",
+    });
+    config.agents.entries.shared = {
+      workspace: path.join(data, "workspace-shared"),
+      sandbox: { scope: "shared" },
+    };
+    await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
+    const sharedKey = "agent:shared:dashboard:shared-upgrade";
+    await start("stable", "shared-upgrade-stable");
+    await rpc("sessions.create", { key: sharedKey, agentId: "shared", worktree: false });
+    await verifyTurn(sharedKey, await turn(sharedKey));
+    const previous = (await list()).find((row) => row.sessionKey === "shared");
+    assert(previous, "Published stable did not create a shared runtime");
+    const previousContainer = inspect(previous.containerName);
+    const id = previousContainer.Id;
+    owned.add(id);
+    assert.equal(previousContainer.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
     assert.equal(
-      run("git", ["-C", legacySource, "rev-parse", "HEAD"]).trim(),
-      packages.before.identity.commit,
+      previousContainer.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
+      legacyRoot,
     );
-    assert.equal(
-      run("git", ["-C", legacySource, "status", "--porcelain", "--untracked-files=all"]).trim(),
-      "",
-      "Legacy source must be a clean pinned checkout",
-    );
-    const fixture = json(
-      run(
-        process.execPath,
-        [
-          "--import",
-          path.join(legacySource, "scripts/tsx.mjs"),
-          fileURLToPath(new URL("./sandbox-native-overlap-fixture.mjs", import.meta.url)),
-          legacySource,
-          packages.before.identity.commit,
-          original.name,
-        ],
-        { cwd: legacySource },
-      ),
-    );
-    owned.add(fixture.id);
-    const overlapping = inspect(fixture.id);
-    assert.equal(overlapping.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
-    assert.equal(
-      overlapping.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
-      original.workspaceDir,
-    );
-    assert.equal(overlapping.HostConfig.ReadonlyRootfs, false);
+    assert.equal(previousContainer.HostConfig.ReadonlyRootfs, false);
+    const containerPrivateFile = `/workspace/${path.relative(legacyRoot, privateFile)}`;
+    assert.equal(engine(["exec", id, "cat", containerPrivateFile]), privateMarker);
     const marker = randomUUID();
     const markerPath = "/opt/native-admission-retained-marker";
-    assert(
-      !overlapping.Mounts.some(
-        (mount) =>
-          markerPath === mount.Destination ||
-          markerPath.startsWith(`${mount.Destination.replace(/\/$/u, "")}/`),
-      ),
-      "Preservation marker must be in the writable layer",
-    );
     engine([
       "exec",
       "--user",
       "0:0",
-      fixture.id,
+      id,
       "sh",
       "-c",
       'printf %s "$1" > /opt/native-admission-retained-marker',
       "fixture",
       marker,
     ]);
-    engine(["stop", "--time", "2", fixture.id]);
-    const stoppedMarker = path.join(proof, "stopped-layer-marker");
-    engine(["cp", `${fixture.id}:${markerPath}`, stoppedMarker]);
-    assert.equal(await fs.readFile(stoppedMarker, "utf8"), marker);
-    engine(["start", fixture.id]);
-    assert.equal(inspect(fixture.id).State.Running, true);
+    await stop(gateway, true);
+    if (!inspect(id).State.Running) {
+      engine(["start", id]);
+    }
     await fs.writeFile(path.join(proof, "commands.jsonl"), "");
     await fs.writeFile(path.join(proof, "measure"), "");
-    await start("after", "overlap-after");
-    const first = await measured("overlap-first", key(0), original);
-    const assertRetained = (registrations) => {
-      const retired = inspect(fixture.id);
-      assert.equal(retired.State.Running, false);
-      assert.equal(retired.HostConfig.RestartPolicy.Name, "no");
-      assert.notEqual(retired.Name, overlapping.Name);
-      assert(!registrations.some((row) => row.containerName === fixture.created.containerName));
-    };
-    assertRetained(await list());
+    await start("after", "shared-upgrade-after");
+    const opened = await rpc("sessions.files.list", { sessionKey: sharedKey });
+    const nextRoot = path.join(legacyRoot, "shared-a4d26868");
+    assert.equal(opened.root, nextRoot);
+    assert(!JSON.stringify(opened).includes("shared-upgrade-marker.txt"));
+    assert(!JSON.stringify(opened).includes("private-upgrade-marker.txt"));
+    const retained = inspect(id);
+    assert.equal(retained.State.Running, false);
+    assert.equal(retained.HostConfig.RestartPolicy.Name, "no");
+    assert.equal(retained.Name, previousContainer.Name);
+    assert((await list()).some((row) => row.containerName === previous.containerName));
     assert(
       commands().some(
         (command) =>
           command.trace === gatewayTrace &&
           command.operation === "stop" &&
-          command.args.includes(fixture.id),
+          command.args.includes(id),
       ),
       "Candidate did not stop the running legacy generation",
     );
+    const original = runtimeFor(key(0));
+    const first = await measured("shared-upgrade-first", key(0), original);
     const offset = commands().filter((command) => command.trace === gatewayTrace).length;
-    const warm = await measured("overlap-warm", key(0), original);
+    const warm = await measured("shared-upgrade-warm", key(0), original);
+    await verifyTurn(sharedKey, await turn(sharedKey));
+    const replacement = (await list()).find(
+      (row) => row.sessionKey === "shared" && row.containerName !== previous.containerName,
+    );
+    assert(replacement, "The upgraded Gateway did not allocate a new shared runtime");
+    const current = inspect(replacement.containerName);
+    owned.add(current.Id);
+    assert.equal(current.Config.Labels["openclaw.sharedWorkspaceCutover"], "1");
+    assert.equal(
+      current.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
+      nextRoot,
+    );
+    engine(["exec", current.Id, "test", "!", "-e", containerPrivateFile]);
+    await fs.copyFile(
+      path.join(legacyRoot, "shared-upgrade-marker.txt"),
+      path.join(nextRoot, "shared-upgrade-marker.txt"),
+    );
+    const restored = await rpc("sessions.files.get", {
+      sessionKey: sharedKey,
+      path: "shared-upgrade-marker.txt",
+    });
+    assert.equal(restored.file.content, "previous shared work");
+    assert.equal(await fs.readFile(privateFile, "utf8"), privateMarker);
+    assert.equal(
+      await fs.readFile(path.join(legacyRoot, "shared-upgrade-marker.txt"), "utf8"),
+      "previous shared work",
+    );
     await stop(gateway, true);
     const allCommands = commands().filter((command) => command.trace === gatewayTrace);
     assert(
       !allCommands
         .slice(offset)
-        .some((command) => command.operation === "inspect" && command.args.includes(fixture.id)),
-      "Completed retained generation was re-inspected",
+        .some((command) => command.operation === "inspect" && command.args.includes(id)),
+      "The Gateway re-inspected the retired runtime after admission",
     );
     await fs.rm(path.join(proof, "measure"));
-    assertRetained(await assertPreserved(saved, [fixture.id]));
+    await assertPreserved(saved, [id, current.Id]);
     const recovered = path.join(proof, "retained-marker");
-    engine(["cp", `${fixture.id}:${markerPath}`, recovered]);
+    engine(["cp", `${id}:${markerPath}`, recovered]);
     assert.equal(await fs.readFile(recovered, "utf8"), marker);
     await record({
-      type: "overlap",
-      sourceCommit: fixture.sourceCommit,
-      sameWorkspace: true,
-      distinctOwners: true,
-      distinctConfigHashes: true,
+      type: "shared-upgrade",
+      publishedStable: values.stable,
+      previousReadPrivate: true,
+      replacementCannotReadPrivate: true,
       retained: true,
       writableLayerPreserved: true,
+      sharedRestoreOpened: true,
       retirement: allCommands
         .filter(
-          (command) =>
-            command.args.includes(fixture.id) &&
-            ["update", "stop", "rename"].includes(command.operation),
+          (command) => command.args.includes(id) && ["update", "stop"].includes(command.operation),
         )
         .map(({ operation, ms }) => ({ operation, ms })),
       first: withSandboxChatEngineActivity(first, allCommands),
@@ -1196,6 +1227,10 @@ for line in sys.stdin:
     summary[arm] = {
       readyMs: stats(a.map((x) => x.readyMs)),
       measurementReadyMs: stats(a.map((x) => x.measurementReadyMs)),
+      firstFilesMs: stats(a.map((x) => x.firstFiles.ms)),
+      warmFilesMs: stats(a.flatMap((x) => x.warmFiles.map((y) => y.ms))),
+      firstFilesEngineMs: stats(a.map((x) => x.firstFiles.engineMs)),
+      warmFilesEngineMs: stats(a.flatMap((x) => x.warmFiles.map((y) => y.engineMs))),
       firstMs: stats(a.map((x) => x.first.ms)),
       warmMs: stats(a.flatMap((x) => x.warm.map((y) => y.ms))),
       readyProcessCpuMs: stats(a.map((x) => x.readyResources.processCpuMs)),
@@ -1219,6 +1254,12 @@ for line in sys.stdin:
     for (const operation of operations) {
       const name = operation[0].toUpperCase() + operation.slice(1);
       summary[arm][`all${name}Calls`] = stats(a.map((x) => x.allCounts[operation] ?? 0));
+      summary[arm][`firstFiles${name}Calls`] = stats(
+        a.map((x) => x.firstFiles.counts[operation] ?? 0),
+      );
+      summary[arm][`warmFiles${name}Calls`] = stats(
+        a.flatMap((x) => x.warmFiles.map((y) => y.counts[operation] ?? 0)),
+      );
       if (operation === "inspect") {
         continue;
       }

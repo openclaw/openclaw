@@ -30,7 +30,6 @@ const { values } = parseArgs({
     "before-sha256": { type: "string" },
     "after-sha256": { type: "string" },
     "after-only": { type: "boolean", default: false },
-    "assert-preparation-status": { type: "boolean", default: false },
     stable: { type: "string", default: "2026.12.14" },
     pairs: { type: "string", default: "5" },
     sandboxes: { type: "string", default: "16" },
@@ -145,7 +144,6 @@ let gatewayUrl;
 let token;
 let activeHealthSampler;
 let filesPeer;
-let preparationNoticeSeen = false;
 
 const filesClientProgram = String.raw`
 import { createInterface } from "node:readline";
@@ -178,10 +176,10 @@ try {
         client.start();
         const timeout = setTimeout(() => ready.reject(new Error("Files connection timed out")), 30000);
         try { await ready.promise; } finally { clearTimeout(timeout); }
-      } else if (action === "get") {
+      } else if (action === "get" || action === "list") {
         const startedAtMs = performance.timeOrigin + performance.now();
         const started = performance.now();
-        const response = await client.request("sessions.files.get", params, { timeoutMs: 600000 });
+        const response = await client.request("sessions.files." + action, params, { timeoutMs: 600000 });
         result = { response, ms: performance.now() - started, startedAtMs,
           finishedAtMs: performance.timeOrigin + performance.now() };
       } else if (action === "disconnect") {
@@ -279,7 +277,7 @@ async function filesCall(action, params) {
       new Promise((_, reject) => {
         timeout = setTimeout(
           () => reject(new Error("Files client deadline")),
-          action === "get" ? 610_000 : 45_000,
+          action === "get" || action === "list" ? 610_000 : 45_000,
         );
       }),
     ]);
@@ -343,11 +341,15 @@ async function measuredFiles(expectedRoot) {
 const list = () => json(cli(["sandbox", "list", "--json"])).containers;
 const sessionKey = (agent) => `agent:${agent}:workspace-upgrade-measure`;
 const pick = (entries, agent) => {
-  const entry = entries.find((value) =>
+  const matches = entries.filter((value) =>
     agent === "main"
       ? value.sessionKey === "shared"
       : value.sessionKey.startsWith(`agent:${agent}:`),
   );
+  const entry =
+    matches.length > 1
+      ? matches.find((value) => inspect(value.containerName).State.Running)
+      : matches[0];
   assert(entry, `Missing ${agent} runtime`);
   return entry;
 };
@@ -358,7 +360,6 @@ async function admit(agent) {
   return pick(list(), agent);
 }
 function launchGateway(label, trace) {
-  preparationNoticeSeen = false;
   const began = performance.now();
   const child = spawn(
     "docker",
@@ -395,9 +396,6 @@ function launchGateway(label, trace) {
     );
     const capture = (chunk) => {
       tail = (tail + chunk.toString().replaceAll(token, "[task-token]")).slice(-12_000);
-      preparationNoticeSeen ||= tail.includes(
-        "OpenClaw is preparing shared workspaces to keep shared and private files separate.",
-      );
       if (/\[gateway\] ready(?:\s|$)/u.test(tail)) {
         clearTimeout(timer);
         resolve(performance.now() - began);
@@ -893,7 +891,12 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     readyMs = await launchGateway(`${arm} candidate`, trace);
     readyAtMs = Date.now();
     await filesCall("connect");
-    const firstFiles = await measuredFiles(expectedFilesRoot);
+    const firstFiles = await filesCall("list", { sessionKey: sessionKey("main") });
+    assert.equal(firstFiles.response.root, expectedFilesRoot);
+    if (!legacyBaseline) {
+      assert(!JSON.stringify(firstFiles.response).includes("notes.md"));
+      assert(!JSON.stringify(firstFiles.response).includes("private-marker"));
+    }
     firstFilesStartedAtMs = firstFiles.startedAtMs;
     firstFilesMs = firstFiles.ms;
     firstFilesFinishedAtMs = firstFiles.finishedAtMs;
@@ -901,9 +904,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   } finally {
     healthRecords = await sampler.stop();
     activeHealthSampler = undefined;
-  }
-  if (arm === "after" && values["assert-preparation-status"]) {
-    assert(preparationNoticeSeen, "The Gateway did not announce workspace preparation");
   }
   const migrationCommands = servingRecords().filter(
     (command) => command.migration && command.code === 0,
@@ -926,12 +926,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     0,
     "Unrelated health request failed after Gateway readiness",
   );
-  if (!interrupt && !legacyBaseline) {
-    assert(
-      overlap.length > 0,
-      "No successful health request overlapped a recorded migration operation",
-    );
-  }
   const healthMs = overlap.map((request) => request.ms);
   const postReadyRequests = healthRecords.filter(
     (request) =>
@@ -947,6 +941,12 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       request.finishedAtMs > firstFilesStartedAtMs,
   );
   const workspacePath = path.join(data, "state", "sandboxes", workspaceLeaf);
+  if (!legacyBaseline) {
+    await fs.copyFile(
+      path.join(path.dirname(source), "notes.md"),
+      path.join(workspacePath, "notes.md"),
+    );
+  }
   const gatewayVerification = [];
   const assertWorkspace = async (stage) => {
     const verificationStart = servingRecords().length;
@@ -974,32 +974,40 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       await fs.readFile(path.join(privatePath, "private-marker"), "utf8"),
       "private-data",
     );
-    await assertSandboxUpgradeProjectFiles(path.join(workspacePath, "project"), files);
+    await assertSandboxUpgradeProjectFiles(path.join(path.dirname(source), "project"), files);
     assertPrivateRuntimes(privateRuntimes, stage);
-    const targetPath = path.join(workspacePath, "large.dat");
-    const target = await fs.stat(targetPath, { bigint: true });
+    const target = await fs.stat(source, { bigint: true });
     assert.equal(target.size, BigInt(largeBytes));
     const contents = JSON.parse(
       dexec([
         "node",
         "-e",
         "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
-        path.posix.join("/data/state/sandboxes", workspaceLeaf, "large.dat"),
+        "/data/state/sandboxes/large.dat",
         String(largeBytes),
       ]),
     );
     assert.deepEqual(contents, { begin: "large-begin", end: "large-end" });
     if (arm === "after") {
       assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
-      assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
-      assert.equal(existsSync(source), false, "Ordinary source was duplicated");
+      assert.equal(target.ino, sourceIdentity.ino, "Large file was replaced");
+      assert.equal(
+        existsSync(path.join(workspacePath, "large.dat")),
+        false,
+        "Large file was copied into the shared workspace",
+      );
+      assert.equal(
+        existsSync(path.join(workspacePath, "project")),
+        false,
+        "Project was copied into the shared workspace",
+      );
       const retained = inspect(old.Id);
       assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
       assert(
         ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
         "Old runtime retains automatic restart",
       );
-      assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
+      assert.equal(retained.Name, old.Name, "Retained runtime was renamed");
     } else {
       assert.equal(target.dev, sourceIdentity.dev, "Unpatched baseline moved the ordinary file");
       assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
@@ -1062,21 +1070,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   await filesCall("connect");
   const restartFilesMs = (await measuredFiles(expectedFilesRoot)).ms;
   await assertWorkspace("restart");
-  let workspacePreparation;
-  if (arm === "after" && values["assert-preparation-status"]) {
-    await until(async () => {
-      workspacePreparation = (await rpc("status", { includeChannelSummary: false }, true))
-        .sandboxWorkspacePreparation;
-      return workspacePreparation?.state === "completed";
-    }, "restored workspace preparation status");
-    assert.equal(workspacePreparation.remaining, 0);
-    assert(workspacePreparation.completed > 0);
-    assert.equal(
-      (await rpc("status", { includeChannelSummary: false })).sandboxWorkspacePreparation,
-      undefined,
-      "Read-only status disclosed admin-only workspace preparation",
-    );
-  }
   await stopGateway("SIGTERM", true);
   const observed = commandRecords();
   const allRecords = observed.filter((command) => command.trace === trace);
@@ -1095,7 +1088,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     firstFilesMs,
     restartMs,
     restartFilesMs,
-    ...(workspacePreparation ? { workspacePreparation } : {}),
     coldCommands,
     preparedCommands,
     allCommands,
