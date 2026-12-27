@@ -47,6 +47,7 @@ import {
   resolveDefaultCronStorePath,
 } from "../cron/store/paths.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
+import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
 import { scheduledNoticeStores } from "../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -1143,7 +1144,7 @@ export function createGatewayCronTargetResolver(
         if (
           !opened.sessionId ||
           opened.storePath !== target.storePath ||
-          opened.generation !== target.generation ||
+          !isAgentEventLifecycleGenerationCurrent(target.generation) ||
           opened.deliveryContext ||
           (opened.chatType && opened.chatType !== "direct") ||
           resolveCronTarget({ agentId }).sessionKey !== sessionKey
