@@ -22,7 +22,7 @@ const checkGuidance = new Map([
   ],
   [
     "capture",
-    "Allow screen capture and accessibility access to the test window. On Linux check the desktop session’s AT-SPI accessibility service.",
+    "Allow screen capture and accessibility access to the test window. When you retry, keep the test window visible on the primary display. On Linux check the desktop session’s AT-SPI accessibility service.",
   ],
   ["click", "Allow pointer input and keep the test window active."],
   ["focus", "The test field did not receive focus. Keep the desktop unlocked and retry."],

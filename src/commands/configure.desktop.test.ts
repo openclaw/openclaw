@@ -539,6 +539,10 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       expect.stringContaining("Allow screen capture"),
       expect.stringContaining("Gateway desktop"),
     );
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining("primary display"),
+      expect.stringContaining("Gateway desktop"),
+    );
     expect(prompts.select).toHaveBeenCalledTimes(2);
     if (process.platform === "linux") {
       expect(prompts.note).toHaveBeenCalledWith(
