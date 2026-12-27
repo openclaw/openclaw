@@ -95,10 +95,18 @@ it("counts engine invocations before completion and preserves their start order"
   await write({ id: "quick", finishedAtMs: startedAtMs + 20, code: 0 });
   const pending = readSandboxEngineCommands(file);
   expect(pending).toMatchObject([
-    { operation: "inspect", startedAtMs, code: null },
+    { operation: "inspect", startedAtMs, finishedAtMs: null, ms: 0, code: null },
     { operation: "ps", ms: 10, code: 0 },
   ]);
-  expect(pending[0].finishedAtMs).toBeGreaterThan(startedAtMs + 20);
+  expect(
+    withSandboxChatEngineActivity({ startedAtMs, finishedAtMs: startedAtMs + 15 }, pending),
+  ).toMatchObject({ counts: { inspect: 1, ps: 1 }, engineMs: 5 });
+  expect(
+    withSandboxChatEngineActivity(
+      { startedAtMs: startedAtMs + 15, finishedAtMs: startedAtMs + 25 },
+      pending,
+    ),
+  ).toMatchObject({ counts: { ps: 1 }, engineMs: 5 });
   await write({ id: "slow", finishedAtMs: startedAtMs + 80, code: 1 });
   expect(readSandboxEngineCommands(file)).toMatchObject([
     { operation: "inspect", ms: 80, code: 1 },

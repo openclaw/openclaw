@@ -111,10 +111,9 @@ export function readSandboxEngineCommands(file) {
       Object.assign(records.get(id), event);
     }
   }
-  const now = performance.timeOrigin + performance.now();
   return Array.from(records.values(), (record) => ({
     ...record,
-    finishedAtMs: record.finishedAtMs ?? now,
+    finishedAtMs: record.finishedAtMs ?? null,
     ms: record.finishedAtMs === undefined ? 0 : record.finishedAtMs - record.startedAtMs,
     code: record.code ?? null,
   }));
@@ -164,8 +163,16 @@ export function withSandboxChatEngineActivity(chat, commands) {
   const counts = {};
   let engineMs = 0;
   for (const command of commands) {
-    const overlapMs = chatOverlapMs(command, chat);
-    if (!overlapMs) {
+    const pending = command.finishedAtMs === null;
+    const overlapMs = pending ? 0 : chatOverlapMs(command, chat);
+    if (
+      !overlapMs &&
+      !(
+        pending &&
+        command.startedAtMs >= chat.startedAtMs &&
+        command.startedAtMs < chat.finishedAtMs
+      )
+    ) {
       continue;
     }
     counts[command.operation] = (counts[command.operation] ?? 0) + 1;
