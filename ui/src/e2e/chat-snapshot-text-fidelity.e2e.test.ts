@@ -6,6 +6,7 @@ import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createActiveTranscriptReloadFixture } from "../test-helpers/control-ui-team-scale-history-fixture.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 function afterTwoFrames(): Promise<void> {
@@ -136,6 +137,10 @@ suite.define(() => {
             }
             await page.evaluate(afterTwoFrames);
           }
+          // read() stops sampling, so include any final virtualizer correction first.
+          await waitForTranscriptScrollIdle(
+            page.locator(".chat-pane-cache__pane--active .chat-thread"),
+          );
           const result: ReturnType<ReturnType<typeof installWarmReloadTranscriptProbe>["read"]> =
             await page.evaluate(() => Reflect.get(window, "__activeTranscriptReload").read());
           const frames = result.frames;
@@ -167,6 +172,22 @@ suite.define(() => {
                 new Set(frames.map((frame) => frame.scrollTop)).size,
                 JSON.stringify(result),
               ).toBe(twoRounds ? 3 : 2);
+              const positions: number[] = [];
+              const finalY = frames.at(-1)!.rows.find((row) => row.key === retained.key)!.y;
+              const direction = finalY < retained.y ? -1 : 1;
+              let furthest = retained.y * direction;
+              let backward = 0;
+              for (const frame of frames) {
+                const { y } = frame.rows.find((row) => row.key === retained.key)!;
+                const progress = y * direction;
+                furthest = Math.max(furthest, progress);
+                backward = Math.max(backward, furthest - progress);
+                if (Math.abs(y - (positions.at(-1) ?? Infinity)) > 1) {
+                  positions.push(y);
+                }
+              }
+              expect(backward, JSON.stringify(result)).toBe(0);
+              expect(positions, JSON.stringify(result)).toHaveLength(twoRounds ? 3 : 2);
             } else {
               const landed = frames
                 .filter((frame) => frame.distanceFromEnd <= 1)

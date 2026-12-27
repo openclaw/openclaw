@@ -219,8 +219,13 @@ export async function scrollChatThreadToTop(page: Page): Promise<void> {
   const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
   // Reader input retires pending end-follow; a raw offset write can be maintenance.
   await thread.hover();
-  await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
-  await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
+      await waitForTranscriptScrollIdle(thread);
+      return thread.evaluate((element) => element.scrollTop);
+    })
+    .toBe(0);
 }
 
 export async function captureSessionAccessibilityProof(
