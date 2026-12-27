@@ -310,11 +310,9 @@ export function MembershipPanel(props: {
       <Show when={owner() && !props.params?.member && !request() && ownerDevices().length}>
         <section class="ocid-access__section">
           <h3>{roleText("yourDevices")}</h3>
-          <Show when={ownerDevices().some((device) => device.approval === "kit")}>
-            <p class="ocid-access__hint">
-              {roleText("kitReplacesKeys")} {roleText("kitMisuseOwner")}
-            </p>
-          </Show>
+          <p class="ocid-access__hint">
+            {roleText("kitReplacesKeys")} {roleText("kitMisuseOwner")}
+          </p>
           <Show keyed when={version()}>
             <MemberDevices
               devices={ownerDevices()}
@@ -470,9 +468,7 @@ export function MembershipPanel(props: {
       <Show when={!owner() || !request()}>
         <section class="ocid-access__section">
           <h3>{roleText(owner() ? "members" : "yourDevices")}</h3>
-          <Show
-            when={!owner() && members()[0]?.devices?.some((device) => device.approval === "kit")}
-          >
+          <Show when={!owner() && members()[0]?.recoveryKit}>
             <p class="ocid-access__hint">
               {roleText("kitReplacesKeys")} {roleText("kitMisuseMember")}
             </p>

@@ -139,14 +139,14 @@ it("does not display owner devices in member self-service", async () => {
 });
 
 it.each([false, true])(
-  "explains a misused recovery kit only when a kit added a device (member: %s)",
+  "explains a misused recovery kit whenever the account has one (member: %s)",
   async (member) => {
     const advice = member
       ? "replace or clear it first. Then remove the device"
       : "reset remote access on the computer that runs this claw";
-    const show = (approval: "kit" | "owner") => {
+    const show = (hasKit: boolean) => {
       const view = setup(member);
-      const device = { ...view.inventory.ownerDevices[2]!, approval };
+      const device = { ...view.inventory.ownerDevices[2]!, approval: "owner" };
       Object.assign(
         view.inventory,
         member
@@ -156,7 +156,7 @@ it.each([false, true])(
                   accountId: "member",
                   grantId: "grant",
                   role: "viewer",
-                  hasKit: true,
+                  hasKit,
                   devices: [device],
                 },
               ],
@@ -165,11 +165,13 @@ it.each([false, true])(
       );
       return view.container;
     };
-    const approved = show("owner");
-    await waitForSolid(() => expect(approved.textContent).toContain("Old browser"));
-    expect(approved.textContent).not.toContain(advice);
-    const recovered = show("kit");
-    await waitForSolid(() => expect(recovered.textContent).toContain(advice));
-    expect(recovered.textContent).toContain("Replacing keys stops replies in progress");
+    const withKit = show(true);
+    await waitForSolid(() => expect(withKit.textContent).toContain(advice));
+    expect(withKit.textContent).toContain("Replacing keys stops replies in progress");
+    if (member) {
+      const withoutKit = show(false);
+      await waitForSolid(() => expect(withoutKit.textContent).toContain("Old browser"));
+      expect(withoutKit.textContent).not.toContain(advice);
+    }
   },
 );
