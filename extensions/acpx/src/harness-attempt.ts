@@ -135,8 +135,11 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
-const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_NOTICE =
+  /(?:^|\n)⚠ ?([^\n]*(?:\n(?:Output retries exhausted[^\n]*|Error ID:[^\n]*))?)\s*$/;
+const AGY_BACKEND_ERROR = /(?:^|:\s*)([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_GENERATION_ERROR =
+  /^agent executor error:.*(?:discarded due to a generation error|Output retries exhausted)/s;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -1914,9 +1917,11 @@ export async function runAcpHarnessAttempt(params: {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
+      const generationError = AGY_GENERATION_ERROR.test(body);
       if (
         !notice ||
         (!backend &&
+          !generationError &&
           (body !== AGY_VERIFICATION_REQUIRED ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
@@ -1929,6 +1934,17 @@ export async function runAcpHarnessAttempt(params: {
         text = "";
       }
       if (!backend) {
+        if (generationError) {
+          return {
+            retry: false,
+            error: Object.assign(
+              new Error(
+                `${params.label} Antigravity executor error: generation retries exhausted.`,
+              ),
+              { status: 503, code: "AGY_GENERATION_ERROR" },
+            ),
+          };
+        }
         return {
           retry: false,
           error: new Error(
@@ -1936,7 +1952,7 @@ export async function runAcpHarnessAttempt(params: {
             {
               cause: new ProviderAuthFailure("provider_unavailable", {
                 providerDetail:
-                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from the Antigravity log on the OpenClaw computer.",
               }),
             },
           ),
