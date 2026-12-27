@@ -62,7 +62,8 @@ const scenario = {
   sessions: [row],
   historyMessages: later,
   methodResponses: {
-    "sessions.search": { results: [hit(earlier[1]!), hit(earlier[0]!)] },
+    // Keep the intended destination above the other hit when the palette ranks this session.
+    "sessions.search": { results: [hit(earlier[1]!), { ...hit(earlier[0]!), score: 1 }] },
     "chat.startup": tail,
     "chat.history": {
       cases: [
