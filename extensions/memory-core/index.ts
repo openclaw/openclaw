@@ -413,9 +413,18 @@ export default definePluginEntry({
       { scope: "operator.admin" },
     );
     let previousIndexConfig: OpenClawConfig | undefined;
+    api.registerReload({ hotPrefixes: ["bindings"] });
     api.registerService({
       id: "memory-core-index",
-      reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
+      reload: {
+        configPrefixes: [
+          "memory.search",
+          "agents",
+          "models.providers",
+          "session.dmScope",
+          "bindings",
+        ],
+      },
       start({ config, logger }) {
         const configured = listAgentIds(config);
         const agentIds = retainMemoryIndexingAgents(configured);

@@ -131,17 +131,6 @@ function normalizeMetaSources(meta: MemoryIndexMeta): MemorySource[] {
   return resolveConfiguredSourcesForMeta(new Set(Array.isArray(meta.sources) ? meta.sources : []));
 }
 
-function configuredMetaSourcesDiffer(params: {
-  meta: MemoryIndexMeta;
-  configuredSources: MemorySource[];
-}): boolean {
-  const metaSources = normalizeMetaSources(params.meta);
-  if (metaSources.length !== params.configuredSources.length) {
-    return true;
-  }
-  return metaSources.some((source, index) => source !== params.configuredSources[index]);
-}
-
 function openClawIndexMismatch(
   code: Extract<MemoryIndexIdentityState, { owner: "openclaw"; status: "mismatched" }>["code"],
   reason: string,
@@ -285,13 +274,10 @@ function resolveConfigurationIndexIdentityState(
     }
     return configuredIndexMismatch("provider_settings", "index provider settings changed");
   }
-  const addingChatMemory =
-    params.rememberAcrossConversations &&
-    params.configuredSources.includes("memory") &&
-    !meta.sources?.includes("sessions");
   const contentIdentity = resolveContentScopeIdentityState(
-    addingChatMemory ? { ...params, configuredSources: ["memory"] } : params,
+    params,
     meta,
+    params.rememberAcrossConversations || !params.configuredSources.includes("sessions"),
   );
   if (contentIdentity.status !== "valid") {
     return contentIdentity.code === "scope" &&
@@ -346,8 +332,17 @@ export function canRepairIndexConfiguration(
 function resolveContentScopeIdentityState(
   params: Omit<MemoryIndexIdentityParams, "meta">,
   meta: MemoryIndexMeta,
+  allowSessionChange = false,
 ): MemoryIndexIdentityState {
-  if (configuredMetaSourcesDiffer({ meta, configuredSources: params.configuredSources })) {
+  const saved = normalizeMetaSources(meta);
+  const { configuredSources } = params;
+  const reuseNotes =
+    allowSessionChange && saved.includes("memory") && configuredSources.includes("memory");
+  if (
+    !reuseNotes &&
+    (saved.length !== configuredSources.length ||
+      saved.some((source, index) => source !== configuredSources[index]))
+  ) {
     return configuredIndexMismatch("sources", "index sources changed");
   }
   if (meta.scopeHash !== params.configuredScopeHash) {
