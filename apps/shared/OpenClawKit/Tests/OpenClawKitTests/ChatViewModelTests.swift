@@ -4019,7 +4019,7 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: [true, false])
-    @MainActor func `a failed catch-up says which messages are missing`(hasMessages: Bool) async {
+    @MainActor func `a failed catch-up in an open chat can be tried again`(hasMessages: Bool) async {
         let reads = AsyncCounter()
         let saved = AnyCodable([
             "role": "assistant", "content": [["type": "text", "text": "Saved"]], "timestamp": 1,
@@ -4030,11 +4030,15 @@ struct ChatViewModelTests {
         vm.load()
         await vm.bootstrapTask?.value
         await vm.handleTransportEvent(.seqGap)?.value
-        #expect(vm.errorText == (hasMessages
-                ? "Couldn’t load newer messages. Reopen the chat to try again." : "Couldn’t load this chat."))
+        #expect(vm.errorText == (hasMessages ? "Couldn’t load newer messages." : "Couldn’t load this chat."))
         #expect(vm.chatLoadFailure?.reason == .timedOut)
 
-        await vm.handleTransportEvent(.seqGap)?.value
+        let retry = vm.catchUpRetry(for: vm.errorText)
+        #expect((retry != nil) == hasMessages)
+        guard let retry else { return }
+        retry()
+        await waitForObservedState { vm.chatLoadFailure == nil }
+        #expect(await reads.current() == 3)
         #expect(vm.errorText == nil)
     }
 

@@ -34,10 +34,19 @@ extension OpenClawChatViewModel {
             return
         }
         let text = catchingUp
-            ? String(localized: "Couldn’t load newer messages. Reopen the chat to try again.")
+            ? String(localized: "Couldn’t load newer messages.")
             : String(localized: "Couldn’t load this chat.")
         self.errorText = text
-        self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error)
+        self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error, catchingUp: catchingUp)
+    }
+
+    func catchUpRetry(for errorText: String?) -> (@MainActor () -> Void)? {
+        guard let failure = self.chatLoadFailure, failure.catchingUp, failure.errorText == errorText else { return nil }
+        let session = self.currentSessionSnapshot()
+        return { [weak self] in
+            guard let self, self.isCurrentSession(session) else { return }
+            self.recoverAfterReconnect()
+        }
     }
 
     func dismissChatLoadFailure() {
