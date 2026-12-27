@@ -282,7 +282,7 @@ export function createOpenClawIdService(params: {
       params.log.warn(`openclaw-id: a removed device's work may still be running: ${reason}`);
     const overdue = setTimeout(() => warn("it has not stopped yet"), DEVICE_WORK_STOP_WARN_MS);
     overdue.unref?.();
-    void getEffects()
+    void Promise.resolve(getEffects())
       .then((effects) => effects?.stopDeviceWork?.(peerKeys))
       .catch((error: unknown) => warn(String(error)))
       .finally(() => clearTimeout(overdue));

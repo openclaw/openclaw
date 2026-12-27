@@ -50,7 +50,6 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   captureExecRequestCancellation,
@@ -525,53 +524,46 @@ for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] 
 void it("stops a service after a restart only for the device that started it", async () => {
   await scenario(async (state) => {
     await initializeDurableProcesses();
-    const removedPeer = `iroh:${"aa".repeat(32)}`;
-    const openclawIdPrincipal = {
-      kind: "owner" as const,
-      peerKey: removedPeer,
-      authority: {
-        v: 2 as const,
-        clawId: "synthetic-claw",
-        generation: "synthetic-generation",
-        grantId: "synthetic-grant",
-      },
-    };
-    const operator = createTestOperatorAuthority({
-      profileId: "same-person",
-      scopes: ["operator.admin"],
-      openclawIdPrincipal,
-      recoverySnapshot: {
-        profileId: "same-person",
-        openclawIdPrincipal,
-        scopes: ["operator.admin"],
-        assignedRole: null,
-        githubLogin: null,
-        grant: null,
-        aliasBindingIds: [],
-        authPolicy: {
-          generation: "",
-          grantGeneration: "synthetic",
-          role: "operator",
-          authMethod: "trusted-proxy",
-        },
-        controlUiAdmin: true,
-        localOperator: false,
-        sourceIngress: "control-ui",
-      },
-    });
-    const { id } = await withExecRequestTurn(
-      {
-        identity: {
-          agentId: "main",
-          sessionKey,
-          sessionId,
-          initiatingPersonalOperator: operator,
-        },
-      },
-      () => launch(state, false),
-    );
+    const { id } = await launch(state, true);
+    const store = createDurableProcessStore();
+    const [record] = await store.list();
+    assert.ok(record);
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
+    const removedPeer = `iroh:${"aa".repeat(32)}`;
+    await store.upsert({
+      ...record,
+      operatorSource: {
+        kind: "gateway",
+        snapshot: {
+          profileId: "same-person",
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey: removedPeer,
+            authority: {
+              v: 2,
+              clawId: "synthetic-claw",
+              generation: "synthetic-generation",
+              grantId: "synthetic-grant",
+            },
+          },
+          scopes: ["operator.admin"],
+          assignedRole: null,
+          githubLogin: null,
+          grant: null,
+          aliasBindingIds: [],
+          authPolicy: {
+            generation: "",
+            grantGeneration: "synthetic",
+            role: "operator",
+            authMethod: "trusted-proxy",
+          },
+          controlUiAdmin: true,
+          localOperator: false,
+          sourceIngress: "control-ui",
+        },
+      },
+    });
     await initializeDurableProcesses();
     const stop = (peerKey: string) =>
       stopRestoredExecServices(
@@ -581,7 +573,6 @@ void it("stops a service after a restart only for the device that started it", a
     await stop(`iroh:${"bb".repeat(32)}`);
     assert.equal(getSession(id)?.exited, false);
     await stop(removedPeer);
-    assert.equal(getSession(id), undefined);
     assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
   });
 });

@@ -18,7 +18,7 @@ const enAccess = {
     memberDevicesLabel: "{name}'s devices",
     currentDevice: "This device",
     deviceRemovalEffects:
-      "Removed devices disconnect now, and their running tasks stop. Commands running on cloud workers may continue. Completed work and conversations stay here.",
+      "Removed devices disconnect now, and their running tasks stop. Commands on cloud workers, and some that were running before the Gateway last restarted, may continue. Completed work and conversations stay here.",
     enrolled: "Added {date}",
     allAccess: "All remote access",
     requestGone: "This join request is no longer available.",

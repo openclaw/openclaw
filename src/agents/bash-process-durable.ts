@@ -4,7 +4,6 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { createExecRequestOwner } from "../infra/exec-request-context.js";
@@ -533,12 +532,7 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
-    // Without a completion notice, access loss still has to find who started it after a restart.
-    operatorSource:
-      captureExecRequesterSource(session.notifySessionTarget) ??
-      captureOrdinaryOperatorRecoverySource(
-        session.accessLossOwners?.[0]?.identity.initiatingPersonalOperator,
-      ),
+    operatorSource: captureExecRequesterSource(session.notifySessionTarget),
   };
   const assertCurrent = () => {
     persistence.assertCurrent();
