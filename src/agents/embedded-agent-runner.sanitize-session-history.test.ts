@@ -572,6 +572,7 @@ describe("sanitizeSessionHistory", () => {
         id: "gpt-5.4",
         provider: "openai",
         api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
       }),
     });
     expect(assistantContent(out, 0)).toEqual(reply.content);
