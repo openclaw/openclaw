@@ -32,11 +32,15 @@ export function listMessageReceiptSourceTargets(value: unknown): string[] {
     if (!record || record.outcome === "not_sent") {
       continue;
     }
-    // The explicit target is the full destination. The other fields may hold a bare provider ID.
-    const targetId = normalizeOptionalString(asOptionalRecord(record.target)?.id);
-    const ids = targetId
-      ? [targetId]
-      : [record.chatId, record.channelId, record.roomId, record.conversationId, record.toJid];
+    const target = asOptionalRecord(record.target);
+    const ids = [
+      target?.id,
+      record.chatId,
+      record.channelId,
+      record.roomId,
+      record.conversationId,
+      record.toJid,
+    ];
     for (const id of ids) {
       const normalized = normalizeOptionalString(id);
       if (normalized) {
