@@ -6,12 +6,15 @@ import {
   trimEndWhitespaceGraphemes,
 } from "@openclaw/normalization-core/grapheme";
 import { normalizeChunkLimit } from "../../packages/markdown-core/src/chunk-text.js";
+import { findFenceSpanAt } from "../../packages/markdown-core/src/fences.js";
 import {
-  findFenceSpanAt,
-  parseFenceSpans,
-  type FenceSpan,
-} from "../../packages/markdown-core/src/fences.js";
-import { findMarkdownLinkSourceSpans } from "../../packages/markdown-core/src/link-spans.js";
+  continueMarkdownFence,
+  findListContinuationEdits,
+  findMarkdownSplitSpans,
+  type MarkdownSplitFence,
+  type MarkdownSplitSpans,
+  type MarkdownTextEdit,
+} from "../../packages/markdown-core/src/split-spans.js";
 import { scanParenAwareBreakpoints } from "../../packages/markdown-core/src/text-breakpoints.js";
 import type { ChannelId } from "../channels/plugins/types.core.js";
 import { resolveChannelStreamingChunkMode } from "../channels/streaming-config-readers.js";
@@ -148,13 +151,21 @@ export function chunkByParagraph(
   limit: number,
   opts?: { splitLongParagraphs?: boolean },
 ): string[] {
+  return packParagraphs(text, limit, opts?.splitLongParagraphs !== false);
+}
+
+function packParagraphs(
+  text: string,
+  limit: number,
+  splitLongParagraphs: boolean,
+  keepMarkdownListFences = false,
+): string[] {
   if (!text) {
     return [];
   }
   if (limit <= 0) {
     return [text];
   }
-  const splitLongParagraphs = opts?.splitLongParagraphs !== false;
 
   let normalizationCodeRegions: ReturnType<typeof findCodeRegions> | undefined;
   const paragraphNormalized = text.replace(/\u2029/g, (separator: string, index: number) =>
@@ -184,29 +195,45 @@ export function chunkByParagraph(
     normalized === paragraphNormalized && normalizationCodeRegions
       ? normalizationCodeRegions
       : findCodeRegions(normalized);
+  const listFenceRegions =
+    keepMarkdownListFences && /`{3}|~{3}/.test(normalized)
+      ? findMarkdownSplitSpans(normalized).fences.flatMap((fence) => {
+          const itemStart = fence.containers?.find(
+            (container) => container.itemStart !== undefined,
+          )?.itemStart;
+          return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end, fence }];
+        })
+      : [];
 
-  const parts: string[] = [];
+  const parts: Array<{ text: string; end: number }> = [];
   const separators: string[] = [];
   const re = /\n[\t ]*\n+/g;
   let lastIndex = 0;
   for (const match of normalized.matchAll(re)) {
     const idx = match.index;
 
-    if (isInsideCode(idx, codeRegions)) {
+    if (isInsideCode(idx, codeRegions) || findFenceSpanAt(listFenceRegions, idx)) {
       continue;
     }
 
-    parts.push(normalized.slice(lastIndex, idx));
+    parts.push({ text: normalized.slice(lastIndex, idx), end: idx });
     separators.push(match[0]);
     lastIndex = idx + match[0].length;
   }
-  parts.push(normalized.slice(lastIndex));
+  parts.push({ text: normalized.slice(lastIndex), end: normalized.length });
 
   const chunks: string[] = [];
   let currentChunk = "";
 
-  for (const [index, part] of parts.entries()) {
-    const paragraph = trimEndWhitespaceGraphemes(part);
+  for (const [index, { text: part, end }] of parts.entries()) {
+    const trimmed = trimEndWhitespaceGraphemes(part);
+    const partStart = end - part.length;
+    const trimmedEnd = partStart + trimmed.length;
+    const listFence = findFenceSpanAt(listFenceRegions, trimmedEnd)?.fence;
+    const paragraph =
+      listFence?.endsWithContainer && trimmedEnd >= listFence.start
+        ? part.slice(0, listFence.end - partStart)
+        : trimmed;
     if (!paragraph) {
       continue;
     }
@@ -243,9 +270,7 @@ export function chunkTextWithMode(text: string, limit: number, mode: ChunkMode):
 export function chunkMarkdownTextWithMode(text: string, limit: number, mode: ChunkMode): string[] {
   const normalizedLimit = normalizeChunkLimit(limit);
   if (mode === "newline") {
-    const paragraphChunks = chunkByParagraph(text, normalizedLimit, {
-      splitLongParagraphs: false,
-    });
+    const paragraphChunks = packParagraphs(text, normalizedLimit, false, true);
     return paragraphChunks.flatMap((chunk) => chunkMarkdownText(chunk, normalizedLimit));
   }
   return chunkMarkdownText(text, normalizedLimit);
@@ -285,23 +310,37 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
   const chunks: string[] = [];
   const findEnd = createGraphemeChunkEndFinder(text);
-  const spans = parseFenceSpans(text);
-  const links = findMarkdownLinkSourceSpans(text).filter(
+  const splitSpans = findMarkdownSplitSpans(text);
+  const { fences: spans, listItems } = splitSpans;
+  const links = splitSpans.links.filter(
     ([linkStart, linkEnd]) => linkEnd - linkStart <= normalizedLimit,
   );
   const breakSpans = [...spans, ...links.map(([start, end]) => ({ start, end }))].toSorted(
     (left, right) => left.start - right.start,
   );
   let linkIndex = 0;
+  let itemIndex = 0;
+  let openItems: MarkdownSplitSpans["listItems"] = [];
   let start = 0;
-  let reopenFence: FenceSpan | undefined;
+  let reopenFence: MarkdownSplitFence | undefined;
 
   while (start < text.length) {
-    const reopenLine = reopenFence ? resolveFenceReopenLine(reopenFence, normalizedLimit) : "";
-    const reopenPrefix = reopenLine ? `${reopenLine}\n` : "";
+    for (let item = listItems[itemIndex]; item && item.start < start; item = listItems[itemIndex]) {
+      openItems.push(item);
+      itemIndex += 1;
+    }
+    openItems = openItems.filter((item) => item.end > start);
+    const edits =
+      openItems.length > 0
+        ? findListContinuationEdits(text, splitSpans, openItems, start, normalizedLimit)
+        : [];
+    const reopenPrefix = reopenFence
+      ? resolveFenceReopenPrefix(reopenFence, start, normalizedLimit, isMidLine(text, start, edits))
+      : "";
     const contentLimit = Math.max(1, normalizedLimit - reopenPrefix.length);
-    if (text.length - start <= contentLimit) {
-      const finalChunk = `${reopenPrefix}${text.slice(start)}`;
+    const windowEnd = Math.max(start + 1, resolveSourceEnd(start, contentLimit, edits));
+    if (text.length <= windowEnd) {
+      const finalChunk = `${reopenPrefix}${sliceWithEdits(text, start, text.length, edits)}`;
       if (finalChunk.length > 0) {
         chunks.push(finalChunk);
       }
@@ -309,7 +348,6 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
     }
 
     reopenFence = undefined;
-    const windowEnd = Math.min(text.length, start + contentLimit);
     const softBreak = pickSafeBreakIndex(text, start, windowEnd, breakSpans);
     let breakIdx = findEnd(start, windowEnd, softBreak);
     let link = links[linkIndex];
@@ -325,19 +363,28 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
     let fenceToSplit = initialFence;
     if (initialFence) {
-      const closeLine = `${initialFence.indent}${initialFence.marker}`;
-      if (!resolveFenceReopenLine(initialFence, normalizedLimit)) {
+      const closeLine = resolveFenceCloseLine(initialFence, start);
+      const nextFence = continueMarkdownFence(initialFence, breakIdx);
+      if (!resolveFenceReopenLine(nextFence, normalizedLimit)) {
         breakIdx = findEnd(start, windowEnd);
         fenceToSplit = undefined;
       } else {
-        const maxIdxIfNeedNewline = start + (contentLimit - (closeLine.length + 1));
+        const maxIdxIfNeedNewline = resolveSourceEnd(
+          start,
+          contentLimit - (closeLine.length + 1),
+          edits,
+        );
         const minProgressIdx = Math.min(
           text.length,
           reopenPrefix
             ? start + 1
             : Math.max(start + 1, initialFence.start + initialFence.openLine.length + 2),
         );
-        const maxIdxIfAlreadyNewline = start + (contentLimit - closeLine.length);
+        const maxIdxIfAlreadyNewline = resolveSourceEnd(
+          start,
+          contentLimit - closeLine.length,
+          edits,
+        );
 
         let pickedNewline = false;
         let lastNewline = text.lastIndexOf("\n", Math.max(start, maxIdxIfAlreadyNewline - 1));
@@ -365,6 +412,12 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
             pickedNewline ? maxIdxIfAlreadyNewline : maxIdxIfNeedNewline,
             pickedNewline ? breakIdx : maxIdxIfNeedNewline,
           );
+          if (!pickedNewline) {
+            breakIdx = findEnd(
+              start,
+              findCodeLineCut(text, start, breakIdx, normalizedLimit, nextFence),
+            );
+          }
           const fenceAtBreak = findFenceSpanAt(spans, breakIdx);
           fenceToSplit =
             fenceAtBreak && fenceAtBreak.start === initialFence.start ? fenceAtBreak : undefined;
@@ -372,16 +425,16 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       }
     }
 
-    const rawContent = text.slice(start, breakIdx);
-    if (!rawContent) {
-      break;
+    if (breakIdx <= start) {
+      breakIdx = findEnd(start, windowEnd);
+      fenceToSplit = undefined;
     }
 
-    let rawChunk = `${reopenPrefix}${rawContent}`;
+    let rawChunk = `${reopenPrefix}${sliceWithEdits(text, start, breakIdx, edits)}`;
     let nextStart = breakIdx;
 
     if (fenceToSplit) {
-      const closeLine = `${fenceToSplit.indent}${fenceToSplit.marker}`;
+      const closeLine = resolveFenceCloseLine(fenceToSplit, start);
       rawChunk = rawChunk.endsWith("\n") ? `${rawChunk}${closeLine}` : `${rawChunk}\n${closeLine}`;
       reopenFence = fenceToSplit;
     } else if (!initialFence) {
@@ -389,18 +442,111 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       nextStart = skipLeadingNewlines(text, nextStart);
     }
 
-    chunks.push(rawChunk);
+    if (rawChunk) {
+      chunks.push(rawChunk);
+    }
     start = nextStart;
   }
   return chunks;
 }
 
-function resolveFenceReopenLine(fence: FenceSpan, limit: number): string {
+function isMidLine(text: string, start: number, edits: MarkdownTextEdit[]): boolean {
+  return start > 0 && text[start - 1] !== "\n" && edits[0]?.start !== start;
+}
+
+function resolveSourceEnd(start: number, length: number, edits: MarkdownTextEdit[]): number {
+  let end = start + length;
+  for (const edit of edits) {
+    if (edit.start >= end) {
+      break;
+    }
+    if (edit.start + edit.text.length > end) {
+      return edit.start;
+    }
+    end += edit.end - edit.start - edit.text.length;
+  }
+  return end;
+}
+
+function sliceWithEdits(
+  text: string,
+  start: number,
+  end: number,
+  edits: MarkdownTextEdit[],
+): string {
+  let result = "";
+  let offset = start;
+  for (const edit of edits) {
+    if (edit.start >= end) {
+      break;
+    }
+    result += text.slice(offset, edit.start);
+    if (edit.end > end) {
+      return result;
+    }
+    result += edit.text;
+    offset = edit.end;
+  }
+  return result + text.slice(offset, end);
+}
+
+function resolveFenceCloseLine(fence: MarkdownSplitFence, start: number): string {
+  const { indent, marker } = continueMarkdownFence(fence, start);
+  return `${indent}${marker}`;
+}
+
+function resolveFenceReopenPrefix(
+  fence: MarkdownSplitFence,
+  start: number,
+  limit: number,
+  midLine: boolean,
+): string {
+  const continued = continueMarkdownFence(fence, start);
+  const reopenLine = resolveFenceReopenLine(continued, limit);
+  if (!reopenLine) {
+    return "";
+  }
+  return `${reopenLine}\n${midLine ? resolveCodePrefix(continued) : ""}`;
+}
+
+/** Prefix for the rest of a cut code line. A bare ">" would take the first space of that rest. */
+function resolveCodePrefix({ containers, indent }: MarkdownSplitFence): string {
+  return containers ? indent.replace(/>$/, "> ") : "";
+}
+
+/** Moves a cut in a code line back until neither part of the line can close a fence. */
+function findCodeLineCut(
+  text: string,
+  start: number,
+  end: number,
+  limit: number,
+  fence: MarkdownSplitFence,
+): number {
+  if (/[\r\n]/.test(text.charAt(end))) {
+    return end;
+  }
+  const closingLine = new RegExp(`^(?: {0,3}> ?)*[ \\t]{0,3}${fence.marker}+[ \\t]*(?:\\r?\\n|$)`);
+  const prefix = resolveCodePrefix(fence);
+  const lineStart = start + text.slice(start, end).lastIndexOf("\n") + 1;
+  // Only a line that starts in this message has the indent and quote marks of its containers.
+  const containerPrefix = lineStart > start ? /^[ \t>]*/.exec(text.slice(lineStart, end))?.[0] : "";
+  const codeStart = lineStart + (containerPrefix?.length ?? 0);
+  for (let cut = end; cut > start; cut -= 1) {
+    const parts = [text.slice(codeStart, cut), text.slice(cut, cut + limit)];
+    if (cut === lineStart || !parts.some((part) => closingLine.test(prefix + part))) {
+      return cut;
+    }
+  }
+  return end;
+}
+
+function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {
   const markerLine = `${fence.indent}${fence.marker}`;
-  if (fence.openLine.length + markerLine.length + 3 <= limit) {
+  const room = limit - markerLine.length - 3 - resolveCodePrefix(fence).length;
+  if (fence.openLine.length <= room) {
     return fence.openLine;
   }
-  return markerLine.length * 2 + 3 <= limit ? markerLine : "";
+  return markerLine.length <= room ? markerLine : "";
 }
 
 function skipLeadingNewlines(value: string, start = 0): number {

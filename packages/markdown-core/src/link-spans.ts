@@ -8,9 +8,11 @@ type PositionedMarkdownNode = {
   children?: PositionedMarkdownNode[];
 };
 
-export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
+export function findMarkdownLinkSourceSpans(
+  markdown: string,
+  tree: PositionedMarkdownNode = fromMarkdown(markdown),
+): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  const tree: PositionedMarkdownNode = fromMarkdown(markdown);
   const pending = [tree];
 
   while (pending.length > 0) {

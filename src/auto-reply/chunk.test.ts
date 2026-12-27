@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
+import { findMarkdownSplitSpans } from "../../packages/markdown-core/src/split-spans.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
   chunkByNewline,
@@ -178,6 +180,200 @@ describe("chunkMarkdownText", () => {
     expectFencesBalanced(chunks, limit);
   });
 
+  it.each([
+    [
+      "an ordered list item",
+      "1.  Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n\n    Then test.\n2.  Done",
+      [
+        "1.  Run:\n",
+        "```sh\nif ready; then\n  echo go\n```",
+        "```sh\nfi\n```\n\nThen test.\n\n2.  Done",
+      ],
+    ],
+    [
+      "a nested list item",
+      "- Setup\n  - Run:\n\n    ```sh\n    if ready; then\n      echo go\n    fi\n    ```\n  - Done",
+      ["- Setup\n  - Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n- Done"],
+    ],
+    [
+      "a tab-indented list item",
+      "- Run:\n\n\t```sh\n\tif ready; then\n\t\techo go\n\tfi\n\t```\n- Done",
+      ["- Run:\n", "```sh\nif ready; then\n\techo go\n```", "```sh\nfi\n```\n- Done"],
+    ],
+    [
+      "a list item with a tab across its indent",
+      "- Run:\n\n  ```sh\n  if ready; then\n\techo go\n  fi\n  ```\n- Done",
+      ["- Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n- Done"],
+    ],
+    [
+      "a list item with less indent than the fence",
+      "- Run:\n\n    ```py\n  if ready:\n      work()\n    done()\n    ```\n- Done",
+      ["- Run:\n", "```py\nif ready:\n  work()\n```", "```py\ndone()\n```\n- Done"],
+    ],
+    [
+      "a list item with a fence marker in its code",
+      "- Run:\n\n   ```md\n   Example:\n\n      ```\n   Done\n   ```\n- Done",
+      ["- Run:\n", " ```md\n Example:\n\n    ```\n ```", " ```md\n Done\n ```\n- Done"],
+    ],
+    [
+      "a list item that ends without a closing fence",
+      "10. First run this:\n\n    ```sh\n    echo go\n  Then check.",
+      ["10. First run this:\n", "```sh\necho go\n```\n  Then check."],
+    ],
+    [
+      "a list marker line",
+      "- ```sh\n  if ready; then\n    echo go\n  fi\n  ```\n- Done",
+      ["- ```sh\n  if ready; then\n  ```", "```sh\n  echo go\nfi\n```\n- Done"],
+    ],
+    [
+      "a list inside a block quote",
+      "> 10. Run:\n>\n>     ```sh\n>     if ready; then\n>       echo go\n>     fi\n>     ```\n> 11. Done",
+      [
+        "> 10. Run:\n>",
+        "> ```sh\n> if ready; then\n> ```",
+        "> ```sh\n>   echo go\n> fi\n> ```",
+        "> 11. Done",
+      ],
+    ],
+    [
+      "a block quote",
+      `> \`\`\`sh\n> ${"x".repeat(36)}\n> \`\`\``,
+      [`> \`\`\`sh\n> ${"x".repeat(18)}\n> \`\`\``, `> \`\`\`sh\n> ${"x".repeat(18)}\n> \`\`\``],
+    ],
+    [
+      "a block quote without a space after its marker",
+      `>\`\`\`sh\n> ${"x".repeat(20)}  keep\n>\`\`\``,
+      [`>\`\`\`sh\n> ${"x".repeat(20)}\n>\`\`\``, ">```sh\n>   keep\n>```"],
+    ],
+    [
+      "a deeply nested list item",
+      `1. A\n   1. B\n      1. Run:\n\n         \`\`\`sh\n         ${"x".repeat(30)}\n         \`\`\`\n2. Done`,
+      [
+        "1. A\n   1. B\n      1. Run:\n",
+        `\`\`\`sh\n${"x".repeat(24)}\n\`\`\``,
+        `\`\`\`sh\n${"x".repeat(6)}\n\`\`\`\n\n2. Done`,
+      ],
+    ],
+    [
+      "a list item that ends with a long line and no closing fence",
+      `- Run:\n\n  \`\`\`sh\n  ${"x".repeat(30)}\n\nThen check.`,
+      [
+        "- Run:\n",
+        `\`\`\`sh\n${"x".repeat(24)}\n\`\`\``,
+        `\`\`\`sh\n${"x".repeat(6)}\n\`\`\`\n\nThen check.`,
+      ],
+    ],
+    [
+      "a list item followed by a separate unindented fence",
+      "- Run:\n\n  ```sh\n  if ready; then\n    echo go\n  fi\n```\n\nThen check.",
+      ["- Run:\n", "```sh\nif ready; then\n  echo go\n```", "```sh\nfi\n```\n```\n\nThen check."],
+    ],
+    [
+      "a list item that ends when its content dedents after a blank line",
+      "- Run:\n\n  ```sh\n  echo one\n  echo two\n\necho three\n  ```\n\nThen check.",
+      ["- Run:\n", "```sh\necho one\necho two\n```\n", "echo three\n  ```\n\nThen check."],
+    ],
+    [
+      "a list item without a closing fence before the next block",
+      "- Run:\n\n  ```sh\n  echo one\n  echo two\n\nThen check.\n\n```\necho three\n```",
+      ["- Run:\n", "```sh\necho one\necho two\n```\n", "Then check.\n\n```\necho three\n```"],
+    ],
+    [
+      "a list item with a fence marker at the end of a cut line",
+      `- \`\`\`sh\n  ${"x".repeat(18)}\`\`\`\n  echo go\n  \`\`\`\n- Done`,
+      [`- \`\`\`sh\n  ${"x".repeat(17)}\n  \`\`\``, "```sh\nx```\necho go\n```\n- Done"],
+    ],
+    [
+      "nested quotes with an indented fence marker in a cut line",
+      "> > ```sh\n> > echo one\n> >     ```\n> > echo two\n> > ```",
+      [
+        "> > ```sh\n> > echo one\n> > ```",
+        "> > ```sh\n> >     ```\n> > ```",
+        "> > ```sh\n> > echo two\n> > ```",
+      ],
+    ],
+    [
+      "plain text with a fence marker at the end of a cut line",
+      `\`\`\`sh\n${"x".repeat(24)}\`\`\`\necho go\n\`\`\`\nDone`,
+      [`\`\`\`sh\n${"x".repeat(23)}\n\`\`\``, "```sh\nx```\necho go\n```\nDone"],
+    ],
+  ])("keeps a fence in %s valid in every chunk", (_container, text, expected) => {
+    expect(chunkMarkdownText(text, 34)).toEqual(expected);
+  });
+
+  it.each([
+    ["", 361, "\n11. Next step after the list item.\n", "length"],
+    ["  ", 306, "\n11. Next step after the list item.\n", "length"],
+    ["\u00a0", 330, "", "length"],
+    ["", 361, "", "length"],
+    ["\u00a0", 330, "", "newline"],
+  ] as const)(
+    "closes a detached list fence (%j suffix, %s lines, %j, %s mode)",
+    (suffix, lineCount, nextStep, mode) => {
+      const codeLine = `echo hello${suffix}`;
+      const code = Array<string>(lineCount).fill(codeLine);
+      const text =
+        "10. First run this:\n\n    ```sh\n" +
+        code.map((line) => `    ${line}`).join("\n") +
+        nextStep;
+      const chunks = chunkMarkdownTextWithMode(text, 4_000, mode);
+
+      expect(chunks).toEqual([
+        "10. First run this:\n",
+        `\`\`\`sh\n${code.join("\n")}\n\`\`\``,
+        ...(nextStep ? [nextStep.slice(1)] : []),
+      ]);
+      expectFencesBalanced(chunks, 4_000);
+    },
+  );
+
+  it.each(["", "\n\n```\nfinal code"])(
+    "keeps dedented prose and later fences outside a detached list fence (%j)",
+    (suffix) => {
+      const tail = `After the list.\n\n\`\`\`\nother code\n\`\`\`${suffix}`;
+      const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n${tail}`;
+      const chunks = chunkMarkdownText(text, 4_000);
+
+      expect(chunks.at(-1)).toContain(`\n\`\`\`\n${tail}`);
+      expectFencesBalanced(chunks.slice(0, -1), 4_000);
+    },
+  );
+
+  it.each(["\n```", ""])(
+    "keeps a standalone fence alongside an unclosed list fence (%j ending)",
+    (ending) => {
+      const tail = "```\necho other" + ending;
+      const text = `- Run:\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n\n${tail}`;
+      const chunks = chunkMarkdownText(text, 4_000);
+
+      expect(chunks.at(-1)).toContain(`\n\`\`\`\n\n${tail}`);
+      expectFencesBalanced(ending ? chunks : chunks.slice(0, -1), 4_000);
+    },
+  );
+
+  it.each(["\u00a0", ""])(
+    "preserves a whitespace-only line at the end of detached code (%j)",
+    (space) => {
+      const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    ${space}\n11. Done`;
+      const chunks = chunkMarkdownText(text, 4_000);
+
+      expect(chunks.at(-1)).toContain(`\n${space}\n\`\`\`\n11. Done`);
+      expectFencesBalanced(chunks, 4_000);
+    },
+  );
+
+  it("treats backticks followed by a nonbreaking space as code inside a list fence", () => {
+    const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\u00a0\n11. Done`;
+    const chunks = chunkMarkdownText(text, 4_000);
+
+    expect(findMarkdownSplitSpans(text).fences[0]?.endsWithContainer).toBe(true);
+    expect(chunks.at(-1)).toContain("\n```\u00a0\n```\n11. Done");
+    for (const chunk of chunks) {
+      expect(scanFenceSpans(chunk).state.open).toBeUndefined();
+      expect(chunk.length).toBeLessThanOrEqual(4_000);
+    }
+  });
+
   runChunkCases(chunkMarkdownText, [
     ...parentheticalCases,
     ["abc \u0301def", 4, ["abc", " \u0301de", "f"]],
@@ -292,6 +488,16 @@ describe("chunkMarkdownTextWithMode", () => {
       "Gamma",
     ]);
   });
+
+  it.each(["\n", "\n\n"])(
+    "keeps a list fence across a %j separator in newline mode",
+    (separator) => {
+      const text = `10. Run:${separator}    \`\`\`sh\n    echo one\n\n    echo two\n    \`\`\`\n11. Done\n\nBye`;
+      const [step, ...rest] = chunkMarkdownTextWithMode(text, 34, "newline");
+      expect(step?.trimEnd()).toBe("10. Run:");
+      expect(rest).toEqual(["```sh\necho one\n\necho two\n```", "11. Done", "Bye"]);
+    },
+  );
 
   it("keeps an astral character whole when a positive hard limit starts on its pair", () => {
     expect(chunkMarkdownTextWithMode("A😀B", 1, "length")).toEqual(["A", "😀", "B"]);
