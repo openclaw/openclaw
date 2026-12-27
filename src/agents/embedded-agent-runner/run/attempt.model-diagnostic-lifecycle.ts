@@ -246,14 +246,16 @@ export function createModelLifecycle(params: {
     },
   };
   const trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace));
-  const observer = params.createObserver(
-    areDiagnosticsEnabledForProcess() && hasModelCallPromptStatsInterest(),
+  const observeCompletion =
     (areDiagnosticsEnabledForProcess() &&
       (hasInternalDiagnosticEventInterest("model.call.completed", true) ||
         hasInternalDiagnosticEventInterest("model.call.error", true) ||
         hasDiagnosticTracePropagationConsumer())) ||
-      (params.ctx.suppressPluginHooks !== true &&
-        getGlobalHookRunner()?.hasHooks("model_call_ended") === true),
+    (params.ctx.suppressPluginHooks !== true &&
+      getGlobalHookRunner()?.hasHooks("model_call_ended") === true);
+  const observer = params.createObserver(
+    areDiagnosticsEnabledForProcess() && hasModelCallPromptStatsInterest(),
+    observeCompletion,
   );
   const eventBase: ModelCallEventBase = {
     ...modelCallHookEventBase({ ...params.ctx, callId }),
@@ -375,7 +377,9 @@ export function createModelLifecycle(params: {
   transportContext.onBufferedResponse = () => {
     observer.request.snapshot ??= { kind: "buffered", timestamp: Date.now() };
   };
-  providerRequestObservation.attach(requestOptions, observer.request);
+  if (observeCompletion || observer.request.onEndpoint) {
+    providerRequestObservation.attach(requestOptions, observer.request);
+  }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(

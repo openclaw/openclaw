@@ -70,6 +70,7 @@ type Snapshot = {
   part?: SnapshotPart;
   compactable?: boolean;
   projected?: true;
+  previewHidden?: boolean;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -84,14 +85,58 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
   return { index, refusal, text: typeof text === "string" ? text : "" };
 }
 
-type ProjectionGroup = {
-  raw: string;
-  ranges: { candidate: Snapshot; start: number; end: number }[];
-};
+type TextRange = { candidate: Snapshot; start: number; end: number };
+
+function recoverTrimmedSeeds(
+  entries: Snapshot[],
+  project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
+) {
+  const parts = new Map<number, SnapshotPart>();
+  for (const { part } of entries) {
+    if (part && !parts.has(part.index)) {
+      parts.set(part.index, part);
+    }
+  }
+  const ordered = [...parts.values()].toSorted((a, b) => a.index - b.index);
+  const raw = ordered.map((part) => part.text).join("");
+  let offset = 0;
+  const ends = ordered.map((part) => (offset += part.text.length));
+  const text = project(raw, ends);
+  const recovered = new Map<SnapshotPart, string>();
+  if (!text || text.length >= raw.length || ends.at(-1) !== text.length) {
+    return recovered;
+  }
+  const ranges: number[] = [];
+  const fragments: { part: SnapshotPart; text: string }[] = [];
+  offset = 0;
+  for (const [index, part] of ordered.entries()) {
+    const fragment = text.slice(ends[index - 1] ?? 0, ends[index]);
+    const inside = part.text.indexOf(fragment);
+    if (fragment && fragment.length < part.text.length && inside >= 0) {
+      ranges.push(
+        offset,
+        offset + inside,
+        offset + inside + fragment.length,
+        offset + part.text.length,
+      );
+      fragments.push({ part, text: fragment });
+    }
+    offset += part.text.length;
+  }
+  if (ranges.length && project(raw, ranges) === text) {
+    for (const [index, fragment] of fragments.entries()) {
+      const i = 4 * index;
+      if (ranges[i] === ranges[i + 1] && ranges[i + 2] === ranges[i + 3]) {
+        recovered.set(fragment.part, fragment.text);
+      }
+    }
+  }
+  return recovered;
+}
 
 function settleTextRanges(
   raw: string,
-  ranges: ProjectionGroup["ranges"],
+  ranges: TextRange[],
   project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
 ) {
   const positions = new Set<number>();
@@ -163,12 +208,10 @@ export function createResponsesOutputTracker(
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, Snapshot[]>();
   let hasConfirmedSnapshot = false;
-  let completionParts: WeakMap<object, Map<number, SnapshotPart>> | undefined;
   const selectSnapshot = (next: Snapshot | undefined) => {
     snapshot = next;
     if (next?.confirmed) {
       candidates = undefined;
-      completionParts = undefined;
     }
     if (options?.requestObservation) {
       options.requestObservation.snapshot = next && {
@@ -178,21 +221,14 @@ export function createResponsesOutputTracker(
       };
     }
   };
-  const groups = new Map<number | ResponsesOutputIdentityItem, ProjectionGroup>();
-  const includeText = (
-    key: number | ResponsesOutputIdentityItem,
-    candidate: Snapshot,
-    raw: string,
-    part = raw,
-    offset = 0,
-  ) => {
-    const group: ProjectionGroup = groups.get(key) ?? { raw, ranges: [] };
-    const seed = candidate.part?.text ?? part;
+  const groups = new Map<number, TextRange[]>();
+  const includeText = (key: number, candidate: Snapshot, part: string, offset = 0, seed = part) => {
+    const group = groups.get(key) ?? [];
     if (!seed) {
       return;
     }
     for (let at = part.indexOf(seed); at >= 0; at = part.indexOf(seed, at + seed.length)) {
-      group.ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
+      group.push({ candidate, start: offset + at, end: offset + at + seed.length });
     }
     groups.set(key, group);
   };
@@ -266,81 +302,41 @@ export function createResponsesOutputTracker(
     return output;
   };
   return {
+    beforeTextDelta(item: ResponsesOutputIdentityItem, content: readonly unknown[]) {
+      if (
+        snapshot?.projected &&
+        snapshot.part &&
+        snapshot.previewHidden === undefined &&
+        options?.projectSnapshotText &&
+        byItem.get(item)?.[0] === snapshot
+      ) {
+        const source = content
+          .map(sourcePart)
+          .map((part) => part.text)
+          .join("");
+        snapshot.previewHidden = source.length > 0 && options.projectSnapshotText(source) === "";
+      }
+    },
     observeTextSnapshot(
       item: ResponsesOutputIdentityItem,
       content: readonly unknown[],
-      update?: SnapshotPart & { completed: boolean },
+      update?: SnapshotPart,
     ) {
-      if (
-        hasConfirmedSnapshot ||
-        (update &&
-          (typeof update.text !== "string" ||
-            !update.text ||
-            !sameIdentity(item.id, update.itemId)))
-      ) {
+      if (!options?.requestObservation || hasConfirmedSnapshot) {
         return;
       }
-      if (!options?.projectSnapshotText) {
-        for (const part of update ? [update] : content.map(sourcePart)) {
-          if (part.text) {
-            this.observeSnapshot(item, part, !update && content.length > 1);
-          }
+      for (const part of update ? [update] : content.map(sourcePart)) {
+        if (typeof part.text === "string" && part.text) {
+          this.observeSnapshot(item, part, !update && content.length > 1);
         }
-        return;
-      }
-      const indexed = new Map(content.map(sourcePart).entries());
-      completionParts?.get(item)?.forEach((part, index) => indexed.set(index, part));
-      if (update) {
-        indexed.set(update.index, update);
-        if (update.completed) {
-          const overlays = completionParts?.get(item) ?? new Map<number, SnapshotPart>();
-          overlays.set(update.index, update);
-          (completionParts ??= new WeakMap()).set(item, overlays);
-        }
-      }
-      const parts = [...indexed.values()].toSorted((a, b) => a.index - b.index);
-      const source = parts.map((part) => part.text).join("");
-      if (!source) {
-        return;
-      }
-      let offset = 0;
-      const ends = parts.map((part) => (offset += part.text.length));
-      const projected = options.projectSnapshotText(source, ends);
-      if (projected === "") {
-        return;
-      }
-      const mapped =
-        projected !== undefined &&
-        ends.at(-1) === projected.length &&
-        ends.every((end, index) => Number.isInteger(end) && end >= (ends[index - 1] ?? 0));
-      offset = 0;
-      for (const [position, part] of parts.entries()) {
-        const start = offset;
-        offset += part.text.length;
-        if (!part.text || (update && part.index !== update.index)) {
-          continue;
-        }
-        const width = mapped ? (ends[position] ?? 0) - (ends[position - 1] ?? 0) : undefined;
-        if (width === 0) {
-          continue;
-        }
-        let retained = part.text;
-        if (projected && width !== undefined && width < part.text.length) {
-          const fragment = projected.slice(ends[position - 1] ?? 0, ends[position]);
-          const inside = part.text.indexOf(fragment);
-          if (inside >= 0) {
-            const range = [start, start + inside, start + inside + width, offset];
-            options.projectSnapshotText(source, range);
-            if (range[0] === range[1] && range[2] === range[3]) {
-              retained = part.text.slice(inside, inside + width);
-            }
-          }
-        }
-        this.observeSnapshot(item, { ...part, text: retained }, !update && parts.length > 1);
       }
     },
     observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, compactable = false) {
-      if (hasConfirmedSnapshot || !sameIdentity(item?.id, part?.itemId)) {
+      if (
+        !options?.requestObservation ||
+        hasConfirmedSnapshot ||
+        !sameIdentity(item?.id, part?.itemId)
+      ) {
         return;
       }
       const candidate: Snapshot = {
@@ -380,7 +376,7 @@ export function createResponsesOutputTracker(
       const parts = reasoning
         ? [{ text: content, index: 0, refusal: false }]
         : content.map(sourcePart);
-      const raw = parts.map((part) => part.text).join("");
+      let trimmed: Map<SnapshotPart, string> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
       let offset = 0;
       const offsets = parts.map((part) => {
@@ -390,25 +386,30 @@ export function createResponsesOutputTracker(
       });
       for (const candidate of entries) {
         const seed = candidate.part;
+        if (!sameMessage || !seed || !sameIdentity(seed.itemId, completed.id)) {
+          candidates.delete(candidate);
+          continue;
+        }
+        const indexed = parts[seed.index];
         const part =
-          seed &&
-          (parts[seed.index] ??
-            (candidate.compactable && parts.length === 1 && parts[0]?.text === seed.text
-              ? parts[0]
-              : undefined));
-        if (
-          !sameMessage ||
-          !seed ||
-          !sameIdentity(seed.itemId, completed.id) ||
-          !part?.text ||
-          part.refusal !== seed.refusal ||
-          !part.text.includes(seed.text)
-        ) {
+          indexed ?? (candidate.compactable && parts.length === 1 ? parts[0] : undefined);
+        if (!part?.text || part.refusal !== seed.refusal) {
+          candidates.delete(candidate);
+          continue;
+        }
+        let retained = seed.text;
+        if (project && !part.text.includes(retained)) {
+          trimmed ??= recoverTrimmedSeeds(entries, project);
+          retained = trimmed.get(seed) ?? retained;
+        }
+        if (indexed ? !part.text.includes(retained) : part.text !== retained) {
           candidates.delete(candidate);
           continue;
         }
         if (project) {
-          includeText(contentIndex ?? completed, candidate, raw, part.text, offsets[part.index]);
+          if (contentIndex !== undefined) {
+            includeText(contentIndex, candidate, part.text, offsets[part.index], retained);
+          }
         } else {
           candidate.confirmed = true;
           hasConfirmedSnapshot = true;
@@ -419,10 +420,11 @@ export function createResponsesOutputTracker(
     settleSnapshots() {
       if (candidates) {
         if (options?.projectSnapshotText) {
-          for (const [key, group] of groups) {
-            const block = typeof key === "number" ? message.content[key] : undefined;
-            const text = block?.type === "text" ? block.text : group.raw;
-            settleTextRanges(text, group.ranges, options.projectSnapshotText);
+          for (const [key, ranges] of groups) {
+            const block = message.content[key];
+            if (block?.type === "text") {
+              settleTextRanges(block.text, ranges, options.projectSnapshotText);
+            }
           }
         }
         let first: Snapshot | undefined;
@@ -484,7 +486,7 @@ export function createResponsesOutputTracker(
           if (snapshot || projectedEnd || projectedReplay) {
             recordAssistantEventSnapshot(
               outgoing,
-              snapshot?.timestamp,
+              snapshot?.previewHidden ? undefined : snapshot?.timestamp,
               !snapshot?.confirmed,
               projectedEnd || projectedReplay,
             );

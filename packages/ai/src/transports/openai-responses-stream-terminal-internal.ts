@@ -353,10 +353,10 @@ export function createResponsesTerminalController(params: {
         }
         const rendered = renderResponsesMessageText(item.content ?? []);
         const source = params.pendingTextItem(tracked ? tracked.outputIndex : terminalIndex);
-        if (source) {
-          params.outputs.completeSnapshot(source, item, item.content ?? [], tracked?.contentIndex);
-        }
         const appendedIndex = appendText(item, tracked?.contentIndex, rendered);
+        if (source) {
+          params.outputs.completeSnapshot(source, item, item.content ?? [], appendedIndex);
+        }
         if (appendedIndex !== undefined) {
           params.outputs.set(item, appendedIndex, terminalIndex, true, rendered.prose);
         }

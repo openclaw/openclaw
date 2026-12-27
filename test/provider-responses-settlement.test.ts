@@ -6,6 +6,7 @@ import {
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
 import { processResponsesStream } from "../packages/ai/src/transports/openai-responses-stream-internal.js";
+import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
@@ -272,6 +273,43 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
       ["output_item.done", "response.completed"].flatMap((boundary) => {
         const rows = [
           ...shared,
+          ...(kind === "text"
+            ? [true, false].map((citation) => ({
+                outcome: citation
+                  ? "deferred message with citation"
+                  : "deferred message without citation",
+                raw: "draft",
+                id: "m",
+                prior: "intro",
+                citation,
+                bound: citation ? 20 : undefined,
+                visible: citation ? "draft\n\n[Ref](https://example.test/ref)" : "",
+                transforms: [
+                  { from: /^intro$/, to: "" },
+                  { from: /^draft$/, to: "" },
+                ],
+              }))
+            : []),
+          ...(seed === "output_text.done"
+            ? [16, 256].flatMap((count) =>
+                ["timing", "disabled", "retained"].map((mode) => {
+                  const sequential = Array.from({ length: count }, (_, i) =>
+                    mode === "retained" && i === count - 1 ? "y" : "x",
+                  );
+                  return {
+                    outcome: "sequential completions / " + count + " / " + mode,
+                    raw: sequential.join("") + "answer",
+                    id: "m",
+                    sequential,
+                    disabled: mode === "disabled",
+                    parts: [...sequential, "answer"],
+                    bound: mode === "retained" ? 20 : 100,
+                    visible: mode === "retained" ? "yanswer" : "answer",
+                    transforms: [{ from: /x/g, to: "" }],
+                  };
+                }),
+              )
+            : []),
           ...(kind === "text" && seed === "output_item.added"
             ? [
                 ...[16, 256].flatMap((count) =>
@@ -470,6 +508,9 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           frame: "frame" in row ? row.frame : undefined,
           terminal: "terminal" in row ? row.terminal : undefined,
           prior: "prior" in row ? row.prior : undefined,
+          citation: "citation" in row && row.citation,
+          sequential: "sequential" in row ? row.sequential : undefined,
+          disabled: "disabled" in row && row.disabled,
           interrupt: "interrupt" in row,
           measure: "measure" in row,
           legacy: "legacy" in row,
@@ -500,6 +541,9 @@ it.each(matrix)(
     frame,
     terminal,
     prior,
+    citation,
+    sequential,
+    disabled,
     interrupt,
     measure,
     legacy,
@@ -515,6 +559,9 @@ it.each(matrix)(
     refusal,
   }) => {
     const start = 1_800_000_000_000;
+    if (disabled) {
+      setDiagnosticsEnabledForProcess(false);
+    }
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const text = kind === "text";
@@ -535,8 +582,20 @@ it.each(matrix)(
             content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
           }
         : { type: "reasoning", id, summary: value ? [{ type: "summary_text", text: value }] : [] };
-    const final =
-      parts || refusal
+    const final = citation
+      ? {
+          ...item(finalId, raw),
+          content: [
+            {
+              type: "output_text",
+              text: raw,
+              annotations: [
+                { type: "url_citation", url: "https://example.test/ref", title: "Ref" },
+              ],
+            },
+          ],
+        }
+      : parts || refusal
         ? {
             type: "message",
             role: "assistant",
@@ -547,21 +606,32 @@ it.each(matrix)(
           }
         : item(finalId, raw);
     async function* wire() {
+      const deferred = prior === "intro";
+      const outputIndex = deferred ? 1 : 0;
+      const priorIndex = deferred ? 0 : 1;
       now = start + 20;
       if (prior) {
-        yield { type: "response.output_item.added", output_index: 1, item: item("prior", "") };
+        yield {
+          type: "response.output_item.added",
+          output_index: priorIndex,
+          item: item("prior", ""),
+        };
         yield {
           type: "response.output_text.delta",
-          output_index: 1,
+          output_index: priorIndex,
           item_id: "prior",
           content_index: 0,
           delta: prior,
         };
-        yield { type: "response.output_item.done", output_index: 1, item: item("prior", prior) };
+        yield {
+          type: "response.output_item.done",
+          output_index: priorIndex,
+          item: item("prior", prior),
+        };
       }
       yield {
         type: "response.output_item.added",
-        output_index: 0,
+        output_index: outputIndex,
         item: initialParts
           ? {
               ...item("m", ""),
@@ -576,11 +646,21 @@ it.each(matrix)(
       if (frame) {
         yield { ...frame, item_id: "m", output_index: 0, content_index: 0 };
       }
-      if (partDone) {
+      if (sequential) {
+        for (const [index, value] of sequential.entries()) {
+          yield {
+            type: "response.output_text.done",
+            item_id: "m",
+            output_index: 0,
+            content_index: index,
+            text: value,
+          };
+        }
+      } else if (partDone) {
         yield {
           type: text ? "response.output_text.done" : "response.reasoning_text.done",
           item_id: partId,
-          output_index: 0,
+          output_index: outputIndex,
           content_index: otherIndex ? 1 : 0,
           text: initial,
         };
@@ -613,7 +693,7 @@ it.each(matrix)(
       }
       now = start + 100;
       if (itemDone) {
-        yield { type: "response.output_item.done", output_index: 0, item: final };
+        yield { type: "response.output_item.done", output_index: outputIndex, item: final };
         if (interrupt) {
           const ends: string[] = [];
           for await (const event of stream) {
@@ -635,7 +715,13 @@ it.each(matrix)(
         response: {
           id: "resp",
           status: "completed",
-          output: terminal ? [item(finalId, terminal)] : raw ? [final] : [],
+          output: deferred
+            ? [item("prior", "intro"), final]
+            : terminal
+              ? [item(finalId, terminal)]
+              : raw
+                ? [final]
+                : [],
         },
       };
     }
@@ -648,7 +734,9 @@ it.each(matrix)(
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       transforms.length
         ? wrapStreamFnTextTransforms({
-            streamFn: produce,
+            streamFn: sequential
+              ? wrapStreamFnPromoteStandaloneTextToolCalls(produce, new Set(["read"]))
+              : produce,
             output: transforms,
           })
         : produce,
@@ -665,6 +753,7 @@ it.each(matrix)(
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
     const project = providerSnapshotText.get(options);
     let settledProjections = 0;
+    let previewPositions = 0;
     const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
       requestObservation: providerRequestObservation.get(options),
       projectSnapshotText: legacy
@@ -673,6 +762,8 @@ it.each(matrix)(
           ((value, ends, phase) => {
             if (phase === "settled") {
               settledProjections++;
+            } else {
+              previewPositions += ends?.length ?? 1;
             }
             return project(value, ends, phase);
           }),
@@ -697,6 +788,14 @@ it.each(matrix)(
     const spans = sdk.exporter
       .getFinishedSpans()
       .filter((span) => span.name === "openclaw.model.call");
+    if (disabled) {
+      expect(spans).toHaveLength(0);
+      expect({ previewPositions, settledProjections }).toEqual({
+        previewPositions: 0,
+        settledProjections: 0,
+      });
+      return;
+    }
     expect(spans).toHaveLength(1);
     const attrs = spans[0]?.attributes;
     expect({
@@ -719,6 +818,15 @@ it.each(matrix)(
     });
     if (measure) {
       expect(settledProjections).toBe(1);
+    }
+    if (prior === "intro") {
+      expect(settledProjections).toBe(2);
+    }
+    if (sequential) {
+      expect({ previewPositions, settledProjections }).toEqual({
+        previewPositions: 0,
+        settledProjections: 1,
+      });
     }
   },
 );

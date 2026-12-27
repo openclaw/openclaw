@@ -401,7 +401,6 @@ export async function processResponsesStream<TApi extends Api>(
             refusal:
               event.type === "response.refusal.done" ||
               (event.type === "response.content_part.done" && isRefusalPart(event.part)),
-            completed: true,
           });
         }
       }
@@ -503,7 +502,6 @@ export async function processResponsesStream<TApi extends Api>(
             index: event.content_index ?? slot.item.content.length,
             text: snapshotText(event.part),
             refusal: isRefusalPart(event.part),
-            completed: false,
           });
           slot.item.content.push(event.part);
         }
@@ -524,6 +522,7 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.content ||= [];
+        outputs.beforeTextDelta(slot.item, slot.item.content);
         let lastPart = slot.item.content[slot.item.content.length - 1];
         if (event.type === "response.refusal.delta") {
           if (lastPart?.type !== "refusal") {
