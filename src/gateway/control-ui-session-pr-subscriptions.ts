@@ -13,7 +13,11 @@ import type {
   ControlUiSessionPullRequestsChanged,
 } from "./control-ui-contract.js";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "./control-ui-contract.js";
-import { enqueuePrDelivery, invalidatePrReader } from "./control-ui-session-pr-delivery.js";
+import {
+  enqueuePrDelivery,
+  invalidatePrReader,
+  isEmptyPrReceiptSnapshot,
+} from "./control-ui-session-pr-delivery.js";
 import { recordSessionPrDiagnostic } from "./control-ui-session-pr-diagnostics.js";
 import {
   createControlUiSessionPrPreparedRead,
@@ -60,9 +64,11 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     readCurrent: ControlUiSessionPrRead;
     target: ControlUiSessionPrTarget;
     deliveredHash?: string;
+    needsSnapshot: boolean;
     refreshPending?: boolean;
   };
   const subscriptions = new Map<string, Map<string, Watched>>();
+  const pausedDeliveries = new Map<string, Set<string>>();
   const replacements = new Set<Promise<unknown>>();
   type Replacement = { refreshSessionKeys?: ReadonlySet<string> };
   const replacementGenerations = new Map<string, Replacement>();
@@ -192,6 +198,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     }
     removeMembership(previous, connId, sessionKey);
     watched.deliveredHash = undefined;
+    watched.needsSnapshot = true;
     watched.target = target;
     addControlUiSessionPrMembership(state, connId, sessionKey);
     const replacement = scope.track(() => loadSnapshot(target.identity)).catch(() => {});
@@ -399,6 +406,11 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
             }
             continue;
           }
+          const emptyReceipts = current.taskReceiptsOnly && isEmptyPrReceiptSnapshot(snapshot);
+          if (!watched.needsSnapshot && emptyReceipts) {
+            watched.deliveredHash = hash;
+            continue;
+          }
           const sessions = Object.create(null) as ControlUiSessionPullRequestsChanged["sessions"];
           sessions[sessionKey] = snapshot;
           recordSessionPrDiagnostic("broadcast", state.target);
@@ -413,6 +425,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
           );
           if (subscriptions.get(connId)?.get(sessionKey) === watched) {
             watched.deliveredHash = hash;
+            watched.needsSnapshot = !emptyReceipts;
             if (refresh) {
               delete watched.refreshPending;
             }
@@ -592,7 +605,13 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
         const next =
           previous?.target.identity === target.identity && readCurrent === previous.readCurrent
             ? previous
-            : { readCurrent, target };
+            : {
+                readCurrent,
+                target,
+                needsSnapshot: Boolean(
+                  previous || pausedDeliveries.get(normalizedConnId)?.has(key),
+                ),
+              };
         if (next !== previous && generation.refreshSessionKeys?.has(key)) {
           next.refreshPending = true;
           if (!refreshSessionKeys.has(key)) {
@@ -617,11 +636,22 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       }
       if (subscription.size === 0) {
         if (currentReplacement) {
+          const paused = new Set<string>();
+          for (const [key, watched] of previousSubscription ?? []) {
+            if (watched.needsSnapshot) {
+              paused.add(key);
+            }
+          }
+          const retained = previousSubscription ? paused : pausedDeliveries.get(normalizedConnId);
           unsubscribe(normalizedConnId);
+          if (retained?.size) {
+            pausedDeliveries.set(normalizedConnId, retained);
+          }
         }
         return;
       }
       if (currentReplacement) {
+        pausedDeliveries.delete(normalizedConnId);
         subscriptions.set(normalizedConnId, subscription);
         generation.refreshSessionKeys = undefined;
         for (const [key, watched] of subscription) {
@@ -703,6 +733,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       return;
     }
     replacementGenerations.delete(normalizedConnId);
+    pausedDeliveries.delete(normalizedConnId);
     removeMemberships(normalizedConnId, subscriptions.get(normalizedConnId));
     subscriptions.delete(normalizedConnId);
     if (subscriptions.size === 0) {
@@ -722,6 +753,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     stopLineage();
     pendingLineageKeys.clear();
     subscriptions.clear();
+    pausedDeliveries.clear();
     replacementGenerations.clear();
     replacements.clear();
     for (const state of keyStates.values()) {

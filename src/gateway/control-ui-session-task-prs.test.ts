@@ -445,10 +445,10 @@ it("projects three descendant receipts without mixing the parent's current branc
   expect(latest()?.taskPullRequests?.every((pr) => pr.pullRequest?.state === "closed")).toBe(true);
 });
 
-async function passive(client = fixture.client) {
+async function passive(client = fixture.client, passiveSessionKeys = [sessionKey]) {
   const { request, respond } = startExactAuthorizationRequest(
     "controlUi.sessionPullRequests.subscribe",
-    { sessionKeys: [], passiveSessionKeys: [sessionKey] },
+    { sessionKeys: [], passiveSessionKeys },
     { client, context: fixture.context },
     "passive",
   );
@@ -456,6 +456,61 @@ async function passive(client = fixture.client) {
   expect(respond).toHaveBeenCalledWith(true, { subscribed: true }, undefined);
   await fixture.subscriptions.pollNow();
 }
+
+it.each([false, true])(
+  "sends only populated initial receipt snapshots across 42 sidebar watches (saved=%s)",
+  async (saved) => {
+    const keys = [sessionKey];
+    for (let i = 1; i < 42; i++) {
+      const key = "agent:main:sidebar-" + i;
+      await fixture.seed(key);
+      keys.push(key);
+    }
+    if (saved) {
+      receipt(sessionKey, 73);
+    }
+    const offline = stubOffline();
+    const observe = async (reader: Pick<typeof fixture, "client" | "socket">) => {
+      reader.socket.send.mockClear();
+      await passive(reader.client, keys);
+      expect(snapshots(reader.socket)).toMatchObject(
+        saved ? [{ branchRead: false, taskPullRequests: [{ number: 73 }] }] : [],
+      );
+    };
+    await observe(fixture);
+    await fixture.subscribe([]);
+    await observe(fixture);
+    await observe(fixture.addReader("fresh"));
+    expect(offline).not.toHaveBeenCalled();
+  },
+);
+
+it("clears a withdrawn badge once for a returning viewer but not a fresh reader", async () => {
+  const child = "agent:main:prior-publication";
+  await fixture.seed(child, fixture.other.id, { parentSessionKey: sessionKey });
+  receipt(child, 73);
+  await passive();
+  expect(taskNumbers()).toEqual([73]);
+  await fixture.subscribe([]);
+  await fixture.seed(child, fixture.other.id, {
+    parentSessionKey: sessionKey,
+    visibility: "draft",
+    updatedAt: 2,
+  });
+  const fresh = fixture.addReader("fresh");
+  await passive(fresh.client);
+  expect(snapshots(fresh.socket)).toEqual([]);
+  await passive();
+  expect(snapshots()).toHaveLength(2);
+  expect(latest()).toMatchObject({
+    branchRead: false,
+    taskPullRequests: [],
+    taskPullRequestCount: 0,
+  });
+  await fixture.subscribe([]);
+  await passive();
+  expect(snapshots()).toHaveLength(2);
+});
 
 it("does not recheck unrelated PR audiences for owner-certified metadata writes", async () => {
   const unrelated = "agent:main:metadata-only";
