@@ -6,6 +6,7 @@ import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
+import type { SessionSuspensionParams } from "../../agents/session-suspension.js";
 import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { ContinueWorkRequest } from "../../agents/tools/continue-work-tool.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -83,6 +84,7 @@ export type AgentFallbackCycleState = {
   attemptedRuntimeProvider: string;
   attemptedRuntimeModel: string;
   bootstrapPromptWarningSignaturesSeen: string[];
+  cliSlotSuspension?: SessionSuspensionParams;
   pendingLifecycleTerminal?: {
     provider: string;
     model: string;
