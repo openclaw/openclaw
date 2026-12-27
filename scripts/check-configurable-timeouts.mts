@@ -73,9 +73,14 @@ function isObjectFreeze(callee: ts.Expression) {
   );
 }
 
-function takesDeadlineOptions(callee: ts.Expression): boolean {
+function takesDeadlineOptions(
+  callee: ts.Expression,
+  constants: ReadonlyMap<string, ts.Expression>,
+): boolean {
   let node = unwrapExpression(callee);
-  while (true) {
+  const seen = new Set<ts.Node>();
+  while (!seen.has(node)) {
+    seen.add(node);
     if (ts.isCallExpression(node)) {
       node = unwrapExpression(node.expression);
       continue;
@@ -89,18 +94,24 @@ function takesDeadlineOptions(callee: ts.Expression): boolean {
       name
         .split(/(?=[A-Z])/u)
         .some((word) =>
-          /^(?:request|fetch|connect|send|call|invoke|probe|wait|run|exec|spawn|download|upload|client|transport|socket|worker|server|axios|got|http|https|api|browser|page|frame|locator|goto|navigate|launch)$/iu.test(
+          /^(?:request|fetch|connect|send|call|invoke|probe|wait|run|exec|spawn|download|upload|client|transport|socket|worker|server|axios|got|http|https|api|browser|page|frame|locator|goto|navigate|launch|click|dblclick|fill|hover|press|tap)$/iu.test(
             word,
           ),
         )
     ) {
       return true;
     }
-    if (!ts.isPropertyAccessExpression(node)) {
+    const receiver = ts.isPropertyAccessExpression(node)
+      ? node.expression
+      : ts.isIdentifier(node)
+        ? constants.get(node.text)
+        : undefined;
+    if (!receiver) {
       return false;
     }
-    node = unwrapExpression(node.expression);
+    node = unwrapExpression(receiver);
   }
+  return false;
 }
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
@@ -191,7 +202,7 @@ function fixedTimeouts(source: ts.SourceFile) {
       (ts.isCallExpression(node) && !isObjectFreeze(node.expression)) ||
       ts.isNewExpression(node)
     ) {
-      const properties = takesDeadlineOptions(node.expression)
+      const properties = takesDeadlineOptions(node.expression, constants)
         ? requestProperties
         : otherProperties;
       for (const argument of node.arguments ?? []) {
