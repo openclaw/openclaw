@@ -883,6 +883,44 @@ it.each([
   await waitForFast(() => expect(control.thinkingLevel).toBe(""));
 });
 
+it.each(["no switch", "a switch to the default model", "another agent"])(
+  "keeps a roster-rejected effort withheld on a partial answer after %s",
+  async (path) => {
+    const agent = { ...rememberedAgent, thinkingLevels: levels(["off", "low"]) };
+    const { context, control, load, request, publish, emitCatalogChanged, stored, save, offered } =
+      setupRemembered(agent);
+    save({ thinkingLevel: "high" });
+    load();
+    await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+    await publish(rememberedCatalog(["low", "medium"]));
+    await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+    if (path === "a switch to the default model") {
+      control.selectModel("openai/gpt-5.6-sol");
+    }
+
+    request.mockResolvedValue({ models: effortModels, pendingProviders: ["openai"] });
+    emitCatalogChanged();
+    await waitForFast(() => expect(offered().modelCatalog).toHaveLength(effortModels.length));
+    flush();
+    if (path === "a switch to the default model") {
+      control.selectModel("");
+    }
+    if (path === "another agent") {
+      const otherUrl = "ws://remembered-effort";
+      replaceBrowserPreference(otherUrl, "other", { thinkingLevel: "high" });
+      control.load(context, "other", true, {
+        agent: { ...agent, id: "other" },
+        preference: loadNewSessionPreference(otherUrl, "other"),
+      });
+      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+      flush();
+    }
+
+    expect(control.thinkingLevel).toBe("");
+    expect(stored()).toBe("high");
+  },
+);
+
 it.each([{ pendingProviders: ["openai"] }, { refreshFailed: true }])(
   "treats a partial answer without the inherited runtime row as unanswered %#",
   async (partial) => {

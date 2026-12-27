@@ -123,7 +123,6 @@ export abstract class NewSessionModelSelection {
   contextWindow = "";
   thinkingLevel = "";
   private withheldThinkingLevel = "";
-  private catalogWithheld = false;
   fastMode: FastMode | undefined;
   cyberAccessProgram: CyberAccessProgram | undefined;
 
@@ -353,8 +352,14 @@ export abstract class NewSessionModelSelection {
         model || restricted ? undefined : options.defaults,
       )
     ) {
-      if (this.catalogWithheld && this.withheldThinkingLevel) {
-        this.thinkingLevel = this.withheldThinkingLevel;
+      const roster = reconcileDraftModelSelection({
+        ...options,
+        model,
+        agentRuntime: this.agentRuntime,
+        thinkingLevel: remembered,
+      }).thinkingLevel;
+      if (this.withheldThinkingLevel) {
+        this.thinkingLevel = roster;
       }
       return;
     }
@@ -367,7 +372,6 @@ export abstract class NewSessionModelSelection {
     });
     this.thinkingLevel = thinkingLevel;
     this.withheldThinkingLevel = thinkingLevel ? "" : remembered;
-    this.catalogWithheld = !thinkingLevel;
   }
 
   protected selectModelIntent(
