@@ -50,11 +50,13 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       return;
     }
     const metadata = getGatewayPluginMetadataSnapshot();
+    const settlesPastedCallback = !("sessionId" in params) && params.callbackUrl !== undefined;
     const resolveConnection = () =>
       resolveOperatorMcpOAuthConnection({
         config: context.getRuntimeConfig(),
         metadata,
         serverName: params.serverName,
+        serverEnabled: settlesPastedCallback ? true : undefined,
       });
     const connection = resolveConnection();
     const methodRegistry = context.getGatewayMethodRegistry?.();

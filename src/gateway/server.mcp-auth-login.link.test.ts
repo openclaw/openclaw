@@ -133,7 +133,7 @@ describe("registered mcp.authLogin shared links", () => {
         serverName: "docs",
         callbackUrl: redirect.href,
       });
-      expect(pasted.error?.message).toContain("has no shared OAuth sign-in");
+      expect(pasted).toMatchObject({ ok: true, payload: { status: "expired" } });
       expect(suite.requests).toHaveLength(requestCount);
       suite.expectPendingCleared(await store());
 
@@ -369,6 +369,79 @@ describe("registered mcp.authLogin shared links", () => {
       }
     },
   );
+
+  it("settles a pasted callback for a server that is off for everyone", async () => {
+    const session = { agentId: "main", sessionKey: "agent:main:pasting-chat" };
+    const select = (enabled: boolean) =>
+      replaceSessionEntrySync(session, {
+        sessionId: "pasting-chat",
+        updatedAt: Date.now(),
+        toolOverrides: { mcpServers: { docs: enabled } },
+      });
+    const disabled = { ...suite.config, enabled: false };
+    const approveInChat = async () => {
+      const link = await startOperatorMcpOAuthLink({
+        cfg: expectDefined(getRuntimeConfigSnapshot() ?? undefined, "runtime config"),
+        serverName: "docs",
+        serverEnabled: true,
+        session,
+      });
+      return approvedRedirect(link.status === "redirect" ? link.authorizationUrl : link.status);
+    };
+    const paste = (redirect: URL, client = owner) =>
+      rpcReq(client, "mcp.authLogin", { serverName: "docs", callbackUrl: redirect.href });
+    const expired = { ok: true, payload: { status: "expired", serverName: "docs" } };
+    const unsupported = { message: expect.stringContaining("has no shared OAuth sign-in") };
+    await clearMcpOAuthCredentials(identity());
+    try {
+      const unbound = await startLink();
+      await suite.configure(disabled);
+      suite.requests.length = 0;
+      expect(await paste(unbound)).toMatchObject(expired);
+      suite.expectPendingCleared(await store());
+      expect(suite.requests).toEqual([]);
+
+      select(true);
+      const withdrawn = await approveInChat();
+      select(false);
+      suite.requests.length = 0;
+      expect(await paste(withdrawn)).toMatchObject(expired);
+      suite.expectPendingCleared(await store());
+      expect(suite.requests).toEqual([]);
+
+      select(true);
+      const admitted = await approveInChat();
+      const pending = await store();
+      expect(await paste(admitted, readOnly)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("operator.admin") },
+      });
+      for (const oauth of [
+        { identity: "per-requester" as const },
+        { authProfileId: "fixture:profile" },
+      ]) {
+        await suite.configure({ ...disabled, oauth });
+        expect(await paste(admitted)).toMatchObject({ ok: false, error: unsupported });
+      }
+      await suite.configure(disabled);
+      expect(await rpcReq(owner, "mcp.authLogin", { serverName: "docs" })).toMatchObject({
+        ok: false,
+        error: unsupported,
+      });
+      const settings = { serverName: "docs", sessionId: randomUUID() };
+      expect(await rpcReq(owner, "mcp.authLogin", settings)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("cannot use operator browser sign-in") },
+      });
+      expect(await store()).toEqual(pending);
+
+      expect(await paste(admitted)).toMatchObject({ ok: true, payload: { status: "authorized" } });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
 
   it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
     const expiresAt = Date.now() + 600_000;
