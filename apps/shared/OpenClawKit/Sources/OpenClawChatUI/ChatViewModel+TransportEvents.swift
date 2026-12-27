@@ -157,7 +157,9 @@ extension OpenClawChatViewModel {
                     cursor: context.deltaCursor)
             } : nil
             let healthConfirmed = await self.confirmHealthAfterRecovery(session: context.session)
-            let openingPage = requestsPage ? await subscription?.value : nil
+            // The read registers before the subscription answers, so opening the app joins it.
+            var openingPage: OpenClawChatOpeningPage?
+            if requestsPage, let subscription { openingPage = { await subscription.value?() } }
             let history = await self.refreshHistoryOnOpen(
                 request: context, policy: HistoryRefreshPolicy(), openingPage: openingPage)
             if self.pendingTransportRecoveryID == recoveryID { self.releaseRunsHeldAcrossGap() }

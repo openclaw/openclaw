@@ -1050,6 +1050,19 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.stream
     }
 
+    /// Set to answer a resubscription with this history page.
+    let subscriptionPage = Mutex<OpenClawChatHistoryPayload?>(nil)
+
+    func subscriptionCanReturnHistory(sessionKey _: String) async -> Bool {
+        self.subscriptionPage.withLock { $0 != nil }
+    }
+
+    func subscribeWithOpeningPage(sessionKey: String, cursor _: String?) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        guard let page = self.subscriptionPage.withLock({ $0 }) else { return nil }
+        return { page }
+    }
+
     func setActiveSessionKey(_ sessionKey: String) async throws {
         await self.state.record { $0.activeSessionKeys.append(sessionKey) }
         if let setActiveSessionHook {
@@ -3919,6 +3932,65 @@ struct ChatViewModelTests {
 
         #expect(vm.pendingRuns == [liveRunID])
         #expect(vm.streamingAssistantText == "still writing")
+    }
+
+    @Test @MainActor func `a read from before the gap does not end the reply on screen`() async {
+        let oldRead = SessionSubscribeGate()
+        let gapRead = SessionSubscribeGate()
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "caught up")),
+            ],
+            requestHistoryHook: { _ in
+                switch await reads.increment() {
+                case 2: await oldRead.wait()
+                case 3: await gapRead.wait()
+                default: break
+                }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let refresh = Task { await vm.refreshHistoryAfterRun() }
+        await oldRead.waitUntilBlocked()
+
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await oldRead.release()
+        await gapRead.waitUntilBlocked()
+        #expect(vm.pendingRuns == ["run-a"])
+        #expect(vm.streamingAssistantText == "before the gap")
+        await gapRead.release()
+        await recovery?.value
+        _ = await refresh.value
+        #expect(vm.streamingAssistantText == "caught up")
+    }
+
+    @Test @MainActor func `opening the app joins the history its subscription is already bringing`() async {
+        let subscription = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in _ = await reads.increment() },
+            setActiveSessionHook: { _ in if await gaps.current() == 1 { await subscription.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(await reads.current() == 1)
+
+        _ = await gaps.increment()
+        transport.subscriptionPage.withLock { $0 = textHistory(assistantText("Missed reply", at: 2)) }
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await subscription.waitUntilBlocked()
+        let opening = vm.resumeFromForeground()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 1)
+        await subscription.release()
+        await recovery?.value
+        await opening.value
+        #expect(await reads.current() == 1)
+        #expect(vm.messages.flatMap { $0.content.compactMap(\.text) } == ["Missed reply"])
     }
 
     @Test @MainActor func `the next run shows its status while recovery still holds the one that ended`() async {

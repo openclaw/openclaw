@@ -362,12 +362,12 @@ extension OpenClawChatViewModel {
             if let invalidationRequest, !self.canRefreshInvalidatedHistory(invalidationRequest) {
                 return .failed
             }
-            if self.canApplyHistory(request) {
-                let ownsRuns = request.runOwnershipGeneration == self.runOwnershipGeneration
+            // A read from before the gap cannot tell whether a held run is still going.
+            if self.canApplyHistory(request), request.runOwnershipGeneration == self.runOwnershipGeneration {
                 self.releaseRunsHeldAcrossGap(
                     continuing: ChatPayloadDecoding.trimmedNonEmptyString(payload.inFlightRun?.runId))
                 // Releasing held runs is this snapshot's own change, not a newer owner.
-                if ownsRuns { request.runOwnershipGeneration = self.runOwnershipGeneration }
+                request.runOwnershipGeneration = self.runOwnershipGeneration
             }
             let runSnapshotApplied = request.runOwnershipGeneration == self.runOwnershipGeneration &&
                 request.id >= self.latestAppliedRunSnapshotRequestID

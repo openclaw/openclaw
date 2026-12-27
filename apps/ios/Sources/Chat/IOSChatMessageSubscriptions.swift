@@ -113,7 +113,8 @@ actor IOSChatMessageSubscriptions {
             }
         }
         self.tail = release
-        if let page = try await attach.value.page { return page }
+        let page = try await attach.value.page
+        if openingPage != nil { return page }
         try await release.value
         return nil
     }

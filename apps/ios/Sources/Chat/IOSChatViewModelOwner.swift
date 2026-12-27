@@ -131,7 +131,7 @@ final class IOSChatViewModelOwner {
                 guard appModel.isSceneActive else { return }
                 self.needsInitialLoad = false
                 viewModel.load()
-            } else if reconnected, viewModel.messages.isEmpty {
+            } else if reconnected, viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
                 viewModel.refresh()
             } else if reconnected, viewModel.transportRecoveryCount == self.recoveriesBeforeReconnect {
                 viewModel.recoverAfterReconnect()

@@ -431,27 +431,29 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testOpeningHistoryDoesNotWaitForThePreviousChatToRelease() async throws {
-        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .bundled)
-        let gateway = try await self.connectOpeningChat(fixture, approvals: false)
-        let transport = IOSGatewayChatTransport(gateway: gateway)
-        try await transport.setActiveSessionKey("agent:main:previous")
-        let release = expectation(description: "Previous chat is being released")
-        await fixture.holdNextRelease(release)
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
-        model.load()
-        let opened = expectation(description: "New chat uses the supplied history while release is pending")
-        let observer = Task {
-            await model.bootstrapTask?.value
-            opened.fulfill()
+        for (opening, reads) in [(ChatSendHydrationGateway.OpeningHistory.bundled, 0), (.unsupported, 1)] {
+            let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: opening)
+            let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+            let transport = IOSGatewayChatTransport(gateway: gateway)
+            try await transport.setActiveSessionKey("agent:main:previous")
+            let release = expectation(description: "Previous chat is being released")
+            await fixture.holdNextRelease(release)
+            let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+            model.load()
+            let opened = expectation(description: "New chat shows its history while release is pending")
+            let observer = Task {
+                await model.bootstrapTask?.value
+                opened.fulfill()
+            }
+            await self.fulfillment(of: [release, opened], timeout: 3)
+            XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+            try await fixture.failHeldRelease()
+            await observer.value
+            let standalone = await fixture.historyReads
+            XCTAssertEqual(standalone, reads)
+            model.detachTransport()
+            await gateway.disconnect()
         }
-        await self.fulfillment(of: [release, opened], timeout: 3)
-        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
-        try await fixture.failHeldRelease()
-        await observer.value
-        let standalone = await fixture.historyReads
-        XCTAssertEqual(standalone, 0)
-        model.detachTransport()
-        await gateway.disconnect()
     }
 
     func testFollowUpDoesNotWaitForReconnectReceiptHistory() async throws {
@@ -578,6 +580,30 @@ final class ChatSendHydrationTests: XCTestCase {
         XCTAssertEqual(cursors, outcome == .bundled ? ["opening-tip"] : [])
         model.detachTransport()
         await gateway.disconnect()
+    }
+
+    func testReconnectingKeepsTheFirstReplyOnScreen() throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = ""
+        XCTAssertNil(app.chatTranscriptCacheGatewayID)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.chatPresentation.sync(appModel: app)
+        let model = try XCTUnwrap(app.chatPresentation.viewModel)
+        defer {
+            model.detachTransport()
+            app.voiceWake.stop()
+        }
+        model.pendingRuns.insert("first-reply")
+        model.updateStreamingAssistantText("Still writing")
+
+        app.apply(.dropped, to: .operator, route: nil)
+        app.chatPresentation.sync(appModel: app)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.chatPresentation.sync(appModel: app)
+
+        XCTAssertTrue(model.messages.isEmpty)
+        XCTAssertEqual(model.pendingRuns, ["first-reply"])
+        XCTAssertEqual(model.streamingAssistantText, "Still writing")
     }
 
     func testReturningToChatCancelsPendingBackgroundDisconnect() async throws {
