@@ -527,6 +527,8 @@ class ChatController internal constructor(
   internal data class StreamingNote(
     val afterId: String?,
     val message: ChatMessage,
+    val toolCallId: String,
+    val order: Long = 0,
   )
 
   internal data class StreamingAssistant(
@@ -537,20 +539,13 @@ class ChatController internal constructor(
     val notes: Map<String, StreamingNote> = emptyMap(),
     val sealedPrefix: String = "",
     val cli: Boolean = false,
-    val otherNotes: List<Map<String, StreamingNote>> = emptyList(),
-  ) {
-    fun transcript(
-      messages: List<ChatMessage>,
-      includePending: Boolean = true,
-    ): List<ChatMessage> =
-      otherNotes.fold(withStreamingNotes(messages, notes, includePending)) { rows, pending ->
-        withStreamingNotes(rows, pending, includePending)
-      }
-  }
+    val visibleNotes: List<StreamingNote> = emptyList(),
+  )
 
   internal data class ReplyRefresh(
     val run: ChatRunOwner,
     val readerKey: String,
+    val notes: List<StreamingNote> = emptyList(),
   )
 
   private data class RunLifecycleOwner(
@@ -635,6 +630,7 @@ class ChatController internal constructor(
   internal val selectedActiveRunPresentation: StateFlow<ChatActiveRunPresentation> =
     selectedActiveRunPresentationState.asStateFlow()
 
+  private var nextNoteOrder = 0L
   private val cliStreams = linkedMapOf<ChatRunOwner, StreamingAssistant>()
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
@@ -5084,7 +5080,9 @@ class ChatController internal constructor(
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
-                val saved = streamingAssistantState.value?.transcript(history.messages, includePending = false) ?: history.messages
+                val notes = streamingAssistantState.value?.visibleNotes.orEmpty()
+                val finishing = refreshingRepliesState.value.filter { it.run.owner == currentChatComposerRoutingOwner() }
+                val saved = withStreamingNotes(history.messages, notes + finishing.flatMap { it.notes }, includePending = false)
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -7110,7 +7108,7 @@ class ChatController internal constructor(
           if (!isPending) return
           val text = parseAssistantDeltaText(payload)
           if (text != null) {
-            updateStreamingAssistantText(runId, text)
+            updateStreamingAssistantText(runId, text, replace = payload["replace"].asBooleanOrNull() == true)
           }
         }
 
@@ -7181,8 +7179,16 @@ class ChatController internal constructor(
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
           val finalReply =
-            if (terminalHasAssistantMessage && runId != null) {
-              liveRunOwner(runId)?.let { ReplyRefresh(it, localRunKey(runId)) }
+            if (state == "final" && runId != null) {
+              liveRunOwner(runId)?.let { run ->
+                val notes =
+                  cliStreams[run]
+                    ?.notes
+                    ?.values
+                    .orEmpty()
+                    .toList()
+                if (terminalHasAssistantMessage || notes.isNotEmpty()) ReplyRefresh(run, localRunKey(runId), notes) else null
+              }
             } else {
               null
             }
@@ -7776,7 +7782,7 @@ class ChatController internal constructor(
   private fun publishStream(stream: StreamingAssistant?) {
     val active = stream ?: cliStreams.values.lastOrNull()
     streamingAssistantState.value =
-      active?.copy(otherNotes = cliStreams.values.filter { it.owner != active.owner && it.notes.isNotEmpty() }.map { it.notes })
+      active?.copy(visibleNotes = cliStreams.values.flatMap { it.notes.values })
   }
 
   private fun updateStreamingAssistantText(
@@ -7789,7 +7795,8 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
       val previous = cliStreams[owner] ?: streamingAssistantState.value?.takeIf { it.owner == owner }
-      val cli = cumulative || previous?.cli == true
+      val provider = (_selectedModelRef.value ?: _defaultModelRef.value)?.substringBefore('/')
+      val cli = previous?.cli == true || (cumulative && provider.equals("claude-cli", ignoreCase = true))
 
       val local = previous?.sealedPrefix.orEmpty()
       val saved =
@@ -7804,9 +7811,9 @@ class ChatController internal constructor(
           } ?: part
         }
       val prefix = if (saved.startsWith(local)) saved else local
-      val display = if (cumulative) text.replaceFirst(cliReplyDirective, "") else text
+      val display = if (cli && cumulative) text.replaceFirst(cliReplyDirective, "") else text
       val snapshot = if (cli) (saved + display).trimStart() else saved + display
-      val awaitingDisplay = cumulative && "[[" in display
+      val awaitingDisplay = cli && cumulative && "[[" in display
       if (!replace && local.isNotEmpty() && local.startsWith(snapshot)) return
       val stream =
         StreamingAssistant(
@@ -7838,7 +7845,7 @@ class ChatController internal constructor(
         runId = owner?.runId,
         phase = "commentary",
       )
-    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note))
+    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note, toolCallId, nextNoteOrder++))
     val sealed = live.copy(text = "", notes = notes, sealedPrefix = prefix + live.text)
     cliStreams[checkNotNull(owner)] = sealed
     publishStream(if (streamingAssistantState.value?.owner == owner) sealed else streamingAssistantState.value)
@@ -10209,17 +10216,17 @@ private fun preserveOptimisticAudioDuration(
 
 internal fun withStreamingNotes(
   messages: List<ChatMessage>,
-  notes: Map<String, ChatController.StreamingNote>,
+  notes: List<ChatController.StreamingNote>,
   includePending: Boolean = true,
 ): List<ChatMessage> {
   if (notes.isEmpty()) return messages
-  val pending = notes.toMutableMap()
+  val pending = notes.distinctBy { it.message.id }.sortedBy { it.order }.toMutableList()
   val result = messages.toMutableList()
   messages.forEachIndexed { index, message ->
     message.content.forEach { block ->
       val call = block.toolActivity?.toolCallId ?: return@forEach
-      val note = pending[call]?.message ?: return@forEach
-      if (message.runId != null && message.runId != note.runId) return@forEach
+      val match = pending.firstOrNull { it.toolCallId == call && (message.runId == null || message.runId == it.message.runId) } ?: return@forEach
+      val note = match.message
       val sourceIndex = if (message.content.any { !it.text.isNullOrBlank() }) index else index - 1
       val source = messages.getOrNull(sourceIndex)
       if (source?.role != "assistant" || (source.runId != null && source.runId != note.runId)) return@forEach
@@ -10235,13 +10242,13 @@ internal fun withStreamingNotes(
           text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
         }
       if (matches) {
-        pending.remove(call)
+        pending.remove(match)
         result[sourceIndex] = source.copy(id = note.id)
       }
     }
   }
   if (!includePending) return result
-  for ((afterId, note) in pending.values.toList().asReversed()) {
+  for ((afterId, note) in pending.asReversed()) {
     if (messages.any { it.id == note.id }) continue
     val anchor = messages.indexOfLast { it.id == afterId }
     val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
