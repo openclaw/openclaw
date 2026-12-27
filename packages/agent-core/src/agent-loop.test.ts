@@ -1148,11 +1148,10 @@ describe("steering waiting before a parallel batch", () => {
       const settled = createDeferred();
       const sent: unknown[] = [];
       const cancelled: unknown[] = [];
-      const steers = ["one", "two"].map((content, index) => ({
-        ...steer,
-        content,
-        timestamp: index,
-      }));
+      const steers = [
+        { ...steer, content: "one", timestamp: 0 },
+        { ...steer, content: "two", timestamp: 1 },
+      ];
       const withdrawn =
         event === "withdraw all" ? steers : event === "withdraw one" ? steers.slice(0, 1) : [];
       const texts = (messages: readonly unknown[]) =>
@@ -1303,7 +1302,7 @@ describe("steering waiting before a parallel batch", () => {
           );
           return stream;
         }
-        queueMicrotask(async () => {
+        void Promise.resolve().then(async () => {
           options?.onActiveResponse?.({
             steer: async () => {
               accepted.resolve();
