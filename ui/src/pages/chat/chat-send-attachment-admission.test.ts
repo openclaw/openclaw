@@ -1470,7 +1470,7 @@ it.each([
   }
 });
 
-function mountedAdmissionFixture(extraSessions: readonly string[] = []) {
+function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboardRecall = false) {
   const style = document.documentElement.getAttribute("style");
   onTestFinished(() => {
     if (style === null) {
@@ -1485,6 +1485,7 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = []) {
   vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
   const original = "agent:main:original";
   const elsewhere = "agent:main:elsewhere";
+  const model = { id: "fixture-model", name: "Fixture model", provider: "test", available: true };
   const send = createGatewayRequestMock((_method, params) => ({
     runId: requireRecord(params, "send").idempotencyKey,
     status: "ok",
@@ -1499,11 +1500,29 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = []) {
       updatedAt: 1,
       hasActiveRun: false,
       status: "done",
+      model: keyboardRecall && key === original ? model.id : undefined,
+      modelProvider: keyboardRecall && key === original ? model.provider : undefined,
     })),
     "main",
     undefined,
-    { "chat.send": send },
+    {
+      "chat.send": send,
+      ...(keyboardRecall
+        ? {
+            "models.list": () => ({ models: [model] }),
+            "models.authStatus": () => ({ ts: 1, providers: [] }),
+          }
+        : {}),
+    },
   );
+  if (keyboardRecall) {
+    context.agents.state.agentsList = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main", model: { primary: `${model.provider}/${model.id}` } }],
+    };
+  }
   const { router, navigate, replace } = createChatPageNavigationContext().context;
   Object.assign(context, { router, navigate, replace });
   const provider = document.body.appendChild(createApplicationContextProvider(context));
@@ -1555,8 +1574,10 @@ it.each([
     const recalled = outcome === "mounted keyboard recall" || outcome === "evicted keyboard recall";
     const evicted = outcome.startsWith("evicted ");
     const extraSessions = evicted ? ["agent:main:third", "agent:main:fourth"] : [];
-    const { original, elsewhere, context, mountPage, visit, send } =
-      mountedAdmissionFixture(extraSessions);
+    const { original, elsewhere, context, mountPage, visit, send } = mountedAdmissionFixture(
+      extraSessions,
+      recalled,
+    );
     const page = mountPage(original);
     const { state, pane } = await visit(page, original);
     const origin = expectDefined(
@@ -1590,6 +1611,7 @@ it.each([
     const gate = holdPayloadWrite(outcome === "failed write");
     let sending: ReturnType<typeof state.handleSendChat>;
     if (recalled) {
+      state.settings = { ...state.settings, chatFollowUpMode: "queue", chatSendShortcut: "enter" };
       state.chatMessages = [{ role: "user", content: caption }];
       const textarea = expectDefined(pane.composerElement, "composer textarea");
       const press = (key: string) =>
@@ -1598,7 +1620,12 @@ it.each([
         );
       textarea.setSelectionRange(0, 0);
       expect(press("ArrowUp")).toBe(false);
-      await vi.waitFor(() => expect(textarea.value).toBe(caption));
+      await vi.waitFor(() => {
+        expect(textarea.value).toBe(caption);
+        const primary = findPrimaryButton(pane);
+        expect(primary.getAttribute("aria-label")).toMatch(/^(Send|Queue) message$/);
+        expect(primary.disabled).toBe(false);
+      });
       const submit = vi.spyOn(state, "handleSendChat");
       expect(press("Enter")).toBe(false);
       sending = expectDefined(submit.mock.results[0]?.value, "keyboard submission");
