@@ -186,6 +186,8 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
       storePath,
       sessionKey,
       sessionId: requireNonEmptyString(created.payload?.sessionId, "created session id"),
+      lifecycleRevision: loadSessionEntry({ agentId: "main", sessionKey, storePath })
+        ?.lifecycleRevision,
     });
     expect(titleCompletion).toBeDefined();
     dispatch.finish();
@@ -283,7 +285,10 @@ test.for([false, true])(
           ctx: finalizeInboundContext(ctx),
           commandAuthorized: true,
         });
-        replyOptions?.onSessionPrepared?.(binding);
+        replyOptions?.onSessionPrepared?.({
+          ...binding,
+          lifecycleRevision: binding.sessionEntry.lifecycleRevision,
+        });
         expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
         const input = await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
         expect(input?.admission.sessionId).toBe(binding.sessionId);
@@ -818,7 +823,7 @@ test.each<
         storePath: workStorePath,
         agentId: "work",
         entries: {
-          main: sessionStoreEntry(parent.sessionId, { sessionFile: parent.sessionFile }),
+          main: sessionStoreEntry(parent.sessionId),
         },
       });
       await seedSessionTranscript({

@@ -34,10 +34,22 @@ Commands and their replies are part of the history. Login, pairing, and sensitiv
 `/side` are not saved. Editing or deleting a message in the channel does not change
 the saved history.
 
-OpenClaw names new chats in the background. If you send only links, or fewer than
-four words without a link, it waits for the first turn to finish and uses the start
-of the reply for context. Text with a link starts naming immediately. A name you set
-yourself always wins.
+## Automatic session names
+
+OpenClaw names new Dashboard chats in the background. If you send only links,
+or fewer than four words without a link, it waits for the first turn to finish
+and uses the start of the reply for context. Text with a link starts naming
+immediately.
+
+In Dashboard chats and Telegram DM topics with automatic labels, OpenClaw
+compares the name with the opening task and six follow-up messages once.
+It keeps a fitting name verbatim. If the subject changes, it can replace
+even a name you chose. For this comparison it saves up to 1,000 characters
+of each of those seven approved inputs.
+
+Reset keeps the name. The first ordinary message after reset triggers a new
+comparison. Commands such as `/model` do not count. If you rename the chat or
+reset it again during a comparison, the pending result is discarded.
 
 ## DM isolation
 

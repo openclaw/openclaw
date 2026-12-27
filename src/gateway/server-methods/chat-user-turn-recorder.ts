@@ -91,6 +91,7 @@ export function createGatewayChatUserTurnController(params: {
   mentionInbox?: MentionInbox;
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
+  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void;
 }): GatewayChatUserTurnController {
   const { admission, request, session, recordingRevision } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
@@ -239,7 +240,9 @@ export function createGatewayChatUserTurnController(params: {
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
     onOriginalInputCommitted: committedInput.resolve,
+    onCollectedInputCommitted: committedInput.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
+    onApprovedMessagePersisted: params.onApprovedMessagePersisted,
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     pendingInputRequestFingerprint:
       recoveredInput?.requestFingerprint ??

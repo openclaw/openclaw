@@ -293,7 +293,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/config-mutation` | Transactional config mutation helpers such as `mutateConfigFile`, `replaceConfigFile`, and `logConfigUpdated` |
     | `plugin-sdk/runtime-config-snapshot` | `getRuntimeConfig`, `getRuntimeConfigSnapshot`, and test snapshot setters |
     | `plugin-sdk/reply-runtime` | Shared inbound/reply runtime helpers, chunking, dispatch, heartbeat, reply planner |
-    | `plugin-sdk/reply-dispatch-runtime` | Narrow reply dispatch/finalize and conversation-label helpers |
+    | `plugin-sdk/reply-dispatch-runtime` | Narrow reply dispatch/finalize and conversation-label planning, reassessment prompts, bounded context, and reset-marker reads |
     | `plugin-sdk/reply-history` | Short-window reply history. Use `createChannelHistoryWindow`; lower-level map helpers are deprecated |
     | `plugin-sdk/reply-chunking` | Text/markdown chunking, including `chunkByParagraph` with `splitLongParagraphs: false` |
     | `plugin-sdk/agent-scope-runtime` | Agent ID, directory, and session-agent resolution. Use `resolveSessionAgentIdsStrict` or `resolveSessionAgentIdStrict`; the legacy names are pending removal. See [Plugin compatibility](/plugins/compatibility#session-agent-resolution-aliases) |

@@ -27,6 +27,7 @@ import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.ty
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
@@ -247,6 +248,7 @@ export async function handleChatSendWithStorage(
       },
     );
     assertInputAdmissionCurrent();
+    const titleInputPersisted = createDeferredCore<PersistedUserTurnMessage>();
     const userTurn = createGatewayChatUserTurnController({
       ...(isChatSendTextCommand(request)
         ? {
@@ -255,6 +257,7 @@ export async function handleChatSendWithStorage(
             },
           }
         : {}),
+      onApprovedMessagePersisted: (message) => titleInputPersisted.resolve(message),
       ...setup,
       client,
       commitInitialInput,
@@ -401,6 +404,8 @@ export async function handleChatSendWithStorage(
       }
     }
     let approvedInput: PersistedUserTurnMessage | undefined;
+    let titleEntry =
+      admission.admittedSessionEntry ?? admission.initialSessionEntry ?? session.entry;
     const stageInput = Boolean(
       entry?.sessionId &&
       userTurn.baseInput.display !== false &&
@@ -473,6 +478,7 @@ export async function handleChatSendWithStorage(
       });
       transcriptPhase?.finish();
       approvedInput = persistedUserTurn?.message;
+      titleEntry = persistedUserTurn?.sessionEntry ?? titleEntry;
       if (!persistedUserTurn) {
         throw new Error("Chat input was not durably admitted; refresh and retry.");
       }
@@ -687,6 +693,11 @@ export async function handleChatSendWithStorage(
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
+      titleEntry,
+      titleInput:
+        commitFreshInput && approvedInput
+          ? Promise.resolve(approvedInput)
+          : titleInputPersisted.promise,
       timing: {
         chatSendAckedAtMs,
         chatSendTiming,

@@ -8,9 +8,11 @@ import { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { readSessionTranscriptMessageEvents } from "../config/sessions/session-accessor.sqlite-active-events.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import * as clientVoice from "../talk/client-voice-session.js";
+import { maybeReassessDashboardSessionTitle } from "./dashboard-session-title-refinement.js";
 import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runtime.test-support.js";
 import {
   maybeGenerateDashboardSessionTitle,
@@ -78,7 +80,11 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       await withTitleProvider("Plan the release", async ({ cfg, storePath, requests }) => {
         const scope = { agentId: "main", sessionKey: "agent:main:ios-topic", storePath };
         const sessionId = "voice-topic-session";
-        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+        await replaceSessionEntry(scope, {
+          sessionId,
+          updatedAt: 1,
+          lifecycleRevision: "opening-revision",
+        });
         const voiceSessionId = await createOrResumeClientVoiceSession({ ...scope, origin });
         const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
         const titled = createDeferred();
@@ -90,11 +96,17 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             change.agentId === scope.agentId &&
             change.scope === "runtime"
           ) {
-            void sessionTitleRequests.get({ ...scope, sessionId })?.then((persisted) => {
-              if (persisted) {
-                titled.resolve();
-              }
-            }, titled.reject);
+            void sessionTitleRequests
+              .get({
+                ...scope,
+                sessionId,
+                lifecycleRevision: loadSessionEntry(scope)?.lifecycleRevision,
+              })
+              ?.then((persisted) => {
+                if (persisted) {
+                  titled.resolve();
+                }
+              }, titled.reject);
           }
         });
         try {
@@ -120,6 +132,120 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
         } finally {
           stop();
         }
+      });
+    },
+  );
+
+  it("reassesses Talk speech after a reset with a new lifecycle revision", async ({ signal }) => {
+    const titled = createDeferred();
+    void titled.promise.catch(() => undefined);
+    let observeRequest: (() => void) | undefined;
+    await withTitleProvider(
+      () => {
+        observeRequest?.();
+        return "New topic";
+      },
+      async ({ cfg, storePath, requests }) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:ios-reset", storePath };
+        const sessionId = "voice-reset-session";
+        const lifecycleRevision = "after-reset";
+        await replaceSessionEntry(scope, {
+          sessionId,
+          lifecycleRevision,
+          updatedAt: 1,
+          displayName: "Previous topic",
+          conversationLabelRefinement: {
+            sessionId,
+            lifecycleRevision: "before-reset",
+            remainingMessages: 0,
+          },
+        });
+        const voiceSessionId = await createOrResumeClientVoiceSession({
+          ...scope,
+          origin: "client",
+        });
+        const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+        // Reassessment can commit without a pending-title notification. Observe the
+        // real transport while its request is in flight, then await the commit.
+        observeRequest = () => {
+          const pending = sessionTitleRequests.get({ ...scope, sessionId, lifecycleRevision });
+          if (!pending) {
+            titled.reject(new Error("Missing title request for the reset lifecycle"));
+            return;
+          }
+          void pending.then((changed) => {
+            if (changed) {
+              titled.resolve();
+            } else {
+              titled.reject(new Error("Talk title was not committed"));
+            }
+          }, titled.reject);
+        };
+        await appendTalkClientTranscript(
+          {
+            ...scope,
+            sessionTarget: scope,
+            config: cfg,
+            voiceSessionId,
+            entryId: "reset-first-message",
+            role: "user",
+            text: "Discuss a new topic",
+          },
+          context,
+        );
+        await withinTest(titled.promise, signal);
+        expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
+          {
+            event: {
+              message: { role: "user", content: [{ type: "text", text: "Discuss a new topic" }] },
+            },
+          },
+        ]);
+        expect(loadSessionEntry(scope)?.displayName).toBe("New topic");
+        expect(requests).toHaveLength(1);
+      },
+    );
+  });
+
+  it.each([true, false])(
+    "preserves label uniqueness during reassessment (occupied: %s)",
+    async (occupied) => {
+      await withTitleProvider("unused", async ({ storePath }) => {
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:dashboard:label-owner",
+          storePath,
+        };
+        const sessionId = "label-owner";
+        await replaceSessionEntry(scope, {
+          sessionId,
+          updatedAt: 1,
+          label: "Original",
+          displayName: "Original",
+          conversationLabelRefinement: { sessionId: "before-reset", remainingMessages: 0 },
+        });
+        if (occupied) {
+          await replaceSessionEntry(
+            { ...scope, sessionKey: "agent:main:dashboard:other" },
+            { sessionId: "other", updatedAt: 1, label: "Taken" },
+          );
+        }
+        await expect(
+          maybeReassessDashboardSessionTitle({
+            ...scope,
+            sessionId,
+            userMessage: "New subject",
+            skillCommands: [],
+            basePrompt: "Title",
+            assertCurrent: () => {},
+            generate: async () => "Taken",
+          }),
+        ).resolves.toBe(!occupied);
+        expect(loadSessionEntry(scope)).toMatchObject(
+          occupied
+            ? { label: "Original", displayName: "Original" }
+            : { label: "Taken", displayName: "Taken" },
+        );
       });
     },
   );

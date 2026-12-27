@@ -106,9 +106,10 @@ While you type, the [utility model](/gateway/config-agents/models) can suggest a
 in your language from up to 1,000 characters, without attachments. Incognito and
 slash commands skip draft naming.
 
-For [brief openings](/concepts/session#how-messages-are-routed), the sidebar shows
+For [brief openings](/concepts/session#automatic-session-names), the sidebar shows
 your message until the first reply helps name the chat. If naming fails, the next
-message retries. Saved titles change only with **Rename**.
+message retries. Reset keeps the title. OpenClaw can update it, even after
+**Rename**, on the first task after reset or after six follow-ups.
 
 New worktree branches use the session title, or a two-word random name. Names you enter
 yourself are kept.
