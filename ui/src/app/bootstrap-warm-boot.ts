@@ -30,7 +30,7 @@ export function subscribeWarmBootConnection(
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = Boolean(record);
-  let confirmedProfileId = record?.profileId;
+  let confirmedProfileId = record?.profileId ?? undefined;
   let profileScope = record?.recoveryScope;
   let retainedScope = profileScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
@@ -109,7 +109,7 @@ export function subscribeWarmBootConnection(
     }
     const liveScope =
       snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
-    const profileId = snapshot.selfUser === undefined ? undefined : (snapshot.selfUser?.id ?? null);
+    const profileId = snapshot.selfUser?.id;
     const scopeMismatch = retainedScope !== undefined && liveScope !== retainedScope;
     const profileMismatch =
       confirmedProfileId !== undefined &&
