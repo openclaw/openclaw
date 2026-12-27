@@ -252,29 +252,44 @@ async function shellScanner(resources: DisposableStack) {
     try {
       for (const command of tree.rootNode.descendantsOfType("command")) {
         const name = command.childForFieldName("name");
-        if (!name || /^(?:echo|printf)$/u.test(name.text)) {
+        if (!name) {
           continue;
         }
-        if (name.text === "timeout") {
-          argumentsAt.add(name.startIndex);
-        }
-        const args = command.childrenForFieldName("argument");
-        const executable = /^(?:env|command|exec)$/u.test(name.text)
-          ? args.find((arg) => !/^(?:-|\w+=)/u.test(arg.text))
-          : name;
-        const shell = executable && /(?:^|\/)(?:ba|da|k|z)?sh$/u.test(executable.text);
+        const words = [name, ...command.childrenForFieldName("argument")].map((node) => {
+          const quoted = /^["']/u.test(node.text) && node.text.at(-1) === node.text[0];
+          return {
+            value: quoted ? node.text.slice(1, -1) : node.text,
+            start: node.startIndex + (quoted ? 1 : 0),
+          };
+        });
+        let wrapper = true;
+        let shell = false;
         let script = false;
-        for (const argument of args) {
-          const quoted = argument.type === "string" || argument.type === "raw_string";
-          const start = argument.startIndex + (quoted ? 1 : 0);
-          if (script) {
-            const source = quoted ? argument.text.slice(1, -1) : argument.text;
-            for (const offset of argumentsIn(source)) {
+        for (const { value, start } of words) {
+          if (wrapper) {
+            if (/^(?:-|\w+=)/u.test(value)) {
+              continue;
+            }
+            const executable = value.slice(value.lastIndexOf("/") + 1);
+            if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
+              continue;
+            }
+            if (/^(?:echo|printf)$/u.test(executable)) {
+              break;
+            }
+            if (executable === "timeout") {
+              argumentsAt.add(start + value.length - executable.length);
+            }
+            shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
+            wrapper = false;
+          } else if (script) {
+            for (const offset of argumentsIn(value)) {
               argumentsAt.add(start + offset);
             }
             break;
-          }
-          if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(argument.text)) {
+          } else if (value === "--") {
+            break;
+          } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
             script = true;
           } else {
             argumentsAt.add(start);
@@ -297,7 +312,7 @@ function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>
       : undefined;
   let offset = 0;
   const fixed =
-    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
+    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)|\btimeout\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
@@ -808,6 +823,20 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       }
     }
   }
+  function responseData(callee: ts.Expression) {
+    if (ts.isIdentifier(callee)) {
+      return callee.text === "Response";
+    }
+    if (!ts.isPropertyAccessExpression(callee)) {
+      return false;
+    }
+    const receiver = unwrapExpression(callee.expression);
+    return (
+      ts.isIdentifier(receiver) &&
+      /^(?:Response|res|response|reply)$/u.test(receiver.text) &&
+      /^(?:json|send|end|write)$/u.test(callee.name.text)
+    );
+  }
   function collectRequestObjects(node: ts.Node): void {
     if (
       (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
@@ -815,7 +844,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     ) {
       const callee = unwrapExpression(node.expression);
       const inspection =
-        ts.isCallExpression(node) && (inspectsData(callee) || dataTransform(callee, checker));
+        responseData(callee) ||
+        (ts.isCallExpression(node) && (inspectsData(callee) || dataTransform(callee, checker)));
       const payload =
         ts.isCallExpression(node) &&
         file.startsWith("src/gateway/") &&

@@ -26,6 +26,28 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["sh", "path", "/usr/bin/timeout 30 curl example.test", true],
+    ["sh", "wrapped", "env -- /usr/bin/timeout 30 curl example.test", true],
+    ["sh", "quoted-separator", "grep -F '--' '--timeout=30' output.log", false],
+    ["sh", "separator-operand", "grep -F -- '--timeout=30' output.log", false],
+    ["sh", "before-options", "curl --max-time 60 -- example.test", true],
+    ["sh", "wrapped-output", "env /usr/bin/printf '%s' '--timeout=30'", false],
+    ["sh", "shell-operand", "sh -c 'echo ok' -- '--timeout=30'", false],
+    [
+      "ts",
+      "http-json",
+      "const saved = JSON.stringify({timeoutMs:5000});Response.json(JSON.parse(saved))",
+      false,
+    ],
+    ["ts", "http-response", "new Response(JSON.parse(JSON.stringify({timeoutMs:5000})))", false],
+    ["ts", "http-result", "res.json(structuredClone({timeoutMs:5000}))", false],
+    [
+      "ts",
+      "http-both",
+      "const options = JSON.parse(JSON.stringify({timeoutMs:5000}));Response.json(options);request(options);",
+      true,
+    ],
+    ["ts", "http-nested", "Response.json(client.request({timeoutMs:5000}))", true],
     ["rs", "clone", rust + "client.send(opts.clone());", true],
     ["rs", "borrow-clone", rust + "client.send(&opts.clone());", true],
     ["rs", "read-copy", rust + "let next = opts.clone(); client.send(next);", true],
