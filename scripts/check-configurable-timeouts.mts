@@ -739,6 +739,35 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     constants.has(name.text)
       ? (lists ??= namedJsonLists(source, constants, checker))(name)
       : undefined;
+  const writes = new Map<string, Map<string, ts.BinaryExpression>>();
+  const appliedWrites = new Map<ts.BinaryExpression, string>();
+  function recordWrite(node: ts.BinaryExpression) {
+    if (
+      node.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+      !ts.isExpressionStatement(node.parent)
+    ) {
+      return;
+    }
+    const target = unwrapExpression(node.left);
+    if (
+      (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) ||
+      !ts.isIdentifier(target.expression)
+    ) {
+      return;
+    }
+    const name = target.expression.text;
+    const key = ts.isPropertyAccessExpression(target)
+      ? target.name.text
+      : ts.isStringLiteral(target.argumentExpression)
+        ? target.argumentExpression.text
+        : undefined;
+    if (!key || !constants.has(name) || !/timeout/iu.test(key)) {
+      return;
+    }
+    const fields = writes.get(name) ?? new Map<string, ts.BinaryExpression>();
+    fields.set(key, node);
+    writes.set(name, fields);
+  }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
@@ -757,6 +786,23 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (ts.isIdentifier(node)) {
       const initializer = constants.get(node.text);
       if (initializer) {
+        for (const [key, write] of writes.get(node.text) ?? []) {
+          const scope = write.parent.parent;
+          if (
+            form === "options" &&
+            !keys.has(key) &&
+            (!include || include(key)) &&
+            (ts.isBlock(scope) || ts.isSourceFile(scope)) &&
+            scope.pos <= node.pos &&
+            node.end <= scope.end &&
+            write.end < node.pos
+          ) {
+            keys.set(key, write.right);
+            if (properties === requestProperties) {
+              appliedWrites.set(write, key);
+            }
+          }
+        }
         collectOptions(initializer, keys, seen, properties, include, form);
       }
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
@@ -980,6 +1026,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
     node.forEachChild(collectRequestObjects);
+    if (ts.isBinaryExpression(node)) {
+      recordWrite(node);
+    }
   }
   collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
@@ -1023,6 +1072,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         : getPropertyNameText(node.name);
       if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
         check(name, optionValue(node), advisory);
+      }
+    } else if (ts.isBinaryExpression(node)) {
+      const key = appliedWrites.get(node);
+      if (key) {
+        check(key, node.right);
       }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
