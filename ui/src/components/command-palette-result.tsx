@@ -30,6 +30,7 @@ function highlightMatch(text: string, query: string) {
   );
 }
 
+const HIDDEN_WORD_BREAK = "\n";
 const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
@@ -49,6 +50,12 @@ function renderSnippet(
   ) => !labelMatched && matchQuery(address, query) !== null,
 ) {
   let plain = "";
+  const addPlain = (value: string) => {
+    if (/[^\p{P}\s]$/u.test(plain) && /^[^\p{P}\s]/u.test(value)) {
+      plain += HIDDEN_WORD_BREAK;
+    }
+    plain += value.replaceAll(HIDDEN_WORD_BREAK, " ");
+  };
   function renderTokens(tokens: IterableIterator<Token>): {
     parts: JSX.Element[];
     matched: boolean;
@@ -85,7 +92,7 @@ function renderSnippet(
                 ? ` (${destination})`
                 : "";
             parts.push(...content.parts, highlightMatch(suffix, query));
-            plain += suffix;
+            addPlain(suffix);
             matched ||= suffix.length > 0;
             break;
           }
@@ -94,14 +101,14 @@ function renderSnippet(
         }
       } else if (token.type === "code_inline") {
         parts.push(<code>{highlightMatch(token.content, query)}</code>);
-        plain += token.content;
+        addPlain(token.content);
         matched ||= matchQuery(token.content, query) !== null;
       } else if (token.type === "softbreak" || token.type === "hardbreak") {
         parts.push(" ");
-        plain += " ";
+        addPlain(" ");
       } else {
         parts.push(highlightMatch(token.content, query));
-        plain += token.content;
+        addPlain(token.content);
         matched ||= matchQuery(token.content, query) !== null;
       }
     }
@@ -113,7 +120,8 @@ function renderSnippet(
 
 type AddressPlacement = "beside" | "after";
 
-function renderWithAddresses(text: string, query: string, recovered?: boolean) {
+function renderMessage(snippet: string, query: string, recovered?: boolean) {
+  const text = closeCutLinks(snippet);
   const addresses: { start: number; end: number; suffix: string }[] = [];
   const labels = renderSnippet(text, query, (address, _labelMatched, start, end) => {
     addresses.push({ start, end, suffix: ` (${address})` });
@@ -122,7 +130,10 @@ function renderWithAddresses(text: string, query: string, recovered?: boolean) {
   const afterText = (shown: ReadonlyMap<number, AddressPlacement>) =>
     addresses
       .filter((_, address) => shown.get(address) === "after")
-      .map(({ start, end, suffix }) => ` … ${labels.plain.slice(start, end)}`.trimEnd() + suffix)
+      .map(
+        ({ start, end, suffix }) =>
+          ` … ${labels.plain.slice(start, end).trim()}`.trimEnd() + suffix,
+      )
       .join("");
   const missingWith = (shown: ReadonlyMap<number, AddressPlacement>) => {
     let plain = "";
@@ -182,25 +193,20 @@ function renderWithAddresses(text: string, query: string, recovered?: boolean) {
   const beside = renderSnippet(text, query, () => shown.get(index++) === "beside");
   const after = afterText(shown);
   return {
-    parts: [...beside.parts, highlightMatch(after, query)],
+    parts: [...beside.parts, highlightMatch(after.replaceAll(HIDDEN_WORD_BREAK, ""), query)],
     plain: beside.plain + after,
   };
 }
 
-function renderMessage(snippet: string, query: string, recovered?: boolean) {
-  const text = closeCutLinks(snippet);
-  const rendered = renderWithAddresses(text, query, recovered);
-  const missing = missingClauses(rendered.plain, query, recovered).length;
-  const withoutCodeEnd = text.replace(/^(… ?[^`]*[^\s`([{|])`(?!`)/u, "$1");
-  if (!missing || withoutCodeEnd === text) {
-    return rendered;
-  }
-  const repaired = renderWithAddresses(withoutCodeEnd, query, recovered);
-  return missingClauses(repaired.plain, query, recovered).length < missing ? repaired : rendered;
-}
+type ResultExcerpt = { content: JSX.Element; text: string; missing: number };
 
-function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
-  const found = findExcerptMatches(element.textContent ?? "", query, recovered);
+function showsMatch(
+  element: HTMLElement,
+  { text, missing }: ResultExcerpt,
+  query: string,
+  recovered?: boolean,
+) {
+  const found = findExcerptMatches(text, query, recovered);
   if (found.missing > missing) {
     return false;
   }
@@ -211,7 +217,8 @@ function showsMatch(element: HTMLElement, query: string, recovered = false, miss
     length += walker.currentNode.nodeValue?.length ?? 0;
     nodes.push({ node: walker.currentNode, end: length });
   }
-  const point = (offset: number, atEnd: boolean) => {
+  const point = (position: number, atEnd: boolean) => {
+    const offset = text.slice(0, position).replaceAll(HIDDEN_WORD_BREAK, "").length;
     const { node, end } = nodes.find((entry) =>
       atEnd ? offset <= entry.end : offset < entry.end,
     )!;
@@ -236,8 +243,6 @@ function showsMatch(element: HTMLElement, query: string, recovered = false, miss
   });
 }
 
-type ResultExcerpt = { content: JSX.Element; missing: number };
-
 function FittingExcerpt(props: {
   excerpts: readonly ResultExcerpt[];
   query: string;
@@ -253,7 +258,7 @@ function FittingExcerpt(props: {
       const hides = Boolean(
         rest.length &&
         element?.clientWidth &&
-        !showsMatch(element, props.query, props.recovered, excerpt!.missing),
+        !showsMatch(element, excerpt!, props.query, props.recovered),
       );
       return () => setHidesMatch(hides);
     },
@@ -295,34 +300,32 @@ export function CommandPaletteResult(props: {
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
-  const description = createMemo(() =>
-    props.item.description
-      ? session()
-        ? (props.item.messageHit
-            ? renderMessage(props.item.description, props.query, props.item.messageRecovered)
-            : renderSnippet(props.item.description, props.query)
-          ).parts
-        : highlightMatch(props.item.description, props.query)
-      : undefined,
-  );
+  const description = createMemo(() => {
+    const { description: text = "", messageHit, messageRecovered } = props.item;
+    if (!session()) {
+      return { parts: highlightMatch(text, props.query), plain: text };
+    }
+    return messageHit
+      ? renderMessage(text, props.query, messageRecovered)
+      : renderSnippet(text, props.query);
+  });
   const excerpts = createMemo((): ResultExcerpt[] => {
     const { messageHit: hit, messageRecovered: recovered } = props.item;
+    const { parts: content, plain } = description();
     if (!hit) {
-      return [{ content: description(), missing: 0 }];
+      return [{ content, text: plain, missing: 0 }];
     }
     const text = renderMessage(
       hit.snippet.replace(/\s+/gu, " ").trim(),
       props.query,
       recovered,
-    ).plain;
+    ).plain.replaceAll(HIDDEN_WORD_BREAK, " ");
     const crop = cropExcerpt(text, props.query, recovered);
     const tight = cropExcerpt(text, props.query, recovered, 0);
     return [
-      { content: description(), missing: crop?.missing ?? 0 },
+      { content, text: plain, missing: crop?.missing ?? 0 },
       ...[crop, tight?.text === crop?.text ? null : tight].flatMap((shorter) =>
-        shorter
-          ? [{ content: highlightMatch(shorter.text, props.query), missing: shorter.missing }]
-          : [],
+        shorter ? [{ ...shorter, content: highlightMatch(shorter.text, props.query) }] : [],
       ),
     ];
   });

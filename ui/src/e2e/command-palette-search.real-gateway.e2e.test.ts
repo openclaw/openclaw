@@ -141,6 +141,21 @@ const excerptFixtures = [
     text: `${"notes ".repeat(30)}${"i".repeat(80)} ${"l".repeat(80)}`,
   },
   {
+    key: "agent:fifth:excerpt-u",
+    label: "Links that touch other words",
+    text: `${"checklist ".repeat(20)}[album](https://example.com/a)[gladiolus](https://example.com/b)marigold`,
+  },
+  {
+    key: "agent:fifth:excerpt-v",
+    label: "Code that touches a letter",
+    text: "Config sample: x:`snapdragon`x is valid.",
+  },
+  {
+    key: "agent:fifth:excerpt-w",
+    label: "Written line breaks",
+    text: `${"a&#10;".repeat(14)}then the evening walk beside the river showed us one peregrine over the old bridge`,
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -1073,6 +1088,20 @@ suite.define(() => {
           /checklist apricots … bluebell\)$/u,
         );
         await capture("two-links");
+        await searchFor("gladiolus marigold");
+        expect(await matchVisible("Links that touch other words", "gladiolus", "marigold")).toMatch(
+          /checklist album gladiolus marigold$/u,
+        );
+        await searchFor("snapdragon valid");
+        expect(await matchVisible("Code that touches a letter", "snapdragon", "valid")).toBe(
+          "Config sample: x:snapdragonx is valid.",
+        );
+        await searchFor("peregrine");
+        for (let width = 320; width <= 420; width += 10) {
+          await page.setViewportSize({ width, height: 844 });
+          await matchVisible("Written line breaks", "peregrine");
+        }
+        await page.setViewportSize({ width: 1280, height: 844 });
         await searchFor("mdlinkword");
         expect(await matchVisible("Markdown link preview", "mdlinkword")).toMatch(
           /backups using mdlinkword$/u,

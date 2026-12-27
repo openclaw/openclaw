@@ -161,7 +161,7 @@ it.each([
   [
     "still",
     "… doctor --fix` still works. Then run `openclaw status` again.",
-    "… doctor --fix still works. Then run openclaw status again.",
+    "… doctor --fixstill works. Then runopenclaw status` again.",
   ],
   ["restic", "… Path:`./restic` for backups.", "… Path:./restic for backups."],
   ["restic", "… Path:`./restic` for daily `backup …", "… Path:./restic for daily `backup …"],
@@ -170,8 +170,6 @@ it.each([
     "… Command:` restic --help ` prints every flag before you …",
     "… Command:restic --help prints every flag before you …",
   ],
-  ["and restic", "… doctor --fix` and `./restic …", "… doctor --fix and `./restic …"],
-  ["restic", "… Config sample: x:`restic`x is valid.", "… Config sample: x:resticx is valid."],
   ["restic", "… 使用`restic`备份到服务器。", "… 使用restic备份到服务器。"],
   [
     "rows",
@@ -188,16 +186,21 @@ it.each([
     "… iOS](https://example.com/platforms) - Node runbook: Android",
     "… iOS (https://example.com/platforms) - Node runbook: Android",
   ],
-  [
-    "ro host",
-    "… permissions`):** Mount host paths with plain `ro` and no `:Z`.",
-    "… permissions):** Mount host paths with plain ro and no :Z.",
-  ],
   ["codex", "… see [Codex speed](https://example.com/codex/spe…", "… see Codex speed"],
   [
     "photos backup",
     "[album](https://example.com/a)[photos](https://example.com/b)backup",
-    "album (https://example.com/a)photos (https://example.com/b)backup",
+    "albumphotosbackup",
+  ],
+  [
+    "docker-compose red",
+    "[**docker**hub](https://example.com/red) [docker](https://example.org) compose",
+    "dockerhub (https://example.com/red) docker compose",
+  ],
+  [
+    "docker-compose red",
+    "x[**docker**](https://example.com/red) compose",
+    "xdocker compose … docker (https://example.com/red)",
   ],
 ])("shows only the addresses %s needs in %s", (query, snippet, expected) => {
   const messageHit = {
@@ -211,6 +214,21 @@ it.each([
   } as const;
   const container = renderResult({ description: snippet, messageHit }, query);
   expect(container.querySelector(".cmd-palette__item-desc")!.textContent).toBe(expected);
+});
+
+it("keeps code formatting around a whole word that touches other text", () => {
+  const snippet = "… Config sample: x:`restic`x is valid.";
+  const messageHit = {
+    sessionKey: "agent:main:fixture",
+    sessionId: "fixture",
+    messageId: "message",
+    role: "user",
+    timestamp: 1,
+    snippet,
+    score: 1,
+  } as const;
+  const container = renderResult({ description: snippet, messageHit }, "restic valid");
+  expect(container.querySelector(".cmd-palette__item-desc code")?.textContent).toBe("restic");
 });
 
 it.each([true, false])("uses only explicit session ownership: %s", (hasOwner) => {

@@ -20,17 +20,22 @@ const SEARCH_QUERY_MAX_CHARS = 4096;
 type TextRange = { start: number; end: number };
 type ExcerptMatch = TextRange & { parts: TextRange[] };
 
-function matchedEnd(text: string, word: TextRange, typedLength: number) {
+function matchedEnd(
+  text: string,
+  word: TextRange,
+  typedLength: number,
+  normalize: (prefix: string) => string,
+) {
   if (word.end - word.start <= EXCERPT_CONTEXT_CHARS) {
     return word.end;
   }
   let end = word.start;
-  let length = 0;
-  for (const [letter] of text.slice(word.start, word.end).matchAll(/\P{M}\p{M}*/gu)) {
-    if (length >= typedLength) {
+  for (const [letter] of text
+    .slice(word.start, word.end)
+    .matchAll(/\P{M}[\p{M}\u1160-\u11ff]*/gu)) {
+    if (normalize(text.slice(word.start, end)).length >= typedLength) {
       break;
     }
-    length += (tokenizeTranscriptSearchText(letter)[0]?.term ?? letter).length;
     end += letter.length;
   }
   return end;
@@ -43,7 +48,10 @@ function clauseMatches(text: string, query: string, recovered: boolean): TextRan
   if (recovered) {
     return [...new Set(normalizeSessionSearchText(query).split(" "))].map((term) =>
       findRecoveredWords(text, term).map((word) => [
-        { start: word.start, end: matchedEnd(text, word, term.length + 1) },
+        {
+          start: word.start,
+          end: matchedEnd(text, word, term.length + 1, normalizeSessionSearchText),
+        },
       ]),
     );
   }
@@ -55,12 +63,15 @@ function clauseMatches(text: string, query: string, recovered: boolean): TextRan
       .map((phrase) => [phrase.text.toLowerCase(), phrase]),
   );
   return [...phrases.values()].map((phrase) => {
-    const typed = tokenizeTranscriptSearchText(phrase.text).at(-1);
+    const normalize = (value: string) => tokenizeTranscriptSearchText(value).at(-1)?.term ?? "";
     const words = [...phraseOffsets(tokens, phrase)].map((index) => {
       const last = index + phrase.terms.length - 1;
       return tokens.slice(index, last + 1).map((word, offset) => ({
         start: word.start,
-        end: index + offset < last ? word.end : matchedEnd(text, word, typed!.term.length),
+        end:
+          index + offset < last
+            ? word.end
+            : matchedEnd(text, word, normalize(phrase.text).length, normalize),
       }));
     });
     const inside = isTranscriptSearchSubstringTerm(phrase.text)

@@ -68,6 +68,18 @@ it.each([
     "mod backu",
     "backup runs",
   ],
+  [
+    "a long word that starts with a combined accent",
+    `${filler}ἄνθρωπος=${"x".repeat(180)} backup`,
+    "ἄνθρ backup",
+    "ἄνθρ",
+  ],
+  [
+    "a long word in separate Korean letters",
+    `${filler}${"한국어판".normalize("NFD")}=${"x".repeat(180)} backup`,
+    "한국어 backup",
+    `${"한국어판".normalize("NFD")} …`,
+  ],
 ])("finds %s only for recovered hits", (_name, text, query, expected) => {
   expect(cropExcerpt(text, query, true)?.text).toContain(expected);
   expect(cropExcerpt(text, query)?.missing).toBe(1);
