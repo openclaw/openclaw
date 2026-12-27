@@ -521,7 +521,7 @@ describe("session activity", () => {
         expect(container.querySelector("details")).toBeNull();
         expect(container.textContent).toContain("END reply");
         const attribution = container.querySelector(".chat-reply-attribution");
-        expect(attribution?.textContent).toContain("Replied to");
+        expect(attribution?.textContent).toContain("Reply to");
         expect(attribution?.querySelector(`[data-session-key="${requesterKey}"]`)).not.toBeNull();
       },
     );
@@ -563,7 +563,7 @@ describe("session activity", () => {
       (_case, input) => {
         drawMessage(groupWith(chain(peerExchange(input)), "END reply"));
         expect(container.querySelector(".chat-group--inter-session")).toBeNull();
-        expect(container.textContent).not.toContain("Replied to");
+        expect(container.textContent).not.toContain("Reply to");
         expect(container.textContent).toContain("END reply");
       },
     );

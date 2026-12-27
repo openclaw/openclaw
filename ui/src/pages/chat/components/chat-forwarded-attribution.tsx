@@ -135,7 +135,7 @@ export function ForwardedAttribution(props: {
   };
   const from = () =>
     props.group.recipientSession
-      ? t("chat.messages.repliedTo")
+      ? t("chat.messages.replyTo")
       : props.options.updateCount === undefined
         ? t("chat.messages.forwardedFrom")
         : t(
