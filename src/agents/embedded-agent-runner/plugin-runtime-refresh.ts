@@ -219,7 +219,11 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       delivered
         ? Object.assign(
             attempt,
-            copyAttemptDeliveryState(normalizeEmbeddedRunAttemptResult(attempt), delivered),
+            copyAttemptDeliveryState(
+              normalizeEmbeddedRunAttemptResult(attempt),
+              delivered,
+              callbacks.replyOperation,
+            ),
           )
         : attempt,
     withDeliveryCallbacks: (

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { Agent } from "../../../plugin-sdk/agent-core.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
+import { noteReplyOperationSteeredUserInput } from "../../../sessions/reply-operation-steered-input.js";
 import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
 import {
   captureAgentPluginRuntimeRefresh,
@@ -16,6 +17,7 @@ import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixt
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
 import { makeAttempt, makeNormalizationInput } from "./attempt-normalization.test-support.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
@@ -160,6 +162,18 @@ function settledToolMessages(): EmbeddedRunAttemptResult["messagesSnapshot"] {
 }
 
 describe("attempt result projection", () => {
+  it("keeps a confirmed reply until a new input arrives before the next assistant message", () => {
+    const operation = {};
+    const delivered = makeAttempt({ sourceReplyDeliveryState: "delivered" });
+    const state = (sourceReplyDeliveryState: "missing" | "pending") =>
+      copyAttemptDeliveryState(makeAttempt({ sourceReplyDeliveryState }), delivered, operation)
+        .sourceReplyDeliveryState;
+    expect(state("missing")).toBe("delivered");
+    expect(state("pending")).toBe("pending");
+    noteReplyOperationSteeredUserInput(operation);
+    expect(state("missing")).toBe("missing");
+  });
+
   it("reports the effective Access setting even when it came from model configuration", () => {
     const fixture = createResultFixture();
     fixture.input.prepared.sessionRuntime.transport.effectiveExtraParams = {

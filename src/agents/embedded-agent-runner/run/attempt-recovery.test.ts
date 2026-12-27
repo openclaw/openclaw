@@ -933,6 +933,13 @@ describe("recoverEmbeddedRunAttempt", () => {
       { errorMessage: "429 Organization-wide monthly allowance exhausted" },
       { errorMessage: "429 Project monthly limit reached" },
       { errorMessage: "429 Organization spending limit exceeded" },
+      { errorMessage: "429 Your organization has reached its monthly usage limit" },
+      {
+        errorMessage: "HTTP 429: Usage limit reached",
+        errorBody: JSON.stringify({
+          detail: "Your organization has reached its monthly usage limit",
+        }),
+      },
       {
         errorMessage: "HTTP 429: Usage limit reached",
         errorBody: JSON.stringify({ detail: "Organization-wide monthly usage limit reached" }),

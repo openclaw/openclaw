@@ -1,21 +1,42 @@
+import { hasUnansweredSteeredUserInput } from "../../../sessions/reply-operation-steered-input.js";
 import { visibleMessagingToolEvidence } from "../../embedded-agent-messaging-evidence.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "../../embedded-agent-messaging-history.js";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function copyAttemptDeliveryState(
-  attempt: EmbeddedRunAttemptResult & { asyncWorkStarted?: true },
+  attempt: EmbeddedRunAttemptWithReceiptEvidence & { asyncWorkStarted?: true },
   previous?: Partial<EmbeddedRunAttemptResult> & { asyncWorkStarted?: true },
+  replyOperation?: object,
 ) {
   const append = <T>(current: T[], before: T[] | undefined): T[] =>
     previous ? [...(before ?? []), ...current].slice(-MAX_MESSAGING_HISTORY_ENTRIES) : current;
+  const prior = previous?.sourceReplyDeliveryState;
+  const segments = attempt.answerSegments ?? [];
+  const first = segments[0];
+  let sourceReplyDeliveryState = attempt.sourceReplyDeliveryState ?? prior;
+  if (prior === "delivered") {
+    if (first || hasUnansweredSteeredUserInput(replyOperation)) {
+      sourceReplyDeliveryState = attempt.sourceReplyDeliveryState ?? "missing";
+    } else if (sourceReplyDeliveryState === "missing") {
+      sourceReplyDeliveryState = prior;
+    }
+  }
   return {
     latestMcpAppChannelView: attempt.latestMcpAppChannelView ?? previous?.latestMcpAppChannelView,
     latestMcpConnectAction: attempt.latestMcpConnectAction ?? previous?.latestMcpConnectAction,
     didSendViaMessagingTool: previous?.didSendViaMessagingTool || attempt.didSendViaMessagingTool,
     sourceReplyDelivered: previous?.sourceReplyDelivered || attempt.sourceReplyDelivered,
-    sourceReplyDeliveryState:
-      attempt.sourceReplyDeliveryState ?? previous?.sourceReplyDeliveryState,
+    sourceReplyDeliveryState,
+    ...(prior === "delivered" && first && first.sourceReplyDeliveryState !== "pending"
+      ? {
+          answerSegments: [
+            { ...first, sourceReplyDeliveryState: "delivered" as const },
+            ...segments.slice(1),
+          ],
+        }
+      : {}),
     didDeliverSourceReplyViaMessageTool:
       previous?.didDeliverSourceReplyViaMessageTool === true ||
       attempt.didDeliverSourceReplyViaMessageTool === true,

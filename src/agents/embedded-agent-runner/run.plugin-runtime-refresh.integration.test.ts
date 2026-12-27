@@ -733,6 +733,104 @@ it.each([false, true])("requires producer-owned finalization context (%s)", asyn
   }
 });
 
+async function queueAccountRetry(text: string, delivery: Parameters<typeof makeAttemptResult>[0]) {
+  const { registerAgentRunContext, clearAgentRunContext } =
+    await import("../../infra/agent-run-registry.js");
+  const { runId, provider, model } = fixtureRunParams();
+  registerAgentRunContext(runId, {});
+  onTestFinished(() => {
+    clearAgentRunContext(runId);
+  });
+  const ids = ["first", "second"].map((name) => `${provider}:${name}`);
+  const auth = {
+    version: 1,
+    profiles: Object.fromEntries(
+      ids.map((id) => [id, { type: "api_key" as const, provider, key: `synthetic-${id}` }]),
+    ),
+  };
+  mockedEnsureAuthProfileStore.mockReturnValue(auth);
+  mockedEnsureAuthProfileStoreWithoutExternalProfiles.mockReturnValue(auth);
+  mockedResolveAuthProfileOrder.mockReturnValue(ids);
+  mockedGetApiKeyForModel.mockImplementation(async (params) => ({
+    apiKey: `synthetic-${params?.profileId}`,
+    profileId: params?.profileId,
+    source: "test",
+    mode: "api-key",
+  }));
+  const rejected = buildEmbeddedRunnerAssistant({
+    provider,
+    model,
+    stopReason: "error",
+    content: [],
+    errorType: "usage_limit_reached",
+    errorMessage: "HTTP 429: Monthly usage limit reached",
+  });
+  const isRejection = (value: unknown) => value === rejected;
+  mockedIsFailoverAssistantError.mockImplementation(isRejection);
+  mockedIsRateLimitAssistantError.mockImplementation(isRejection);
+  attempt.mockImplementationOnce(async (params) => {
+    const original = userMessage(params.prompt);
+    params.onUserMessagePersisted?.(original);
+    return emptyAttempt({
+      ...delivery,
+      messagesSnapshot: [original, ...settledTool(text), rejected],
+      toolMetas: [{ toolName: "message", toolCallId: "committed-message", isError: false }],
+      lastAssistant: rejected,
+      currentAttemptAssistant: rejected,
+      itemLifecycle: completedItem,
+    });
+  });
+}
+
+it.each([false, true])(
+  "keeps a final source reply scoped to its input across account rotation (steered: %s)",
+  async (steered) => {
+    const text = "Status delivered by the message tool.";
+    const repeated = "Another answer for the original input.";
+    const next = "Answer for the new input.";
+    await queueAccountRetry(text, {
+      ...delivered({ text }),
+      sourceReplyDeliveryState: "delivered",
+      sourceReplyDelivered: true,
+      didDeliverSourceReplyViaMessageTool: true,
+    });
+    const last = assistant(steered ? next : repeated);
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: steered ? [repeated, next] : [repeated],
+        answerSegments: steered
+          ? [
+              {
+                textEnd: 1,
+                messageEnd: 1,
+                finalMessageStart: 1,
+                lastAssistant: assistant(repeated),
+                sourceReplyDeliveryState: "missing",
+              },
+            ]
+          : undefined,
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: steered ? 2 : 1,
+      }),
+    );
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const result = await run({
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(result.meta.error).toBeUndefined();
+    expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(steered ? [next] : []);
+  },
+);
+
 it.each([
   { name: "another target", otherRoute: true, toolOnly: false, mirror: false },
   {
@@ -799,52 +897,7 @@ it.each([
   };
   const retry = "accountRetry" in scenario;
   if (retry) {
-    const { registerAgentRunContext, clearAgentRunContext } =
-      await import("../../infra/agent-run-registry.js");
-    const { runId, provider, model } = fixtureRunParams();
-    registerAgentRunContext(runId, {});
-    onTestFinished(() => {
-      clearAgentRunContext(runId);
-    });
-    const ids = ["first", "second"].map((name) => `${provider}:${name}`);
-    const auth = {
-      version: 1,
-      profiles: Object.fromEntries(
-        ids.map((id) => [id, { type: "api_key" as const, provider, key: `synthetic-${id}` }]),
-      ),
-    };
-    mockedEnsureAuthProfileStore.mockReturnValue(auth);
-    mockedEnsureAuthProfileStoreWithoutExternalProfiles.mockReturnValue(auth);
-    mockedResolveAuthProfileOrder.mockReturnValue(ids);
-    mockedGetApiKeyForModel.mockImplementation(async (params) => ({
-      apiKey: `synthetic-${params?.profileId}`,
-      profileId: params?.profileId,
-      source: "test",
-      mode: "api-key",
-    }));
-    const rejected = buildEmbeddedRunnerAssistant({
-      provider,
-      model,
-      stopReason: "error",
-      content: [],
-      errorType: "usage_limit_reached",
-      errorMessage: "HTTP 429: Monthly usage limit reached",
-    });
-    const isRejection = (value: unknown) => value === rejected;
-    mockedIsFailoverAssistantError.mockImplementation(isRejection);
-    mockedIsRateLimitAssistantError.mockImplementation(isRejection);
-    attempt.mockImplementationOnce(async (params) => {
-      const original = userMessage(params.prompt);
-      params.onUserMessagePersisted?.(original);
-      return emptyAttempt({
-        ...delivery,
-        messagesSnapshot: [original, ...settledTool(text), rejected],
-        toolMetas: [{ toolName: "message", toolCallId: "committed-message", isError: false }],
-        lastAssistant: rejected,
-        currentAttemptAssistant: rejected,
-        itemLifecycle: completedItem,
-      });
-    });
+    await queueAccountRetry(text, delivery);
   } else {
     queueRefresh(delivery);
   }
