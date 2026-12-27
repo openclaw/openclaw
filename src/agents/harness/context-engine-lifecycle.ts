@@ -1,5 +1,6 @@
 import { prependSystemPromptAdditionAfterCacheBoundary } from "@openclaw/ai/internal/shared";
 import type { OpenClawConfig } from "../../config/config.js";
+import { selectBoundedContextStart } from "../../config/sessions/session-bounded-context-selection.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import type { MemoryCitationsMode } from "../../config/types.memory.js";
@@ -39,6 +40,8 @@ import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
   createFixedRequestTokenEstimator,
+  createFreshLlmBoundaryTokenEstimator,
+  estimateMessageTokenPressure,
   type FixedRequestTokenPressure,
 } from "../sessions/context-token-pressure.js";
 import {
@@ -209,6 +212,7 @@ type HarnessContextEngineAssemblyParams = Omit<
     reserveTokens: number;
     inputTokens?: number;
     systemPrompt: string;
+    tools?: Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0]["tools"];
     prompt: string;
   };
 };
@@ -390,12 +394,31 @@ export async function prepareHarnessContextEnginePrompt(
         activeTurn,
       );
       const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
+      const turn = needsCompactedTurn && compacted ? repair(compacted) : activeTurn;
+      let cut = 0;
+      if (needsCompactedTurn && turn && history.length) {
+        const { systemPrompt, prompt, contextTokens } = params.promptBudget;
+        const estimate = createFreshLlmBoundaryTokenEstimator({
+          systemPrompt: prependSystemPromptAdditionAfterCacheBoundary({
+            systemPrompt,
+            systemPromptAddition: assembled.systemPromptAddition,
+          }),
+          tools: params.promptBudget.tools,
+          retainCompletionUsage: true,
+          safetyMargin: 1,
+        });
+        const remaining =
+          (contextTokens ?? DEFAULT_CONTEXT_TOKENS) - estimate({ messages: turn, prompt });
+        cut = selectBoundedContextStart(history, undefined, remaining, (index) => ({
+          bytes: 0,
+          tokens: estimateMessageTokenPressure(history[index]!),
+        }));
+      }
       const bounded = boundContextEngineAssembly(
-        { ...assembled, messages: repair(history) },
+        { ...assembled, messages: repair(cut ? history.slice(cut) : history) },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
-      const turn = needsCompactedTurn && compacted ? repair(compacted) : activeTurn;
       return turn ? { ...bounded, messages: bounded.messages.concat(turn) } : bounded;
     };
     let bounded: AssembleResult;

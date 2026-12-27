@@ -1234,31 +1234,35 @@ it.each([true, false])(
     const { input, agent, messages, assertActive } = retryFixture();
     const task = {
       role: "user" as const,
-      content: "Compare the logs",
+      content: `Compare the logs\n${"service healthy\n".repeat(keyed ? 4_500 : 20)}Return a table.`,
       idempotencyKey: "turn",
       timestamp: 1,
     };
-    const summary = createAssistantOutput(model);
-    summary.content = [{ type: "text", text: "The first log had no errors." }];
+    const summary = {
+      role: "compactionSummary" as const,
+      summary: "The first log had no errors.",
+      tokensBefore: 4_000,
+      timestamp: 2,
+    };
     const latest = completedRead("call_2", "One failure");
     const first = completedRead("first", "log ".repeat(4_000));
-    const steer = {
-      role: "user" as const,
-      content: [
-        { type: "text" as const, text: "Include warnings too." },
-        { type: "image" as const, mimeType: "image/png", data: "AA==" },
-      ],
-      timestamp: 3,
-    };
-    const update = { ...steer, content: "Group by service.", idempotencyKey: "update" };
-    const before = completedRead("before_1");
+    const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
+    const caption = { type: "text" as const, text: "Include warnings too." };
+    const steer = { role: "user" as const, content: [caption, image], timestamp: 3 };
+    const update = { ...steer, content: [image], idempotencyKey: "update" };
+    const before = completedRead("call_2", "No errors");
     const after = completedRead("after_1");
-    const followUp = keyed ? [] : [...before, update, ...after, steer];
+    const edit = { ...steer, content: "Skip warnings." };
+    const followUp = keyed ? [...before, ...after] : [...before, update, ...after, steer, edit];
     messages.splice(0, messages.length, task, ...first, ...followUp, ...latest);
-    const prior = { ...steer, content: "Task: Compare the logs. The first log had no errors." };
+    const prior = { ...steer, content: "Compare the logs. The first log passed. Return a table." };
     const imported = { ...steer, content: "Include warnings too. [file]" };
+    const earlier = { ...steer, content: "old ".repeat(1_000) };
+    Object.assign(agent.state, {
+      tools: [{ name: "read", description: "Read a log. ".repeat(200), parameters: {} }],
+    });
     const compacted = keyed
-      ? [task, summary, ...latest]
+      ? [earlier, { ...task, content: "See log file" }, summary, ...before, ...latest]
       : [prior, ...before, { ...steer, content: update.content }, ...after, imported, ...latest];
     const estimatedTokens = estimateVariableRequestTokens(compacted, "");
     input.activeContextEngine = createContextEngine({
@@ -1273,25 +1277,30 @@ it.each([true, false])(
       3_000;
     await prepareEmbeddedAttemptHistory(input, assertActive);
     expect(agent.state.messages).toEqual(
-      keyed ? [task, summary, ...latest] : [prior, task, ...followUp, ...latest],
+      keyed ? [task, summary, ...before, ...latest] : [prior, task, ...followUp, ...latest],
     );
   },
 );
 
-it("keeps one restored turn after replay rewrites a tool call ID", async () => {
+it("keeps one restored turn when replay rewrites a reused call ID", async () => {
   mocks.rewriteCallIds.on = true;
   const { input, agent, messages, assertActive } = retryFixture();
-  const task = { role: "user" as const, content: "Inspect the image", timestamp: 1 };
-  const read = completedRead("call_1", "done");
+  const task = { role: "user" as const, content: "Verify the repair", timestamp: 1 };
   const admitted = { ...task, idempotencyKey: "turn" };
-  messages.push(admitted, ...read);
+  const read = completedRead("call_1", "Error");
+  const latest = completedRead("call_1", "Repaired");
+  messages.push(admitted, ...completedRead("log", "log ".repeat(4_000)), ...read, ...latest);
   const engine = createContextEngine({
     info: { id: "summary", name: "Summary", ownsCompaction: true },
     assemble: async () => ({ messages: [task, ...read], estimatedTokens: 20 }),
   });
   input.activeContextEngine = engine;
+  input.attempt.contextTokenBudget =
+    input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() + 3_000;
   await prepareEmbeddedAttemptHistory(input, assertActive);
-  expect(agent.state.messages).toHaveLength(3);
+  expect(agent.state.messages).toHaveLength(5);
+  const reads = agent.state.messages.filter((message) => message.role === "toolResult");
+  expect(reads.map((result) => result.content)).toEqual([read[1].content, latest[1].content]);
   const loop = makeGuardableAgent();
   installContextEngineLoopHook({
     ...sessionParams,

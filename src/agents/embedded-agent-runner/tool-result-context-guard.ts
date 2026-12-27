@@ -219,7 +219,7 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
   });
 }
 
-function matchesRetryInput(original: AgentMessage, imported: AgentMessage) {
+function matchesRetryInput(original: AgentMessage, imported: AgentMessage, latest: boolean) {
   if (original.role !== "user" || imported.role !== "user") {
     return false;
   }
@@ -230,7 +230,7 @@ function matchesRetryInput(original: AgentMessage, imported: AgentMessage) {
   const source = extractTextFromChatContent(original.content, { normalizeText: (s) => s.trim() });
   const text = extractTextFromChatContent(imported.content);
   if (!source || !text) {
-    return false;
+    return isDeepStrictEqual(original.content, imported.content);
   }
   const normalized = source.replace(/\s+/g, " ");
   const hasImage =
@@ -238,11 +238,15 @@ function matchesRetryInput(original: AgentMessage, imported: AgentMessage) {
   if (text === normalized || (hasImage && text.startsWith(`${normalized} `))) {
     return true;
   }
-  if (text.length >= source.length) {
+  if (!latest || text.length >= source.length) {
     return false;
   }
   const lines = source.split(/\r?\n/);
-  return lines.length > 1 && text.includes(lines[0]!) && text.includes(lines.at(-1)!);
+  return (
+    lines.length > 2 &&
+    text.includes(lines.slice(0, 2).join(" ")) &&
+    text.includes(lines.slice(-2).join(" "))
+  );
 }
 
 export function resolveAssembledRetryTurn(
@@ -254,14 +258,21 @@ export function resolveAssembledRetryTurn(
     return { start: messages.length };
   }
   const keyed = historyLengthBeforeUser(messages, key);
-  if (!matchesRecordedToolResult(activeTurn.at(-1), messages.at(-1))) {
+  const last = messages.at(-1);
+  if (last?.role !== "toolResult" || activeTurn.at(-1)?.role !== "toolResult") {
+    return { start: keyed };
+  }
+  const matchesLast = (message: AgentMessage) => matchesRecordedToolResult(message, last);
+  const tail = activeTurn.findLastIndex(matchesLast);
+  if (tail < 0 || activeTurn.findIndex(matchesLast) !== tail) {
     return { start: keyed };
   }
 
+  const lastUser = activeTurn.findLastIndex((message) => message.role === "user");
   const reversed: AgentMessage[] = [];
   let start = messages.length;
   let retained = 0;
-  let cursor = activeTurn.length;
+  let cursor = tail + 1;
   const restoreInputs = (from: number) => {
     for (let i = cursor - 1; i >= from; i--) {
       const input = activeTurn[i]!;
@@ -271,39 +282,44 @@ export function resolveAssembledRetryTurn(
     }
   };
   for (let i = messages.length - 1; i >= 0 && cursor > 0; i--) {
-    if (i === keyed) {
-      start = i;
-      retained = reversed.length;
-      break;
-    }
     const message = messages[i]!;
-    if (message.role !== "user" && message.role !== "toolResult") {
-      if (message.role === "assistant") {
-        reversed.push(message);
-      }
-      continue;
-    }
     let index = cursor - 1;
-    while (index >= 0 && activeTurn[index]?.role !== message.role) {
-      index--;
-    }
-    const original = activeTurn[index];
     if (message.role === "toolResult") {
-      if (!matchesRecordedToolResult(original, message)) {
+      while (index >= 0 && !matchesRecordedToolResult(activeTurn[index], message)) {
+        index--;
+      }
+      if (index < 0) {
+        if (keyed < messages.length) {
+          return { start: keyed };
+        }
         break;
       }
       restoreInputs(index + 1);
-      reversed.push(message);
+      const call = activeTurn[index - 1];
+      const resume = index === tail && tail + 1 < activeTurn.length && call?.role === "assistant";
+      reversed.push(resume ? activeTurn[index]! : message);
       if (messages[i - 1]?.role === "assistant") {
         i--;
-        reversed.push(messages[i]!);
+        reversed.push(resume ? call : messages[i]!);
       }
-    } else {
-      if (!original || !matchesRetryInput(original, message)) {
+    } else if (message.role === "user") {
+      if (i === keyed) {
+        index = 0;
+      } else {
+        while (index >= 0 && !matchesRetryInput(activeTurn[index]!, message, index === lastUser)) {
+          index--;
+        }
+      }
+      if (index < 0) {
         reversed.push(message);
         continue;
       }
       restoreInputs(index);
+    } else {
+      if (message.role !== "custom") {
+        reversed.push(message);
+      }
+      continue;
     }
     cursor = index;
     start = i;
@@ -311,7 +327,8 @@ export function resolveAssembledRetryTurn(
   }
   reversed.length = retained;
   restoreInputs(0);
-  return { start: Math.min(start, keyed), compacted: reversed.toReversed() };
+  const compacted = reversed.toReversed().concat(activeTurn.slice(tail + 1));
+  return { start: Math.min(start, keyed), compacted };
 }
 
 export function installContextEngineLoopHook(params: {

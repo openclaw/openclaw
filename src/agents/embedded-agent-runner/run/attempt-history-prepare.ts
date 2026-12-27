@@ -547,6 +547,7 @@ export async function prepareEmbeddedAttemptHistory(
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
+      tools: activeSession.agent.state.tools,
       inputTokens:
         activeTurn &&
         !(
