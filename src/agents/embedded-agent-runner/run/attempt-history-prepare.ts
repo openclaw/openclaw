@@ -132,7 +132,6 @@ export async function prepareEmbeddedAttemptHistory(
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
   const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
   let activeTurn: typeof activeSession.messages | undefined;
-  let recordedTurnTail: AgentMessage | undefined;
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
@@ -219,8 +218,6 @@ export async function prepareEmbeddedAttemptHistory(
         replayOrigins.set(key, replaySource[index]!);
       }
     });
-    const recordedMessage = (message: AgentMessage) =>
-      replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
@@ -376,7 +373,6 @@ export async function prepareEmbeddedAttemptHistory(
       );
       if (start < heartbeatFiltered.length) {
         activeTurn = heartbeatFiltered.slice(start);
-        recordedTurnTail = recordedMessage(activeTurn.at(-1)!);
       }
       limited = limitHistoryTurns(
         activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
@@ -502,7 +498,8 @@ export async function prepareEmbeddedAttemptHistory(
               }
             }
           }
-          const original = recordedMessage(message);
+          const original =
+            replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
           return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
       });
@@ -541,7 +538,6 @@ export async function prepareEmbeddedAttemptHistory(
     agentId: sessionAgentId,
     messages: activeSession.messages,
     activeTurn,
-    recordedTurnTail,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,

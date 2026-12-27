@@ -25,7 +25,10 @@ import {
   isPlainData,
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
-import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import {
+  createContextEngine,
+  sessionParams,
+} from "../../harness/context-engine-lifecycle.test-support.js";
 import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
@@ -41,6 +44,8 @@ import { transformTransportMessages } from "../../transport-message-transform.js
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import { installContextEngineLoopHook } from "../tool-result-context-guard.js";
+import { makeGuardableAgent } from "../tool-result-context-guard.test-support.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
@@ -1236,12 +1241,25 @@ it.each([true, false])(
     const summary = createAssistantOutput(model);
     summary.content = [{ type: "text", text: "The first log had no errors." }];
     const latest = completedRead("call_2", "One failure");
-    const first = completedRead("first", "log ".repeat(3_000));
-    const steer = { role: "user" as const, content: "Include warnings too.", timestamp: 3 };
-    const followUp = keyed ? [] : [steer];
+    const first = completedRead("first", "log ".repeat(4_000));
+    const steer = {
+      role: "user" as const,
+      content: [
+        { type: "text" as const, text: "Include warnings too." },
+        { type: "image" as const, mimeType: "image/png", data: "AA==" },
+      ],
+      timestamp: 3,
+    };
+    const update = { ...steer, content: "Group by service.", idempotencyKey: "update" };
+    const before = completedRead("before_1");
+    const after = completedRead("after_1");
+    const followUp = keyed ? [] : [...before, update, ...after, steer];
     messages.splice(0, messages.length, task, ...first, ...followUp, ...latest);
-    const imported = keyed ? task : { ...steer, content: "Include warnings too. [file]" };
-    const compacted = [imported, summary, ...latest];
+    const prior = { ...steer, content: "Task: Compare the logs. The first log had no errors." };
+    const imported = { ...steer, content: "Include warnings too. [file]" };
+    const compacted = keyed
+      ? [task, summary, ...latest]
+      : [prior, ...before, { ...steer, content: update.content }, ...after, imported, ...latest];
     const estimatedTokens = estimateVariableRequestTokens(compacted, "");
     input.activeContextEngine = createContextEngine({
       info: { id: "summary", name: "Summary", ownsCompaction: true },
@@ -1252,11 +1270,42 @@ it.each([true, false])(
     });
     input.attempt.contextTokenBudget =
       input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
-      2_000;
+      3_000;
     await prepareEmbeddedAttemptHistory(input, assertActive);
-    expect(agent.state.messages).toEqual([task, ...followUp, summary, ...latest]);
+    expect(agent.state.messages).toEqual(
+      keyed ? [task, summary, ...latest] : [prior, task, ...followUp, ...latest],
+    );
   },
 );
+
+it("keeps one restored turn after replay rewrites a tool call ID", async () => {
+  mocks.rewriteCallIds.on = true;
+  const { input, agent, messages, assertActive } = retryFixture();
+  const task = { role: "user" as const, content: "Inspect the image", timestamp: 1 };
+  const read = completedRead("call_1", "done");
+  const admitted = { ...task, idempotencyKey: "turn" };
+  messages.push(admitted, ...read);
+  const engine = createContextEngine({
+    info: { id: "summary", name: "Summary", ownsCompaction: true },
+    assemble: async () => ({ messages: [task, ...read], estimatedTokens: 20 }),
+  });
+  input.activeContextEngine = engine;
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages).toHaveLength(3);
+  const loop = makeGuardableAgent();
+  installContextEngineLoopHook({
+    ...sessionParams,
+    agent: loop,
+    contextEngine: engine,
+    modelId: model.id,
+    getPrePromptMessageCount: () => agent.state.messages.length,
+    retryAdmission: input.attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+    deferredTurn: { prompt: task.content, availableTools: new Set(["read"]) },
+  });
+  const next = [...agent.state.messages, ...completedRead("verify")];
+  assert(loop.transformContext);
+  expect(await loop.transformContext(next)).toEqual(next);
+});
 
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();

@@ -18,13 +18,30 @@ export function getToolResultProjectionBaseKey(message: AgentMessage): string | 
   if (message.role !== "toolResult") {
     return undefined;
   }
-  const toolCallId = message.toolCallId;
-  const timestamp = message.timestamp;
+  return toolResultBaseKey(message.toolCallId, message.timestamp);
+}
+
+function toolResultBaseKey(toolCallId: string, timestamp: number) {
   const timestampKey = typeof timestamp === "number" ? `:${timestamp}` : "";
   if (typeof toolCallId === "string" && toolCallId.length > 0) {
     return `tool:${toolCallId}${timestampKey}`;
   }
   return typeof timestamp === "number" ? `timestamp:${timestamp}` : undefined;
+}
+
+export function matchesRecordedToolResult(
+  replay: AgentMessage | undefined,
+  recorded: AgentMessage | undefined,
+) {
+  return (
+    replay?.role === "toolResult" &&
+    recorded?.role === "toolResult" &&
+    recorded.toolName === replay.toolName &&
+    (recorded.toolCallId === replay.toolCallId ||
+      (TOOL_RESULT_PROJECTION_KEY in replay &&
+        replay[TOOL_RESULT_PROJECTION_KEY] ===
+          toolResultBaseKey(recorded.toolCallId, replay.timestamp)))
+  );
 }
 
 export function getToolResultProjectionKeys(

@@ -33,10 +33,8 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
-import {
-  resolveAssembledRetryTurn,
-  stripRuntimeContextCustomMessages,
-} from "../internal-runtime-context.js";
+import { resolveAssembledRetryTurn } from "../embedded-agent-runner/tool-result-context-guard.js";
+import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
@@ -355,7 +353,6 @@ export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     activeTurn?: AgentMessage[];
-    recordedTurnTail?: AgentMessage;
     registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
@@ -387,10 +384,10 @@ export async function prepareHarnessContextEnginePrompt(
     const activeTurn = params.activeTurn && repair(params.activeTurn);
     const preassemblyMessages = pipelineMessages.concat(activeTurn ?? []);
     const prepareAssembly = (assembled: AssembleResult) => {
-      const { start, includesSettledResult } = resolveAssembledRetryTurn(
+      const { start, compacted } = resolveAssembledRetryTurn(
         assembled.messages,
-        activeTurn && params.transcriptReadFence?.idempotencyKey,
-        params.recordedTurnTail,
+        params.transcriptReadFence?.idempotencyKey,
+        activeTurn,
       );
       const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
       const bounded = boundContextEngineAssembly(
@@ -398,19 +395,8 @@ export async function prepareHarnessContextEnginePrompt(
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
-      if (!activeTurn) {
-        return bounded;
-      }
-      const isToolWork = (message: AgentMessage) =>
-        message.role === "assistant" || message.role === "toolResult";
-      const turn =
-        needsCompactedTurn && includesSettledResult
-          ? repair([
-              ...activeTurn.filter((message) => !isToolWork(message)),
-              ...assembled.messages.slice(start + 1).filter(isToolWork),
-            ])
-          : activeTurn;
-      return { ...bounded, messages: bounded.messages.concat(turn) };
+      const turn = needsCompactedTurn && compacted ? repair(compacted) : activeTurn;
+      return turn ? { ...bounded, messages: bounded.messages.concat(turn) } : bounded;
     };
     let bounded: AssembleResult;
     let handingOff = false;

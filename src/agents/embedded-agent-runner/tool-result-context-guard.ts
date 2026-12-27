@@ -18,9 +18,10 @@ import {
 } from "../../plugins/memory-state.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
-import { historyLengthBeforeUser, resolveAssembledRetryTurn } from "../internal-runtime-context.js";
+import { historyLengthBeforeUser } from "../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
@@ -35,6 +36,7 @@ import {
   getToolResultText,
   isToolResultMessage,
 } from "./tool-result-char-estimator.js";
+import { matchesRecordedToolResult } from "./tool-result-projection-key.js";
 import { isToolResultTextBlock } from "./tool-result-text-budget.js";
 import {
   formatOmittedCharsNotice,
@@ -215,6 +217,101 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
       ? original
       : Object.assign({}, original, { content });
   });
+}
+
+function matchesRetryInput(original: AgentMessage, imported: AgentMessage) {
+  if (original.role !== "user" || imported.role !== "user") {
+    return false;
+  }
+  const key = Reflect.get(imported, "idempotencyKey");
+  if (key) {
+    return key === Reflect.get(original, "idempotencyKey");
+  }
+  const source = extractTextFromChatContent(original.content, { normalizeText: (s) => s.trim() });
+  const text = extractTextFromChatContent(imported.content);
+  if (!source || !text) {
+    return false;
+  }
+  const normalized = source.replace(/\s+/g, " ");
+  const hasImage =
+    Array.isArray(original.content) && original.content.some((part) => part.type === "image");
+  if (text === normalized || (hasImage && text.startsWith(`${normalized} `))) {
+    return true;
+  }
+  if (text.length >= source.length) {
+    return false;
+  }
+  const lines = source.split(/\r?\n/);
+  return lines.length > 1 && text.includes(lines[0]!) && text.includes(lines.at(-1)!);
+}
+
+export function resolveAssembledRetryTurn(
+  messages: AgentMessage[],
+  key: string | undefined,
+  activeTurn: AgentMessage[] | undefined,
+) {
+  if (!key || !activeTurn) {
+    return { start: messages.length };
+  }
+  const keyed = historyLengthBeforeUser(messages, key);
+  if (!matchesRecordedToolResult(activeTurn.at(-1), messages.at(-1))) {
+    return { start: keyed };
+  }
+
+  const reversed: AgentMessage[] = [];
+  let start = messages.length;
+  let retained = 0;
+  let cursor = activeTurn.length;
+  const restoreInputs = (from: number) => {
+    for (let i = cursor - 1; i >= from; i--) {
+      const input = activeTurn[i]!;
+      if (input.role !== "assistant" && input.role !== "toolResult") {
+        reversed.push(input);
+      }
+    }
+  };
+  for (let i = messages.length - 1; i >= 0 && cursor > 0; i--) {
+    if (i === keyed) {
+      start = i;
+      retained = reversed.length;
+      break;
+    }
+    const message = messages[i]!;
+    if (message.role !== "user" && message.role !== "toolResult") {
+      if (message.role === "assistant") {
+        reversed.push(message);
+      }
+      continue;
+    }
+    let index = cursor - 1;
+    while (index >= 0 && activeTurn[index]?.role !== message.role) {
+      index--;
+    }
+    const original = activeTurn[index];
+    if (message.role === "toolResult") {
+      if (!matchesRecordedToolResult(original, message)) {
+        break;
+      }
+      restoreInputs(index + 1);
+      reversed.push(message);
+      if (messages[i - 1]?.role === "assistant") {
+        i--;
+        reversed.push(messages[i]!);
+      }
+    } else {
+      if (!original || !matchesRetryInput(original, message)) {
+        reversed.push(message);
+        continue;
+      }
+      restoreInputs(index);
+    }
+    cursor = index;
+    start = i;
+    retained = reversed.length;
+  }
+  reversed.length = retained;
+  restoreInputs(0);
+  return { start: Math.min(start, keyed), compacted: reversed.toReversed() };
 }
 
 export function installContextEngineLoopHook(params: {
@@ -413,7 +510,7 @@ export function installContextEngineLoopHook(params: {
         const { start } = resolveAssembledRetryTurn(
           history,
           retryKey,
-          providerMessages[restoredCount - 1],
+          providerMessages.slice(retryStart, restoredCount),
         );
         history = history.slice(0, start);
         history = boundContextEngineAssembly(
