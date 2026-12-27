@@ -350,6 +350,159 @@ describe("runNodeDaemonInstall", () => {
     );
   });
 
+  it("keeps a config path read from an env file in that file", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("prints the config path in the Windows update command", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const config = path.resolve("custom", "node.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+    await runNodeDaemonInstall({ force: true });
+    installedPlan();
+    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+      `Update this node: $env:OPENCLAW_CONFIG_PATH = '${config}'; npx -y openclaw@latest node install --force`,
+    );
+  });
+
+  it("accepts a config path the service reads from the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=/srv/node/openclaw.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_STATE_DIR: stateDir },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("expands a home-relative config path with the home from the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    const home = launcherDirs.make("openclaw-node-home-");
+    writeFileSync(
+      path.join(stateDir, ".env"),
+      `OPENCLAW_HOME=${home}\nOPENCLAW_CONFIG_PATH=~/node.json\n`,
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_HOME", home);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "~/node.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { OPENCLAW_STATE_DIR: stateDir },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("~/node.json");
+  });
+
+  it("accepts a config path the service reads from gateway.env", async () => {
+    const home = launcherDirs.make("openclaw-node-home-");
+    await fs.mkdir(path.join(home, ".config", "openclaw"), { recursive: true });
+    writeFileSync(
+      path.join(home, ".config", "openclaw", "gateway.env"),
+      "OPENCLAW_CONFIG_PATH=/srv/node/openclaw.json\n",
+    );
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      environment: { HOME: home },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("prints a default config path that overrides the state directory's .env", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=/srv/node/openclaw.json\n");
+    const defaultConfig = path.join(stateDir, "openclaw.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", defaultConfig);
+    await runNodeDaemonInstall({ force: true });
+    installedPlan();
+    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+      `OPENCLAW_CONFIG_PATH=${quoteCliArg(defaultConfig)} npx -y openclaw@latest node install --force`,
+    );
+  });
+
+  it.each([
+    [
+      "a wrapper that may set the config path",
+      () => ({
+        programArguments: ["/opt/wrap/openclaw-node", "node", "run"],
+        environment: { OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node" },
+      }),
+    ],
+    [
+      "a wrapper named only in its launch arguments",
+      () => ({
+        programArguments: [
+          path.join(launcherDirs.make("openclaw-node-launcher-"), "openclaw"),
+          "node",
+          "run",
+        ],
+        environment: {},
+      }),
+    ],
+    [
+      "a relative config path without a working directory",
+      () => ({
+        programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+        environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+      }),
+    ],
+    [
+      "a relative config path in a directory a drop-in overrides",
+      () => {
+        const definition = {
+          programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+          environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+        };
+        return {
+          ...definition,
+          workingDirectory: path.resolve("/srv/live"),
+          managedDefinition: { ...definition, workingDirectory: path.resolve("/srv/base") },
+        };
+      },
+    ],
+  ])("reinstalls as before when the service has %s", async (_case, command) => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+    pinSnapshotMock.mockReturnValue(runtimePin(NODE_RUNTIME_PATH));
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue(command());
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+  });
+
+  it("reads a relative service config path from the service's working directory", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.resolve("/home/pi/node.json"));
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      workingDirectory: path.resolve("/home/pi"),
+      environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(
+      path.resolve("/home/pi/node.json"),
+    );
+  });
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
   it.each([
     ["keeps it for the same Gateway", undefined, "1", plaintextGateway, "1", undefined],
@@ -712,6 +865,25 @@ describe("runNodeDaemonInstall", () => {
       stops: false,
     },
     {
+      name: "stops when only the service has a config path",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      stops: true,
+      keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
+    },
+    {
+      name: "stops when the shell has another config path",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      shell: { OPENCLAW_CONFIG_PATH: "a/.openclaw/other.json" },
+      stops: true,
+      keep: `set OPENCLAW_CONFIG_PATH=${quoteCliArg(path.resolve("b", ".openclaw", "openclaw.json"))} and run the command again`,
+    },
+    {
+      name: "accepts the service's config path from the shell",
+      service: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      shell: { OPENCLAW_CONFIG_PATH: "b/.openclaw/openclaw.json" },
+      stops: false,
+    },
+    {
       name: "without --force leaves a loaded service alone",
       shell: { OPENCLAW_HOME: "b" },
       force: false,
@@ -732,7 +904,12 @@ describe("runNodeDaemonInstall", () => {
     });
 
     await withEnvAsync(
-      { OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: undefined, ...env(shell) },
+      {
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        ...env(shell),
+      },
       () => runNodeDaemonInstall({ force }),
     );
 

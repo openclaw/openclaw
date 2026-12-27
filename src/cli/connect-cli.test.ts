@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     async () => undefined,
   ),
   runNodeDaemonInstall: vi.fn(),
+  findNodeServiceConfigMismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   fetchWithSsrFGuard: vi.fn(),
   loadNodeHostConfig: vi.fn<() => Promise<NodeHostConfig | null>>(async () => null),
   mutateConfigFileWithRetry: vi.fn(),
@@ -40,7 +41,9 @@ vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => ({}),
   mutateConfigFileWithRetry: mocks.mutateConfigFileWithRetry,
 }));
+// mock-isolation: Service inspection and install would reach the host service manager.
 vi.mock("./node-cli/daemon.js", () => ({
+  findNodeServiceConfigMismatch: mocks.findNodeServiceConfigMismatch,
   runNodeDaemonInstall: mocks.runNodeDaemonInstall,
 }));
 vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
@@ -408,6 +411,17 @@ describe("connect cli", () => {
     ).rejects.toThrow(/--all-commands.*--commands/);
     expect(mocks.loadNodeHostConfig).not.toHaveBeenCalled();
     expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("stops before pairing when the node service reads another config file", async () => {
+    mocks.findNodeServiceConfigMismatch.mockResolvedValueOnce(
+      "The node service reads its config from /srv/node/openclaw.json",
+    );
+    await runConnect([setupCode(), "--service", "--session-host"]);
+    expect(failureOutput()).toContain("/srv/node/openclaw.json");
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 
