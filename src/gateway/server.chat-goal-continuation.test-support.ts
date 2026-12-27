@@ -236,7 +236,8 @@ export function registerGoalAutomaticContinuationCases(
     expect(prior.mock.calls[0]?.[0]).toBe(true);
     await expectDrained();
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
-    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, agentId);
+    const { card } = await progressCardStore.put(sessionKey, { markdown: "Waiting" }, agentId);
+    const initialRevision = expectDefined(card, "Missing initial progress card").revision;
     queueDuringTurn(runId);
     const select = goalContinuation.enqueueTurnSuccessor;
     let removed: unknown;
@@ -266,7 +267,10 @@ export function registerGoalAutomaticContinuationCases(
       await expectDrained();
       expect(removed).toMatchObject({ aborted: true, runIds: [runId] });
       expect(runEmbeddedAgent).toHaveBeenCalledTimes(3);
-      runEmbeddedAgent.mockImplementationOnce(async (params) => result(params.sessionId));
+      runEmbeddedAgent.mockImplementationOnce(async (params) => {
+        await progressCardStore.put(sessionKey, { markdown: "Current" }, agentId);
+        return result(params.sessionId);
+      });
       const refresh = await rpc("progressCard.refresh", {
         sessionKey,
         idempotencyKey: randomUUID(),
@@ -276,6 +280,9 @@ export function registerGoalAutomaticContinuationCases(
       expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].inputProvenance?.sourceTool).toBe(
         "progress_card_refresh",
       );
+      const saved = await progressCardStore.get(sessionKey, agentId);
+      expect(saved?.markdown).toBe("Current");
+      expect(saved?.revision).toBeGreaterThan(initialRevision);
       expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(0);
     } finally {
       await releaseSubagentRun(childId);
