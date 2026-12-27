@@ -1,4 +1,3 @@
-import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import {
   createEffect,
   createMemo,
@@ -11,6 +10,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import {
   isStaleChunkImportError,

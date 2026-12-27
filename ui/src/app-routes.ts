@@ -152,7 +152,8 @@ for (const route of APP_ROUTE_TREE as readonly AppRoute[]) {
         return module;
       }),
     loader: loader
-      ? (context, options) => retryControlUiImport(
+      ? (context, options) =>
+          retryControlUiImport(
             () => loader(chat ? context : (context.pages ?? context), options),
             options.signal,
           )
