@@ -68,6 +68,7 @@ type Snapshot = {
   survives?: () => boolean;
   part?: SnapshotPart;
   compactable?: boolean;
+  projected?: true;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -82,6 +83,8 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
   return { index, refusal, text: typeof text === "string" ? text : "" };
 }
 
+const MAX_PROJECTED_SEED_MATCHES = 3;
+
 function retainedSource(
   seed: string,
   part: string,
@@ -93,7 +96,7 @@ function retainedSource(
   if (start < 0 || !project) {
     return start >= 0;
   }
-  while (start >= 0) {
+  for (let matches = 0; start >= 0 && matches < MAX_PROJECTED_SEED_MATCHES; matches++) {
     const from = offset + start;
     const to = from + seed.length;
     const ends = [from, to, raw.length];
@@ -152,7 +155,11 @@ export function createResponsesOutputTracker(
       completionParts = undefined;
     }
     if (options?.requestObservation) {
-      options.requestObservation.snapshot = next && { kind: next.kind, timestamp: next.timestamp };
+      options.requestObservation.snapshot = next && {
+        kind: next.kind,
+        timestamp: next.timestamp,
+        ...(next.projected ? { projected: true } : {}),
+      };
     }
   };
   const observeProjectedEnd = (index: number, text: string) => {
@@ -164,6 +171,7 @@ export function createResponsesOutputTracker(
       timestamp: Date.now(),
       kind: observedLiveOutput ? "subsequent" : "initial",
       confirmed: false,
+      projected: true,
       survives: () => {
         const block = message.content[index];
         return block?.type === "text" && retainedSource(text, text, block.text, 0, project);
@@ -308,6 +316,7 @@ export function createResponsesOutputTracker(
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
+        projected: item?.type === "message" && options?.projectSnapshotText ? true : undefined,
         part,
         compactable,
       };

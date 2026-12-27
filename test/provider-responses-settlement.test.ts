@@ -42,6 +42,24 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  ...[16, 2048].map((copies) => ({
+    outcome: `removed repeated seed (${copies} copies)`,
+    raw: "x".repeat(copies) + "answer",
+    initial: "x",
+    id: "m",
+    bound: 100,
+    visible: "answer",
+    transforms: [{ from: /x/g, to: "" }],
+    measure: true,
+  })),
+  {
+    outcome: "second seed occurrence remains visible",
+    raw: "draftdraftanswer",
+    id: "m",
+    bound: 20,
+    visible: "draftanswer",
+    transforms: [{ from: /draft/, to: "" }],
+  },
   {
     outcome: "retained prefix with suffix",
     raw: "draft answer",
@@ -167,6 +185,51 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           ...(kind === "text" && boundary === "output_item.done"
             ? [
                 {
+                  outcome: "reader returns after filtered prefix and visible end",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  prior: "hidden",
+                  interrupt: true,
+                  bound: 100,
+                  transforms: [{ from: "hidden", to: "" }],
+                },
+                {
+                  outcome: "reader returns after hidden end",
+                  raw: "draft",
+                  id: "m",
+                  initial: "",
+                  interrupt: true,
+                  visible: "",
+                  transforms: [erase],
+                },
+                {
+                  outcome: "reader returns after hidden seeded end",
+                  raw: "draft",
+                  id: "m",
+                  interrupt: true,
+                  visible: "",
+                  transforms: [{ from: /draft/, to: "" }],
+                },
+                {
+                  outcome: "reader returns after hidden seed with live reasoning",
+                  raw: "draft",
+                  id: "m",
+                  interrupt: true,
+                  visible: "",
+                  live: true,
+                  transforms: [{ from: /draft/, to: "" }],
+                },
+                {
+                  outcome: "reader returns after visible live prefix",
+                  raw: "answer",
+                  id: "m",
+                  initial: "",
+                  prior: "shown",
+                  interrupt: true,
+                  transforms: [{ from: "hidden", to: "" }],
+                },
+                {
                   outcome: "filtered live prefix before first retained end",
                   raw: "answer",
                   id: "m",
@@ -261,6 +324,8 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           frame: "frame" in row ? row.frame : undefined,
           terminal: "terminal" in row ? row.terminal : undefined,
           prior: "prior" in row ? row.prior : undefined,
+          interrupt: "interrupt" in row,
+          measure: "measure" in row,
           legacy: "legacy" in row,
           otherIndex: "otherIndex" in row,
           finalId: row.id,
@@ -288,6 +353,8 @@ it.each(matrix)(
     frame,
     terminal,
     prior,
+    interrupt,
+    measure,
     legacy,
     otherIndex,
     finalId,
@@ -391,6 +458,18 @@ it.each(matrix)(
       now = start + 100;
       if (itemDone) {
         yield { type: "response.output_item.done", output_index: 0, item: final };
+        if (interrupt) {
+          const ends: string[] = [];
+          for await (const event of stream) {
+            if (event.type === "text_end") {
+              ends.push(event.content);
+              if (ends.length === (prior ? 2 : 1)) {
+                break;
+              }
+            }
+          }
+          expect(ends).toEqual([...(prior ? [prior === "shown" ? "shown" : ""] : []), delivered]);
+        }
       }
       if (terminal) {
         now = start + 160;
@@ -404,17 +483,10 @@ it.each(matrix)(
         },
       };
     }
-    const produce: StreamFn = async (_model, _context, options) => {
-      const source = createAssistantMessageEventStream();
-      const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-      const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-        requestObservation: providerRequestObservation.get(options),
-        projectSnapshotText: legacy
-          ? (value) => value.replace(/draft(?=final)/, "")
-          : providerSnapshotText.get(options),
-      });
-      source.push({ type: "done", reason: "stop", message }, terminalAt);
-      source.end(message);
+    const source = createAssistantMessageEventStream();
+    let options: Parameters<StreamFn>[2];
+    const produce: StreamFn = (_model, _context, request) => {
+      options = request;
       return source;
     };
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
@@ -434,17 +506,36 @@ it.each(matrix)(
       },
     );
     const stream = await invoke(model, { messages: [] });
-    for await (const _ of stream) {
+    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+    const project = providerSnapshotText.get(options);
+    let settledProjections = 0;
+    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+      requestObservation: providerRequestObservation.get(options),
+      projectSnapshotText: legacy
+        ? (value) => value.replace(/draft(?=final)/, "")
+        : project &&
+          ((value, ends, phase) => {
+            if (phase === "settled") {
+              settledProjections++;
+            }
+            return project(value, ends, phase);
+          }),
+    });
+    source.push({ type: "done", reason: "stop", message }, terminalAt);
+    source.end(message);
+    if (!interrupt) {
+      for await (const _ of stream) {
+      }
+      const reply = await stream.result();
+      expect(reply.stopReason).toBe("stop");
+      expect(reply.content).toMatchObject([
+        ...(prior ? [{ type: "text", text: prior === "shown" ? "shown" : "" }] : []),
+        text ? { type: "text", text: delivered } : { type: "thinking", thinking: delivered },
+        ...(live
+          ? [text ? { type: "thinking", thinking: "live" } : { type: "text", text: "live" }]
+          : []),
+      ]);
     }
-    const reply = await stream.result();
-    expect(reply.stopReason).toBe("stop");
-    expect(reply.content).toMatchObject([
-      ...(prior ? [{ type: "text", text: prior === "shown" ? "shown" : "" }] : []),
-      text ? { type: "text", text: delivered } : { type: "thinking", thinking: delivered },
-      ...(live
-        ? [text ? { type: "thinking", thinking: "live" } : { type: "text", text: "live" }]
-        : []),
-    ]);
     await waitForDiagnosticEventsDrained();
     await sdk.provider.forceFlush();
     const spans = sdk.exporter
@@ -459,7 +550,18 @@ it.each(matrix)(
     }).toEqual({
       bound,
       first: prior === "shown" ? 20 : live ? 60 : undefined,
-      generation: prior === "shown" ? 140 : live ? (terminal ? 100 : 40) : undefined,
+      generation: interrupt
+        ? undefined
+        : prior === "shown"
+          ? 140
+          : live
+            ? terminal
+              ? 100
+              : 40
+            : undefined,
     });
+    if (measure) {
+      expect(settledProjections).toBeLessThanOrEqual(8);
+    }
   },
 );

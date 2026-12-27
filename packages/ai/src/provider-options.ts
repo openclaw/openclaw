@@ -50,7 +50,7 @@ export const measuredRequestPressure = {
 export type ProviderRequestObservation = {
   onEndpoint?: (endpoint: string) => void;
   retainedTextEndAt?: number;
-  snapshot?: { kind: "buffered" | "initial" | "subsequent"; timestamp: number };
+  snapshot?: { kind: "buffered" | "initial" | "subsequent"; timestamp: number; projected?: true };
 };
 
 const observationKey = Symbol.for("openclaw.providerRequestObservation");

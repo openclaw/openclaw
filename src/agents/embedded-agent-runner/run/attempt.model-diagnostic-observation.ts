@@ -40,6 +40,7 @@ type ModelCallObservationState = {
   timeToFirstByteMs?: number;
   bufferedResponse?: { observedAtMs?: number; outputObserved: boolean };
   pendingSnapshotAtMs?: number;
+  pendingTextBoundMs?: number;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -324,7 +325,17 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    if (!timing?.pendingText) {
+    if (timing?.pendingText && isRecord(value)) {
+      const text = value.type === "text_end" ? value.content : value.delta;
+      if (
+        state.timeToFirstTokenMs === undefined &&
+        state.timeToFirstTokenUpperBoundMs === undefined &&
+        typeof text === "string" &&
+        text.trim()
+      ) {
+        state.pendingTextBoundMs ??= elapsed;
+      }
+    } else {
       observeOutputMessageContent(state, value, elapsed);
     }
   } else {
@@ -500,7 +511,9 @@ export function createModelObserver(params: {
         : undefined;
     },
     terminalFields(startedAt: number, completed: boolean) {
-      const snapshot = request.snapshot;
+      const settled = completed && state.terminalSucceeded;
+      const snapshot = settled || !request.snapshot?.projected ? request.snapshot : undefined;
+      const interruptedText = settled ? undefined : state.pendingTextBoundMs;
       const buffered =
         state.bufferedResponse ??
         (snapshot &&
@@ -509,11 +522,15 @@ export function createModelObserver(params: {
           snapshot.timestamp === state.pendingSnapshotAtMs)
           ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
           : undefined);
-      const first = buffered ? undefined : state.timeToFirstTokenMs;
+      const first =
+        buffered || interruptedText !== undefined ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
-        state.timeToFirstTokenUpperBoundMs ?? (buffered ? state.timeToFirstTokenMs : undefined);
+        interruptedText ??
+        state.timeToFirstTokenUpperBoundMs ??
+        (buffered ? state.timeToFirstTokenMs : undefined);
       const observedAt =
-        buffered?.observedAtMs ?? (first === undefined ? request.retainedTextEndAt : undefined);
+        buffered?.observedAtMs ??
+        (settled && first === undefined ? request.retainedTextEndAt : undefined);
       let upperBound = deliveryBound;
       if (observedAt !== undefined && observedAt >= startedAt && observedAt <= Date.now()) {
         const elapsed = observedAt - startedAt;
@@ -525,7 +542,7 @@ export function createModelObserver(params: {
       }
       return {
         ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
-        ...(first !== undefined && completed && state.terminalSucceeded
+        ...(first !== undefined && settled
           ? {
               generationDurationMs: Math.max(
                 0,
