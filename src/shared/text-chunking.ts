@@ -41,7 +41,7 @@ export function splitLongTextLine(
     if (!options.preserveWhitespace) {
       const window = remaining.slice(0, normalizedLimit);
       breakIndex = findWhitespaceBreak(window);
-      if (breakIndex <= 0) {
+      if (breakIndex <= 0 && CJK_PUNCTUATION_BREAK_AFTER_RE.test(window)) {
         breakIndex = findCjkPunctuationBreak(window);
       }
     }
