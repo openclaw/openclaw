@@ -146,19 +146,20 @@ export function beginQueuedMessageEdit(
   ) {
     return "unavailable";
   }
-  const draft = chatOutboxOwner(host).failedDraft(id);
+  const outbox = chatOutboxOwner(host);
   host.chatQueuedEdit = {
     ...owner,
-    attachments: draft?.attachments ?? item.attachments ?? [],
-    draftText: draft?.draftText ?? item.text,
-    mentions: draft ? draft.mentions : item.mentions,
-    ...(draft ? { replyTarget: draft.replyTarget } : {}),
+    ...(outbox.failedDraft(id) ?? {
+      attachments: item.attachments ?? [],
+      draftText: item.text,
+      mentions: item.mentions,
+    }),
     id,
     orderKey: chatQueueOrderKey(item),
     revision: 0,
     ...(item.replyToId ? { replyToId: item.replyToId } : {}),
     source: { ...item },
-    sourceWasDurable: chatOutboxOwner(host).durable(host, id) !== undefined,
+    sourceWasDurable: outbox.durable(host, id) !== undefined,
   };
   publishQueuedMessageEdit(host);
   return "started";

@@ -50,7 +50,7 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
-import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -62,6 +62,7 @@ import {
   clearSubmittedComposerState,
   composerMatchesSubmittedDraft,
   type ChatComposerRetention,
+  isLiveSubmitPane,
   restoreWaitingChatComposer,
   settleChatCommandComposer,
   snapshotChatAttachments,
@@ -728,17 +729,35 @@ async function submitChat(
     };
     const foreground = () =>
       submissionOwnerIsCurrent() &&
-      (!reservation?.ordered ||
-        (accountIsCurrent() &&
-          chatOutboxPaneBinding(host) !== null &&
-          host.isSubmitPanePresented?.() !== false &&
-          host.canRestoreComposer?.() !== false));
+      (!reservation?.ordered || (accountIsCurrent() && isLiveSubmitPane(host)));
     const earlier = reservation?.earlier;
     const isParked = () => parkedChatQueueRows(host, admission.scope)?.has(queued.id);
+    const releaseAdmittedInput = () => {
+      guard.releaseAdmission();
+      if (!fromComposer || rawParsedCommand || intent || !foreground()) {
+        return;
+      }
+      const retained = host.chatAttachments.filter(
+        (attachment) =>
+          (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
+      );
+      if (retained.length !== host.chatAttachments.length) {
+        host.chatAttachments = retained;
+        host.composerDraftChanged?.();
+      }
+    };
+    if (reservation) {
+      reservation.row = queued;
+      reservation.discard = () => {
+        if (isParked()) {
+          releaseAdmittedInput();
+        }
+      };
+    }
     let composer: ReturnType<typeof captureChatCommandComposerRecovery> | undefined;
     const clear = () => {
       if (reservation?.ordered) {
-        reservation.row = queued;
+        reservation.parkable = true;
       }
       const snapshot = {
         ...(foreground() &&
@@ -825,9 +844,7 @@ async function submitChat(
       }
       const canAdmit =
         !reservation?.cancelled &&
-        (!reservation?.ordered || accountIsCurrent()) &&
-        (submissionOwnerIsCurrent() ||
-          (reservation?.ordered && host.sessionKey !== submittedSessionKey)) &&
+        (reservation?.ordered ? accountIsCurrent() : submissionOwnerIsCurrent()) &&
         editIsCurrent();
       const hold = canAdmit ? admissionHoldReason() : undefined;
       const error =
@@ -886,17 +903,7 @@ async function submitChat(
     );
     const admittedDurably = admissionResult === "admitted";
     if (admittedDurably) {
-      guard.releaseAdmission();
-    }
-    if (admittedDurably && fromComposer && !rawParsedCommand && !intent && foreground()) {
-      const retained = host.chatAttachments.filter(
-        (attachment) =>
-          (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
-      );
-      if (retained.length !== host.chatAttachments.length) {
-        host.chatAttachments = retained;
-        host.composerDraftChanged?.();
-      }
+      releaseAdmittedInput();
     }
     if (
       inlineEdit &&

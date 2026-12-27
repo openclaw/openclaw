@@ -122,25 +122,26 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
     true,
   );
   events.publish({ ...events.gateway.snapshot, phase: "reload-required" });
+  const review = vi.mocked(reviewPrivateComposerDraft);
   const open = async () => {
+    const previous = review.mock.calls.length;
     expect(canReloadControlUiDocument(true)).toBe(false);
     const action = vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction;
     expect(action).toBeTypeOf("function");
     action!();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
+    expect(review).toHaveBeenCalledTimes(previous + 1);
   };
-  const review = vi.mocked(reviewPrivateComposerDraft);
   review.mockResolvedValueOnce(false);
   await open();
   expect(owner.hasVolatile(host, item.id)).toBe(true);
   expect(retryStaleChunkReloadWhenReachable).not.toHaveBeenCalled();
   const changed = createDeferred<boolean>();
   review.mockReturnValueOnce(changed.promise);
-  const oldReview = open();
+  await open();
   owner.change(host, item.id, (current) => ({ ...current, text: "newer text" }));
   changed.resolve(true);
-  await oldReview;
+  await vi.dynamicImportSettled();
   expect(owner.hasVolatile(host, item.id)).toBe(true);
   expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
   review.mockResolvedValueOnce(true);
@@ -154,11 +155,11 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   cancelQueuedMessageEdit(host);
   const switched = createDeferred<boolean>();
   review.mockReturnValueOnce(switched.promise);
-  const otherAccountReview = open();
+  await open();
   account = "review-other-account";
   events.publish({ ...events.gateway.snapshot });
   switched.resolve(true);
-  await otherAccountReview;
+  await vi.dynamicImportSettled();
   expect(owner.hasVolatile(host, item.id)).toBe(true);
   const replacement = makeChatHost({ requestHandlers: {} });
   vi.spyOn(replacement.client!, "recoveryScope", "get").mockReturnValue("review-original-account");

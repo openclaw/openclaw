@@ -362,15 +362,21 @@ function restoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
   host.composerDraftChanged?.();
 }
 
+export function isLiveSubmitPane(host: ChatHost) {
+  return (
+    chatOutboxPaneBinding(host) !== null &&
+    host.isSubmitPanePresented?.() !== false &&
+    host.canRestoreComposer?.() !== false
+  );
+}
+
 export function restoreWaitingChatComposer(host: ChatHost, recovery: ChatCommandComposerRecovery) {
   const { composer } = recovery;
   const target = recovery.owner ? recovery.owner.resolveOwner() : host;
   if (
     !composer ||
     !target ||
-    chatOutboxPaneBinding(target) === null ||
-    target.isSubmitPanePresented?.() === false ||
-    target.canRestoreComposer?.() === false ||
+    !isLiveSubmitPane(target) ||
     !submittedCommandScopeIsVisible(target, recovery) ||
     (!composer.previousRecall && Boolean(target.chatMessage || target.chatMentions?.length)) ||
     !canRestoreComposer(target, composer)

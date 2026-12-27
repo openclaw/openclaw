@@ -9,13 +9,19 @@ import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts
 
 type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
 
+function sameScope(a: RequestScope, b: RequestScope) {
+  return a.sessionKey === b.sessionKey && a.agentId === b.agentId;
+}
+
 type Reservation = {
   scope: RequestScope;
   runId: string;
   ordered: boolean;
+  parkable: boolean;
   settled: Deferred;
   cancelled: boolean;
   row?: ChatQueueItem;
+  discard?: () => void;
 };
 
 export class ChatOutboxAdmissions {
@@ -29,8 +35,7 @@ export class ChatOutboxAdmissions {
 
   private readonly reservations = new Set<Reservation>();
 
-  private readonly pending = new Map<string, Set<string>>();
-  private readonly settled = new Map<string, Set<() => void>>();
+  private readonly holds = new Map<string, { ids: Set<string>; callbacks: Set<() => void> }>();
 
   constructor(private readonly onRequestReleased: () => void) {}
 
@@ -43,8 +48,8 @@ export class ChatOutboxAdmissions {
   }
 
   *waitingRows() {
-    for (const { row, cancelled } of this.reservations) {
-      if (row && !cancelled) {
+    for (const { row, parkable, cancelled } of this.reservations) {
+      if (row && parkable && !cancelled) {
         yield row;
       }
     }
@@ -52,21 +57,20 @@ export class ChatOutboxAdmissions {
 
   reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
     const earlier = [...this.reservations].filter(
-      (entry) =>
-        entry.scope.sessionKey === scope.sessionKey &&
-        entry.scope.agentId === scope.agentId &&
-        !entry.cancelled,
+      (entry) => !entry.cancelled && sameScope(entry.scope, scope),
     );
     if (!earlier.length && kind === "text") {
       return undefined;
     }
     for (const prior of earlier) {
       prior.ordered = true;
+      prior.parkable ||= kind === "payload";
     }
     const entry: Reservation = {
       scope,
       runId,
       ordered: earlier.length > 0,
+      parkable: earlier.length > 0,
       settled: createDeferredCore(),
       cancelled: false,
     };
@@ -115,21 +119,21 @@ export class ChatOutboxAdmissions {
     if (target) {
       for (const entry of this.reservations) {
         if (
-          entry.scope.sessionKey === target.sessionKey &&
-          entry.scope.agentId === target.agentId &&
+          sameScope(entry.scope, target) &&
           (!runId || entry.runId === runId) &&
           !(entry.row && parked?.has(entry.row.id))
         ) {
           entry.cancelled = true;
           entry.settled.resolve();
+          if (runId) {
+            entry.discard?.();
+          }
         }
       }
     }
     for (const request of this.requests) {
       const matches = target
-        ? request.client === host.client &&
-          request.scope.sessionKey === target.sessionKey &&
-          request.scope.agentId === target.agentId
+        ? request.client === host.client && sameScope(request.scope, target)
         : request.host === host;
       if (matches && (!runId || request.runId === runId)) {
         request.controller.abort();
@@ -139,32 +143,30 @@ export class ChatOutboxAdmissions {
 
   hold(scope: StoredChatOutboxScope, ids: readonly string[], onSettled?: () => void): void {
     const key = storedChatOutboxScopeKey(scope);
-    const pending = this.pending.get(key) ?? new Set<string>();
-    ids.forEach((id) => pending.add(id));
-    if (pending.size) {
-      this.pending.set(key, pending);
-      if (onSettled) {
-        const callbacks = this.settled.get(key) ?? new Set<() => void>();
-        callbacks.add(onSettled);
-        this.settled.set(key, callbacks);
-      }
-    } else {
+    const hold = this.holds.get(key) ?? {
+      ids: new Set<string>(),
+      callbacks: new Set<() => void>(),
+    };
+    ids.forEach((id) => hold.ids.add(id));
+    if (!hold.ids.size) {
       onSettled?.();
+      return;
+    }
+    this.holds.set(key, hold);
+    if (onSettled) {
+      hold.callbacks.add(onSettled);
     }
   }
 
   has(scope: StoredChatOutboxScope): boolean {
-    return Boolean(this.pending.get(storedChatOutboxScopeKey(scope))?.size);
+    return this.holds.has(storedChatOutboxScopeKey(scope));
   }
 
   release(id: string): void {
-    for (const [key, pending] of this.pending) {
-      pending.delete(id);
-      if (!pending.size) {
-        this.pending.delete(key);
-        const callbacks = this.settled.get(key);
-        this.settled.delete(key);
-        for (const callback of callbacks ?? []) {
+    for (const [key, { ids, callbacks }] of this.holds) {
+      if (ids.delete(id) && !ids.size) {
+        this.holds.delete(key);
+        for (const callback of callbacks) {
           callback();
         }
       }

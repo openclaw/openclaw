@@ -842,6 +842,102 @@ it("delivers two attachments in submission order when the second payload finishe
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
+it.each([
+  ["Resume", "before"],
+  ["Resume", "after"],
+  ["Clear", "before"],
+  ["Clear", "after"],
+] as const)("parks both file submissions on Stop: %s %s storage settles", async (action, when) => {
+  const send = vi.fn((params: unknown) => ({
+    runId: requireRecord(params, "send").idempotencyKey,
+    status: "ok",
+    messageSeq: 1,
+  }));
+  const { host, attachments, dataUrls } = admissionFixture("First file", {
+    connected: true,
+    chatRunId: "active-run",
+    chatFollowUpMode: "queue",
+    requestHandlers: {
+      "chat.history": idleChatHistory(),
+      "chat.send": send,
+      "sessions.abort": { status: "aborted" },
+    },
+  });
+  const firstWrite = holdPayloadWrite();
+  const secondWrite = holdPayloadWrite();
+  const click = () => handleSendChat(host, undefined, undefined, new MouseEvent("click"));
+  host.chatAttachments = [attachments[0]!];
+  const submissions = [click()];
+  onTestFinished(async () => {
+    firstWrite.release.resolve();
+    secondWrite.release.resolve();
+    await Promise.all(submissions);
+  });
+  await enteredBeforeSettling(firstWrite.entered.promise, submissions[0]!);
+  host.chatAttachments = [attachments[1]!];
+  handleChatDraftChange(host, "Second file");
+  submissions.push(click());
+  await enteredBeforeSettling(secondWrite.entered.promise, submissions[1]!);
+  const draftFile = createStagedAttachment("draft-c");
+  host.chatAttachments = [attachments[1]!, draftFile];
+  handleChatDraftChange(host, "Newer draft");
+  await handleAbortChat(host, { scope: "session", preserveDraft: true });
+  const parkedIds = [...(parkedChatQueueRows(host) ?? [])];
+  expect(parkedIds).toHaveLength(2);
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+  host.chatRunId = null;
+  const act = action === "Resume" ? resumeChatQueue : clearChatQueue;
+  const early = when === "before";
+  if (early) {
+    act(host);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+  } else {
+    submissions.push(handleSendChat(host, "Fresh input"));
+  }
+  secondWrite.release.resolve();
+  await secondWrite.finished.promise;
+  expect(send).not.toHaveBeenCalled();
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  firstWrite.release.resolve();
+  const accepted = !(early && action === "Clear");
+  expect(await Promise.all(submissions)).toEqual(early ? [accepted, accepted] : [true, true, true]);
+  const wire = () => send.mock.calls.map(([params]) => requireRecord(params, "send"));
+  if (!early) {
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    expect(wire().map(({ message }) => message)).toEqual(["Fresh input"]);
+    const rows = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    expect(rows.map(({ id }) => id)).toEqual(parkedIds);
+    expect(rows.map(({ text, sendAttempts }) => [text, sendAttempts])).toEqual([
+      ["First file", 0],
+      ["Second file", 0],
+    ]);
+    for (const [i, row] of rows.entries()) {
+      await expectPayload(host, row, [dataUrls[i]!]);
+    }
+    act(host);
+  }
+  await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  const fileSends = wire().slice(early ? 0 : 1);
+  if (action === "Resume") {
+    expect(fileSends.map(({ message }) => message)).toEqual(["First file", "Second file"]);
+    expect(new Set(fileSends.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(2);
+    for (const [i, { fileName, mimeType }] of attachments.entries()) {
+      expect(fileSends[i]?.attachments).toMatchObject([
+        { fileName, mimeType, content: dataUrls[i]!.split(",")[1] },
+      ]);
+    }
+  } else {
+    expect(fileSends).toEqual([]);
+  }
+  expect(host.chatMessage).toBe("Newer draft");
+  expect(host.chatAttachments).toEqual([draftFile]);
+  expect(parkedChatQueueRows(host)).toBeUndefined();
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(chatOutboxOwner(host).allItems(host)).toEqual([]);
+});
+
 it("accepts retyped identical text clicks and keeps an identical unsent draft", async () => {
   const { host } = admissionFixture("With files");
   const gate = holdPayloadWrite();
