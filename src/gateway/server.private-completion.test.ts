@@ -351,6 +351,7 @@ describe("private subagent completion processing receipts", () => {
         },
         () => captureSessionEventTargetForHost("main", sessionKey),
       );
+      expect(followupTarget.privateParentCompletion).toBe(command.privateCompletion);
       followupDelivery.push(followupTarget.deliver);
       emitAgentEvent({ runId: currentRunId, stream: "lifecycle", data: { phase: "start" } });
       emitAgentEvent({

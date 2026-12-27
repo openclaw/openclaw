@@ -209,7 +209,12 @@ describe("ordinary session event execution", () => {
       }
       const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
       runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
-      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
+      );
       const turn = runner.mock.calls[0]?.[0];
       expect(turn?.prompt).toContain("Your final reply stays private");
       expect(turn?.prompt).toContain("message(action=send");

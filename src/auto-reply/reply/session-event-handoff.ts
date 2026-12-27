@@ -50,11 +50,7 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import {
-  isCronSessionKey,
-  isSubagentSessionKey,
-  normalizeAccountId,
-} from "../../routing/session-key.js";
+import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
@@ -844,13 +840,13 @@ export function enqueueSessionEventForHost(
     const scheduledOrigin = readSessionEventTargetScheduledOrigin(target);
     const privateExecReply =
       options.source === "exec" &&
+      target.privateParentCompletion &&
       target.deliver === false &&
       options.deliver !== false &&
       !options.mcpTask &&
       !options.scheduledAutomation &&
       !scheduledOrigin &&
       !isCronSessionKey(sessionKey) &&
-      !isSubagentSessionKey(sessionKey) &&
       route?.channel &&
       route.to?.trim() &&
       isDeliverableMessageChannel(route.channel)

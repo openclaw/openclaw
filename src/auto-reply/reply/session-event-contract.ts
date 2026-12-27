@@ -86,6 +86,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   requiredQueuedStartScope?: "operator.write";
   capturedEmptyDefaultMain?: true;
+  privateParentCompletion?: true;
   assertCurrent?: () => void;
   deliver?: boolean;
   sessionId: string;

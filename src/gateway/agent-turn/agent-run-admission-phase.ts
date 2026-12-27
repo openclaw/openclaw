@@ -29,6 +29,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
+  isCompletionReportInputProvenance,
   isCronExecutionInputProvenance,
   isSubagentCoordinationInputProvenance,
 } from "../../sessions/input-provenance.js";
@@ -338,6 +339,10 @@ export async function prepareAgentRunDispatch(
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
+        privateParentCompletion:
+          params.privateCompletion && isCompletionReportInputProvenance(params.inputProvenance)
+            ? true
+            : undefined,
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),

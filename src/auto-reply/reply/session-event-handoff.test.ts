@@ -849,6 +849,41 @@ describe("session event target custody", () => {
     },
   );
 
+  it.for(["subagent", "acp", "dashboard"])(
+    "keeps a spawned %s worker's exec wake internal even when it has children",
+    async (kind, { state: { env }, onTestFinished }) => {
+      const childKey = `agent:main:${kind}:worker`;
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: childKey, env },
+        {
+          sessionId: kind,
+          updatedAt: 1,
+          spawnDepth: 1,
+          spawnedBy: sessionKey,
+          subagentRole: "leaf",
+        },
+      );
+      registerAgentRunContext(kind, {
+        agentId: "main",
+        sessionKey: childKey,
+        sessionEventDelivery: false,
+        privateParentCompletion: true,
+      });
+      onTestFinished(() => clearAgentRunContext(kind));
+      const target = await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: childKey,
+          operationalRunInstance: createOperationalRunInstanceRef(kind),
+          receiptAuthority: () => true,
+        },
+        () => captureTarget("main", childKey, { env }),
+      );
+      expect(target.deliver).toBe(false);
+      expect(target.privateParentCompletion).toBeUndefined();
+    },
+  );
+
   it("cancels pending occurrences when queues close", async ({ state: { env } }) => {
     const target = await captureTarget("main", sessionKey, { env });
     const suspension = gatewayWork.tryBeginGatewaySuspendAdmission(() => {});

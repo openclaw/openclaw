@@ -342,9 +342,10 @@ export async function captureSessionEventTargetForHost(
         : undefined;
     const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
       await import("../../agents/subagents/spawn/subagent-capabilities.js");
+    const subagent = isSubagentEnvelopeSession(sessionKey, { cfg, entry });
     const hiddenSubagent =
       deliver === undefined &&
-      isSubagentEnvelopeSession(sessionKey, { cfg, entry }) &&
+      subagent &&
       !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
       !(await listSessionBindingsBySessionAsync(sessionKey)).some(
         (binding) => binding.status === "active",
@@ -370,6 +371,15 @@ export async function captureSessionEventTargetForHost(
       storePath,
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
+      privateParentCompletion:
+        deliver === false &&
+        !subagent &&
+        callerAgentMatches &&
+        callerRun?.agentId === agentId &&
+        callerRun.privateParentCompletion &&
+        resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey
+          ? true
+          : undefined,
       assertCurrent: options.assertCurrent,
       requiredQueuedStartScope: options.requiredQueuedStartScope,
       sessionId: entry?.sessionId ?? "",
@@ -1043,6 +1053,9 @@ export function combineSessionEventTargetsForHost(
     ),
     toolsAllow: intersectSessionEventToolsAllow(...retained.map((target) => target.toolsAllow)),
     deliver: retained.some((target) => target.deliver === false) ? false : first.deliver,
+    privateParentCompletion: retained.every((target) => target.privateParentCompletion)
+      ? true
+      : undefined,
   };
   const firstOrigin = readSessionEventTargetRequesterOrigin(first);
   const requesterOrigin =
