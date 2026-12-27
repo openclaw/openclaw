@@ -5,8 +5,8 @@ import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import { hasVideoMediaFileExtension } from "../../lib/media-file-extension.ts";
+import { payloads } from "./attachment-payload-lifecycle.ts";
 import {
-  getAttachmentImageSize,
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
 } from "./attachment-payload-store.ts";
@@ -87,7 +87,6 @@ export function buildLocalUserMessage(
     content.push({ type: "text", text });
   }
   for (const attachment of attachments ?? []) {
-    const image = attachment.mimeType.startsWith("image/");
     const dataUrl = retention ? getChatAttachmentDataUrl(attachment) : undefined;
     if (retention === "complete" && !dataUrl) {
       return null;
@@ -96,10 +95,10 @@ export function buildLocalUserMessage(
     if (!previewUrl) {
       continue;
     }
-    if (image) {
+    if (attachment.mimeType.startsWith("image/")) {
       content.push({
         type: "image",
-        ...getAttachmentImageSize(attachment),
+        ...payloads.get(attachment.id)?.imageSize,
         url: previewUrl,
         ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
         source: { type: "url", url: previewUrl },

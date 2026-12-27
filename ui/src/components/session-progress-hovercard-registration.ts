@@ -41,6 +41,9 @@ installSessionTitleRegistrar((target, label, display) => {
   };
 });
 
+let pressedPath: EventTarget[] = [];
+listen(document, "pointerdown", (event) => (pressedPath = event.composedPath()), true);
+
 async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigger): Promise<void> {
   if (trigger === "pointer" && !globalThis.matchMedia?.("(hover: hover)").matches) {
     return;
@@ -49,20 +52,10 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   if (!target || !bootstrap.providerFor(target)) {
     return;
   }
+  await bootstrap.define();
   const eventTarget = event.target;
-  const sidebar = target.matches(".sidebar-recent-session");
   if (
-    sidebar &&
-    trigger === "focus" &&
-    !(eventTarget instanceof HTMLElement && eventTarget.matches(":focus-visible"))
-  ) {
-    return;
-  }
-  let pressed = false;
-  const release = sidebar && listen(target, "pointerdown", () => (pressed = true), true);
-  await bootstrap.define().finally(release || undefined);
-  if (
-    pressed ||
+    (pressedPath.includes(target) && target.matches(".sidebar-recent-session")) ||
     !(eventTarget instanceof EventTarget) ||
     !target.isConnected ||
     !hovercardBootstrapIntentActive(target, trigger, true)

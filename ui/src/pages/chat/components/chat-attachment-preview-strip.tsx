@@ -6,10 +6,8 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
-import {
-  getChatAttachmentPreviewUrl,
-  recordAttachmentImageSize,
-} from "../attachment-payload-store.ts";
+import { payloads } from "../attachment-payload-lifecycle.ts";
+import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
@@ -31,8 +29,13 @@ function AttachmentImage(props: {
   buttonRef?: (element: HTMLButtonElement) => void;
 }) {
   const src = () => getChatAttachmentPreviewUrl(props.attachment);
-  const loaded = (event: Event & { currentTarget: HTMLImageElement }) =>
-    recordAttachmentImageSize(props.attachment, event.currentTarget);
+  const loaded = (event: Event & { currentTarget: HTMLImageElement }) => {
+    const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+    const payload = payloads.get(props.attachment.id);
+    if (payload && width && height && event.currentTarget.getAttribute("src") === src()) {
+      payload.imageSize = { width, height };
+    }
+  };
   return (
     <Show when={src()}>
       {(source) => (

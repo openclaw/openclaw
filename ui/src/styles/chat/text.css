@@ -743,10 +743,10 @@
   height: 1em;
   margin-inline-end: 0.3em;
   vertical-align: -0.12em;
-}
 
-.chat-text :where(.markdown-link-favicon:not(.is-loaded)) {
-  background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12h20M12 2a4 10 0 0 0 0 20 4 10 0 0 0 0-20 10 10 0 0 0 0 20 10 10 0 0 0 0-20' fill='none' stroke='%23888' stroke-width='2'/></svg>");
+  &:not(.is-loaded) {
+    background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12h20M12 2a4 10 0 0 0 0 20 4 10 0 0 0 0-20 10 10 0 0 0 0 20 10 10 0 0 0 0-20' fill='none' stroke='gray' stroke-width='2'/></svg>");
+  }
 }
 
 .chat-text :where(a:has(> .markdown-link-favicon.is-loaded)) {
@@ -986,8 +986,8 @@
   display: inline-grid;
 }
 
-.chat-reply-attribution--forwarded :where(.session-label) {
-  display: block;
+.chat-reply-attribution--forwarded .session-label {
+  display: inline-block;
 
   &::first-letter {
     text-transform: uppercase;
