@@ -253,6 +253,30 @@ describe("generateConversationLabel", () => {
     },
   );
 
+  it("keeps the caller's per-attempt budget across configured utility fallbacks", async () => {
+    vi.useFakeTimers();
+    try {
+      runIsolatedCompletion
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(50_000);
+          throw unavailable();
+        })
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(20_000);
+          return { text: "Recovered thread title" };
+        });
+      await expect(
+        generate({
+          cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-backup"]),
+          timeoutMs: 60_000,
+        }),
+      ).resolves.toBe("Recovered thread title");
+      expect(attemptedRoutes("timeoutMs")).toEqual([[60_000], [60_000]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the full default for the main model after a slow utility failure", async () => {
     vi.useFakeTimers();
     try {
