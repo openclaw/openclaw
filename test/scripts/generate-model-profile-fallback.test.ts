@@ -378,6 +378,11 @@ it.each([
   { providerId: "qwen", slug: "token-plan-qwen-3-8-flash", ids: ["qwen3.8-flash"] },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-pro-ultraspeed", ids: ["mimo-v2.6-pro-ultraspeed"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
+  { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
+  { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
   { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
   {

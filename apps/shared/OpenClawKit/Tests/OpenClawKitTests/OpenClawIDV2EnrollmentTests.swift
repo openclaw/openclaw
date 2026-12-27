@@ -544,12 +544,12 @@ struct OpenClawIDV2EnrollmentTests {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `a refusal before the challenge stages nothing`() async throws {
         let (enrollment, kit) = try Self.target()
-        for fields: [String: JSON] in [
-            ["ok": .bool(false)], ["ok": .bool(false), "reason": .string("device_limit")],
-        ] {
+        for reason in [nil, "device_limit"] {
+            var fields: [String: JSON] = ["ok": .bool(false)]
+            fields["reason"] = reason.map(JSON.string)
             for mode in [Relay.Mode.approval, .accept] {
                 let relay = Relay(enrollment, mode: mode, earlyResult: .object(fields))
-                await #expect(throws: OpenClawIDV2Enrollment.Refused()) {
+                await #expect(throws: OpenClawIDV2Enrollment.Refused(reason: reason)) {
                     try await self.enroll(relay, kit: mode == .approval ? nil : kit)
                 }
                 #expect(await relay.calls == 2)
