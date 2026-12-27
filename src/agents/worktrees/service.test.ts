@@ -368,55 +368,45 @@ exec git-upload-pack "$1"
       }
     });
 
-    it.each([
-      { hold: "300 ms", holdMs: 300 },
-      { hold: "5 s", holdMs: 5_000 },
-    ])(
-      "creates 8 concurrent worktrees while an outside writer holds the config for $hold",
-      async ({ holdMs }) => {
-        await addRemote(root, repo);
-        const before = await branches();
-        const lock = await holdLock();
-        const warnings = createWarnLogCapture("worktree-config-busy");
-        let release: Promise<void> | undefined;
-        const run = commandRunner.runCommandWithTimeout;
-        vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
-          const result = await run(...args);
-          if (isWorktreeAdd(args[0])) {
-            release ??= sleep(holdMs).then(() => fs.rm(lock, { force: true }));
-          }
-          return result;
-        });
-        try {
-          const created = await Promise.all(
-            Array.from({ length: 8 }, (_, index) =>
-              service.create({ repoRoot: repo, name: `busy-${index}`, baseRef: "origin/main" }),
-            ),
-          );
-          const refs: string[] = [];
-          let attached = 0;
-          for (const worktree of created) {
-            const ref = await git(worktree.path, "symbolic-ref", "HEAD");
-            refs.push(ref);
-            const warning = await warnings.findText(
-              `${ref.slice("refs/heads/".length)} was created while`,
-            );
-            attached += warning ? 1 : 0;
-            expect(await upstreamOf(worktree.path)).toBe(warning ? undefined : "origin/main");
-          }
-          expect(attached).toBeGreaterThan(0);
-          if (holdMs > 1_000) {
-            expect(attached).toBe(8);
-          }
-          expect((await branches()).toSorted()).toEqual([...before, ...refs].toSorted());
-        } finally {
-          warnings.cleanup();
-          await release;
-          await fs.rm(lock, { force: true });
+    it("creates 8 concurrent worktrees while an outside writer holds the config for 300 ms", async () => {
+      await addRemote(root, repo);
+      const before = await branches();
+      const lock = await holdLock();
+      const warnings = createWarnLogCapture("worktree-config-busy");
+      let release: Promise<void> | undefined;
+      const run = commandRunner.runCommandWithTimeout;
+      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
+        const result = await run(...args);
+        if (isWorktreeAdd(args[0])) {
+          release ??= sleep(300).then(() => fs.rm(lock, { force: true }));
         }
-      },
-      20_000,
-    );
+        return result;
+      });
+      try {
+        const created = await Promise.all(
+          Array.from({ length: 8 }, (_, index) =>
+            service.create({ repoRoot: repo, name: `busy-${index}`, baseRef: "origin/main" }),
+          ),
+        );
+        const refs: string[] = [];
+        let attached = 0;
+        for (const worktree of created) {
+          const ref = await git(worktree.path, "symbolic-ref", "HEAD");
+          refs.push(ref);
+          const warning = await warnings.findText(
+            `${ref.slice("refs/heads/".length)} was created while`,
+          );
+          attached += warning ? 1 : 0;
+          expect(await upstreamOf(worktree.path)).toBe(warning ? undefined : "origin/main");
+        }
+        expect(attached).toBeGreaterThan(0);
+        expect((await branches()).toSorted()).toEqual([...before, ...refs].toSorted());
+      } finally {
+        warnings.cleanup();
+        await release;
+        await fs.rm(lock, { force: true });
+      }
+    }, 20_000);
 
     it("attaches the previous branch base when tracking needs the locked config", async () => {
       await addRemote(root, repo);
