@@ -309,6 +309,15 @@ it.each([
         abortSignal: controller.signal,
       });
       expect(sendText).toHaveBeenCalledTimes(status === "cancelled" ? 0 : 1);
+      if (status === "cancelled") {
+        expect(result?.deliveryStatus).toMatchObject({
+          requested: true,
+          attempted: false,
+          status: "suppressed",
+          reason: "cancelled",
+          resultCount: 0,
+        });
+      }
       expect(attemptExecutionMocks.persistAcpTurnTranscript.mock.calls.at(-1)?.[0]).toMatchObject({
         body: "  probe\n",
         finalText: "  ACP reply\n",
