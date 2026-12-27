@@ -36,6 +36,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Architect Inference](/providers/architect-inference)
 - [Azure Speech](/providers/azure-speech)
 - [Baseten (Inkling + Model APIs)](/providers/baseten)
+- [bf16.ai](/providers/bf16)
 - [BytePlus (International)](/concepts/model-providers#byteplus-international)
 - [Cerebras](/providers/cerebras)
 - [Chutes](/providers/chutes)

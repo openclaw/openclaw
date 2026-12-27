@@ -9,6 +9,7 @@ export default {
   arcee: "Arcee AI",
   "bailian-token-plan": "Alibaba Cloud Token Plan",
   baseten: "Baseten",
+  bf16: "bf16.ai",
   bifrost: "Bifrost",
   byteplus: "BytePlus",
   "byteplus-plan": "BytePlus Coding Plan",

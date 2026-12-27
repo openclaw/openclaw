@@ -897,6 +897,12 @@ importers:
         specifier: 0.3.2
         version: 0.3.2
 
+  extensions/bf16:
+    devDependencies:
+      '@openclaw/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   extensions/bifrost:
     devDependencies:
       '@openclaw/plugin-sdk':
