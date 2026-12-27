@@ -41,6 +41,7 @@ import {
 } from "./src/memory/lifecycle.js";
 import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
+import { shouldIndexSessions } from "./src/memory/session-index-readers.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
 
 type MemoryToolsModule = typeof import("./src/tools.js");
@@ -411,6 +412,8 @@ export default definePluginEntry({
       },
       { scope: "operator.admin" },
     );
+    let previousIndexConfig: OpenClawConfig | undefined;
+    api.registerReload({ hotPrefixes: ["bindings"] });
     api.registerService({
       id: "memory-core-index",
       reload: {
@@ -418,12 +421,27 @@ export default definePluginEntry({
           "memory.search",
           "agents",
           "models.providers",
+          "session.dmScope",
+          "bindings",
           "plugins.entries.active-memory",
           "plugins.entries.voice-call",
         ],
       },
       start({ config, logger }) {
-        const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
+        const configured = listAgentIds(config);
+        const agentIds = retainMemoryIndexingAgents(configured);
+        if (previousIndexConfig) {
+          for (const agentId of configured) {
+            if (
+              !agentIds.includes(agentId) &&
+              !shouldIndexSessions(previousIndexConfig, agentId) &&
+              shouldIndexSessions(config, agentId)
+            ) {
+              agentIds.push(agentId);
+            }
+          }
+        }
+        previousIndexConfig = config;
         if (agentIds.length === 0) {
           return;
         }

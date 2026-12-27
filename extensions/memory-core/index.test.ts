@@ -399,7 +399,7 @@ describe("memory-core plugin runtime registration", () => {
     expect(saved.memory?.search?.sources).toEqual(["memory", "sessions"]);
   });
 
-  it("leaves cold-start indexing demand-driven until a manager has run", async () => {
+  it("starts newly enabled chat indexes only on reload", async () => {
     const config = indexConfig("memory-core");
     const {
       services: [service],
@@ -412,13 +412,14 @@ describe("memory-core plugin runtime registration", () => {
     expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
 
     markMemoryIndexingLive("main");
-    markMemoryIndexingLive("research");
     await service.stop?.(context);
-    await service.start(context);
+    const enabled = indexConfig("memory-core");
+    enabled.memory = { search: { sources: ["memory", "sessions"] } };
+    await service.start({ ...context, config: enabled });
     await Promise.all(backgroundTasks);
     expect(getMemorySearchManagerMock.mock.calls).toEqual([
-      [{ cfg: config, agentId: "main" }],
-      [{ cfg: config, agentId: "research" }],
+      [{ cfg: enabled, agentId: "main" }],
+      [{ cfg: enabled, agentId: "research" }],
     ]);
   });
 

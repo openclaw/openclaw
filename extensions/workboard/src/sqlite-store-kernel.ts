@@ -123,6 +123,48 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     );
   }
 
+  private *activeSlotOwners(now: number, excludeId?: string) {
+    let candidates = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+      .selectFrom("workboard_cards")
+      .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
+      .where((eb) => eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]))
+      .where((eb) =>
+        eb.or([
+          eb("status", "=", "running"),
+          eb.and([eb("execution_id", "!=", ""), eb("execution_status", "=", "running")]),
+          eb.and([eb("claim_json", "is not", null), eb("status", "!=", "done")]),
+        ]),
+      );
+    if (excludeId !== undefined) {
+      candidates = candidates.where("id", "!=", excludeId);
+    }
+    for (const row of iterateSqliteQuerySync(this.db, candidates)) {
+      const card = {
+        status: readCardStatus(row),
+        agentId: stringValue(row, "agent_id"),
+        // SAFETY: insertCard serializes WorkboardMetadata.claim; this keeps readMetadata's optional JSON boundary.
+        metadata: { claim: parseJson(row.claim_json) as WorkboardMetadata["claim"] },
+        execution: stringValue(row, "execution_id")
+          ? {
+              // SAFETY: insertCard persists WorkboardExecution.status; this keeps readExecution's required-string boundary.
+              status: requiredString(row, "execution_status") as WorkboardExecution["status"],
+            }
+          : undefined,
+      };
+      if (workboardCardConsumesOwnerSlot(card, now)) {
+        yield workboardCardSlotOwner(card);
+      }
+    }
+  }
+
+  countActiveByOwner(now: number): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const owner of this.activeSlotOwners(now)) {
+      counts.set(owner, (counts.get(owner) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   claimIfOwnerAvailable(
     key: string,
     value: PersistedWorkboardCard,
@@ -142,37 +184,9 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       if (!current) {
         return "conflict";
       }
-      const candidates = query
-        .selectFrom("workboard_cards")
-        .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
-        .where("id", "!=", key)
-        .where((eb) => eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]))
-        .where((eb) =>
-          eb.or([
-            eb("status", "=", "running"),
-            eb.and([eb("execution_id", "!=", ""), eb("execution_status", "=", "running")]),
-            eb.and([eb("claim_json", "is not", null), eb("status", "!=", "done")]),
-          ]),
-        );
       let ownerActive = 0;
-      for (const row of iterateSqliteQuerySync(this.db, candidates)) {
-        const card = {
-          status: readCardStatus(row),
-          agentId: stringValue(row, "agent_id"),
-          // SAFETY: insertCard serializes WorkboardMetadata.claim; this keeps readMetadata's optional JSON boundary.
-          metadata: { claim: parseJson(row.claim_json) as WorkboardMetadata["claim"] },
-          execution: stringValue(row, "execution_id")
-            ? {
-                // SAFETY: insertCard persists WorkboardExecution.status; this keeps readExecution's required-string boundary.
-                status: requiredString(row, "execution_status") as WorkboardExecution["status"],
-              }
-            : undefined,
-        };
-        if (
-          workboardCardConsumesOwnerSlot(card, now) &&
-          workboardCardSlotOwner(card) === ownerId &&
-          ++ownerActive >= limit
-        ) {
+      for (const owner of this.activeSlotOwners(now, key)) {
+        if (owner === ownerId && ++ownerActive >= limit) {
           return "owner_busy";
         }
       }
@@ -408,6 +422,29 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         .where("status", "=", status),
     );
     return row ? (numberValue(row, "position") ?? 0) : 0;
+  }
+
+  dependsOn(cardId: string, targetParentId: string): boolean {
+    const query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+      .withRecursive("ancestors(id)", (db) =>
+        db
+          .selectFrom("workboard_cards")
+          .select("id")
+          .where("id", "=", cardId)
+          .union(
+            db
+              .selectFrom("workboard_card_links as link")
+              .innerJoin("ancestors", "ancestors.id", "link.card_id")
+              .select("link.target_card_id as id")
+              .where("link.type", "=", "parent")
+              .where("link.target_card_id", "!=", ""),
+          ),
+      )
+      .selectFrom("ancestors")
+      .select("id")
+      .where("id", "=", targetParentId)
+      .limit(1);
+    return executeSqliteQueryTakeFirstSync(this.db, query) !== undefined;
   }
 
   listReferencingCardIds(targetCardId: string): string[] {

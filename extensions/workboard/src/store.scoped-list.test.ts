@@ -1,6 +1,7 @@
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { describe, expect, vi } from "vitest";
+import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
 import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
@@ -135,6 +136,44 @@ describe("Workboard scoped write reads", () => {
     expect(replay.value).toEqual(expected);
     expect(replay.childCardIds).toEqual(new Set([original.id]));
     expect(replay.cardSelects).toBe(1);
+  });
+
+  test("checks transitive parent links across boards without loading ancestor history", async () => {
+    const { store } = setup();
+    const root = await store.create({ title: "Root", boardId: "other" });
+    const parent = await store.create({ title: "Parent", parents: [root.id] });
+    const child = await store.create({ title: "Child" });
+    await store.create({ title: "Unrelated", boardId: "other" });
+    await store.addLink(root.id, { type: "relates_to", targetCardId: child.id });
+
+    const linked = await captureWrite(() => store.linkCards(parent.id, child.id));
+    expect(linked.value.status).toBe("todo");
+    await expect(store.linkCards(child.id, root.id)).rejects.toThrow(/cycle/);
+    expect(linked.cardIds).toEqual(new Set([parent.id, child.id]));
+    expect(linked.childCardIds).toEqual(new Set([parent.id, child.id]));
+  });
+
+  test("dispatch respects occupied slots on other boards without loading their history", async () => {
+    const { store } = setup();
+    await store.create({ title: "Running", status: "running", boardId: "other", agentId: "busy" });
+    const ready = { status: "ready", boardId: "ops" } as const;
+    const busy = await store.create({
+      ...ready,
+      title: "Busy",
+      agentId: "busy",
+      priority: "urgent",
+    });
+    const free = await store.create({ ...ready, title: "Free", agentId: "free" });
+    const dispatched = await captureWrite(() =>
+      dispatchAndStartWorkboardCards({
+        store,
+        options: { boardId: "ops", maxStarts: 1 },
+        subagent: { run: async () => ({ runId: "started" }) },
+      }),
+    );
+    expect(dispatched.value.startFailures).toEqual([]);
+    expect(dispatched.value.started.map((run) => run.cardId)).toEqual([free.id]);
+    expect(dispatched.childCardIds).toEqual(new Set([busy.id, free.id]));
   });
 
   test("deletes incoming links across boards without reading unrelated cards or children", async () => {

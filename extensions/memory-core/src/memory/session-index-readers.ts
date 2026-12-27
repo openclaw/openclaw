@@ -1,7 +1,7 @@
-import type {
-  OpenClawConfig,
-  ResolvedMemorySearchConfig,
-} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  resolveMemorySearchSourceConfig,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   normalizePluginsConfig,
   resolveEffectiveEnableState,
@@ -11,9 +11,13 @@ import {
   normalizeStringEntriesLower,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export function resolveIndexSources(cfg: OpenClawConfig, settings: ResolvedMemorySearchConfig) {
-  if (!settings.rememberAcrossConversations || settings.searchSources.includes("sessions")) {
-    return settings.searchSources;
+export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
+  const search = resolveMemorySearchSourceConfig(cfg, agentId);
+  if (!search.enabled || !search.sources.includes("sessions")) {
+    return false;
+  }
+  if (search.searchSources.includes("sessions")) {
+    return true;
   }
 
   const config = normalizePluginsConfig(cfg.plugins);
@@ -29,13 +33,13 @@ export function resolveIndexSources(cfg: OpenClawConfig, settings: ResolvedMemor
     recall?.mode !== "off" &&
     (tools.length === 0 || tools.includes("memory_search"))
   ) {
-    return settings.sources;
+    return true;
   }
 
   const voice = asOptionalRecord(config.entries["voice-call"]?.config);
   const realtime = asOptionalRecord(voice?.realtime);
   const lookup = asOptionalRecord(realtime?.fastContext);
-  const voiceSearch =
+  return (
     voice?.enabled !== false &&
     voice?.inboundPolicy !== undefined &&
     voice.inboundPolicy !== "disabled" &&
@@ -43,6 +47,6 @@ export function resolveIndexSources(cfg: OpenClawConfig, settings: ResolvedMemor
     realtime.toolPolicy !== "none" &&
     lookup?.enabled === true &&
     (!Array.isArray(lookup.sources) || lookup.sources.includes("sessions")) &&
-    enabled("voice-call");
-  return voiceSearch ? settings.sources : settings.searchSources;
+    enabled("voice-call")
+  );
 }

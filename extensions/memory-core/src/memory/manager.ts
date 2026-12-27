@@ -16,6 +16,7 @@ import {
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
@@ -49,7 +50,7 @@ import {
 } from "./manager-sync-control.js";
 import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
-import { resolveIndexSources } from "./session-index-readers.js";
+import { shouldIndexSessions } from "./session-index-readers.js";
 
 const log = createSubsystemLogger("memory");
 
@@ -130,7 +131,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               agentId,
               settings,
             });
-          const sources = resolveIndexSources(cfg, settings);
+          const sources = shouldIndexSessions(cfg, agentId)
+            ? settings.sources
+            : settings.searchSources;
           const key = resolveMemoryIndexManagerCacheKey({
             agentId,
             workspaceDir,
@@ -305,12 +308,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.dirty =
       (this.sources.has("memory") && (!transient || !meta)) ||
       this.memorySourceProvenanceRepairPending;
-    if (this.sources.has("sessions")) {
-      this.sessionsFullRetryDirty = invalidatedSources.has("sessions");
-      this.sessionsDirty =
-        this.sessionsFullRetryDirty ||
-        (this.indexIdentityState.status === "mismatched" &&
-          this.indexIdentityState.code === "sources");
+    if (this.sources.has("sessions") && invalidatedSources.has("sessions")) {
+      this.sessionsDirty = true;
+      this.sessionsFullRetryDirty = true;
     }
     this.batch = this.resolveBatchConfig();
     if (!transient) {
@@ -428,6 +428,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           return await this.syncAdmitted(params, options);
         }
         throw err;
+      }
+    }
+    if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
+      const current = getRuntimeConfigSnapshot();
+      if (current && current !== this.cfg && !shouldIndexSessions(current, this.agentId)) {
+        return;
       }
     }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;

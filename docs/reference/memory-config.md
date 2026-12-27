@@ -18,9 +18,13 @@ To set up an embedding provider interactively, run `openclaw configure --section
 
 ## Remember across conversations
 
-`rememberAcrossConversations` (boolean) defaults to on when `session.dmScope` is unset or `"main"` and no binding overrides it.
+| Key                           | Type      | Default                                                    | Description                                                                    |
+| ----------------------------- | --------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `rememberAcrossConversations` | `boolean` | On for personal installs; off with configured DM isolation | Use relevant context from this agent's other recognized private conversations. |
 
-The built-in provider indexes chats only when [Active Memory](/concepts/active-memory) can recall them, `memory_search` includes chats, or Voice Call uses them for fast context. Enabling any of these also indexes earlier chats in the background.
+Recall defaults to on if `session.dmScope` is unset or `"main"` without binding overrides.
+
+Built-in memory indexes earlier and new chats only for [Active Memory](/concepts/active-memory) recall, chat history in `memory_search`, or Voice Call fast context with sessions. Your embedding provider may receive chats and charge you before your first search.
 
 To enable it for one trusted agent:
 
@@ -40,9 +44,11 @@ To enable it for one trusted agent:
 }
 ```
 
-Private recall excludes other agents, groups, channels and sandboxed sessions. Failures and timeouts don't block replies. Session tool permissions and `tools.sessions.visibility` stay unchanged.
+Recall works only across the same agent's private chats, excluding groups, channels, and sandboxed sessions. The agent still replies if recall fails or times out.
 
-The built-in provider supports recall. `openclaw doctor` flags unsupported providers or Active Memory `toolsAllow` lists missing `memory_search`.
+Session tool permissions and `tools.sessions.visibility` stay unchanged.
+
+The built-in memory provider supports this setting; others may not. `openclaw doctor` reports an unsupported provider, or an Active Memory `toolsAllow` list that omits `memory_search`.
 
 ## Provider selection
 
@@ -60,9 +66,13 @@ Legacy `provider: "auto"` means `openai`.
 For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID from the server's `/v1/models` endpoint. Memory shares its URL and credentials with chat. For a memory-only connection, set `memory.search.remote.apiKey`, for example to `"${OMLX_API_KEY}"`.
 
 <Warning>
-Enabling chat indexing or changing scope can trigger background reindexing and provider charges.
-For scope-only changes, search still returns in-scope notes.
-Other source changes or changes to providers, models, provider settings, chunking or tokenizers can pause vector search until you rebuild.
+Changing the embedding provider, model, provider settings, sources, scope,
+chunking, or tokenizer can make the existing index incompatible.
+
+- Adding chats preserves indexed notes. Switching between notes only and chats only rebuilds the index.
+- After folder changes, search returns in-scope notes during a background rebuild.
+  Embeddings may cost extra.
+- Other incompatible changes pause vector search until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
 `openclaw memory index --force --agent <id>`.
