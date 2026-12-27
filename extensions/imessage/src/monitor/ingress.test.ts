@@ -6,6 +6,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred as deferred } from "openclaw/plugin-sdk/extension-shared";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createIMessageDurableIngress } from "./ingress.js";
 
@@ -74,52 +75,51 @@ afterEach(async () => {
 });
 
 describe("iMessage durable ingress", () => {
-  it("aborts a signal-waiting dispatch instead of waiting for it to finish first", async () => {
-    const started = deferred<void>();
+  it("aborts waiting dispatch and replays only the unadopted GUID after restart", async ({
+    signal,
+  }) => {
+    const waiting = deferred<AbortSignal>();
     const release = deferred<void>();
-    let aborted = false;
-    const dispatch = vi.fn(
-      async (_message: { id?: number | null }, lifecycle: { abortSignal: AbortSignal }) => {
-        started.resolve();
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            if (lifecycle.abortSignal.aborted) {
-              aborted = true;
-              resolve();
-              return;
-            }
-            lifecycle.abortSignal.addEventListener(
-              "abort",
-              () => {
-                aborted = true;
-                resolve();
-              },
-              { once: true },
-            );
-          }),
-          release.promise,
-        ]);
-        return { kind: "completed" } as const;
+    const ingress = createIngress({
+      dispatch: async (message, lifecycle) => {
+        if (message.guid === "GUID-101") {
+          await lifecycle.onAdopted();
+          return;
+        }
+        const { abortSignal } = lifecycle;
+        abortSignal.addEventListener("abort", () => release.resolve(), { once: true });
+        waiting.resolve(abortSignal);
+        await release.promise;
+        await lifecycle.onCancelled?.();
       },
-    );
-    const ingress = createIngress({ dispatch });
+    });
     ingress.start();
-    await ingress.receive(rawRow());
-    await started.promise;
-    const stopPromise = ingress.stop();
+    const pending = rawRow({ id: 102, guid: "GUID-102" });
     try {
-      const finished = await Promise.race([
-        stopPromise.then(() => "stopped" as const),
-        new Promise<"pending">((resolve) => {
-          setTimeout(() => resolve("pending"), 300);
-        }),
-      ]);
-      expect(finished).toBe("stopped");
-      expect(aborted).toBe(true);
+      await ingress.receive(rawRow());
+      await ingress.waitForIdle();
+      await ingress.receive(pending);
+      const dispatchSignal = await withinTest(waiting.promise, signal);
+      await withinTest(ingress.stop(), AbortSignal.timeout(300));
+      expect(dispatchSignal.aborted).toBe(true);
     } finally {
       release.resolve();
-      await stopPromise;
+      await ingress.stop();
     }
+
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending({ limit: "all" })).toMatchObject([{ id: "GUID-102" }]);
+    closeOpenClawStateDatabaseForTest();
+    const dispatch = vi.fn();
+    const restarted = createIngress({ queue: createQueue(stateDir), dispatch });
+    restarted.start();
+    await restarted.waitForIdle();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ guid: "GUID-102" });
+    await restarted.receive(rawRow());
+    await restarted.receive(pending);
+    await restarted.waitForIdle();
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
   it("returns the same promise when stop is called twice", async () => {

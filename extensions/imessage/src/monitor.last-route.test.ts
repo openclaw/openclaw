@@ -26,15 +26,14 @@ import {
   DEFAULT_SENDER,
   EMPTY_DISPATCH_RESULT,
   insertChatDbMessage,
+  readChatDbMessagesAfter,
   setAvailablePrivateApiMethods,
   withChatDb,
   createIMessageTestRequest,
-  settleNotifications,
-  settleNotifiedDispatches,
-  notifyDbRows,
   type MonitorRunParams,
   type WatchClientParams,
 } from "./monitor.last-route.test-support.js";
+import { createIMessageDurableIngress } from "./monitor/ingress.js";
 import * as iMessageMediaStaging from "./monitor/media-staging.js";
 import { monitorIMessageProvider } from "./monitor/monitor-provider.js";
 import {
@@ -146,6 +145,8 @@ vi.mock("./probe.js", async (importOriginal) => {
   };
 });
 
+vi.mock("./monitor/ingress.js", { spy: true });
+
 vi.mock("./monitor/abort-handler.js", () => ({
   attachIMessageMonitorAbortHandler: vi.fn(() => () => {}),
 }));
@@ -194,6 +195,7 @@ describe("iMessage monitor last-route updates", () => {
     installIMessageStateRuntimeForTest();
     waitForTransportReadyMock.mockReset().mockResolvedValue(undefined);
     createIMessageRpcClientMock.mockReset();
+    vi.mocked(createIMessageDurableIngress).mockClear();
     probeIMessagePrivateApiMock.mockReset().mockImplementation(
       async (cliPath) =>
         getCachedIMessagePrivateApiStatus(cliPath) ?? {
@@ -345,17 +347,6 @@ describe("iMessage monitor last-route updates", () => {
       onNotification?.({ method: "message", params: { message } });
     };
     const messages = params.messages ?? (params.message ? [params.message] : undefined);
-    const onClose =
-      params.onClose ??
-      (messages
-        ? async (notifyMessage: (message: IMessagePayload) => void) => {
-            for (const message of messages) {
-              notifyMessage(message);
-            }
-            await settleNotifiedDispatches(messages, dispatchReplyWithBufferedBlockDispatcherMock);
-            await params.afterNotify?.();
-          }
-        : undefined);
     const auxiliaryClient = params.auxiliaryRequests
       ? {
           request: vi.fn(createIMessageTestRequest(params.auxiliaryRequests)),
@@ -366,7 +357,23 @@ describe("iMessage monitor last-route updates", () => {
       request: vi.fn(
         createIMessageTestRequest(params.requests ?? { "watch.subscribe": { subscription: 1 } }),
       ),
-      waitForClose: vi.fn(() => onClose?.(notify) ?? Promise.resolve()),
+      waitForClose: vi.fn(async () => {
+        if (params.onClose) {
+          await params.onClose(notify);
+        } else {
+          for (const message of messages ?? []) {
+            notify(message);
+          }
+        }
+        // Close only after admission and dispatch have settled. Suppressed and
+        // held messages can be idle without producing a reply.
+        const ingress = vi.mocked(createIMessageDurableIngress).mock.results.at(-1);
+        if (ingress?.type !== "return") {
+          throw new Error("Expected the iMessage ingress owner");
+        }
+        await ingress.value.waitForIdle();
+        params.afterNotify?.();
+      }),
       stop: vi.fn(async () => {}),
       auxiliaryClient,
     };
@@ -736,14 +743,12 @@ describe("iMessage monitor last-route updates", () => {
         guid: "typing-early-guid-12",
         text: "respond after a slow context build",
       }),
-      afterNotify: async () => {
-        await vi.waitFor(() => {
-          expect(earlyTypingClient.request).toHaveBeenCalledWith(
-            "typing",
-            expect.objectContaining({ typing: true, to: "+15550001111" }),
-          );
-          expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
-        });
+      afterNotify: () => {
+        expect(earlyTypingClient.request).toHaveBeenCalledWith(
+          "typing",
+          expect.objectContaining({ typing: true, to: "+15550001111" }),
+        );
+        expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
       },
     });
     const earlyTypingClient = watchClient.auxiliaryClient!;
@@ -856,10 +861,8 @@ describe("iMessage monitor last-route updates", () => {
         guid: "read-receipt-guid-11",
         text: "respond without waiting for read receipt",
       }),
-      afterNotify: async () => {
-        await vi.waitFor(() => {
-          expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
-        });
+      afterNotify: () => {
+        expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
       },
     });
     const readClient = watchClient.auxiliaryClient!;
@@ -986,7 +989,6 @@ describe("iMessage monitor last-route updates", () => {
     });
 
     expectWatchSubscription(client, 5000);
-    await settleNotifications();
     expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
   });
 
@@ -1011,7 +1013,6 @@ describe("iMessage monitor last-route updates", () => {
       monitor: { imessage: { dbPath } },
     });
 
-    await settleNotifications();
     expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
   });
 
@@ -1078,9 +1079,10 @@ describe("iMessage monitor last-route updates", () => {
           return { subscription: 1 };
         },
       },
-      onClose: async (notify) => {
-        const dispatch = dispatchReplyWithBufferedBlockDispatcherMock;
-        await notifyDbRows(notify, dbPath, effectiveWatcherCursor ?? 0, dispatch);
+      onClose: (notify) => {
+        for (const message of readChatDbMessagesAfter(dbPath, effectiveWatcherCursor ?? 0)) {
+          notify(message);
+        }
       },
     });
 

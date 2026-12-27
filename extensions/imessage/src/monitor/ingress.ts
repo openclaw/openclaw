@@ -248,20 +248,15 @@ export function createIMessageDurableIngress(options: {
     onError: (error) =>
       options.runtime.error?.(`imessage: ingress drain failed: ${formatErrorMessage(error)}`),
   });
-  let stopTask: Promise<void> | undefined;
 
   return {
     receive: async (raw: unknown, receiveOpts?: { catchup?: boolean }) => {
       await monitor.admit({ raw, ...(receiveOpts?.catchup ? { catchup: true } : {}) });
     },
     start: monitor.start,
-    stop: () => {
-      // stop() aborts pre-adoption work, then joins in-flight deliveries and
-      // settlement writes. Waiting for idle first never reaches that abort.
-      // Deferred rows stay for the debouncer to abandon on its next flush.
-      stopTask ??= monitor.stop();
-      return stopTask;
-    },
+    // Stop must signal unadopted dispatches before joining them. Waiting for
+    // idle here would block the cancellation those dispatches are waiting for.
+    stop: monitor.stop,
     waitForIdle: monitor.waitForIdle,
   };
 }
