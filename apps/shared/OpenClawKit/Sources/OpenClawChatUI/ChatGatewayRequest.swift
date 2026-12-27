@@ -309,15 +309,26 @@ public enum OpenClawChatGatewayRequests {
             params: params)
     }
 
+    /// True when a `chat.abort` with `discardPendingInput` dropped the input.
+    public static func pendingInputWasWithdrawn(_ data: Data) throws -> Bool {
+        try JSONDecoder().decode(PendingInputWithdrawal.self, from: data).aborted == true
+    }
+
+    private struct PendingInputWithdrawal: Decodable {
+        let aborted: Bool?
+    }
+
     public static func abortRun(
         sessionKey: String,
         agentID: String?,
         runID: String,
+        discardPendingInput: Bool = false,
         requestTimeoutMs: Int = NativeTimeouts.milliseconds("chat.rpc.chat.abort", default: 10000))
         -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["runId"] = AnyCodable(runID)
+        if discardPendingInput { params["discardPendingInput"] = AnyCodable(true) }
         return OpenClawChatGatewayRequest(
             method: "chat.abort",
             params: params,
