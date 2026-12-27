@@ -50,10 +50,28 @@ Install the complete `/absolute/staging/guest/skills/autoreview` directory under
 `SKILL.md`, `skill.json`, and `scripts/autoreview`. Keep the previous installation for rollback.
 [Native build and export instructions](https://github.com/openclaw/autoreview/blob/097c8b4082721a2fe5c25b5ddb0eb984925460af/README.md#install-the-matching-development-skill)
 
-On Windows, run the Gateway as a standard Windows user. Clone or initialize the repository as that
-user so the checkout and its `.git` directory have the same owner. Select this checkout as the
-read-only MXC workspace. If Git refuses repository ownership, use a checkout owned by the Gateway
-user. An Administrators-owned checkout can trigger this refusal even when the Gateway runs elevated.
+On Windows, run the Gateway as a standard Windows user and configure MXC with
+`workspaceAccess: "ro"`. The review runs in the session's scoped sandbox checkout. Find
+the selected path before the sandbox is first used:
+
+```powershell
+$sandbox = openclaw sandbox explain --session agent:main:review --json | ConvertFrom-Json
+if (!$sandbox.sandbox.sessionIsSandboxed -or $sandbox.sandbox.backend -ne 'mxc' -or $sandbox.sandbox.workspaceAccess -ne 'ro') {
+  throw 'Select a sandboxed MXC review session with read-only workspace access.'
+}
+$checkout = $sandbox.sandbox.effectiveHostWorkspaceRoot
+git clone --no-local C:\work\project $checkout
+git -C $checkout rev-parse --show-toplevel
+git -C $checkout status --short
+```
+
+Use the actual review session key and clone into an empty destination. For a populated
+destination, use its existing checkout or choose a fresh sandbox scope. The agent's primary
+workspace and the scoped checkout are separate in read-only mode. Cloning transfers committed
+content. For a local review, stage and edit files in the scoped checkout, then verify both
+`git -C $checkout diff --cached` and `git -C $checkout diff`. The checkout and its `.git`
+directory must be owned by the Gateway user. An Administrators-owned checkout can trigger a
+Git ownership refusal even when the Gateway runs elevated.
 
 Export the matching Windows development skill with `guest stream-v1` support. It contains
 `scripts/autoreview.exe`. MXC exposes protected skill installations in read-only workspace mode.
