@@ -450,7 +450,7 @@ function parkGoal(
   parked.holds.defer(() => signal.removeEventListener("abort", onStop));
 }
 
-type GoalOwner = { agentId?: string; storePath?: string };
+type GoalOwner = { agentId?: string; storePath?: string; physicalStorePath?: string };
 
 function physicalStore(turn: TurnSource) {
   return (
@@ -465,11 +465,17 @@ function turnOwner(turn: TurnSource): GoalOwner {
 }
 
 function matchesOwner({ turn }: ParkedGoal, owner: GoalOwner) {
+  if (owner.agentId && owner.agentId !== turn.base.run.agentId) {
+    return false;
+  }
+  if (owner.physicalStorePath && turn.physicalStorePath) {
+    return owner.physicalStorePath === turn.physicalStorePath;
+  }
   return (
-    (!owner.agentId || owner.agentId === turn.base.run.agentId) &&
-    (!owner.storePath ||
-      owner.storePath === turn.storePath ||
-      owner.storePath === turn.physicalStorePath)
+    !owner.storePath ||
+    owner.storePath === turn.storePath ||
+    owner.storePath === turn.physicalStorePath ||
+    owner.physicalStorePath === turn.storePath
   );
 }
 
@@ -488,10 +494,8 @@ function hasCommandRun(parked: ParkedGoal, runId: string, owner?: GoalOwner) {
       target &&
       !matchesOwner(parked, {
         agentId: target.agentId,
-        storePath:
-          physical && (parked.turn.physicalStorePath || physical === parked.turn.storePath)
-            ? physical
-            : target.storeScope,
+        storePath: target.storeScope,
+        physicalStorePath: physical,
       })
     ) {
       continue;
