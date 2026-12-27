@@ -1,4 +1,5 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -494,6 +495,7 @@ it.each(["foreign launcher", "wrapped gateway", "runtime version"])(
 it.each([
   "stable",
   "state advanced",
+  "late Startup",
   "added",
   "removed",
   "duplicate",
@@ -508,7 +510,14 @@ it.each([
 ] as const)(
   "checks complete registered launcher inventory with two bounded lists: %s",
   async (scenario) => {
-    const env = { ...account, APPDATA: tempDirs.make("observed-scheduler-") };
+    const env =
+      scenario === "late Startup"
+        ? environment()
+        : { ...account, APPDATA: tempDirs.make("observed-scheduler-") };
+    const late =
+      scenario === "late Startup" ? await startup("9.4", "Synthetic Late", "late") : undefined;
+    const held = path.join(root, "pending-login-item");
+    if (late) await fs.rename(late.startupPath, held);
     const name = "\\Group\\Review";
     const wrapper = "C:\\Fixtures\\review.vbs";
     const scriptPath = "C:\\Fixtures\\review.cmd";
@@ -536,6 +545,7 @@ it.each([
       expect(native).toContain("$folder.GetTasks(1)");
       expect(native).not.toContain("$task.LastRunTime");
       expect(options?.timeout).toBe(calls === 1 ? 60_000 : 40_000);
+      if (calls === 2 && late) renameSync(held, late.startupPath);
       if (calls === 2 && scenario === "second list denied") {
         return nativeResult("-2147024891", { status: 2 });
       }
@@ -581,15 +591,19 @@ it.each([
     const verifiedFiles = [
       "stable",
       "state advanced",
+      "late Startup",
       "script changed",
       "wrapper changed",
       "script unreadable",
       "optional launcher appeared",
     ].includes(scenario);
     expect([...reads.values()]).toEqual(verifiedFiles ? [2, 2, 2] : [1, 1, 1]);
-    if (scenario === "stable" || scenario === "state advanced") {
+    if (scenario === "stable" || scenario === "state advanced" || late) {
       expect(result.errors).toEqual([]);
-      expect(result.services.map(({ label }) => label)).toEqual([name]);
+      expect(result.services.map(({ label }) => label)).toEqual(
+        late ? [name, late.taskName] : [name],
+      );
+      if (late) expect(result.services[1]?.windowsStartupEntry).toBe(late.startupPath);
     } else {
       expect(result.errors).toContainEqual({
         source: "schtasks",

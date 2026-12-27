@@ -693,9 +693,6 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
-    for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
-      push(service);
-    }
     try {
       await registrations?.verify();
     } catch (error) {
@@ -708,6 +705,15 @@ async function scanGatewayServices(
           message: "Scheduled Task inventory could not be revalidated.",
         });
       }
+    }
+    if (expired()) {
+      recordDeadline();
+      return inventory;
+    }
+    // Startup entries are independent of Task Scheduler and may appear during
+    // its closing COM enumeration. Keep their directory scan after that read.
+    for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
+      push(service);
     }
     return inventory;
   }
