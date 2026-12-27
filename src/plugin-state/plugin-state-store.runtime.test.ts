@@ -340,8 +340,6 @@ describe("plugin-state-store.authority", () => {
         operation === "delete" ? action.delete(email) : action.register(email, renewed);
       if (revocation === "after commit") {
         await expect(writing).resolves.toBeUndefined();
-      } else if (authority === "plugin") {
-        await expect(writing).resolves.toBe(true);
       } else {
         await expect(writing).rejects.toMatchObject({ code: "PLUGIN_STATE_WRITE_FAILED" });
       }
@@ -352,15 +350,7 @@ describe("plugin-state-store.authority", () => {
           revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
         );
       }
-      const reader = createPluginStateKeyedStore<{ expiresAt: number }>("visitor-access", {
-        namespace: "visitors",
-        maxEntries: 10,
-        overflowPolicy: "reject-new",
-        env: state.env,
-      });
-      expect(await reader.lookup(email)).toEqual(
-        revocation === "after commit" ? renewed : authority === "plugin" ? undefined : previous,
-      );
+      expect(await store.lookup(email)).toEqual(revocation === "after commit" ? renewed : previous);
     },
   );
 

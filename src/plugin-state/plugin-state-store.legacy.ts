@@ -36,15 +36,16 @@ export function createSyncKeyedStoreForPluginId<T>(
   options: OpenKeyedStoreOptions,
   warn = true,
   warningPluginId?: string,
-  assertActive?: () => void,
+  admit?: () => void,
 ): Required<PluginStateSyncKeyedStore<T>> {
-  assertActive?.();
+  admit?.();
   requireBoundedOptions(options);
   return createSyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    assertActive,
+    undefined,
     warn ? "PluginStateSyncKeyedStore" : undefined,
     warningPluginId,
+    admit,
   );
 }
 
@@ -54,11 +55,12 @@ export function createSyncKeyedStore<T>(
   assertActive?: () => void,
   legacyContract?: "PluginStateKeyedStore" | "PluginStateSyncKeyedStore",
   warningPluginId?: string,
+  admit?: () => void,
 ): Required<PluginStateSyncKeyedStore<T>> {
   const scope = { pluginId, namespace, env };
   const writeScope = { ...scope, maxEntries, overflowPolicy };
   const warnLegacyUse = (method: string, replacement = `openKeyedStoreV2().${method}()`) => {
-    assertActive?.();
+    admit?.();
     if (legacyContract) {
       warnPluginSdkDeprecation({
         pluginId: warningPluginId,
@@ -90,6 +92,7 @@ export function createSyncKeyedStore<T>(
     /** @deprecated Use openKeyedStoreV2().observe() and compareAndApply(); final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     update(key, updateValue, opts) {
       warnLegacyUse("update", "openKeyedStoreV2().observe() and compareAndApply()");
+      assertActive?.();
       if (isRetainedPluginStateNamespace(namespace) && opts?.ttlMs !== undefined) {
         throw invalidInput("Retained plugin state does not accept a TTL.");
       }
@@ -110,6 +113,7 @@ export function createSyncKeyedStore<T>(
     /** @deprecated Use openKeyedStoreV2().observe() and compareAndApply(); final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     deleteIf(key, predicate) {
       warnLegacyUse("deleteIf", "openKeyedStoreV2().observe() and compareAndApply()");
+      assertActive?.();
       return pluginStateDeleteIf({
         ...scope,
         key: validateKey(key, "delete"),

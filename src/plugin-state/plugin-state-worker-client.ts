@@ -665,6 +665,7 @@ export async function lookupManyPluginStateInWorker(
   params: Input<"pluginState.lookupMany">,
 ): Promise<Array<Result<unknown, PluginStateStoreError>>> {
   const { env, admit, assertActive, sessionEntryCurrent, context, signal, ...input } = params;
+  admit?.();
   params.assertActive?.();
   if (input.keys.length === 0) {
     return [];

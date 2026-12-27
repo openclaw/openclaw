@@ -114,8 +114,11 @@ function createLoadedThreadBindingManager(
     return existing;
   }
 
-  THREAD_BINDINGS_STATE.ownerRuntime =
-    getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime;
+  const runtime = getOptionalDiscordRuntime();
+  if (runtime && runtime !== THREAD_BINDINGS_STATE.ownerRuntime) {
+    THREAD_BINDINGS_STATE.persistenceAvailable ||= THREAD_BINDINGS_STATE.ownerRuntime !== undefined;
+    THREAD_BINDINGS_STATE.ownerRuntime = runtime;
+  }
   const persist = params.persist ?? shouldDefaultPersist();
   PERSIST_BY_ACCOUNT_ID.set(accountId, persist);
   const idleTimeoutMs = normalizeThreadBindingDurationMs(

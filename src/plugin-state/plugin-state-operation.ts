@@ -242,6 +242,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
           mutation?.token,
         );
         const assertCurrent = () => {
+          admit();
           assertActive();
           assertEpochs();
           if (!committed || (validUntil !== undefined && Date.now() >= validUntil)) {
