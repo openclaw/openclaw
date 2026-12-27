@@ -3,7 +3,7 @@ import type {
   PluginHookReplyPayloadSendingContext,
   PluginHookReplyUsageState,
 } from "../../plugins/hook-types.js";
-import { applyVoicePass } from "../../voice/voice-core.js";
+import { applyVoicePass, type VoiceDeps } from "../../voice/voice-core.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -23,14 +23,18 @@ export async function runReplyPayloadSendingHook(
     context: PluginHookReplyPayloadSendingContext;
   },
   hookRunner = getGlobalHookRunner(),
+  voiceDeps?: VoiceDeps,
 ): Promise<ReplyPayload | null> {
   // Native voice pass first: the primary model did the work, a second model may
   // put the finished answer into the agent's wording. Fail-open by design.
-  const incoming = await applyVoicePass({
-    payload: params.payload,
-    kind: params.kind,
-    ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-  });
+  const incoming = await applyVoicePass(
+    {
+      payload: params.payload,
+      kind: params.kind,
+      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+    },
+    voiceDeps,
+  );
 
   if (!hookRunner?.hasHooks("reply_payload_sending")) {
     return incoming;

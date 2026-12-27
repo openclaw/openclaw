@@ -40,6 +40,32 @@ export type ResolvedVoiceSettings = {
   maxRewriteChars: number;
 };
 
+/** Nach einem Fehlschlag pausiert der Pass, statt jede Antwort erneut zu bremsen. */
+const FAILURE_PAUSE_MS = 60_000;
+let pauseUntil = 0;
+
+export function resetVoicePause(): void {
+  pauseUntil = 0;
+}
+
+export function voicePassPaused(now = Date.now()): boolean {
+  return now < pauseUntil;
+}
+
+type AskModel = (params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  model: string;
+  userText: string;
+  maxTokens: number;
+  budgetMs: number;
+}) => Promise<string | null>;
+
+export type VoiceDeps = {
+  askModel?: AskModel;
+  cfg?: OpenClawConfig;
+};
+
 /** Zieht `agents.defaults.voice` und die Agenten-Ebene zusammen. */
 export function resolveVoiceSettings(
   cfg: OpenClawConfig | null | undefined,
@@ -170,21 +196,26 @@ function currentConfig(): OpenClawConfig | null {
  * Formuliert eine fertige Antwort um. Gibt `null` zurueck, wenn die Antwort
  * unangetastet bleiben muss.
  */
-export async function shapeReplyText(params: {
-  text: string;
-  cfg?: OpenClawConfig | null;
-  agentId?: string;
-  sessionKey?: string;
-}): Promise<string | null> {
-  const cfg = params.cfg ?? currentConfig();
+export async function shapeReplyText(
+  params: {
+    text: string;
+    cfg?: OpenClawConfig | null;
+    agentId?: string;
+    sessionKey?: string;
+  },
+  deps: VoiceDeps = {},
+): Promise<string | null> {
+  if (voicePassPaused()) return null;
+  const cfg = params.cfg ?? deps.cfg ?? currentConfig();
   if (!cfg) return null;
   const agentId = params.agentId ?? agentIdForVoice(params.sessionKey);
   const settings = resolveVoiceSettings(cfg, agentId);
   if (!settings) return null;
   if (mustKeepVerbatim(params.text, settings.maxRewriteChars)) return null;
 
+  const ask = deps.askModel ?? askModel;
   const started = Date.now();
-  const shaped = await askModel({
+  const shaped = await ask({
     cfg,
     agentId,
     model: settings.model,
@@ -192,10 +223,14 @@ export async function shapeReplyText(params: {
     maxTokens: Math.max(120, Math.ceil(params.text.length / 3)),
     budgetMs: settings.budgetMs,
   });
-  if (!shaped || shaped === params.text) {
-    log.info(`voice pass skipped (${Date.now() - started} ms)`);
+  if (!shaped) {
+    pauseUntil = Date.now() + FAILURE_PAUSE_MS;
+    log.info(
+      `voice pass skipped (${Date.now() - started} ms); paused for ${Math.round(FAILURE_PAUSE_MS / 1000)}s`,
+    );
     return null;
   }
+  if (shaped === params.text) return null;
   log.info(
     `voice pass ${params.text.length} -> ${shaped.length} chars in ${Date.now() - started} ms`,
   );
@@ -206,18 +241,21 @@ export async function shapeReplyText(params: {
  * Natives Gegenstueck zum frueheren Plugin-Hook: laeuft fuer jede ausgehende
  * Antwort vor den Plugin-Hooks und laesst sie unveraendert, wenn nichts greift.
  */
-export async function applyVoicePass(params: {
-  payload: ReplyPayload;
-  kind: string;
-  sessionKey?: string;
-}): Promise<ReplyPayload> {
+export async function applyVoicePass(
+  params: {
+    payload: ReplyPayload;
+    kind: string;
+    sessionKey?: string;
+  },
+  deps: VoiceDeps = {},
+): Promise<ReplyPayload> {
   if (params.kind !== "final") return params.payload;
   const text = typeof params.payload.text === "string" ? params.payload.text : "";
   if (!text.trim()) return params.payload;
 
   let shaped: string | null = null;
   try {
-    shaped = await shapeReplyText({ text, sessionKey: params.sessionKey });
+    shaped = await shapeReplyText({ text, sessionKey: params.sessionKey }, deps);
   } catch (error) {
     log.warn(`voice pass aborted: ${(error as Error)?.message ?? String(error)}`);
     return params.payload;

@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { mustKeepVerbatim, resolveVoiceSettings } from "./voice-core.js";
+import {
+  applyVoicePass,
+  mustKeepVerbatim,
+  resetVoicePause,
+  resolveVoiceSettings,
+  shapeReplyText,
+  voicePassPaused,
+} from "./voice-core.js";
 
 function cfgWith(agents: Record<string, unknown>): OpenClawConfig {
   return { agents } as unknown as OpenClawConfig;
@@ -77,5 +84,131 @@ describe("mustKeepVerbatim", () => {
   it("honours a custom limit", () => {
     expect(mustKeepVerbatim("x".repeat(300), 200)).toBe(true);
     expect(mustKeepVerbatim("x".repeat(300), 400)).toBe(false);
+  });
+});
+
+describe("shapeReplyText", () => {
+  const cfg = cfgWith({
+    entries: { main: { voice: { mode: "voice", model: "ollama/clowy-lora:latest" } } },
+  });
+
+  beforeEach(() => resetVoicePause());
+
+  it("returns the shaped text", async () => {
+    const shaped = await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg, agentId: "main" },
+      { askModel: async () => "Laeuft stabil." },
+    );
+    expect(shaped).toBe("Laeuft stabil.");
+  });
+
+  it("keeps the original when the model returns nothing", async () => {
+    const shaped = await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg, agentId: "main" },
+      { askModel: async () => null },
+    );
+    expect(shaped).toBeNull();
+  });
+
+  it("keeps the original when the model returns the same text", async () => {
+    const text = "Der Dienst laeuft stabil.";
+    const shaped = await shapeReplyText(
+      { text, cfg, agentId: "main" },
+      { askModel: async () => text },
+    );
+    expect(shaped).toBeNull();
+  });
+
+  it("passes the configured model and budget to the model call", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    await shapeReplyText(
+      { text: "Kurz.", cfg, agentId: "main" },
+      {
+        askModel: async (params) => {
+          seen.push({ ...params });
+          return "Kuerzer.";
+        },
+      },
+    );
+    expect(seen[0]?.model).toBe("ollama/clowy-lora:latest");
+    expect(seen[0]?.budgetMs).toBe(6000);
+    expect(seen[0]?.agentId).toBe("main");
+  });
+
+  it("pauses after a failure instead of slowing every reply", async () => {
+    await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg, agentId: "main" },
+      { askModel: async () => null },
+    );
+    expect(voicePassPaused()).toBe(true);
+
+    let called = false;
+    const shaped = await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg, agentId: "main" },
+      {
+        askModel: async () => {
+          called = true;
+          return "Laeuft stabil.";
+        },
+      },
+    );
+    expect(shaped).toBeNull();
+    expect(called).toBe(false);
+  });
+
+  it("does not pause when the answer merely stays the same", async () => {
+    const text = "Der Dienst laeuft stabil.";
+    await shapeReplyText({ text, cfg, agentId: "main" }, { askModel: async () => text });
+    expect(voicePassPaused()).toBe(false);
+  });
+
+  it("leaves answers alone when no voice model is configured", async () => {
+    let called = false;
+    const shaped = await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg: cfgWith({}), agentId: "main" },
+      {
+        askModel: async () => {
+          called = true;
+          return "x";
+        },
+      },
+    );
+    expect(shaped).toBeNull();
+    expect(called).toBe(false);
+  });
+});
+
+describe("applyVoicePass", () => {
+  const cfg = cfgWith({
+    entries: { main: { voice: { mode: "voice", model: "ollama/clowy-lora:latest" } } },
+  });
+
+  beforeEach(() => resetVoicePause());
+
+  it("only touches the final payload", async () => {
+    let called = false;
+    const payload = await applyVoicePass(
+      { payload: { text: "Hallo." }, kind: "tool", sessionKey: "agent:main:x" },
+      {
+        askModel: async () => {
+          called = true;
+          return "Servus.";
+        },
+      },
+    );
+    expect(payload.text).toBe("Hallo.");
+    expect(called).toBe(false);
+  });
+
+  it("keeps the original payload when the pass fails", async () => {
+    const payload = await applyVoicePass(
+      { payload: { text: "Hallo." }, kind: "final", sessionKey: "agent:main:x" },
+      {
+        askModel: async () => {
+          throw new Error("kaputt");
+        },
+      },
+    );
+    expect(payload.text).toBe("Hallo.");
   });
 });
