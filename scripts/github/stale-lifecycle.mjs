@@ -156,7 +156,7 @@ function reviewAssignment(line, version, state, decision) {
     return state !== "blocked" ? {} : decision ? { ownership: "legacy" } : null;
   }
   const verdict =
-    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: prior_head=(?<priorHead>[0-9a-f]{40}) prior_head_reviewed_at=(?<priorHeadReviewed>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision))?(?: handoff_since=(?<since>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
+    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: prior_head=(?<priorHead>[0-9a-f]{40}) prior_head_reviewed_at=(?<priorHeadReviewed>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z)(?: prior_handoff=(?<priorKind>ready_for_maintainer_look|waiting_on_maintainer|needs_maintainer_proof_decision))?)?(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision))?(?: handoff_since=(?<since>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
       line,
     )?.groups;
   if (
@@ -190,7 +190,12 @@ function reviewAssignment(line, version, state, decision) {
   ) {
     return null;
   }
-  const transition = { priorHead: verdict.priorHead, priorHeadAt, assignmentStart };
+  const transition = {
+    priorHead: verdict.priorHead,
+    priorHeadAt,
+    priorStatus: REVIEW_STATUS.get(verdict.priorKind),
+    assignmentStart,
+  };
   const handback = REVIEW_STATUS.get(verdict.outgoing);
   const prior = time(verdict.prior);
   if (verdict.outgoing && (!handback || !prior || prior > time(verdict.reviewed))) {
@@ -565,7 +570,10 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   if (!marker.priorHeadAt) {
     return marker.previousHeadAt ? UNKNOWN_HANDOFF : null;
   }
-  if (!reviewInInterval(snapshot, status, marker.priorHeadAt, applied)) {
+  if (
+    marker.priorStatus !== status ||
+    !reviewInInterval(snapshot, status, marker.priorHeadAt, applied)
+  ) {
     return UNKNOWN_HANDOFF;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
@@ -705,7 +713,36 @@ function labelHandoff(snapshot, witnesses) {
   };
 }
 
+function overlappingReviewStart(snapshot, marker, handoff) {
+  const status = marker?.handback;
+  if (
+    !handoff.task ||
+    !status ||
+    marker.head !== snapshot.pr.head.sha ||
+    labelsOf(snapshot.pr).includes(status)
+  ) {
+    return handoff.since;
+  }
+  const applied = labelTime(snapshot, [status], "labeled");
+  const removed = labelTime(snapshot, [status], "unlabeled");
+  const before = handoff.since - 1;
+  if (
+    !applied ||
+    !removed ||
+    applied >= before ||
+    removed <= handoff.since ||
+    !typedOutgoing(snapshot, marker, status, applied, removed) ||
+    !Number.isFinite(labelTime(snapshot, AUTHOR_STATUSES, "labeled")) ||
+    contributorReturn(snapshot, marker, status, applied, before) < before
+  ) {
+    return handoff.since;
+  }
+  return Math.min(handoff.since, currentHeadWait(snapshot, marker, applied, status, before));
+}
+
 function reminderStart(snapshot, ci, handoff) {
+  const marker = reviewMarker(snapshot);
+  const reviewStart = overlappingReviewStart(snapshot, marker, handoff);
   let approvalStart = ci.task ? ci.since : 0;
   for (const interval of [
     ...(ci.approvalIntervals ?? []),
@@ -713,22 +750,21 @@ function reminderStart(snapshot, ci, handoff) {
   ]) {
     if (
       interval.since > 0 &&
-      interval.through >= handoff.since &&
+      interval.through >= reviewStart &&
       (!approvalStart || interval.since < approvalStart)
     ) {
       approvalStart = interval.since;
     }
   }
   if (!approvalStart) {
-    return handoff.since;
+    return reviewStart;
   }
-  if (handoff.task && handoff.since <= approvalStart) {
-    return handoff.since;
+  if (handoff.task && reviewStart <= approvalStart) {
+    return reviewStart;
   }
   if (!handoff.task && (!handoff.released || handoff.released < approvalStart)) {
     return approvalStart;
   }
-  const marker = reviewMarker(snapshot);
   if (!marker || marker.head !== snapshot.pr.head.sha) {
     return approvalStart;
   }

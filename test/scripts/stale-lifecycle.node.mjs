@@ -748,6 +748,16 @@ describe("Barnacle maintainer handoffs", () => {
       task: "proof decision",
       since: new Date(WARNING).toISOString(),
     });
+    const removal = h.state.timeline.find(
+      (entry) => entry.event === "unlabeled" && entry.label.name === READY,
+    );
+    removal.created_at = "2026-10-02T00:00:00Z";
+    h.state.workflowRuns[0].created_at = "2026-09-30T12:00:00Z";
+    assert.equal((await scan()).maintainerQueue[0]?.since, new Date(WARNING).toISOString());
+    author.created_at = "2026-09-29T00:00:00Z";
+    assert.equal((await scan()).maintainerQueue[0]?.since, firstProof);
+    author.created_at = "2026-07-31T00:00:00Z";
+    removal.created_at = firstProof;
     h.state.workflowRuns.shift();
     h.state.timeline.shift();
     h.state.pr.labels.pop();
@@ -1343,7 +1353,7 @@ describe("Barnacle maintainer handoffs", () => {
         .replaceAll(HEAD, current)
         .replace(
           " -->\n<!-- clawsweeper-review-state:",
-          ` prior_head=${HEAD} prior_head_reviewed_at=${review.created_at} -->
+          ` prior_head=${HEAD} prior_head_reviewed_at=${review.created_at} prior_handoff=${proofKind} -->
 <!-- clawsweeper-review-state:`,
         );
     review.body = oldReview + authorVerdict(first, "").replaceAll(HEAD, current);
@@ -1387,11 +1397,16 @@ describe("Barnacle maintainer handoffs", () => {
     const retained = (previous, at) =>
       unbound.replace(
         " -->\n<!-- clawsweeper-review-state:",
-        ` prior_head=${previous} prior_head_reviewed_at=${at} -->\n<!-- clawsweeper-review-state:`,
+        ` prior_head=${previous} prior_head_reviewed_at=${at} prior_handoff=${proofKind} -->\n<!-- clawsweeper-review-state:`,
       );
     for (const body of [
       retained(current, review.created_at),
       retained(HEAD, first),
+      retained(HEAD, review.created_at).replace(` prior_handoff=${proofKind}`, ""),
+      retained(HEAD, review.created_at).replace(
+        `prior_handoff=${proofKind}`,
+        "prior_handoff=ready_for_maintainer_look",
+      ),
       retained(HEAD, review.created_at).replace("lease_comment_id=88", "lease_comment_id=89"),
     ]) {
       review.body = body;
@@ -1411,6 +1426,7 @@ describe("Barnacle maintainer handoffs", () => {
     for (const entry of h.state.timeline) {
       entry.label = { name: READY };
     }
+    run.head_branch = h.state.pr.head.ref;
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     review.body = unbound;
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
