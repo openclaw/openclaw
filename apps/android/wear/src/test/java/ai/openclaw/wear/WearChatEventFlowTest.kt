@@ -1141,6 +1141,29 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun offlineNotificationStaysSeparateUntilTheEarlierSendIsConfirmed() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.sendErrorCode = "unavailable"
+      flow.send()
+      val original = flow.runId
+      flow.sendErrorCode = "gateway_changed"
+      val manager = flow.replyToNotification()
+      flow.sendFails = false
+      flow.historyRun = inFlightHistory(original, "Working")
+      flow.openReply(manager.activeNotifications.single().notification)
+      flow.historyRun = null
+      flow.emit("final", eventRunId = original)
+      assertNull(flow.vm.drafts.value[target])
+
+      flow.openReply(manager.activeNotifications.single().notification)
+      val restored = checkNotNull(flow.vm.drafts.value[target])
+      assertEquals("My reply", restored.text)
+    }
+
+  @Test
   fun offlineRetryWithoutAnAcknowledgmentRecordCannotBecomeANewDraft() =
     withFlow { flow ->
       flow.observeMainActivity(WearLaunchTarget.Chat)

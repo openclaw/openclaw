@@ -1535,7 +1535,7 @@ internal class WearViewModel(
             }
           }
           if (transcript.sessionKey == session.key) {
-            if (target != null && inputId != null && reply != null) {
+            if (target != null && inputId != null && reply != null && drafts.value[target]?.attempt == null) {
               val text = combinedDraft(target, reply) ?: reply
               if (text.codePointCount(0, text.length) <= WearProtocol.MAX_MESSAGE_CHARS) {
                 editDraft(target, text)
