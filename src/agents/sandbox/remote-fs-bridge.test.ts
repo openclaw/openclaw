@@ -454,6 +454,57 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "finds bind-mounted aliases with distinct canonical paths",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("team/inbox/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const originalRuntime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = originalRuntime.runRemoteShellScript.bind(originalRuntime);
+      const runtime = {
+        ...originalRuntime,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const result = await originalRun(command);
+          if (
+            command.script.includes('readlink -n -f -- "$cursor"') &&
+            command.args?.includes(agentRoot)
+          ) {
+            return {
+              ...result,
+              stdout: Buffer.from(
+                result.stdout.toString("utf8").replaceAll(fixture.workspaceDir, agentRoot),
+              ),
+            };
+          }
+          return result;
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          path.join(fixture.workspaceDir, "team/inbox"),
+          path.join(agentRoot, "team/inbox"),
+        ]),
+      );
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "sanitizes admitted directory listing failures",
     async () => {
       const fixture = await createFixture();

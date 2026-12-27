@@ -167,6 +167,34 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     leafBasename?: string,
   ): Promise<[string, ...string[]]> {
     const paths: [string, ...string[]] = [selectedPolicyPath];
+    const policyDirectory = leafBasename
+      ? path.posix.dirname(selectedPolicyPath)
+      : selectedPolicyPath;
+    const selectedMount = resolveRemoteMountByContainerPath(this.getMounts(), policyDirectory);
+    if (!selectedMount) {
+      throw new Error("remote mount lookup failed");
+    }
+    const selectedRelativeDirectory = path.posix.relative(
+      selectedMount.containerRoot,
+      policyDirectory,
+    );
+    const selectedPrefixIdentities = new Map<string, string>();
+    const loadSelectedPrefixIdentities = async () => {
+      if (selectedPrefixIdentities.size > 0) {
+        return;
+      }
+      const segments = selectedRelativeDirectory.split("/").filter(Boolean);
+      for (let index = 0; index <= segments.length; index += 1) {
+        const prefix = segments.slice(0, index).join("/");
+        const containerPath = prefix
+          ? path.posix.join(selectedMount.containerRoot, prefix)
+          : selectedMount.containerRoot;
+        const identity = await this.resolveRemotePathIdentity(containerPath, signal);
+        if (identity) {
+          selectedPrefixIdentities.set(identity, prefix);
+        }
+      }
+    };
     for (const mount of this.getMounts()) {
       const canonicalRoot = await this.resolveCanonicalPath({
         containerPath: mount.containerRoot,
@@ -175,18 +203,40 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         signal,
       });
       const relative = path.posix.relative(canonicalRoot.canonicalPath, canonicalDirectoryPath);
-      if (relativePathEscapesContainerRoot(relative)) {
+      let basePolicyPath = relativePathEscapesContainerRoot(relative)
+        ? undefined
+        : relative === ""
+          ? mount.containerRoot
+          : path.posix.join(mount.containerRoot, relative);
+      if (!basePolicyPath) {
+        await loadSelectedPrefixIdentities();
+        const mountIdentity = await this.resolveRemotePathIdentity(mount.containerRoot, signal);
+        const matchedPrefix = mountIdentity
+          ? selectedPrefixIdentities.get(mountIdentity)
+          : undefined;
+        if (matchedPrefix === undefined) {
+          continue;
+        }
+        const remainder = path.posix.relative(
+          matchedPrefix || ".",
+          selectedRelativeDirectory || ".",
+        );
+        basePolicyPath =
+          remainder === "." ? mount.containerRoot : path.posix.join(mount.containerRoot, remainder);
+      }
+      if (!basePolicyPath || !isPathInsideContainerRoot(mount.containerRoot, basePolicyPath)) {
         continue;
       }
-      const basePolicyPath =
-        relative === "" ? mount.containerRoot : path.posix.join(mount.containerRoot, relative);
       const candidateCanonical = await this.resolveCanonicalPath({
         containerPath: basePolicyPath,
         mountRootPath: mount.containerRoot,
         action: "authorize file reads",
         signal,
       });
-      if (candidateCanonical.canonicalPath !== canonicalDirectoryPath) {
+      if (
+        candidateCanonical.canonicalPath !== canonicalDirectoryPath &&
+        !(await this.hasSameRemotePathIdentity(canonicalDirectoryPath, basePolicyPath, signal))
+      ) {
         continue;
       }
       const policyPath = leafBasename
@@ -835,6 +885,36 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       ...params,
       runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
     });
+  }
+
+  private async resolveRemotePathIdentity(
+    containerPath: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const result = await this.runtime.runRemoteShellScript({
+      script: 'LC_ALL=C stat -Lc "%d:%i" -- "$1"',
+      args: [containerPath],
+      signal,
+      allowFailure: true,
+    });
+    if (result.code !== 0) {
+      return null;
+    }
+    const identity = result.stdout.toString("utf8").trim();
+    return identity || null;
+  }
+
+  private async hasSameRemotePathIdentity(
+    leftPath: string,
+    rightPath: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const leftIdentity = await this.resolveRemotePathIdentity(leftPath, signal);
+    if (!leftIdentity) {
+      return false;
+    }
+    const rightIdentity = await this.resolveRemotePathIdentity(rightPath, signal);
+    return rightIdentity === leftIdentity;
   }
 
   private async assertNoHardlinkedFile(params: {

@@ -247,7 +247,7 @@ export class SandboxFsPathGuard {
         ...effectiveRelative.split("/"),
       );
       const effectiveCanonicalHostPath = normalizeSandboxHostPath(
-        resolveSandboxHostPathViaExistingAncestor(effectiveHostPath),
+        await resolveIdentityPathViaExistingAncestor(effectiveHostPath),
       );
       if (
         getSandboxHostPathPolicyKey(effectiveCanonicalHostPath) !==
