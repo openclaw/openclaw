@@ -4,6 +4,7 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import * as orphanReads from "../config/sessions/session-pending-input-withdrawal.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -155,4 +156,21 @@ it("decodes restart candidates without decoding irrelevant rows", () =>
     const large = await discover();
     expect(large.selected).toEqual(small.selected);
     expect(large.decoded).toBe(small.decoded);
+  }));
+
+it("keeps queued messages in restart recovery after a transient discovery worker exit", () =>
+  withFixture(async () => {
+    vi.mocked(orphanReads.listOrphanedSessionPendingInputTargets).mockRejectedValueOnce(
+      new WorkerTaskError("queue discovery worker exited", "unavailable"),
+    );
+    const params = {
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    };
+    const stores = await prepareRestartStores(params, await discoverRestartSessionStores(params));
+    expect(stores?.[0]?.sessions.has(key("orphan-in-scope"))).toBe(true);
+    expect(stores?.[0]?.outOfScope).toEqual(
+      new Set([key("orphan-out-of-scope"), key("orphan-missing")]),
+    );
   }));
