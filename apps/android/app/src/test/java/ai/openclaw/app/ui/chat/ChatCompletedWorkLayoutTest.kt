@@ -830,12 +830,15 @@ class ChatCompletedWorkLayoutTest {
       group.performClick()
       group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     }
-    showToolResults(listOf(toolResult("empty-orphan-plan", "update_plan", " \n\t", isError = false)))
-    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    for (name in listOf("update_plan", "progress_card")) {
+      showToolResults(listOf(toolResult("empty-orphan-$name", name, " \n\t", isError = false)))
+      composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    }
     val resultOnlyCases =
       listOf(
         Triple("update_plan", "Update Plan", "Plan updated"),
         Triple("mcp__openclaw__progress_card", "Mcp Openclaw Progress Card", "Progress card cleared"),
+        Triple("progress_card", "Progress update", "Progress card updated (rev 7, 1/2 done)"),
       )
     for ((index, case) in resultOnlyCases.withIndex()) {
       val (name, displayName, output) = case
@@ -854,12 +857,19 @@ class ChatCompletedWorkLayoutTest {
         val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
         group.assertIsDisplayed().assert(hasText(displayName, substring = true).not())
         group.performClick()
-        val row = composeRule.onNode(hasClickAction() and hasText(displayName))
-        row.assertIsDisplayed()
-        row.performClick()
-        capture("result-only-alias-$index-output")
-        composeRule.onNodeWithText(output).assertIsDisplayed()
-        row.performClick()
+        if (name == "progress_card") {
+          composeRule.onNodeWithText(displayName).assertIsDisplayed().assert(hasClickAction().not())
+          composeRule.onNodeWithText(nativeString("Progress cleared"), useUnmergedTree = true).assertDoesNotExist()
+          composeRule.onNodeWithText(output, useUnmergedTree = true).assertDoesNotExist()
+          capture("result-only-canonical-neutral-receipt")
+        } else {
+          val row = composeRule.onNode(hasClickAction() and hasText(displayName))
+          row.assertIsDisplayed()
+          row.performClick()
+          capture("result-only-alias-$index-output")
+          composeRule.onNodeWithText(output).assertIsDisplayed()
+          row.performClick()
+        }
         group.performClick()
       }
     }
@@ -1109,10 +1119,23 @@ class ChatCompletedWorkLayoutTest {
       activity = Json.parseToJsonElement("""[{"messageId":"hidden-command","items":[]}]""").jsonArray,
     )
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    val bareClear = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"bare-clear","name":"progress_card","arguments":{"markdown":"","plan":[]}}],"timestamp":1783555002000,"__openclaw":{"id":"bare-clear-start"}}""").jsonObject
     showToolResults(
-      listOf(toolResult("hidden-progress", "progress_card", "Receipt acknowledged", isError = false)),
-      activity = Json.parseToJsonElement("""[{"messageId":"hidden-progress","items":[]}]""").jsonArray,
+      listOf(bareClear, toolResult("bare-clear-result", "progress_card", "Progress card cleared", false, toolCallId = "bare-clear")),
+      activity = Json.parseToJsonElement("""[{"messageId":"bare-clear-start","items":[]},{"messageId":"bare-clear-result","items":[]}]""").jsonArray,
     )
+    composeRule.runOnIdle {
+      val arguments =
+        checkNotNull(
+          model.chatMessages.value
+            .first()
+            .content
+            .single()
+            .toolActivity
+            ?.arguments,
+        )
+      assertEquals(JsonArray(emptyList()), arguments["plan"])
+    }
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
     val prefixedClear = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"prefixed-clear","name":"mcp__openclaw__progress_card","arguments":{"markdown":"","plan":[]}}],"timestamp":1783555002000,"__openclaw":{"id":"prefixed-clear-start"}}""").jsonObject
     showToolResults(listOf(prefixedClear, toolResult("prefixed-clear-result", "mcp__openclaw__progress_card", "Progress card cleared", false, toolCallId = "prefixed-clear")))

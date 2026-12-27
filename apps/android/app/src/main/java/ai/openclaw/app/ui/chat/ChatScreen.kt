@@ -2893,7 +2893,7 @@ private fun ToolActivityDisclosure(
     tools.none { tool ->
       if (summaryToolKind(tool.name) == CompletedToolKind.Progress) {
         hasProgressReceipt(tool) ||
-          (tool.arguments == null && completedToolKind(tool.name) != CompletedToolKind.Progress && completedToolResultPresentation(tool).expandable)
+          (tool.arguments == null && completedToolResultPresentation(tool).expandable)
       } else {
         completedToolResultPresentation(tool).expandable
       }

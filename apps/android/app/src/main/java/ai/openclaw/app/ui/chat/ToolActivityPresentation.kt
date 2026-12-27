@@ -209,8 +209,8 @@ internal fun progressReceiptLabel(tool: ChatToolActivity): String {
   if (tool.activity?.status == "skipped") return nativeString("Skipped")
   if (tool.activity?.status == "blocked") return nativeString("Blocked")
   if (tool.hasFailedOutcome) return nativeString("Progress update failed")
-  val args = tool.arguments
-  val steps = (args?.get("plan") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+  val args = tool.arguments ?: return nativeString("Progress update")
+  val steps = (args["plan"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
   if (steps.isNotEmpty()) {
     val completed = steps.count { it.nonBlankString("status") == "completed" }
     val current =

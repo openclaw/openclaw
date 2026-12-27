@@ -6128,6 +6128,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.451af64875d66f3f","source":"Page fetches"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.80ac22e183ea3319","source":"Progress cleared"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.8bbe59b01a1c9b49","source":"Progress note updated"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.95c51a0787585f7e","source":"Progress update"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.bc78d8a71483b0fd","source":"Progress update failed"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.78008abe88cae63e","source":"Progress updated — $completed/$total · $step"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.43860920dda36f11","source":"Ran commands"},

@@ -206,7 +206,7 @@ class ToolActivityPresentationTest {
           assertEquals(if (failed) "Tool error" else null, presentation.outputLabel)
           assertEquals(result ?: if (failed) "No output — tool failed." else null, presentation.output)
           assertEquals(outcome, presentation.outcome)
-          val receipt = if (failed) "Progress update failed" else outcome ?: "Progress cleared"
+          val receipt = if (failed) "Progress update failed" else outcome ?: "Progress update"
           val progress = call.copy(name = "progress_card", activity = checkNotNull(call.activity).copy(summary = if (status == null) "Outcome unknown" else null))
           assertEquals(receipt, progressReceiptLabel(progress))
           val expectedSummary =
