@@ -142,7 +142,10 @@ export function resolveDraftModelControls(params: {
   const useSubmission =
     recoveredLevels?.length === 0 ||
     Boolean(
-      saved && recoveredLevels?.every((level) => normalizeThinkingOptionValue(level.id) !== saved),
+      saved &&
+      recoveredLevels?.every(
+        (level) => level.fallback || normalizeThinkingOptionValue(level.id) !== saved,
+      ),
     );
   const thinkingProfile = useSubmission ? submissionProfile : recovered;
   const modelCatalogState: ChatModelCatalogState = {
