@@ -500,8 +500,11 @@ function readLayout(roots: AxNode[]): Layout {
 
 const MIN_SCREEN_SHOTS = 3;
 
-async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
-  const until = Date.now() + ms;
+async function watchScreen(
+  label: string,
+  duration: number | Promise<boolean>,
+): Promise<ScreenSample[]> {
+  let until = typeof duration === "number" ? Date.now() + duration : Infinity;
   const timed = async <T,>(work: Promise<T>) => {
     const start = Date.now();
     const value = await work;
@@ -510,6 +513,11 @@ async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
   const layouts: { t: number; layout: Layout }[] = [];
   const shots: { t: number; png: string }[] = [];
   await Promise.all([
+    typeof duration === "number"
+      ? undefined
+      : duration.finally(() => {
+          until = Date.now();
+        }),
     (async () => {
       do {
         const { t, value } = await timed(runAsync(axe, ["describe-ui", "--udid", sim]));
@@ -1309,6 +1317,21 @@ async function recordedReply(sessionKey: string, sentAt: number) {
   );
 }
 
+async function waitForRecordedReply(chat: string, sentAt: number) {
+  const until = sentAt + 90_000;
+  for (;;) {
+    const remaining = until - Date.now();
+    if (remaining > 0) {
+      await delay(Math.min(2000, remaining));
+    }
+    const finalRead = Date.now() >= until;
+    const replied = await recordedReply(chat, sentAt);
+    if (replied || finalRead) {
+      return replied;
+    }
+  }
+}
+
 function blankMatrix(): Record<string, Case> {
   const matrix: Record<string, Case> = {};
   for (const keyboard of ["up", "down"] as const) {
@@ -1332,17 +1355,10 @@ function blankMatrix(): Record<string, Case> {
             const focused = await watchScreen("focus", 3000);
             const sentAt = Date.now();
             run(axe, ["tap", "--id", "chat-send-message", "--udid", sim]);
-            const sent: ScreenSample[][] = [];
-            const until = sentAt + 90_000;
-            let replied = false;
-            while (!replied && Date.now() < until) {
-              const [shots, finished] = await Promise.all([
-                watchScreen("send", 2000),
-                recordedReply(chat, sentAt),
-              ]);
-              sent.push(shots);
-              replied = finished;
-            }
+            const completion = waitForRecordedReply(chat, sentAt);
+            const shots = await watchScreen("send", completion);
+            const replied = await completion;
+            const sent = [shots];
             if (replied) {
               sent.push(await watchScreen("done", 3000));
             }
