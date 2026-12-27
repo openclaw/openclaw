@@ -52,17 +52,17 @@ On phone-sized layouts only, an empty unfocused composer collapses to one line; 
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. Shows **Steered.** when applied immediately; an idle session starts a normal turn. See [Steer](/tools/steer).                 |
-| `/redirect <message>`             | Restarts the reply with a new message. Shows **Redirecting…**, then **Redirected.**                                                                     |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                               |
-| `/clear`                          | Clears the conversation.                                                                                                                                |
-| `/new`                            | Opens a chat and sends any trailing text. With `session.dmScope: "main"` and the agent's main session as parent, it resets that session instead.         |
-| `/reset`                          | Resets the current session in place.                                                                                                                    |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                          |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                         |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                     |
+| Command                           | Effect                                                                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/steer <message>`                | Guides the current reply. Shows **Steered.** when applied immediately; an idle session starts a normal turn. See [Steer](/tools/steer).          |
+| `/redirect <message>`             | Restarts the reply with a new message. Shows **Redirecting…**, then **Redirected.**                                                              |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                        |
+| `/clear`                          | Clears the conversation.                                                                                                                         |
+| `/new`                            | Opens a chat and sends any trailing text. With `session.dmScope: "main"` and the agent's main session as parent, it resets that session instead. |
+| `/reset`                          | Resets the current session in place.                                                                                                             |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                   |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                  |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                              |
 
 Command failures explain what failed and what to try next, for example “Couldn’t load model details. Try again.” for `/model`, followed by the diagnostic.
 
