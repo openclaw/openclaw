@@ -3883,6 +3883,85 @@ describe("prepareCliRunContext", () => {
     });
   });
 
+  it("recovers completed reads up to the parent checkpoint in a fresh Claude fork", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest({ reseedFromRawTranscriptWhenUncompacted: true });
+    const project = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(project, { recursive: true });
+    const tool = (id: string, name: string, text: string) => [
+      {
+        type: "assistant",
+        uuid: id,
+        message: { role: "assistant", content: [{ type: "tool_use", id, name }] },
+      },
+      {
+        type: "user",
+        uuid: `${id}-result`,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }],
+        },
+      },
+    ];
+    const answer = { role: "assistant", content: [{ type: "text", text: "Recorded" }] };
+    const rows = [
+      ...tool("first", "Read", "BATCH-784"),
+      { type: "assistant", uuid: "reply", message: answer },
+      { type: "user", uuid: "next", message: { role: "user", content: "Check the next batch." } },
+      ...tool("second", "Read", "BATCH-785"),
+      ...tool("send", "mcp__openclaw__message", "Sent."),
+      ...tool("later", "Read", "PARENT-ONLY"),
+    ];
+    fs.writeFileSync(
+      path.join(project, "parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n"),
+    );
+    const mirror = {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: [{ type: "text", text: "Display only" }],
+    };
+    for (const externalId of ["reply", "send-result"]) {
+      fixture.appendTranscript({
+        id: externalId,
+        parentId: externalId === "reply" ? null : "reply",
+        timestamp: new Date(1).toISOString(),
+        message: {
+          ...(externalId === "reply" ? { ...answer, provider: "claude-cli" } : mirror),
+          __openclaw: { importedFrom: "claude-cli", cliSessionId: "parent", externalId },
+        },
+      });
+    }
+    const prepare = (resumeCheckpointId: string, forceReuse = false) =>
+      fixture.prepare({
+        provider: "claude-cli",
+        sessionKey: sessionTarget.sessionKey,
+        sessionEntry: { sessionId: sessionTarget.sessionId, updatedAt: 1, forkedFromParent: true },
+        cliSessionBinding: {
+          sessionId: "parent",
+          forkNextResume: true,
+          resumeCheckpointId,
+          forceReuse,
+        },
+        forkCliSessionOnResume: forceReuse,
+        requireExplicitMessageTarget: true,
+        prompt: "Which batch did the parent read?",
+      });
+    const fresh = await prepare("send-result");
+    expect(fresh.openClawHistoryPrompt).toContain("Recorded");
+    expect(fresh.openClawHistoryPrompt).toContain("Tool result (Read): BATCH-784");
+    expect(fresh.openClawHistoryPrompt).toContain("Tool result (Read): BATCH-785");
+    expect(fresh.openClawHistoryPrompt).not.toContain("Display only");
+    expect(fresh.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
+    expect((await prepare("missing")).openClawHistoryPrompt).not.toContain("BATCH-784");
+
+    const retry = await prepare("send-result", true);
+    expect(retry.reusableCliSession.mode).toBe("reuse");
+    expect(retry.openClawHistoryPrompt).toContain("BATCH-785");
+  });
+
   it("redelivers conversation and tool results after a native transcript disappears", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {
       const recoveredAt = "2020-01-02T03:04:05.000Z";

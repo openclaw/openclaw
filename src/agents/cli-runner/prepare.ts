@@ -1567,6 +1567,7 @@ async function prepareCliRunContextWithinReadFence(
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
     const freshFork = !reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry);
+    const preparingFork = freshFork || params.forkCliSessionOnResume;
     const allowRawTranscriptReseed =
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
@@ -1601,6 +1602,10 @@ async function prepareCliRunContextWithinReadFence(
           config: runConfig,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
+          claudeForkTranscript:
+            preparingFork && localClaude && cliHistoryAdmission?.replaysHistory
+              ? { workspaceDir: cwd, env: resolveCliChildEnv(preparedBackendFinal).env }
+              : undefined,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
@@ -1609,8 +1614,7 @@ async function prepareCliRunContextWithinReadFence(
             !cliHistoryAdmission?.forkRequesterUserEntryId &&
             privateContext,
           forkImageInput:
-            (freshFork ||
-              params.forkCliSessionOnResume ||
+            (preparingFork ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
             privateContext
               ? { workspaceDir, config: runConfig }

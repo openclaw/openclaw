@@ -17,8 +17,10 @@ import {
   sanitizeContextJsonString,
 } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
+import { resolveToolUseId } from "../../chat/tool-content.js";
 import {
   matchCliTranscriptRun,
+  readCliTranscriptRunMetadata,
   resolveInheritedCliForkReplay,
 } from "../../config/sessions/cli-session-binding.js";
 import {
@@ -32,6 +34,7 @@ import { resolveSessionTranscriptReadFence } from "../../config/sessions/session
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ToolResultMessage } from "../../llm/types.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import {
   annotateInterSessionPromptText,
@@ -39,6 +42,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { isContractToolResultBlock } from "../../shared/tool-block-contract.js";
 import {
   classifyTranscriptForModel,
   isSchedulerNoticeContextMessage,
@@ -54,14 +58,19 @@ import {
   type AdmittedRunContext,
 } from "../admitted-run-context.js";
 import type { LiveCliForkRequester } from "../cli-fork-requester.js";
+import { visitClaudeCliForkMessages } from "../command/attempt-execution.helpers.js";
 import { projectPersistedSenderContext } from "../embedded-agent-runner/run/attempt-history.js";
 import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
 import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
-import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
+import {
+  estimateToolResultTextChars,
+  getToolResultTextBudget,
+} from "../embedded-agent-runner/tool-result-text-budget.js";
 import { selectNativeSwitchHistory } from "../harness/context-handoff.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
+import type { AgentMessage } from "../runtime/index.js";
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import {
   findInheritedBranchEnd,
@@ -814,6 +823,75 @@ function renderCliPreservedTurns(
   };
 }
 
+async function includeClaudeForkToolResults(
+  source: { workspaceDir: string; env: NodeJS.ProcessEnv },
+  binding: CliSessionBinding,
+  messages: AgentMessage[],
+) {
+  const replies = new Map<string, number>();
+  messages.forEach((message, index) => {
+    const meta = message.role === "assistant" ? readCliTranscriptRunMetadata(message) : undefined;
+    if (
+      meta?.importedFrom === "claude-cli" &&
+      meta.cliSessionId === binding.sessionId &&
+      typeof meta.externalId === "string"
+    ) {
+      replies.set(meta.externalId, index);
+    }
+  });
+  if (!binding.resumeCheckpointId || !replies.size) {
+    return;
+  }
+  let turn: unknown;
+  let pending: ToolResultMessage[] = [];
+  const results: { index: number; result: ToolResultMessage; chars: number }[] = [];
+  let chars = 0;
+  const complete = await visitClaudeCliForkMessages(
+    { ...source, sessionId: binding.sessionId, throughCheckpointId: binding.resumeCheckpointId },
+    (message) => {
+      const meta = readCliTranscriptRunMetadata(message);
+      if (turn !== meta?.turnExternalId) {
+        turn = meta?.turnExternalId;
+        pending = [];
+      }
+      for (const block of Array.isArray(message.content) ? message.content : []) {
+        if (isContractToolResultBlock(block)) {
+          const text = coerceHistoryText(block.content);
+          const toolCallId = resolveToolUseId(block);
+          if (text && toolCallId) {
+            pending.push({
+              role: "toolResult",
+              toolCallId,
+              content: [{ type: "text", text }],
+              toolName: typeof block.name === "string" ? block.name : "tool",
+              isError: block.is_error === true,
+              timestamp: typeof message.timestamp === "number" ? message.timestamp : 0,
+            });
+          }
+        }
+      }
+      const index = typeof meta?.externalId === "string" ? replies.get(meta.externalId) : undefined;
+      if (index === undefined) {
+        return;
+      }
+      for (const result of pending) {
+        const size = getToolResultTextBudget(result) + result.toolName.length;
+        results.push({ index, result, chars: size });
+        chars += size;
+        while (chars - results[0]!.chars >= MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS) {
+          chars -= results.shift()!.chars;
+        }
+      }
+      pending = [];
+    },
+  );
+  if (complete) {
+    for (const { index, result } of results.toReversed()) {
+      messages.splice(index, 0, result);
+    }
+  }
+}
+
 export async function loadCliSessionPromptContext(
   params: CliSessionHistoryParams & {
     allowRawTranscriptReseed?: boolean;
@@ -821,6 +899,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
+    claudeForkTranscript?: { workspaceDir: string; env: NodeJS.ProcessEnv };
     sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
@@ -1071,6 +1150,14 @@ export async function loadCliSessionPromptContext(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
+  if (params.claudeForkTranscript && params.cliSessionBinding?.forkNextResume) {
+    await includeClaudeForkToolResults(
+      params.claudeForkTranscript,
+      params.cliSessionBinding,
+      transcriptHistory,
+    );
+    assertActive?.();
+  }
   const history = [...projectTranscriptForModel(transcriptHistory, currentTurn)];
   const admittedKey = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey;
   const switched =
