@@ -26,6 +26,33 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["ts", "import-spawn", "import { spawn } from 'bun';spawn({cmd,timeout:5000});", true],
+    [
+      "ts",
+      "alias-spawn",
+      "import { spawnSync as executeFile } from 'bun';executeFile({cmd,timeout:5000});",
+      true,
+    ],
+    [
+      "ts",
+      "namespace-spawn",
+      "import * as runtime from 'bun';runtime.spawnSync({cmd,timeout:5000});",
+      true,
+    ],
+    ["ts", "default-spawn", "import runtime from 'bun';runtime.spawn({cmd,timeout:5000});", true],
+    [
+      "ts",
+      "shadowed-import",
+      "import {spawn} from 'bun';function f(spawn){spawn({timeoutMs:5000})}",
+      false,
+    ],
+    ["ts", "fake-import", "import {spawn} from 'example';spawn({timeoutMs:5000})", false],
+    [
+      "ts",
+      "other-import",
+      "import { spawn as launch } from 'node:child_process';launch(cmd,args,{timeout:5000});",
+      true,
+    ],
     ["ts", "opaque-spawn", "jobs.spawn({timeoutMs:5000})", false],
     ["ts", "opaque-sync", "jobs.spawnSync({timeout:5000})", false],
     ["ts", "global-spawn", "globalThis.Bun.spawn({cmd:args, timeout:5000})", true],

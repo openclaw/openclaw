@@ -838,31 +838,47 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
   }
-  const axiosImports = new Set<ts.Node>();
+  const imports = new Map<string, { binding: ts.Node; module: string; method?: string }>();
   for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      continue;
+    }
+    const module = statement.moduleSpecifier.text;
+    const clause = statement.importClause;
     if (
-      ts.isImportDeclaration(statement) &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
-      statement.moduleSpecifier.text === "axios" &&
-      statement.importClause?.name
+      !clause ||
+      clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
+      !["bun", "axios", "child_process", "node:child_process"].includes(module)
     ) {
-      axiosImports.add(statement.importClause);
+      continue;
+    }
+    if (clause.name) {
+      imports.set(clause.name.text, { binding: clause, module });
+    }
+    const named = clause.namedBindings;
+    if (named && ts.isNamespaceImport(named)) {
+      imports.set(named.name.text, { binding: named, module });
+    } else if (named) {
+      for (const binding of named.elements) {
+        const method = (binding.propertyName ?? binding.name).text;
+        if (!binding.isTypeOnly) {
+          imports.set(binding.name.text, {
+            binding,
+            module,
+            method: method === "default" ? undefined : method,
+          });
+        }
+      }
     }
   }
-  function isAxios(node: ts.Expression) {
-    if (!ts.isIdentifier(node)) {
-      return false;
-    }
-    if (node.text === "axios") {
-      return true;
-    }
-    return (
-      axiosImports.size > 0 &&
-      checker.getSymbolAtLocation(node)?.declarations?.some((declaration) => {
-        const resolved = declaration.resolve();
-        return resolved !== undefined && axiosImports.has(resolved);
-      })
-    );
+  function imported(node: ts.Expression) {
+    const item = ts.isIdentifier(node) ? imports.get(node.text) : undefined;
+    return item &&
+      checker
+        .getSymbolAtLocation(node)
+        ?.declarations?.some((decl) => decl.resolve() === item.binding)
+      ? item
+      : undefined;
   }
   function optionIndex(node: ts.CallExpression | ts.NewExpression) {
     const callee = unwrapExpression(node.expression);
@@ -870,27 +886,28 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (!ts.isIdentifier(name)) {
       return -1;
     }
-    const method = name.text;
+    const owner = ts.isPropertyAccessExpression(callee)
+      ? unwrapExpression(callee.expression)
+      : undefined;
+    const origin = imported(owner ?? callee);
+    const method = (!owner && origin?.method) || name.text;
     const last = (node.arguments?.length ?? 0) - 1;
     if (ts.isNewExpression(node)) {
       return clientType.test(method) ? last : -1;
     }
-    if (method === "exec" || method === "execSync") {
+    if (/^exec(?:Sync)?$/u.test(method)) {
       return 1;
     }
-    if (
-      method === "execFile" ||
-      method === "execFileSync" ||
-      method === "spawn" ||
-      method === "spawnSync"
-    ) {
+    if (/^(?:execFile|spawn)(?:Sync)?$/u.test(method)) {
       if (last !== 0 || !method.startsWith("spawn")) {
         return [1, 2];
       }
-      if (!ts.isPropertyAccessExpression(callee)) {
+      if (origin?.module === "bun" && (owner ? !origin.method : Boolean(origin.method))) {
+        return 0;
+      }
+      if (!owner) {
         return -1;
       }
-      const owner = unwrapExpression(callee.expression);
       const runtime =
         ts.isPropertyAccessExpression(owner) && owner.name.text === "Bun"
           ? owner.expression
@@ -902,15 +919,17 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         ? 0
         : -1;
     }
-    if (ts.isPropertyAccessExpression(callee)) {
-      const owner = unwrapExpression(callee.expression);
+    const axios =
+      origin?.module === "axios" ||
+      (ts.isIdentifier(owner ?? callee) && (owner ?? callee).getText(source) === "axios");
+    if (owner) {
       if (/^(?:post|put|patch)(?:Form)?$/u.test(method)) {
         return ts.isPropertyAccessExpression(owner) && owner.name.text === "request" ? 1 : 2;
       }
       if (/^(?:get|delete|head|options)$/u.test(method)) {
         return 1;
       }
-      if (method === "create" && isAxios(owner)) {
+      if (method === "create" && axios) {
         return 0;
       }
       if (
@@ -925,7 +944,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
     return operation.test(method) ||
-      isAxios(callee) ||
+      (!owner && axios) ||
       /^(?:execa|callGateway|fetchWithTimeout|runWithTimeout)$/u.test(method)
       ? last
       : -1;
