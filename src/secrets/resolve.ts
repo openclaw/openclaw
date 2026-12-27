@@ -59,6 +59,7 @@ export type { SecretRefResolveCache } from "./resolve-types.js";
 
 type ResolveSecretRefOptions = {
   assertCurrent?: () => void;
+  execProviderEnvKeys?: Map<string, readonly string[]>;
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   cache?: SecretRefResolveCache;
@@ -320,6 +321,12 @@ async function resolveProviderRefs({
         });
       }
 
+      options.execProviderEnvKeys?.set(
+        providerName,
+        (providerConfig.passEnv ?? []).filter(
+          (key) => !Object.hasOwn(providerConfig.env ?? {}, key),
+        ),
+      );
       const childEnv: NodeJS.ProcessEnv = {};
       for (const key of providerConfig.passEnv ?? []) {
         const value = env[key];

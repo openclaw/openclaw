@@ -242,7 +242,7 @@ export async function commitGatewayConfigWrite(params: {
   writeOptions: ConfigWriteOptions;
   nextConfig: OpenClawConfig;
   context?: GatewayRequestContext;
-  disconnectSharedAuthClients?: boolean;
+  disconnectSharedAuthClients?: boolean | (() => boolean);
   awaitRuntimeApplication?: boolean;
   respond?: RespondFn;
 }) {
@@ -289,7 +289,11 @@ export async function commitGatewayConfigWrite(params: {
             result.nextConfig,
             previousRuntimeConfig,
           );
-          if (params.disconnectSharedAuthClients) {
+          if (
+            typeof params.disconnectSharedAuthClients === "function"
+              ? params.disconnectSharedAuthClients()
+              : params.disconnectSharedAuthClients
+          ) {
             params.context?.disconnectClientsUsingSharedGatewayAuth?.();
           }
         });

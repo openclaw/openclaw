@@ -166,6 +166,7 @@ export function publishRuntimeConfigWrite(params: {
         };
   const runtimeRefresh = { ...params.writeOptions?.runtimeRefresh };
   delete runtimeRefresh.assertPreflightCurrent;
+  delete runtimeRefresh.prepareSecrets;
   notifyRuntimeConfigWriteListeners(
     copyRuntimeConfigWriteApplication(params.writeOptions, {
       configPath: params.configPath,

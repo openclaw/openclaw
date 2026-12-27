@@ -295,6 +295,7 @@ async function prepareSnapshot(
     }
   }
 
+  const execProviderEnvKeys = new Map<string, readonly string[]>();
   const assignmentResolution =
     context.assignments.length > 0
       ? await resolveAndApplySecretAssignments({
@@ -303,6 +304,7 @@ async function prepareSnapshot(
           allowOwnerIsolation: params.allowUnavailableSecretOwners,
           options: {
             assertCurrent: params.assertCurrent,
+            execProviderEnvKeys,
             config: sourceConfig,
             env: context.env,
             cache: context.cache,
@@ -350,6 +352,7 @@ async function prepareSnapshot(
       ...webTools.degradedOwners,
     ],
     secretOwners: [...assignmentSecretOwners, ...webTools.secretOwners],
+    ...(execProviderEnvKeys.size ? { execProviderEnvKeys } : {}),
     webTools: webTools.metadata,
   };
   setPreparedSecretsRuntimeSnapshotRefreshContext(snapshot, {

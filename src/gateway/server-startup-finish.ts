@@ -549,13 +549,17 @@ export async function finishGatewayStartup(params: {
             runtimeConfig,
             sourceConfig,
           });
-          const prepared = await activateRuntimeSecrets(candidate.runtimeConfig, {
-            reason: "reload",
-            activate: false,
-            env: candidate.runtimeEnv.env,
-            includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
-            assertCurrent: runtimeRefresh?.assertPreflightCurrent,
-          });
+          const prepare = () =>
+            activateRuntimeSecrets(candidate.runtimeConfig, {
+              reason: "reload",
+              activate: false,
+              env: candidate.runtimeEnv.env,
+              includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
+              assertCurrent: runtimeRefresh?.assertPreflightCurrent,
+            });
+          const prepared = await (runtimeRefresh?.prepareSecrets
+            ? runtimeRefresh.prepareSecrets(candidate.runtimeConfig, prepare)
+            : prepare());
           const previousConfig = getRuntimeConfig();
           const plan = buildGatewayReloadPlan(
             diffGatewayReloadPaths(

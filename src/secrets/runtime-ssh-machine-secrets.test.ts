@@ -12,7 +12,9 @@ import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-support.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import * as providerPath from "./exec-provider-path-validation.js";
+import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
+import { withSecureTestNodeExecPath } from "./test-node-command.test-support.js";
 
 const tempDirs: string[] = [];
 const startBroker = useSpawnBrokerTestFixture(afterEach);
@@ -22,6 +24,33 @@ afterEach(async () => {
 });
 
 describe("SSH machine secrets", () => {
+  it("records environment dependencies from the materialized SSH provider", async () => {
+    const { config, rootDir, manifestRegistry } = createPluginSecretProviderFixture();
+    tempDirs.push(rootDir);
+    const integration = manifestRegistry.plugins[0]?.secretProviderIntegrations?.vault;
+    if (!integration) {
+      throw new Error("Missing fixture integration");
+    }
+    integration.passEnv = ["VAULT_NAMESPACE"];
+    const password = { source: "exec", provider: "vault", id: "lab" } as const;
+    const snapshot = await withSecureTestNodeExecPath(() =>
+      prepareSecretsRuntimeSnapshot({
+        config: {
+          ...config,
+          gateway: {
+            nodes: { ssh: { Lab: { host: "lab.example", port: 22, user: "dev", password } } },
+          },
+        },
+        manifestRegistry,
+        env: { HOME: rootDir, VAULT_NAMESPACE: "first" },
+        includeAuthStoreRefs: false,
+        loadablePluginOrigins: new Map(),
+      }),
+    );
+    expect(snapshot.config.gateway?.nodes?.ssh?.Lab?.password).toBe("value:lab");
+    expect(snapshot.execProviderEnvKeys?.get("vault")).toEqual(["VAULT_NAMESPACE"]);
+  });
+
   it.skipIf(process.platform === "win32")(
     "stops a revoked writer before starting an SSH credential provider",
     async () => {

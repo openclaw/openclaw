@@ -1,9 +1,15 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { prepareConfigRuntimeEnv } from "../../config/config-env-vars.js";
+import { createManagedRuntimeEnvBase } from "../../config/io.runtime-env.js";
 import type { ConfigWriteOptions } from "../../config/io.types.js";
 import { prepareConfigWriteValues } from "../../config/io.write-prepare.js";
 import { redactConfigSnapshot, REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
+import {
+  registerManagedRuntimeConfigWriteOwner,
+  preflightManagedRuntimeConfigWrite,
+} from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
@@ -19,6 +25,10 @@ import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-g
 
 const readConfigFileSnapshotForWriteMock = vi.fn();
 const writeConfigFileMock = vi.fn();
+const precommit =
+  vi.fn<
+    (params: { sourceConfig: OpenClawConfig; writeOptions?: ConfigWriteOptions }) => Promise<void>
+  >();
 const runtimeApplication = { claimed: true };
 const validateConfigObjectWithPluginsMock = vi.fn();
 const prepareSecretsRuntimeSnapshotMock = vi.fn();
@@ -35,7 +45,11 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/config.js")>()),
   createConfigIO: () => ({ configPath: "/tmp/openclaw.json" }),
   writeConfigFile: writeConfigFileMock,
-  replaceConfigFile: async (params: { sourceConfig: OpenClawConfig; writeOptions?: object }) => {
+  replaceConfigFile: async (params: {
+    sourceConfig: OpenClawConfig;
+    writeOptions?: ConfigWriteOptions;
+  }) => {
+    await precommit(params);
     await writeConfigFileMock(params.sourceConfig, params.writeOptions);
     if (params.writeOptions && runtimeApplication.claimed) {
       getRuntimeConfigWriteApplication(params.writeOptions)?.claim()?.settle("applied");
@@ -213,6 +227,114 @@ describe.each(["config.patch", "config.set", "config.apply"])(
     const config = <T extends object>(settings: T) => ({
       gateway: { nodes: { ssh: { Lab: settings } } },
     });
+    it("uses the managed write candidate while an older host is active", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
+      const submitted = (host: string, password: string) => ({
+        env: { vars: { SSH_TEST_DESTINATION: "saved.example" } },
+        gateway: {
+          reload: { mode: "off" as const },
+          nodes: { ssh: { Lab: { ...machine, host, password } } },
+        },
+      });
+      const saved = submitted("saved.example", "previous");
+      const authoredConfig = submitted("${SSH_TEST_DESTINATION}", "previous");
+      const previous = createConfigWriteSnapshot(saved);
+      const snapshot = { ...previous.snapshot, authoredConfig, parsed: authoredConfig };
+      readConfigFileSnapshotForWriteMock.mockResolvedValue({ ...previous, snapshot });
+      const restore = prepareConfigRuntimeEnv({
+        previousConfig: {},
+        nextConfig: { env: { vars: { SSH_TEST_DESTINATION: "active.example" } } },
+      }).publish();
+      const prepare = vi.fn(async (sourceConfig: OpenClawConfig) =>
+        prepareSecretsRuntimeSnapshotMock({ config: sourceConfig }),
+      );
+      const unregister = registerManagedRuntimeConfigWriteOwner(
+        snapshot.path,
+        async (candidate, options) => {
+          if (options?.prepareSecrets) {
+            await options.prepareSecrets(candidate, () => prepare(candidate));
+          }
+          return { runtimeConfig: candidate, compareConfig: candidate };
+        },
+      );
+      const publish = vi.fn();
+      precommit.mockImplementation(async ({ sourceConfig, writeOptions }) => {
+        const { resolvedConfig } = prepareConfigWriteValues({
+          snapshot,
+          nextConfig: sourceConfig,
+          env: createManagedRuntimeEnvBase(),
+          writeOptions,
+        });
+        await preflightManagedRuntimeConfigWrite(
+          snapshot.path,
+          resolvedConfig,
+          writeOptions?.runtimeRefresh,
+          snapshot,
+        );
+        await writeOptions?.preCommitRuntimePreflight?.(resolvedConfig);
+        writeOptions?.assertBeforePublish?.();
+        publish(resolvedConfig.gateway?.nodes?.ssh?.Lab?.host);
+      });
+      try {
+        await runWrite(method, submitted("saved.example", "replacement"));
+        expect(verify.mock.calls[0]?.[0].machine.settings).toMatchObject({
+          host: "saved.example",
+          password: "replacement",
+        });
+        expect(publish).toHaveBeenCalledWith("saved.example");
+        expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledOnce();
+        expect(prepare).toHaveBeenCalledOnce();
+        verify.mockClear();
+        publish.mockClear();
+        const moved = {
+          ...submitted("saved.example", REDACTED_SENTINEL),
+          env: { vars: { SSH_TEST_DESTINATION: "next.example" } },
+        };
+        await runWrite(method, method === "config.patch" ? { env: moved.env } : moved);
+        expect(verify).not.toHaveBeenCalled();
+        expect(publish).not.toHaveBeenCalled();
+        expect(prepare).toHaveBeenCalledOnce();
+      } finally {
+        precommit.mockReset();
+        unregister();
+        restore();
+      }
+    });
+
+    it("rechecks only plugin environment inputs used by the prepared provider", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      const password = { source: "exec", provider: "vault", id: "lab" } as const;
+      const provider = {
+        source: "exec",
+        pluginIntegration: { pluginId: "vault", integrationId: "vault" },
+      } as const;
+      const initial = {
+        ...config({ ...machine, password }),
+        secrets: { providers: { vault: provider } },
+        env: { vars: { VAULT_NAMESPACE: "first" } },
+      };
+      mockPreviousConfig(initial);
+      prepareSecretsRuntimeSnapshotMock.mockImplementation(async ({ config: sourceConfig }) => ({
+        sourceConfig,
+        config: config({ ...machine, password: "replacement" }),
+        execProviderEnvKeys: new Map([["vault", ["VAULT_NAMESPACE"]]]),
+      }));
+      const save = (vars: Record<string, string>) =>
+        runWrite(method, { ...initial, env: { vars } });
+      await save({ ...initial.env.vars, UNRELATED: "value" });
+      expect(verify).not.toHaveBeenCalled();
+      writeConfigFileMock.mockClear();
+      await save({ VAULT_NAMESPACE: "second" });
+      expect(verify.mock.calls[0]?.[0].machine.settings.password).toBe("replacement");
+      expect(writeConfigFileMock).not.toHaveBeenCalled();
+    });
+
     it("verifies only a changed credential provider used by the machine", async () => {
       const ssh = await import("../../agents/bash-tools.exec-ssh.js");
       using verify = vi

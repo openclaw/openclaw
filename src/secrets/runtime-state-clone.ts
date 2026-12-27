@@ -14,6 +14,7 @@ export type PreparedSecretsRuntimeSnapshot = {
   warnings: SecretResolverWarning[];
   degradedOwners?: DegradedSecretOwner[];
   secretOwners?: SecretOwnerRefState[];
+  execProviderEnvKeys?: ReadonlyMap<string, readonly string[]>;
   webTools: RuntimeWebToolsMetadata;
 };
 
@@ -30,6 +31,9 @@ export function cloneSecretsRuntimeSnapshot(
     warnings: snapshot.warnings.map((warning) => ({ ...warning })),
     degradedOwners: structuredClone(snapshot.degradedOwners ?? []),
     secretOwners: structuredClone(snapshot.secretOwners ?? []),
+    ...(snapshot.execProviderEnvKeys
+      ? { execProviderEnvKeys: structuredClone(snapshot.execProviderEnvKeys) }
+      : {}),
     webTools: structuredClone(snapshot.webTools),
   };
 }

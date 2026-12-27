@@ -30,6 +30,7 @@ import {
   loadGatewayRuntimeConfigSchema,
   loadGatewayConfigRedactionHints,
 } from "../../config/runtime-schema.js";
+import { hasManagedRuntimeConfigWriteOwner } from "../../config/runtime-snapshot.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import {
@@ -273,70 +274,7 @@ function rejectDroppedAgentRosterEntries(params: {
   return true;
 }
 
-async function ensureResolvableSecretRefsOrRespond(params: {
-  assertCurrent: () => void;
-  config: OpenClawConfig;
-  writeSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshotForWrite>>;
-  submitted: unknown;
-  partial?: boolean;
-  respond: RespondFn;
-}): Promise<PreparedSecretsRuntimeSnapshot | null> {
-  try {
-    const { snapshot: saved, writeOptions } = params.writeSnapshot;
-    const projected = params.config.gateway?.nodes?.ssh
-      ? prepareConfigWriteValues({
-          snapshot: saved,
-          nextConfig: params.config,
-          env: process.env,
-          writeOptions,
-        })
-      : undefined;
-    if (projected) {
-      const name = findSshMachineWithMovedCredential({
-        snapshot: saved,
-        submitted: params.submitted,
-        partial: params.partial,
-        effective: projected.resolvedConfig,
-      });
-      if (name !== undefined) {
-        respondError(
-          params.respond,
-          ErrorCodes.INVALID_REQUEST,
-          `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
-        );
-        return null;
-      }
-    }
-    params.assertCurrent();
-    const snapshot = await prepareSecretsRuntimeSnapshot({
-      assertCurrent: params.assertCurrent,
-      config: projected?.resolvedConfig ?? params.config,
-      env: projected?.resolutionEnv,
-      includeAuthStoreRefs: false,
-      allowUnavailableSecretOwners: true,
-    });
-    params.assertCurrent();
-    for (const owner of snapshot.degradedOwners ?? []) {
-      const reason = redactSecretDegradationReason(owner.reason);
-      if (!isRetryableSecretDegradationReason(reason) && !isRuntimeSshMachineSecretOwner(owner)) {
-        throw new Error(reason);
-      }
-    }
-    return snapshot;
-  } catch (error) {
-    params.assertCurrent();
-    const details = formatErrorMessage(error);
-    params.respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        `invalid config: active SecretRef resolution failed (${details})`,
-      ),
-    );
-    return null;
-  }
-}
+class InvalidConfigCandidate extends Error {}
 
 function preparedSecretDegradationPayload(snapshot: PreparedSecretsRuntimeSnapshot) {
   const degradedSecretOwners = (snapshot.degradedOwners ?? []).map((owner) => ({
@@ -362,7 +300,7 @@ async function commitConfigRestartWrite(params: {
   context: GatewayRequestContext;
   respond: RespondFn;
   uiHints: ConfigRedactionHints;
-  preparedSecretsSnapshot: PreparedSecretsRuntimeSnapshot;
+  submitted: unknown;
   summary?: boolean;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
@@ -374,22 +312,17 @@ async function commitConfigRestartWrite(params: {
   params.context?.logGateway?.info(
     `${params.mode} write ${formatControlPlaneActor(resolveControlPlaneActor(params.client))} changedPaths=${summarizeChangedPaths(changedPaths)} restartReason=${params.mode}`,
   );
-  const disconnectSharedAuthClients =
-    didSharedGatewayAuthChange(snapshot.config, params.nextConfig) ||
-    didActiveSharedGatewayAuthChange({
-      fallbackPrev: snapshot.config,
-      fallbackSource: snapshot.sourceConfig,
-      next: params.preparedSecretsSnapshot.config,
-    });
   const writeResult = await commitGatewayConfigWriteOrRespond({
     snapshot,
     writeOptions,
     nextConfig: params.writeConfig,
-    secrets: params.preparedSecretsSnapshot,
+    submitted: params.submitted,
+    validatedConfig: params.nextConfig,
+    partial: params.mode === "config.patch",
+    checkSharedAuth: true,
     writer: params.writer,
     context: params.context,
     client: params.client,
-    disconnectSharedAuthClients,
     awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
       changedPaths: reloadPaths,
       previousConfig: snapshot.config,
@@ -452,7 +385,7 @@ async function commitConfigRestartWrite(params: {
       path: writeResult.path,
       ...persistedConfig,
       ...(params.mode === "config.patch" ? { changedPaths } : {}),
-      ...preparedSecretDegradationPayload(params.preparedSecretsSnapshot),
+      ...writeResult.degradation,
       restart,
       sentinel: {
         persisted: sentinelPersisted,
@@ -464,28 +397,26 @@ async function commitConfigRestartWrite(params: {
   writeResult.queueFollowUp();
 }
 
-async function commitGatewayConfigWriteOrRespond(
-  params: Parameters<typeof commitGatewayConfigWrite>[0] & {
-    respond: RespondFn;
-    context: GatewayRequestContext;
-    client: GatewayClient | null;
-    secrets: PreparedSecretsRuntimeSnapshot;
-    writer: ConfigWriter;
-  },
-): Promise<Awaited<ReturnType<typeof commitGatewayConfigWrite>> | null> {
-  const lockout = resolveOperatorRoleSelfLockout({
-    client: params.client,
-    config: params.nextConfig,
-  });
-  if (lockout) {
-    respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
-    return null;
-  }
+type ConfigWriteRequest = Parameters<typeof commitGatewayConfigWrite>[0] & {
+  respond: RespondFn;
+  context: GatewayRequestContext;
+  client: GatewayClient | null;
+  submitted: unknown;
+  validatedConfig: OpenClawConfig;
+  partial?: boolean;
+  checkSharedAuth?: boolean;
+  writer: ConfigWriter;
+};
+
+async function verifySshMachines(
+  params: ConfigWriteRequest & { secrets: PreparedSecretsRuntimeSnapshot },
+) {
   const { config, authoredConfig } = params.snapshot;
   const changedCredentials = params.nextConfig.gateway?.nodes?.ssh
     ? createSshCredentialChangeCheck(
         params.snapshot,
         params.secrets.sourceConfig ?? params.nextConfig,
+        params.secrets.execProviderEnvKeys,
       )
     : undefined;
   for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
@@ -513,31 +444,123 @@ async function commitGatewayConfigWriteOrRespond(
       assertCurrent: params.writer.assertCurrent,
     }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));
     if (checked instanceof SshMachineCredentialError) {
-      respondError(params.respond, ErrorCodes.INVALID_REQUEST, checked.message);
-      return null;
+      throw new InvalidConfigCandidate(checked.message);
     }
     if (!checked?.success) {
-      respondError(
-        params.respond,
-        ErrorCodes.INVALID_REQUEST,
+      throw new InvalidConfigCandidate(
         checked?.hostKeyFailed
           ? "SSH host key verification failed. Check the saved host key before retrying."
           : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
       );
-      return null;
     }
+  }
+}
+
+async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
+  const lockout = resolveOperatorRoleSelfLockout({
+    client: params.client,
+    config: params.nextConfig,
+  });
+  if (lockout) {
+    respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
+    return null;
   }
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);
   try {
-    const { writeOptions, writer } = params;
+    const { writeOptions, writer, snapshot, validatedConfig } = params;
+    const managed =
+      Boolean(validatedConfig.gateway?.nodes?.ssh) &&
+      hasManagedRuntimeConfigWriteOwner(snapshot.path);
+    let degradation: ReturnType<typeof preparedSecretDegradationPayload> | undefined;
+    let disconnect = false;
+    const prepareSecrets = async (
+      candidate: OpenClawConfig,
+      prepare: () => Promise<PreparedSecretsRuntimeSnapshot>,
+    ) => {
+      writer.assertCurrent();
+      const name = findSshMachineWithMovedCredential({
+        snapshot,
+        effective: candidate,
+        submitted: params.submitted,
+        partial: params.partial,
+      });
+      if (name !== undefined) {
+        throw new InvalidConfigCandidate(
+          `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
+        );
+      }
+      let secrets: PreparedSecretsRuntimeSnapshot;
+      try {
+        secrets = await prepare();
+        for (const owner of secrets.degradedOwners ?? []) {
+          const reason = redactSecretDegradationReason(owner.reason);
+          if (
+            !isRetryableSecretDegradationReason(reason) &&
+            !isRuntimeSshMachineSecretOwner(owner)
+          ) {
+            throw new Error(reason);
+          }
+        }
+      } catch (error) {
+        writer.assertCurrent();
+        throw new InvalidConfigCandidate(
+          `invalid config: active SecretRef resolution failed (${formatErrorMessage(error)})`,
+        );
+      }
+      writer.assertCurrent();
+      await verifySshMachines({ ...params, secrets });
+      degradation = preparedSecretDegradationPayload(secrets);
+      if (params.checkSharedAuth) {
+        disconnect =
+          didSharedGatewayAuthChange(snapshot.config, validatedConfig) ||
+          didActiveSharedGatewayAuthChange({
+            fallbackPrev: snapshot.config,
+            fallbackSource: snapshot.sourceConfig,
+            next: secrets.config,
+          });
+      }
+      return secrets;
+    };
+    const prepareStandalone = (config: OpenClawConfig, env?: NodeJS.ProcessEnv) =>
+      prepareSecrets(config, () =>
+        prepareSecretsRuntimeSnapshot({
+          assertCurrent: writer.assertCurrent,
+          config,
+          env,
+          includeAuthStoreRefs: false,
+          allowUnavailableSecretOwners: true,
+        }),
+      );
+    if (!managed) {
+      const projected = validatedConfig.gateway?.nodes?.ssh
+        ? prepareConfigWriteValues({
+            snapshot,
+            nextConfig: validatedConfig,
+            env: process.env,
+            writeOptions,
+          })
+        : undefined;
+      await prepareStandalone(
+        projected?.resolvedConfig ?? validatedConfig,
+        projected?.resolutionEnv,
+      );
+    }
     const result = await commitGatewayConfigWrite({
       ...params,
+      disconnectSharedAuthClients: () => disconnect,
       writeOptions: {
         ...writeOptions,
         runtimeRefresh: {
           ...writeOptions.runtimeRefresh,
           assertPreflightCurrent: writer.assertCurrent,
+          ...(managed ? { prepareSecrets } : {}),
+        },
+        preCommitRuntimePreflight: async (candidate) => {
+          if (managed && !degradation) {
+            await prepareStandalone(candidate);
+          }
+          return writeOptions.preCommitRuntimePreflight?.(candidate);
         },
         assertBeforePublish: () => {
           writeOptions.assertBeforePublish?.();
@@ -548,8 +571,12 @@ async function commitGatewayConfigWriteOrRespond(
     if (configWriteRecovery.get(gateway) === recoveryAtStart) {
       configWriteRecovery.delete(gateway);
     }
-    return result;
+    return { ...result, degradation: degradation ?? {} };
   } catch (error) {
+    if (error instanceof InvalidConfigCandidate) {
+      respondError(params.respond, ErrorCodes.INVALID_REQUEST, error.message);
+      return null;
+    }
     if (error instanceof ConfigWritePostCommitError) {
       const outcome = errorShape(
         ErrorCodes.UNAVAILABLE,
@@ -675,21 +702,12 @@ export const configHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
-      assertCurrent: authority.assertCurrent,
-      writeSnapshot: parsed.writeSnapshot,
-      submitted: parsed.submitted,
-      config: parsed.config,
-      respond,
-    });
-    if (!preparedSecretsSnapshot) {
-      return;
-    }
     const writeResult = await commitGatewayConfigWriteOrRespond({
       snapshot,
       writeOptions,
       nextConfig: parsed.writeConfig,
-      secrets: preparedSecretsSnapshot,
+      submitted: parsed.submitted,
+      validatedConfig: parsed.config,
       writer: { assertCurrent: authority.assertCurrent, signal: options.signal },
       context,
       client,
@@ -707,7 +725,7 @@ export const configHandlers: GatewayRequestHandlers = {
       context,
       client,
       uiHints: parsed.uiHints,
-      successDetails: preparedSecretDegradationPayload(preparedSecretsSnapshot),
+      successDetails: writeResult.degradation,
     });
   },
   "config.patch": async (options) => {
@@ -845,17 +863,6 @@ export const configHandlers: GatewayRequestHandlers = {
     if (hasSameCredentialInputs(sourceConfig, writeConfig)) {
       copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
     }
-    const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
-      assertCurrent: authority.assertCurrent,
-      writeSnapshot,
-      submitted: normalizedPatch,
-      partial: true,
-      config: validatedConfig,
-      respond,
-    });
-    if (!preparedSecretsSnapshot) {
-      return;
-    }
     const allowedAgentRosterRemovals: string[] = [];
     const sourceEntries = sourceConfig.agents?.entries;
     const patchEntries = normalizedPatch.agents?.entries;
@@ -883,7 +890,7 @@ export const configHandlers: GatewayRequestHandlers = {
       context,
       respond,
       uiHints,
-      preparedSecretsSnapshot,
+      submitted: normalizedPatch,
       summary: params.response === "summary",
     });
   },
@@ -901,16 +908,6 @@ export const configHandlers: GatewayRequestHandlers = {
     if (!parsed) {
       return;
     }
-    const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
-      assertCurrent: authority.assertCurrent,
-      writeSnapshot: parsed.writeSnapshot,
-      submitted: parsed.submitted,
-      config: parsed.config,
-      respond,
-    });
-    if (!preparedSecretsSnapshot) {
-      return;
-    }
     await commitConfigRestartWrite({
       writer: { assertCurrent: authority.assertCurrent, signal: options.signal },
       requestParams: params,
@@ -922,7 +919,7 @@ export const configHandlers: GatewayRequestHandlers = {
       context,
       respond,
       uiHints: parsed.uiHints,
-      preparedSecretsSnapshot,
+      submitted: parsed.submitted,
     });
   },
   "config.openFile": async ({ params, respond, context }) => {

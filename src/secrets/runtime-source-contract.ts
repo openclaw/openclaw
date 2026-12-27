@@ -40,7 +40,11 @@ export function hasSameSecretProviderDefinition(
   return configs.every((config) => isDeepStrictEqual(dependency(config), previous));
 }
 
-export function createSshCredentialChangeCheck(snapshot: ConfigFileSnapshot, next: OpenClawConfig) {
+export function createSshCredentialChangeCheck(
+  snapshot: ConfigFileSnapshot,
+  next: OpenClawConfig,
+  execProviderEnvKeys?: ReadonlyMap<string, readonly string[]>,
+) {
   const previous = snapshot.sourceConfig;
   const before = collectConfigRuntimeEnvVars(previous);
   const after = collectConfigRuntimeEnvVars(next);
@@ -51,7 +55,6 @@ export function createSshCredentialChangeCheck(snapshot: ConfigFileSnapshot, nex
       const value = machine?.[field];
       const ref = coerceSecretRef(value, previous.secrets?.defaults);
       if (ref) {
-        const provider = previous.secrets?.providers?.[ref.provider];
         if (
           coerceSecretRef(value, next.secrets?.defaults)?.provider !== ref.provider ||
           !hasSameSecretProviderDefinition(ref, [previous, next])
@@ -61,9 +64,7 @@ export function createSshCredentialChangeCheck(snapshot: ConfigFileSnapshot, nex
         if (ref.source === "env") {
           return changed(ref.id);
         }
-        return (
-          provider?.source === "exec" && "passEnv" in provider && provider.passEnv?.some(changed)
-        );
+        return ref.source === "exec" && execProviderEnvKeys?.get(ref.provider)?.some(changed);
       }
       return (
         typeof value === "string" &&
