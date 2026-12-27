@@ -1,5 +1,3 @@
-// Plain owner of one browser device-code pairing attempt. Polling keeps running in
-// a hidden tab: the person is expected to be in a terminal while this waits.
 import {
   BROWSER_PAIR_ROUTE_PREFIX,
   buildBrowserPairPayload,
@@ -14,7 +12,7 @@ import {
 const BROWSER_PAIR_POLL_INTERVAL_MS = 2_000;
 const BROWSER_PAIR_FETCH_TIMEOUT_MS = 10_000;
 
-export type BrowserPairFailure =
+type BrowserPairFailure =
   | "declined"
   | "expired"
   | "busy"
@@ -22,7 +20,6 @@ export type BrowserPairFailure =
   | "noIdentity"
   | "identityRequired";
 
-/** Issued by the Gateway so the command's code names that Gateway's profile. */
 type BrowserPairCode = { command: string };
 export type BrowserPairState =
   | { kind: "idle" | "cancelled" }
@@ -76,7 +73,6 @@ async function postBrowserPair(params: {
         requestId,
       }),
     });
-    // Keep the timeout through body consumption as well as receipt of the headers.
     // SAFETY: The same Gateway build serves this same-origin reply; unknown statuses take retry/error paths.
     const body = (await response.json()) as BrowserPairReply;
     return { response, body };
@@ -119,7 +115,6 @@ export function createBrowserPairSession(params: {
   };
 
   const poll = async (current: number, active: Attempt): Promise<void> => {
-    // Only the Gateway decides expiry. Approval can extend the original request deadline.
     const result = await postBrowserPair({ ...active, action: "collect" }).catch(() => null);
     if (current !== generation) {
       return;
@@ -138,7 +133,6 @@ export function createBrowserPairSession(params: {
         gatewayUrl: active.gatewayUrl,
       });
       stop();
-      // The login gate owns connection progress and errors from here.
       params.onState({ kind: "idle" });
       params.onApproved(active.gatewayUrl);
       return;
@@ -156,8 +150,6 @@ export function createBrowserPairSession(params: {
     if (!active || cancellationInFlight) {
       return;
     }
-    // Retire in-flight collect before the first await: a late approval must not connect
-    // after Cancel. The server decides whether withdrawal or approval won.
     invalidate();
     const current = generation;
     cancellationInFlight = true;
@@ -229,7 +221,6 @@ export function createBrowserPairSession(params: {
         void poll(generation, attempt);
       }
     },
-    /** Target changes retire this view locally; unlike Cancel, they do not claim withdrawal. */
     retireUnlessTarget: (gatewayUrl: string | undefined) => {
       if (attemptGatewayUrl !== undefined && attemptGatewayUrl !== gatewayUrl) {
         stop();

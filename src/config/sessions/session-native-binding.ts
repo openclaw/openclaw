@@ -10,6 +10,7 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
+import { registrationPublicationScope } from "../../plugin-state/plugin-state-command-lifecycle.js";
 import { beginPluginStatePublication } from "../../plugin-state/plugin-state-publication.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type {
@@ -40,8 +41,6 @@ import type {
 import type { SessionEntry } from "./types.js";
 
 type NativeDeletionCapture = NonNullable<ReturnType<typeof captureNativeSessionWorkerDeletion>>;
-// A may be unknown even without an S binding (ACP's commit-only finalizer).
-// Keep the exact generation and its cleanup custody until the process owner closes.
 const unresolved = resolveGlobalSingleton(
   Symbol.for("openclaw.nativeSessionDeletionOutcomes"),
   () =>
@@ -108,7 +107,6 @@ export function deleteSessionWithNativeBindingsInWorker(
   });
 }
 
-/** Retain the same native generation across a caller's typed compound A operation. */
 export function runSessionNativeBindingWorkerOperation<
   Candidate extends { kind: string; publication?: SessionEntryReplacementPublication },
   Result,
@@ -201,6 +199,9 @@ export function runSessionNativeBindingWorkerOperation<
   const publication = beginPluginStatePublication(
     () => sharedSource.key,
     state.assertPublicationCurrent ?? state.admission.assertCurrent,
+    members.flatMap(({ participant }) =>
+      participant.binding ? [registrationPublicationScope(participant.binding)] : [],
+    ),
   );
   return runSessionEntryWorkerOperation<Candidate, Result>({
     ...params,
@@ -260,7 +261,6 @@ export function runSessionNativeBindingWorkerOperation<
         ) {
           return "not-entered";
         }
-        // Every A/S deletion must pass readiness. A known refusal before its grant has no deletion to undo.
         if (
           !readinessAuthorized &&
           !outcome.ok &&

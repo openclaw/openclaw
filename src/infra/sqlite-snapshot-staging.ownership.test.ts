@@ -32,7 +32,6 @@ it("shares one token process across concurrent and nested async snapshot lifetim
   const cache = path.join(root, "cache");
   const processRecord = path.join(root, "token-processes");
   fs.mkdirSync(cache);
-  // The token child now launches inside its native owner, beyond the host's spawn binding.
   const preloadPath = path.join(root, "token-preload.cjs");
   const preload = `
     const { appendFileSync } = require("node:fs");
@@ -73,7 +72,6 @@ it("shares one token process across concurrent and nested async snapshot lifetim
       expect(tokenPid).toBeGreaterThan(0);
       expect(isPidAlive(tokenPid)).toBe(true);
     } finally {
-      // A rejected allocation must not discard successful siblings' cleanup custody.
       await Promise.allSettled(allocations);
       for (const directory of directories.toReversed()) {
         expect.soft(await removeTempDirectoryAsync(directory), directory).toBe(true);
@@ -106,7 +104,6 @@ it("reconciles a released fresh token without waiting for idle reclamation", () 
     expect(() =>
       openOpenClawStateReadConnection(source, location, undefined, owned.directory),
     ).toThrow("parent retired");
-    // Reconciliation owns payload cleanup after the staging worker has exited.
     expect(fs.existsSync(location)).toBe(false);
   } finally {
     owned.release();
@@ -152,7 +149,6 @@ it("releases snapshot transactions before deferred native close can block parent
         close();
       }
     });
-    // Bun's close_v2 leaves transactions locked while statements await GC.
     vi.spyOn(database, "close").mockImplementation(() => {
       if (!database.isTransaction) {
         close();

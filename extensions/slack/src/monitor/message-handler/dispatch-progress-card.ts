@@ -56,10 +56,6 @@ export function createSlackDraftProgressCardRuntime(params: {
           };
         });
     }
-    // Both conditions are the operator's own statement that this session is
-    // openable: `publicOrigin` is where the Gateway is externally reachable,
-    // and the Control UI is what serves the session route. Installations that
-    // set neither, or that replaced the Control UI, get no dead link.
     if (cfg.gateway?.controlUi?.enabled === false) {
       return [];
     }
@@ -105,7 +101,6 @@ export function createSlackDraftProgressCardRuntime(params: {
     });
   };
 
-  // Blocks carry the card; its fallback text must fit the draft limit or the stream stops.
   const resolveCardText = (blocks: ReturnType<typeof resolvePresentation>) =>
     truncateSlackText(
       buildSlackCompleteBlocksFallbackText(blocks),
@@ -116,7 +111,7 @@ export function createSlackDraftProgressCardRuntime(params: {
     status: Exclude<DraftProgressCardState, "working">,
     options: { snapshot?: ChannelProgressDraftCompositorSnapshot; postIfMissing?: boolean } = {},
   ): Promise<boolean> => {
-    if (!params.draftStream || !params.enabled) {
+    if (!params.draftStream || (!params.enabled && !options.postIfMissing)) {
       return false;
     }
     await params.draftStream.dropDetachedMessages();
@@ -138,8 +133,6 @@ export function createSlackDraftProgressCardRuntime(params: {
     if (!channelId || !messageId) {
       return false;
     }
-    // Nothing left to show (e.g. only a resolved approval): delete here so every
-    // closeout path, including failures without a final reply, drops stale rows.
     if (blocks.length === 0) {
       await params.draftStream.clear();
       finalStatus = terminalStatus;

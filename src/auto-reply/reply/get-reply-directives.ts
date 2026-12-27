@@ -2,27 +2,32 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../../agents/agent-scope.js";
+import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
 import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { listModelAliasCandidates } from "../../agents/model-selection-shared.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
 } from "../../skills/discovery/chat-command-invocation.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
-import { isExplicitCommandTurn } from "../command-turn-context.js";
-import { normalizeCommandBody } from "../commands-registry-normalize.js";
+import {
+  projectChannelCommandText,
+  readChannelCommandSource,
+  sliceChannelCommandSource,
+} from "../command-source.js";
+import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
+import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
+import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
@@ -44,6 +49,7 @@ import {
   parseInlineSessionDirectives,
   resolveReplyDirectiveCommand,
 } from "./directive-handling.parse.js";
+import { createCommandSourceCleanup, type DirectiveRemoval } from "./directive-parsing.js";
 import { applyInlineDirectiveOverrides } from "./get-reply-directives-apply.js";
 import {
   clearExecInlineDirectives,
@@ -52,6 +58,7 @@ import {
 } from "./get-reply-directives-utils.js";
 import { resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
+import { listCommandModelAliases } from "./get-reply-model-aliases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
@@ -66,7 +73,6 @@ import {
   recordReplyPreRunRejection,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import type { TypingController } from "./typing.js";
 
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
@@ -89,6 +95,7 @@ export async function resolveReplyDirectives(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope: Parameters<typeof applyInlineDirectiveOverrides>[0]["sessionScope"];
   conversation: PreparedReplyConversation;
@@ -97,13 +104,11 @@ export async function resolveReplyDirectives(params: {
   resetTriggered: boolean;
   commandAuthorized: boolean;
   defaultProvider: string;
-  /** Undefined when the agent has no configured model. */
   defaultModel: string | undefined;
   primaryProvider?: string;
   primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
-  /** Undefined when nothing configured or selected a model; only inference needs one. */
   model: string | undefined;
   hasResolvedTurnModelOverride?: boolean;
   typing: TypingController;
@@ -121,6 +126,7 @@ export async function resolveReplyDirectives(params: {
     sessionEntry,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey,
     storePath,
     conversation,
     isGroup,
@@ -137,14 +143,10 @@ export async function resolveReplyDirectives(params: {
     skillFilter,
   } = params;
   let { provider, model } = params;
-  const agentEntry = listAgentEntries(cfg).find(
-    (entry) => normalizeAgentId(entry.id) === normalizeAgentId(agentId),
-  );
+  const agentEntry = resolveAgentEntry(cfg, agentId);
   const targetSessionEntry = sessionStore[sessionKey] ?? sessionEntry;
 
   const commandText = sessionCtx.commandText;
-  // Admit slash syntax once from the sender text, before stripping directives.
-  // Keep that decision when projecting raw channel text or parsing chained directives.
   const startsWithSlash = (isGroup ? stripMentions(commandText, ctx, cfg, agentId) : commandText)
     .trimStart()
     .startsWith("/");
@@ -171,28 +173,12 @@ export async function resolveReplyDirectives(params: {
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
-  const commandTextHasSlash = commandText.includes("/");
-  const configuredModelAliases = commandTextHasSlash
-    ? listModelAliasCandidates(cfg, agentId)
-        .map((candidate) => candidate.alias)
-        .filter(Boolean)
-    : [];
-  const hasConfiguredModelAliases = configuredModelAliases.length > 0;
+  const aliases = listCommandModelAliases(cfg, agentId, commandText);
+  const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
+  const isAvailableAlias = (alias: string) =>
+    !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias));
   const hasSkillReferences =
     canInterpretTextDirectives && hasSkillReferenceCandidate(command.commandBodyNormalized);
-  const reservedCommands = new Set<string>();
-  if (hasConfiguredModelAliases) {
-    const { listChatCommands } = await commandsRegistryLoader.load();
-    for (const chatCommand of listChatCommands()) {
-      for (const alias of chatCommand.textAliases) {
-        reservedCommands.add(normalizeLowercaseStringOrEmpty(alias.replace(/^\//, "")));
-      }
-    }
-  }
-
-  const rawAliases = configuredModelAliases.filter(
-    (alias) => !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias)),
-  );
   const skillCommandContext = {
     workspaceDir,
     cfg,
@@ -201,11 +187,9 @@ export async function resolveReplyDirectives(params: {
     sessionKey,
   };
 
-  // Every directive parser requires a whitespace/start slash, including directives
-  // whose removal exposes a model alias. URLs alone do not need skill-name reservation.
   const skillCommands =
     canInterpretTextDirectives &&
-    ((rawAliases.length > 0 && /(?:^|\s)\//u.test(commandText)) || hasSkillReferences)
+    (hasSkillReferences || (/(?:^|\s)\//u.test(commandText) && aliases.some(isAvailableAlias)))
       ? await (
           await skillCommandsLoader.load()
         ).prepareSkillCommandsForWorkspace({
@@ -244,29 +228,36 @@ export async function resolveReplyDirectives(params: {
   const canInterpretMessageDirectives =
     startsWithSlash && canInterpretTextDirectives && !hasExplicitSkillInvocation;
 
-  const configuredAliases = rawAliases.filter(
-    (alias) => !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias)),
-  );
+  const configuredAliases = aliases.filter(isAvailableAlias);
   const commandTurn = ctx.CommandTurn;
-  const commandRegistry =
-    command.isAuthorizedSender &&
-    isExplicitCommandTurn(commandTurn) &&
-    (commandTurn.kind === "native" ? Boolean(commandTurn.commandName) : canInterpretTextDirectives)
-      ? await commandsRegistryLoader.load()
-      : undefined;
-  const explicitDirectiveCommand = resolveReplyDirectiveCommand(
-    commandRegistry
-      ? commandTurn.kind === "native"
-        ? commandRegistry.findCommandByNativeName(commandTurn.commandName ?? "", command.channel, {
-            includeBundledChannelFallback: false,
-          })?.key
-        : commandRegistry.resolveTextCommand(command.commandBodyNormalized, cfg)?.command.key
-      : undefined,
-  );
+  let commandKey: string | undefined;
+  if (commandTurn.kind === "native" && command.isAuthorizedSender && commandTurn.commandName) {
+    commandKey = (await commandsRegistryLoader.load()).findCommandByNativeName(
+      commandTurn.commandName,
+      command.channel,
+      { includeBundledChannelFallback: false },
+    )?.key;
+  } else if (canInterpretTextDirectives && isAuthorizedTextSlashCommandTurn(commandTurn)) {
+    commandKey = (await commandsRegistryLoader.load()).resolveTextCommand(
+      command.commandBodyNormalized,
+      cfg,
+    )?.command.key;
+  }
+  const explicitDirectiveCommand = resolveReplyDirectiveCommand(commandKey);
+  const normalizeDirectiveBody = (text: string) =>
+    normalizeCommandBody(text, { botUsername: ctx.BotUsername, preserveArguments: true });
+  const channelCommandSource = readChannelCommandSource(sessionCtx);
+  const projectedChannelText = channelCommandSource
+    ? normalizeDirectiveBody(projectChannelCommandText(channelCommandSource))
+    : undefined;
+  const directiveInput =
+    commandTurn.kind === "native" && !explicitDirectiveCommand && projectedChannelText !== undefined
+      ? projectedChannelText
+      : commandText;
   const directiveCommandText =
     explicitDirectiveCommand && commandTurn.kind === "text-slash"
-      ? normalizeCommandBody(commandText, { botUsername: ctx.BotUsername, preserveArguments: true })
-      : commandText;
+      ? normalizeDirectiveBody(directiveInput)
+      : directiveInput;
   const agentText =
     sessionCtx.agentText === commandText ? directiveCommandText : sessionCtx.agentText;
   const routingCommand: NonNullable<Parameters<typeof parseInlineSessionDirectives>[1]>["command"] =
@@ -275,27 +266,28 @@ export async function resolveReplyDirectives(params: {
       : undefined;
   let preparedModelCatalog = params.preparedModelCatalog;
   let isKnownInlineModel: ((raw: string) => boolean) | undefined;
-  const parseDirectives = (text: string) =>
+  const parseDirectives = (text: string, onRemove?: DirectiveRemoval) =>
     startsWithSlash
       ? parseInlineSessionDirectives(text, {
           modelAliases: configuredAliases,
           isKnownInlineModel,
           allowStatusDirective: canInterpretMessageDirectives,
           command: routingCommand,
+          onRemove,
         })
       : clearInlineDirectives(text);
-  const cleanStatus = (text: string) =>
-    canInterpretMessageDirectives ? stripInlineStatus(text).cleaned : text;
+  const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
+    canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
   const rawModel = directives.rawModelDirective?.trim();
   if (
     canInterpretMessageDirectives &&
-    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup }) &&
     directives.hasModelDirective &&
     directives.modelDirectiveSource === "model" &&
     rawModel &&
     !rawModel.includes("/") &&
-    !["default", "list", "status"].includes(rawModel.toLowerCase())
+    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
+    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
   ) {
     ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({
       cfg,
@@ -305,47 +297,31 @@ export async function resolveReplyDirectives(params: {
       aliasIndex: params.aliasIndex,
       preparedModelCatalog,
     }));
-    // Qualify before sender projection and reuse the decision when stripping that span.
     directives = parseDirectives(directiveCommandText);
   }
-  const hasInlineStatus = directives.hasStatusDirective && directives.cleaned.trim().length > 0;
-  if (hasInlineStatus) {
+  const inlineStatusRequested =
+    directives.hasStatusDirective && directives.cleaned.trim().length > 0;
+  if (inlineStatusRequested) {
     directives = { ...directives, hasStatusDirective: false };
   }
-  if (
-    isGroup &&
-    ctx.WasMentioned !== true &&
-    directives.hasElevatedDirective &&
-    directives.elevatedLevel !== "off"
-  ) {
-    directives = {
-      ...directives,
-      hasElevatedDirective: false,
-      elevatedLevel: undefined,
-      rawElevatedLevel: undefined,
-    };
-  }
-  if (
-    isGroup &&
-    ctx.WasMentioned !== true &&
-    directives.hasExecDirective &&
-    directives.execSecurity !== "deny"
-  ) {
-    directives = clearExecInlineDirectives(directives);
+  if (isGroup && ctx.WasMentioned !== true) {
+    if (directives.hasElevatedDirective && directives.elevatedLevel !== "off") {
+      directives = {
+        ...directives,
+        hasElevatedDirective: false,
+        elevatedLevel: undefined,
+        rawElevatedLevel: undefined,
+      };
+    }
+    if (directives.hasExecDirective && directives.execSecurity !== "deny") {
+      directives = clearExecInlineDirectives(directives);
+    }
   }
 
   if (
     canInterpretMessageDirectives &&
-    !isDirectiveOnly({
-      directives,
-      cleanedBody: directives.cleaned,
-      ctx,
-      cfg,
-      agentId,
-      isGroup,
-    })
+    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
   ) {
-    // Model browsing and exec placement remain command-only; runtime hints stay on the turn.
     const modelInfo =
       directives.modelDirectiveSource !== "alias" &&
       ["", "list", "status"].includes(directives.rawModelDirective?.trim().toLowerCase() ?? "");
@@ -385,76 +361,101 @@ export async function resolveReplyDirectives(params: {
   } else {
     const cleanedCommand = cleanStatus(directives.cleaned);
     const requestedInlineCommand =
-      canInterpretMessageDirectives &&
-      command.isAuthorizedSender &&
-      !routingCommand &&
-      ctx.CommandSource !== "native"
+      canInterpretMessageDirectives && !routingCommand && ctx.CommandSource !== "native"
         ? extractInlineSimpleCommand(cleanedCommand)
         : null;
     if (
       directiveCommandText !== "" &&
       (cleanedCommand !== directiveCommandText || requestedInlineCommand)
     ) {
-      const preparedCommandSource = ctx.ChannelContext?.chat?.commandSourceText;
-      const preparedSource =
-        typeof preparedCommandSource === "string" ? preparedCommandSource : undefined;
-      // Reset already projected its payload from rawText; otherwise retain the channel's raw source.
-      const fallbackRawText =
-        resetTriggered || agentText === directiveCommandText ? agentText : ctx.rawText;
-      const normalizeSource = (text: string, stripProviderMentions = isGroup) =>
-        normalizeCommandBody(
-          stripProviderMentions ? stripMentions(text, ctx, cfg, agentId) : text,
-          { botUsername: ctx.BotUsername },
-        );
-      const preparedSourceMatches =
-        preparedSource !== undefined &&
-        normalizeSource(preparedSource, true) === directiveCommandText.trim();
-      // A channel may identify its exact sender span after provider rendering. Accept it only when
-      // provider-owned mention stripping reconstructs the same command body; supplemental context
-      // and arbitrary channel metadata must never become a command source.
-      const rawText = preparedSourceMatches ? preparedSource : fallbackRawText;
-      const contentStart = rawText.length - rawText.trimStart().length;
-      const lineEnd = rawText.indexOf("\n", contentStart);
-      const firstLine = lineEnd < 0 ? rawText : rawText.slice(0, lineEnd);
-      // Normalized commands may omit multiline tails. Those bytes remain prompt content.
-      const commandSource =
-        preparedSourceMatches || resetTriggered || rawText.trim() === directiveCommandText.trim()
-          ? rawText
-          : normalizeSource(firstLine) === directiveCommandText.trim()
-            ? firstLine
-            : normalizeSource(rawText) === directiveCommandText.trim()
-              ? rawText
-              : undefined;
-      if (commandSource !== undefined) {
-        const leadingSender =
-          rawText !== "" && (agentText === rawText || agentText.startsWith(`${rawText}\n`));
-        // A directive-only final line owns its newline, never the following content.
-        const source =
-          commandSource +
-          (rawText[commandSource.length] === "\n" ||
-          (leadingSender && agentText[commandSource.length] === "\n")
-            ? "\n"
-            : "");
-        let cleanedSender = cleanStatus(parseDirectives(source).cleaned);
-        const shortcut = requestedInlineCommand ? extractInlineSimpleCommand(cleanedSender) : null;
-        // Normalized aliases may select a command; cleanup still needs the corresponding raw token.
-        if (shortcut && shortcut.command === requestedInlineCommand?.command) {
-          inlineCommand = shortcut.command;
-          cleanedSender = shortcut.cleaned;
+      const nativeBuiltin = routingCommand?.kind === "native";
+      const commandBody = directiveCommandText.trim();
+      const promptStart = agentText.trimStart();
+      const canProject =
+        !promptStart.startsWith(HISTORY_CONTEXT_MARKER) &&
+        !promptStart.startsWith(RECENT_HISTORY_CONTEXT_MARKER);
+      const leadsPrompt = (text: string) =>
+        text !== "" && (agentText === text || agentText.startsWith(`${text}\n`));
+      const cleanSender = (text: string, remove?: DirectiveRemoval) => {
+        const cleaned = cleanStatus(parseDirectives(text, remove).cleaned, remove);
+        if (!requestedInlineCommand) {
+          return cleaned;
         }
-        // Only the whole body or demonstrated leading sender block can be projected.
-        // Non-leading, encoded, and flat-history bodies stay opaque; never search quoted context.
-        if (
-          leadingSender &&
-          !agentText.trimStart().startsWith(HISTORY_CONTEXT_MARKER) &&
-          !agentText.trimStart().startsWith(RECENT_HISTORY_CONTEXT_MARKER)
-        ) {
-          cleanedBody = cleanedSender + agentText.slice(source.length);
+        const shortcut = extractInlineSimpleCommand(cleaned);
+        if (shortcut?.command !== requestedInlineCommand.command) {
+          return cleaned;
         }
-      }
-      if (!agentText && !resetTriggered) {
-        cleanedBody =
-          inlineCommand && requestedInlineCommand ? requestedInlineCommand.cleaned : cleanedCommand;
+        inlineCommand = shortcut.command;
+        if (remove) {
+          extractInlineSimpleCommand(cleaned, remove);
+        }
+        return shortcut.cleaned;
+      };
+      const mappedSource =
+        channelCommandSource &&
+        (projectedChannelText?.trim() === commandBody ||
+          (nativeBuiltin &&
+            normalizeDirectiveBody(channelCommandSource.text).trim() === commandBody))
+          ? resetTriggered && channelCommandSource.text.endsWith(agentText)
+            ? sliceChannelCommandSource(
+                channelCommandSource,
+                channelCommandSource.text.length - agentText.length,
+              )
+            : channelCommandSource
+          : undefined;
+      if (mappedSource && canProject && leadsPrompt(mappedSource.text)) {
+        const cleanup = createCommandSourceCleanup(mappedSource, {
+          targetRange: resolveCommandTargetRange(
+            nativeBuiltin ? mappedSource.text : projectChannelCommandText(mappedSource),
+            { botUsername: ctx.BotUsername },
+          ),
+          includeLabels: nativeBuiltin,
+        });
+        cleanSender(cleanup.text, cleanup.remove);
+        cleanedBody = cleanup.finish() + agentText.slice(mappedSource.text.length);
+      } else if (!channelCommandSource || nativeBuiltin) {
+        const preparedSource = ctx.ChannelContext?.chat?.commandSourceText;
+        const fallbackRawText =
+          resetTriggered || agentText === directiveCommandText ? agentText : ctx.rawText;
+        const normalizeSource = (text: string, stripProviderMentions = isGroup) =>
+          normalizeCommandBody(
+            stripProviderMentions ? stripMentions(text, ctx, cfg, agentId) : text,
+            { botUsername: ctx.BotUsername },
+          );
+        const preparedSourceMatches =
+          typeof preparedSource === "string" &&
+          normalizeSource(preparedSource, true) === commandBody;
+        const rawText = preparedSourceMatches ? preparedSource : fallbackRawText;
+        const contentStart = rawText.length - rawText.trimStart().length;
+        const lineEnd = rawText.indexOf("\n", contentStart);
+        const firstLine = lineEnd < 0 ? rawText : rawText.slice(0, lineEnd);
+        const commandSource =
+          preparedSourceMatches || resetTriggered || rawText.trim() === commandBody
+            ? rawText
+            : normalizeSource(firstLine) === commandBody
+              ? firstLine
+              : lineEnd >= 0 && normalizeSource(rawText) === commandBody
+                ? rawText
+                : undefined;
+        if (commandSource !== undefined) {
+          const leadingSender = leadsPrompt(rawText);
+          const source =
+            commandSource +
+            (rawText[commandSource.length] === "\n" ||
+            (leadingSender && agentText[commandSource.length] === "\n")
+              ? "\n"
+              : "");
+          const cleanedSender = cleanSender(source);
+          if (leadingSender && canProject) {
+            cleanedBody = cleanedSender + agentText.slice(source.length);
+          }
+        }
+        if (!agentText && !resetTriggered) {
+          cleanedBody =
+            inlineCommand && requestedInlineCommand
+              ? requestedInlineCommand.cleaned
+              : cleanedCommand;
+        }
       }
     }
   }
@@ -479,14 +480,15 @@ export async function resolveReplyDirectives(params: {
   if (directives.hasElevatedDirective && (!elevatedEnabled || !elevatedAllowed)) {
     typing.cleanup();
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "session-directive-rejected");
-    const policySessionKey = resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey });
     const runtimeSandboxed = (
       await resolveSandboxRuntimeStatusAsync({
         cfg,
         agentId,
         sessionKey,
-        classificationSessionKey: policySessionKey,
-        ...(policySessionKey === sessionKey ? { preparedSessionEntry: targetSessionEntry } : {}),
+        classificationSessionKey: runtimePolicySessionKey,
+        ...(runtimePolicySessionKey === sessionKey
+          ? { preparedSessionEntry: targetSessionEntry }
+          : {}),
       })
     ).sandboxed;
     return {
@@ -508,7 +510,7 @@ export async function resolveReplyDirectives(params: {
   const defaultActivation = defaultGroupActivation(requireMention);
   const sessionThinkLevel = directives.clearThinkLevel
     ? undefined
-    : (targetSessionEntry?.thinkingLevel as ThinkLevel | undefined);
+    : (targetSessionEntry.thinkingLevel as ThinkLevel | undefined);
   const thinkingLevelOverride = normalizeThinkLevel(opts?.thinkingLevelOverride);
   const configuredThinkingDefault =
     normalizeThinkLevel(agentEntry?.thinkingDefault) ??
@@ -517,7 +519,7 @@ export async function resolveReplyDirectives(params: {
 
   const resolvedVerboseLevel =
     directives.verboseLevel ??
-    (targetSessionEntry?.verboseLevel as VerboseLevel | undefined) ??
+    (targetSessionEntry.verboseLevel as VerboseLevel | undefined) ??
     agentEntry?.verboseDefault ??
     agentCfg?.verboseDefault;
   const configuredReasoningDefault = agentEntry?.reasoningDefault ?? agentCfg?.reasoningDefault;
@@ -525,26 +527,19 @@ export async function resolveReplyDirectives(params: {
     command.isAuthorizedSender ||
     command.senderIsOwner ||
     (Array.isArray(ctx.GatewayClientScopes) && ctx.GatewayClientScopes.includes("operator.admin"));
-  const rawSessionReasoningLevel = targetSessionEntry?.reasoningLevel as
-    | ReasoningLevel
-    | null
-    | undefined;
-  const sessionReasoningLevel = canUseReasoningState ? rawSessionReasoningLevel : undefined;
-  const blockedSessionReasoningLevel = rawSessionReasoningLevel != null && !canUseReasoningState;
+  const sessionReasoningLevel = targetSessionEntry.reasoningLevel as ReasoningLevel | undefined;
   const resolvedReasoningLevel: ReasoningLevel =
-    !canUseReasoningState && directives.reasoningLevel === undefined
-      ? "off"
-      : (directives.reasoningLevel ?? sessionReasoningLevel ?? configuredReasoningDefault ?? "off");
+    directives.reasoningLevel ??
+    (canUseReasoningState ? (sessionReasoningLevel ?? configuredReasoningDefault ?? "off") : "off");
   const resolvedElevatedLevel = elevatedAllowed
     ? (directives.elevatedLevel ??
-      (targetSessionEntry?.elevatedLevel as ElevatedLevel | undefined) ??
+      (targetSessionEntry.elevatedLevel as ElevatedLevel | undefined) ??
       agentCfg?.elevatedDefault ??
       "on")
     : "off";
   const blockStreamingEnabled =
     opts?.disableBlockStreaming === false ||
     (opts?.disableBlockStreaming !== true && agentCfg?.blockStreamingDefault === "on");
-  // Off-mode text blocks are suppressed by delivery; keep captions until media is parsed.
   const resolvedBlockStreamingBreak: "text_end" | "message_end" =
     !blockStreamingEnabled || agentCfg?.blockStreamingBreak === "message_end"
       ? "message_end"
@@ -567,7 +562,7 @@ export async function resolveReplyDirectives(params: {
       sessionStore,
       sessionKey,
       parentSessionKey:
-        targetSessionEntry?.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
+        targetSessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
       storePath,
       defaultProvider,
       defaultModel,
@@ -609,8 +604,6 @@ export async function resolveReplyDirectives(params: {
     ["status", "list"].includes(normalizeLowercaseStringOrEmpty(directives.rawModelDirective));
   const effectiveModelDirective = isModelInfoDirective ? undefined : directives.rawModelDirective;
 
-  const inlineStatusRequested = hasInlineStatus && canInterpretMessageDirectives;
-
   const applyResult = await applyInlineDirectiveOverrides({
     ...params,
     abortSignal: opts?.abortSignal,
@@ -644,28 +637,20 @@ export async function resolveReplyDirectives(params: {
         provider,
         modelId: model,
         agentId,
-        sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }),
+        sessionKey: runtimePolicySessionKey,
         sessionEntry: targetSessionEntry,
       })
     : undefined;
   const thinkingExplicitlySet =
-    thinkingLevelOverride !== undefined ||
-    directives.thinkLevel !== undefined ||
-    sessionThinkLevel !== undefined ||
+    resolvedThinkLevel !== undefined ||
     configuredThinkingDefault !== undefined ||
     modelState.hasConfiguredThinkingDefault === true;
 
-  // When neither directive nor session nor agent set reasoning, default to model capability
-  // (e.g. OpenRouter with reasoning: true). Skip model default when thinking is active
-  // or when thinking was explicitly disabled.
-  const hasAgentReasoningDefault =
-    agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null;
   const reasoningExplicitlySet =
     directives.reasoningLevel !== undefined ||
     unauthorizedReasoningDirectiveAttempt ||
-    blockedSessionReasoningLevel ||
     sessionReasoningLevel != null ||
-    hasAgentReasoningDefault;
+    configuredReasoningDefault != null;
   const { directiveAck, perMessageQueueMode, perMessageQueueOptions } = applyResult;
   const resolvedFastModeState = resolveFastModeState({
     cfg,
@@ -673,13 +658,11 @@ export async function resolveReplyDirectives(params: {
     model,
     agentId,
     sessionEntry: directives.clearFastMode ? undefined : targetSessionEntry,
+    sessionModel: resolveSessionSpeedModelRef(cfg, targetSessionEntry, agentId),
   });
-  const resolvedFastMode =
-    opts?.fastModeOverride ?? directives.fastMode ?? resolvedFastModeState.mode;
+  const fastModeOverride = opts?.fastModeOverride ?? directives.fastMode;
   const resolvedFastModeAutoOnSeconds =
     opts?.fastModeAutoOnSecondsOverride ?? resolvedFastModeState.fastAutoOnSeconds;
-  const resolvedFastModeOverride =
-    opts?.fastModeOverride !== undefined || directives.fastMode !== undefined;
   const resolvedFastModeAutoOnSecondsOverride = opts?.fastModeAutoOnSecondsOverride !== undefined;
   const execOverrides = resolveReplyExecOverrides({
     directives,
@@ -715,9 +698,9 @@ export async function resolveReplyDirectives(params: {
           reasoningExplicit: reasoningExplicitlySet,
         },
       }),
-      resolvedFastMode,
+      resolvedFastMode: fastModeOverride ?? resolvedFastModeState.mode,
       resolvedFastModeAutoOnSeconds,
-      resolvedFastModeOverride,
+      resolvedFastModeOverride: fastModeOverride !== undefined,
       resolvedFastModeAutoOnSecondsOverride,
       resolvedVerboseLevel,
       resolvedElevatedLevel,

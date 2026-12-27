@@ -58,7 +58,7 @@ serveWorkerTasks<ClientCredentialWorkerResult, ClientCredentialWorkerInput>(
             };
           }
           const result = runClientCredentialOperation(env, input.operation, {
-            readOnly: !isClientCredentialMutation(input.operation),
+            inspect: !isClientCredentialMutation(input.operation),
             beforeCommit,
           });
           return { kind: "result", result };

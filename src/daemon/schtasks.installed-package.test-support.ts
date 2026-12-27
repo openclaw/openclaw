@@ -83,7 +83,6 @@ export function parseInstalledPreview(output: string, installRoot: string) {
   return value;
 }
 
-// Registry provenance is distinct from the candidate's Package Acceptance artifact.
 const publishedWindowsBaselines = [
   {
     version: "2026.9.3",
@@ -114,7 +113,6 @@ const inputSchema = installedPackageSchema.extend({
 });
 type Input = z.infer<typeof inputSchema>;
 export const keys = ["fresh", "2026.9.3", "2026.9.4"] as const;
-// Aggregate serial fixture phases, including the complete published updater's stage sequence.
 const installedCellBodyTimeoutMs = {
   fresh: 360_000,
   "2026.9.3": 1_080_000,
@@ -133,7 +131,6 @@ export function createInstalledProgressRecorder(params: {
   let progressFailure: Error | undefined;
   return async (phase: string, error?: Error) => {
     progressFailure = error ?? progressFailure;
-    // Persist settled commands and the original error before native cleanup can be interrupted.
     await writeJson(path.join(rootDir, "commands.json"), commands);
     await writeJson(proofPath, {
       result: progressFailure ? "failed" : "in-progress",
@@ -154,7 +151,6 @@ export function createInstalledProgressRecorder(params: {
       elapsedMs: performance.now() - progressStarted,
       recordedAt: new Date().toISOString(),
     });
-    // Only fixed labels reach stdout; command arguments and diagnostics stay in the proof.
     const labels: [boolean, string][] = [
       [phase.startsWith("command:"), "command-result"],
       [phase === "published-update:completed-step", "update-step-completed"],
@@ -358,7 +354,6 @@ export async function recordCapacityBoundary(
 }
 export function requiredCellSpace(key: (typeof keys)[number]) {
   const gib = 1024 ** 3;
-  // Planning allowances, not measurements or claimed upper bounds for package scripts.
   const forecast = {
     installedPrefixes: (key === "fresh" ? 6 : 12) * gib,
     preparationScratch: 4 * gib,
@@ -451,7 +446,6 @@ async function verifyPackage(installRoot: string, version: string, commit: strin
   return hashInstall(installRoot);
 }
 
-// Preparation is a separate existing-job step: no Scheduler mutation or product CLI here.
 async function prepareInstalledLifecycle(inputPath: string) {
   const key = z.enum(keys).parse(process.env.CI_WINDOWS_SCHTASKS_INSTALLED_CELL);
   const input = await readInput(inputPath);
@@ -561,7 +555,6 @@ async function prepareInstalledLifecycle(inputPath: string) {
   }
 }
 
-// The workflow invokes this only after native cleanup and a successful immutable proof upload.
 async function retireInstalledLifecycle(inputPath: string) {
   const key = z.enum(keys).parse(process.env.CI_WINDOWS_SCHTASKS_INSTALLED_CELL);
   const input = await readInput(inputPath);

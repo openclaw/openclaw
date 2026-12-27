@@ -30,8 +30,9 @@ export function createGatewayLifecycleContext(
   service: Pick<GatewayService, "readRuntime">,
   { command, env, config }: GatewayLifecycleFacts,
 ): GatewayLifecycleContext {
-  const port = parseTcpPortFromArgs(command?.programArguments) ?? resolveGatewayPort(config, env);
-  // Observation must not reacquire database custody after the native handoff.
+  const port =
+    (command?.foreignServiceAccount ? null : parseTcpPortFromArgs(command?.programArguments)) ??
+    resolveGatewayPort(config, env);
   const commandInspection = command
     ? ({ kind: "present", command } as const)
     : ({ kind: "absent" } as const);
@@ -75,12 +76,11 @@ export async function resolveGatewayConfigPorts() {
   };
 }
 
-// The detached update helper imports this through the stable daemon CLI entry.
-// Native manager acceptance alone never proves that a restored Gateway is ready.
 export async function waitForGatewayUpdateRecovery(
   expectedVersion: string,
   expectedBuildId?: string,
   timeoutMs?: number,
+  requireHealthRpc?: boolean,
 ) {
   if (!expectedVersion?.trim()) {
     throw new Error("Recovery Gateway version is unavailable.");
@@ -98,11 +98,10 @@ export async function waitForGatewayUpdateRecovery(
     expectedBuildId,
     timeoutMs,
     requireRunningService: true,
+    requireHealthRpc,
   });
 }
 
-// The helper keeps running while Doctor and database rollback take native exclusion.
-// An idle WAL reader retained by its state-read worker would hold their shared lock.
 async function releasingHelperStateReaders<T>(check: () => Promise<T>): Promise<T> {
   let outcome: { value: T } | { error: unknown };
   try {
@@ -127,7 +126,6 @@ async function releasingHelperStateReaders<T>(check: () => Promise<T>): Promise<
   return outcome.value;
 }
 
-// The helper rechecks external chat authority at update admission and activation.
 export async function isManagedUpdateRequesterOwner(requester: UpdateRequester) {
   return await releasingHelperStateReaders(async () =>
     (await createManagedUpdateRequesterAuthority(requester)).isCurrent(),

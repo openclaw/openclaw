@@ -1,5 +1,3 @@
-// Settlement only for durable copy-and-swap plans written by shipped releases.
-// New upgrades never create a work tree or a plan.
 import fs from "node:fs";
 import path from "node:path";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
@@ -16,37 +14,17 @@ type UpgradeOp = {
 
 type UpgradePlan = { appVersion: string; ops: UpgradeOp[] };
 
-const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
-
 function fsyncPath(pathname: string, directory = false): void {
   let fd: number | undefined;
   try {
     fd = fs.openSync(pathname, directory ? "r" : "r+");
     fs.fsyncSync(fd);
   } catch (error) {
-    // Windows cannot open directories for fsync; the rename is still durable there.
     // SAFETY: node:fs throws Error instances; only optional fields are read.
     const code = (error as NodeJS.ErrnoException).code;
     if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
       throw error;
     }
-  } finally {
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-    }
-  }
-}
-
-function isSqliteFile(pathname: string): boolean {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(pathname, "r");
-    const header = Buffer.alloc(SQLITE_HEADER.length);
-    return (
-      fs.readSync(fd, header, 0, header.length, 0) === header.length && header.equals(SQLITE_HEADER)
-    );
-  } catch {
-    return false;
   } finally {
     if (fd !== undefined) {
       fs.closeSync(fd);
@@ -84,12 +62,10 @@ function preserve(live: string, preserved: string): void {
   if (stat.isSymbolicLink()) {
     fs.symlinkSync(fs.readlinkSync(live), preserved);
   } else {
-    // A hard link keeps the old bytes under the preserved name without a copy.
     fs.linkSync(live, preserved);
   }
 }
 
-/** Create missing live parents with the modes the chain gave them in the shadow, not the umask. */
 function mkdirLike(live: string, shadow: string): void {
   if (fs.existsSync(live)) {
     return;
@@ -99,23 +75,18 @@ function mkdirLike(live: string, shadow: string): void {
   fs.chmodSync(live, fs.statSync(shadow).mode & 0o7777);
 }
 
-/** The shipped idempotent applyPlan; only an already durable plan can reach it. */
 function applyPlan(plan: UpgradePlan): void {
   const directories = new Set<string>();
-  // Retire old companions before any database name changes owner.
   const ordered = [
     ...plan.ops.filter((op) => op.kind === "remove"),
     ...plan.ops.filter((op) => op.kind !== "remove"),
   ];
   for (const op of ordered) {
     directories.add(path.dirname(op.live));
-    if (op.next && isSqliteFile(op.next)) {
-      // Native close retains admission's identity descriptor. Windows cannot
-      // replace either file until the joined swap owner releases that custody.
+    if (op.next && fs.existsSync(op.next)) {
       retireSqliteDatabaseAdmissionForPath(op.live);
       retireSqliteDatabaseAdmissionForPath(op.next);
     }
-    // Shared-memory and seal files are rebuilt on open; they carry no data.
     if (op.kind !== "add" && !/-shm$|\.seal$/u.test(op.live)) {
       preserve(op.live, `${op.live}.pre-${plan.appVersion}`);
     }
@@ -137,7 +108,6 @@ function retainAppliedPlan(stateDir: string, plan: UpgradePlan): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-/** Finish prior durable intent before config guards or SQL-based owner inspection. */
 export async function replayInterruptedStateUpgrade(
   env: NodeJS.ProcessEnv,
   stateDir: string,
@@ -153,8 +123,6 @@ export async function replayInterruptedStateUpgrade(
   if (!workDirs.some((dir) => readPlan(dir))) {
     return;
   }
-  // The old physical/config-only owner does not inspect a tree whose WAL may
-  // already be retired. Ordinary maintenance may inspect SQL only after settlement.
   const lock = await acquireGatewayLock({ env, databaseAccess: "none", allowInTests: true });
   try {
     await lock?.run(async () => {
@@ -167,7 +135,6 @@ export async function replayInterruptedStateUpgrade(
         }
         lock.assertCurrent();
         applyPlan(plan);
-        // Historical inference-account repair still uses the original shadow root.
         retainAppliedPlan(stateDir, plan);
         fs.rmSync(dir, { recursive: true, force: true });
         log.info(`Finished an interrupted state upgrade to ${plan.appVersion}.`);

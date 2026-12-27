@@ -1,20 +1,25 @@
 import type { HumanMention } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
+import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import {
   persistSessionTranscriptTurn,
   type SessionTranscriptTurnPersistOptions,
 } from "../../config/sessions/session-accessor.js";
 import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
-import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   projectAssistantDisplayContent,
   retainAssistantModelContent,
 } from "../../shared/assistant-display-content.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { ChatAbortOrigin } from "./chat-aborted-partial.js";
 
 type AppendMessageArg = Parameters<SessionManager["appendMessage"]>[0];
@@ -23,14 +28,12 @@ export type GatewayInjectedTranscriptAppendResult = {
   ok: boolean;
   messageId?: string;
   message?: Record<string, unknown>;
-  /** Set when the idempotency key matched an existing transcript message. */
   replayed?: true;
-  /** Set when the commit predicate declined the append; not an error. */
+  commandConflict?: true;
   skipped?: boolean;
   error?: string;
 };
 
-/** Hash marker used to dedupe companion TTS text/audio supplements. */
 export type GatewayInjectedTtsSupplementMarker = {
   textSha256: string;
 };
@@ -41,8 +44,6 @@ function resolveInjectedAssistantContent(params: {
   content?: Array<Record<string, unknown>>;
 }): Array<Record<string, unknown>> {
   const labelPrefix = params.label ? `[${params.label}]\n\n` : "";
-  // Preserve rich content arrays when callers already prepared media blocks;
-  // only the first text block is rewritten so block ordering stays intact.
   if (params.content && params.content.length > 0) {
     if (!labelPrefix) {
       return params.content;
@@ -56,39 +57,41 @@ function resolveInjectedAssistantContent(params: {
   return [{ type: "text", text: `${labelPrefix}${params.message}` }];
 }
 
-/** Append a gateway-authored assistant message while preserving transcript parent links. */
-export async function appendInjectedAssistantMessageToTranscript(params: {
+type InjectedTranscriptAppendOptions = Pick<
+  SessionTranscriptTurnPersistOptions,
+  | "assertCurrent"
+  | "config"
+  | "expectedSessionId"
+  | "expectedLifecycleRevision"
+  | "onMessageCommitted"
+> & {
   storePath: string | undefined;
   sessionId: string;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
   sessionKey: string;
   agentId?: string;
   message: string;
+  displayMessage?: string;
   label?: string;
-  /** When set, used as the assistant `content` array (e.g. text + embedded audio blocks). */
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
+  commandRunId?: string;
   stopReason?: "stop" | "aborted";
-  /** Metadata persisted on gateway-injected assistant messages that mark a stopped run. */
   abortMeta?: {
     aborted: true;
     origin: ChatAbortOrigin;
     runId: string;
-    /** The registered native producer has finished its canonical transcript writes. */
     producerSettled?: true;
   };
   ttsSupplement?: GatewayInjectedTtsSupplementMarker;
   contextFreeCommand?: true;
-  /** Trusted Gateway selections bound to UTF-16 offsets in `message`; never client input. */
   humanMentions?: readonly HumanMention[];
-  /** Host-authored text kept as written; model-output delivery directives are not parsed. */
+  notificationHash?: string;
   literal?: true;
-  /** Caller authority rechecked at the durable transcript commit. */
-  assertCurrent?: () => void;
-  config?: OpenClawConfig;
-  onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
-}): Promise<GatewayInjectedTranscriptAppendResult> {
+};
+
+export async function appendInjectedAssistantMessageToTranscript(
+  params: InjectedTranscriptAppendOptions,
+): Promise<GatewayInjectedTranscriptAppendResult> {
   if (!params.sessionKey.trim() || !params.sessionId.trim() || !params.storePath) {
     return { ok: false, error: "transcript identity not resolved" };
   }
@@ -110,10 +113,10 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     params.humanMentions?.length &&
     (displayContent.length !== 1 || first?.type !== "text" || first.text !== params.message)
   ) {
-    // Mention offsets are bound to the exact displayed bytes.
     return { ok: false, error: "mentioned message text must be plain displayed text" };
   }
   const openclawMeta = {
+    ...(params.notificationHash ? { notificationHash: params.notificationHash } : {}),
     ...(params.contextFreeCommand === true ? { contextFreeCommand: true } : {}),
     ...(params.humanMentions?.length
       ? { humanMentions: params.humanMentions.map((mention) => ({ ...mention })) }
@@ -121,11 +124,22 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   };
   const messageBody: AppendMessageArg & Record<string, unknown> = {
     role: "assistant",
-    content: retainAssistantModelContent(displayContent),
-    [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
+    content: params.abortMeta
+      ? [
+          ...retainAssistantModelContent(displayContent),
+          { type: "text", text: STOPPED_PARTIAL_MODEL_TAG },
+        ]
+      : retainAssistantModelContent(displayContent),
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]:
+      params.displayMessage === undefined
+        ? displayContent
+        : params.displayMessage
+          ? applyAssistantDeliveryDirectives({
+              role: "assistant",
+              content: [{ type: "text", text: params.displayMessage }],
+            }).content
+          : [],
     timestamp: now,
-    // Runtime projections retain their terminal state; host-authored partials
-    // keep their replayable default and carry cancellation in openclawAbort.
     stopReason: params.stopReason ?? "stop",
     usage: {
       ...makeZeroUsageSnapshot(),
@@ -136,7 +150,6 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
           }
         : {}),
     },
-    // Make these explicit so downstream tooling never treats this as model output.
     api: "openai-responses",
     provider: "openclaw",
     model: "gateway-injected",
@@ -164,14 +177,15 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     sessionKey: params.sessionKey,
     ...(params.agentId ? { agentId: params.agentId } : {}),
   };
+  const { config, expectedLifecycleRevision } = params;
   try {
     if (params.abortMeta?.producerSettled) {
       const result = await appendAbortedSessionTranscriptPartial(scope, {
         runId: params.abortMeta.runId,
         message: messageBody,
-        expectedLifecycleRevision: params.expectedLifecycleRevision,
+        expectedLifecycleRevision,
         now,
-        config: params.config,
+        config,
       });
       if (!result.ok) {
         return { ok: false, error: result.error.code };
@@ -186,18 +200,41 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         message: projectAssistantDisplayContent(append.message),
       };
     }
+    const commandMessage = params.commandRunId
+      ? attachSessionTranscriptRunId(messageBody, params.commandRunId)
+      : undefined;
+    let commandConflict = false;
     const turn = await persistSessionTranscriptTurn(scope, {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
-      expectedLifecycleRevision: params.expectedLifecycleRevision,
+      expectedLifecycleRevision,
       updateMode: "inline",
-      onMessageCommitted: params.onMessageCommitted,
+      onMessageCommitted: commandMessage
+        ? (receipt, accept, committed) => {
+            if (!receipt.appended) {
+              const legacy =
+                params.idempotencyKey === params.commandRunId &&
+                !readSessionTranscriptRunId(receipt.message);
+              const candidate = sanitizeTranscriptMessage(legacy ? messageBody : commandMessage);
+              if (!messagesMatchForIdempotentReplay(receipt.message, candidate)) {
+                commandConflict = true;
+                return;
+              }
+            }
+            params.onMessageCommitted?.(receipt, accept, committed);
+          }
+        : params.onMessageCommitted,
       ...(params.abortMeta ? { runId: params.abortMeta.runId } : {}),
       touchSessionEntry: true,
-      ...(params.config ? { config: params.config } : {}),
+      ...(config ? { config } : {}),
       messages: [
         {
-          message: messageBody,
+          ...(params.notificationHash || commandMessage
+            ? {
+                message: { role: "assistant", idempotencyKey: params.idempotencyKey },
+                preparation: { prepareMessage: async () => commandMessage ?? messageBody },
+              }
+            : { message: messageBody }),
           idempotencyLookup: "scan-assistant",
           ...(params.abortMeta
             ? {
@@ -213,12 +250,18 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         },
       ],
     });
+    if (commandConflict) {
+      return {
+        ok: false,
+        commandConflict: true,
+        error: "Command reply conflicts with the admitted message.",
+      };
+    }
     if (turn.rejectedReason) {
       return { ok: false, error: turn.rejectedReason };
     }
     const appended = turn.messages[0];
     if (!appended) {
-      // A declined predicate is a decision, not a failure: no row was wanted.
       if (turn.predicateSkipped) {
         return { ok: true, skipped: true };
       }

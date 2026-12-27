@@ -82,6 +82,7 @@ export function pluginLifecycleError(
       ? {
           ...installDetails,
           ...refusal,
+          ...(failure.retryActivation ? { retryActivation: true } : {}),
           ...(failure.runtime ? { runtime: failure.runtime } : {}),
           ...(failure.persistence ? { persistence: failure.persistence } : {}),
           ...(failure.runtimeAttempt ? { runtimeAttempt: failure.runtimeAttempt } : {}),

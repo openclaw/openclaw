@@ -46,7 +46,6 @@ beforeEach(() => {
   resetServerUiPrefsSync();
   patchSettings({ gatewayUrl: scope });
   applyServerUiPrefs({}, { scope, profileId, onApplied: vi.fn() });
-  // Reuse one admitted physical store, including real foreign keys and publication identity.
   database = stateDb.openOpenClawStateDatabase(options).db;
   database.exec("DELETE FROM user_preferences; DELETE FROM user_background_images;");
   hooks = {};
@@ -155,7 +154,6 @@ it("does not auto-rebase a conflict over an atomic upload, then uses the refresh
     expect(request).toHaveBeenCalledWith("users.prefs.set", update(none, null)),
   );
   const uploaded = selectBackgroundSource({ kind: "custom", assetId: "uploaded-elsewhere" });
-  // Model the other connection's already-authorized atomic asset/preference commit.
   database.exec("BEGIN");
   backgrounds.writeUserBackgroundImage(database, {
     profile_id: profileId,

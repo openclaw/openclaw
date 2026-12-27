@@ -92,8 +92,6 @@ export function normalizeOllamaToolSchema(
   ) {
     normalized.type = inferOllamaSchemaType(normalized) ?? (isRoot ? "object" : "string");
   }
-  // Keep the root fallback, but do not turn nested implicit open objects into
-  // empty property maps: Ollama then generates empty arguments.
   const isFreeFormObject =
     (normalized.additionalProperties !== false &&
       (!isRoot || "additionalProperties" in normalized)) ||

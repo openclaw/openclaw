@@ -75,6 +75,7 @@ describe("session sharing sandbox requirements", () => {
         for (const [sessionId, id, sandbox] of [
           ["maintainer-host-session", maintainerId, undefined],
           ["guest-sandbox-session", guestId, "required"],
+          ["main", maintainerId, undefined],
         ] as const) {
           await upsertSessionEntryCore(
             { agentId: "main", sessionKey: `agent:main:${sessionId}` },
@@ -131,6 +132,26 @@ describe("session sharing sandbox requirements", () => {
             message: expect.stringMatching(/sandbox/i),
           });
         }
+        for (const [client, refused] of [
+          [guest, true],
+          [maintainer, false],
+        ] as const) {
+          const keyless = await resolveSessionMutationAuthorizationAsync({
+            client,
+            method: "wake",
+            context,
+            requestParams: { mode: "now", text: "run id" },
+          });
+          authorizations.defer(() => keyless.authorization?.release?.());
+          if (refused) {
+            expect(keyless.error).toMatchObject({
+              code: "FORBIDDEN",
+              message: expect.stringMatching(/sandbox/i),
+            });
+          } else {
+            expect(keyless.error).toBeNull();
+          }
+        }
         expect((await authorize(guest, "sessions.patch")).error).toBeNull();
 
         for (const participant of [guest, maintainer]) {
@@ -150,7 +171,6 @@ describe("session sharing sandbox requirements", () => {
           getRuntimeConfig: () => ({}),
         } as GatewayRequestContext);
         if (member) {
-          // Without a profile role policy, the member cannot discover or run this session.
           expect(unscoped.error).toEqual({
             code: "INVALID_REQUEST",
             message: `Session "${hostSessionKey}" was not found.`,

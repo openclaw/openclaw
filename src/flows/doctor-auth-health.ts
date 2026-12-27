@@ -9,7 +9,6 @@ import type { HealthFinding } from "./health-checks.js";
 
 export async function runAuthProfileMigration(ctx: DoctorHealthFlowContext): Promise<void> {
   ctx.authProfileHealthReady = false;
-  // Auth repair depends on the shared-store owner; its receipt records the held-store guidance.
   const sharedAuth = ctx.configResult.stateMigrationStepReceipts?.find(
     (receipt) => receipt.id === "shared-auth-store",
   );

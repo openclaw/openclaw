@@ -35,7 +35,6 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
     { connection: connection! },
   );
   const fail = (error: Error) => Object.values(events).forEach((event) => event.reject(error));
-  // Some events intentionally remain unobserved in the other scenario.
   for (const event of Object.values(events)) {
     void event.promise.catch(() => {});
   }
@@ -91,7 +90,6 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     const schema = `${prefix}_${storeId.replaceAll("-", "")}`;
     const databasePath = path.join(directories.make("postgres-locks-"), "anchor.sqlite");
     const anchor = openNodeSqliteDatabase(databasePath);
-    // Final close revokes the shared admission; retain its owner until the workers exit.
     anchors.push(anchor);
     anchor.exec("CREATE TABLE anchor (id TEXT)");
     await admin.query(`CREATE SCHEMA "${schema}"; CREATE TABLE "${schema}".events (id TEXT)`);
@@ -116,7 +114,6 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     writer.release(0);
     await admin.query("COMMIT");
     await writer.wait("statement");
-    // This is a live lock check while the actual statement callback is gated, not a timing guess.
     expect(await lockIsFree(identity.key)).toBe(false);
     writer.release(2);
     const committed = await writer.wait("done");
@@ -139,7 +136,6 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     first.release(0);
     await first.wait("admission");
     const freeDuringAdmission = await lockIsFree(identity.key);
-    // Old order holds the lock here. Drain it before asserting, rather than hanging on the cycle.
     if (!freeDuringAdmission) {
       first.release(1);
     }

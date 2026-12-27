@@ -7,12 +7,9 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
-const fixture = createManagerIndexFixture({
-  getMemorySearchManager,
-  closeAllMemorySearchManagers,
-});
+const fixture = createManagerIndexFixture(memoryIndex);
 const {
   provider: providerFixture,
   createConfig: createCfg,

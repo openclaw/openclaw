@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 
-// Python's macOS monotonic clock is system-wide; Node's performance clock starts
-// at each process. Re-sample the original job clock instead of resetting it.
 export class NativeCiBudget {
   readonly workEnd: number;
   readonly cleanupEnd: number;

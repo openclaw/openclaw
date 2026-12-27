@@ -50,7 +50,6 @@ export function readSessionsToolPatch(params: Record<string, unknown>): Sessions
     if (value !== null && typeof value !== "string") {
       throw new ToolInputError(`${field} must be a string`);
     }
-    // The Gateway owns the persisted/wire spelling; agent tools use sidebar groups.
     patch[field === "group" ? "category" : field] = value?.trim() || null;
   }
   if (params.attention !== undefined) {
@@ -199,7 +198,6 @@ export async function runSessionsToolPatchMany(params: {
       ? { warning: "Patch failed indexes separately for any omitted error details." }
       : {}),
   };
-  // Index arrays account for every input even when individual diagnostics exhaust the budget.
   for (const index of failed) {
     const error = failures.get(index)!;
     const prefix = truncateUtf8Prefix(error, 512);

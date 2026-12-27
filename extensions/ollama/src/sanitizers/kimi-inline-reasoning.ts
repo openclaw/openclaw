@@ -4,12 +4,15 @@ const INLINE_REASONING_MIN_PREFIX_CHARS = 80;
 const INLINE_REASONING_MAX_PENDING_CHARS = 512;
 const INLINE_REASONING_BOUNDARY_RE = /(^|\s)\uFE0F\s*/u;
 
-export function isOllamaCloudKimiModelRef(modelId: string): boolean {
+export function isOllamaCloudKimiModelRef(modelId: string, provider?: string): boolean {
   const normalizedModelId = normalizeLowercaseStringOrEmpty(modelId);
   const slashIndex = normalizedModelId.indexOf("/");
   const normalizedWireModelId =
     slashIndex === -1 ? normalizedModelId : normalizedModelId.slice(slashIndex + 1);
-  return normalizedWireModelId.startsWith("kimi-k") && normalizedWireModelId.includes(":cloud");
+  return (
+    normalizedWireModelId.startsWith("kimi-k") &&
+    (provider === "ollama-cloud" || normalizedWireModelId.includes(":cloud"))
+  );
 }
 
 export function createKimiInlineReasoningSanitizer() {

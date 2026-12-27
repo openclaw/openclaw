@@ -28,7 +28,6 @@ export function makeBundledChannelCandidate(params: {
   };
 }
 
-/** Clears auto-enable plugin caches and temp dirs between tests. */
 export function resetPluginAutoEnableTestState(): void {
   clearPluginMetadataLifecycleCaches();
   cleanupTrackedTempDirs(tempDirs);

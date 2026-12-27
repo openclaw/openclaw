@@ -5,7 +5,7 @@ scenario:
   surface: runtime-tools
   runtimePairLane: core
   coverage:
-    secondary:
+    primary:
       - agent-runtime.tool-fs-list
   objective: Verify directory inspection uses the existing OpenClaw ls tool across runtimes.
   successCriteria:

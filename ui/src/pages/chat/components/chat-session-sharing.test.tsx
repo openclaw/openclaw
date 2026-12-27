@@ -56,7 +56,6 @@ function sharingSession(overrides: Partial<NonNullable<ChatSessionSharingProps["
 
 let container: HTMLDivElement | undefined;
 
-// JSDOM has no visibility API; browser menu tests cover layout and hidden controls.
 beforeAll(() => {
   Object.defineProperty(Element.prototype, "checkVisibility", {
     configurable: true,
@@ -509,7 +508,6 @@ describe("chat session sharing menu", () => {
       "Scan to open the public link",
     );
 
-    // Past QR capacity the encoder throws; copy stays, and no caption points at a missing code.
     render(
       renderSharing({
         state: {

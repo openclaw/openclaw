@@ -10,11 +10,11 @@ export {
   JsonFileReadError,
   readJson,
   readJsonIfExists,
-  readJsonIfExists as readDurableJsonFile, // Sanctioned domain alias.
+  readJsonIfExists as readDurableJsonFile,
   readJsonSync,
   readRootJsonObjectSync,
   tryReadJson,
-  tryReadJson as readJsonFile, // Sanctioned domain alias.
+  tryReadJson as readJsonFile,
   tryReadJsonSync,
 } from "@openclaw/fs-safe/json";
 
@@ -24,7 +24,7 @@ export const writeJson: typeof writeFsSafeJson = async (filePath, value, options
     allowDrvfsRenameRecovery: options?.allowDrvfsRenameRecovery ?? true,
   });
 
-export { writeJson as writeJsonAtomic }; // Sanctioned domain alias.
+export { writeJson as writeJsonAtomic };
 
 export const writeJsonSync: typeof writeFsSafeJsonSync = (filePath, value, options) =>
   writeFsSafeJsonSync(filePath, value, {
@@ -39,7 +39,6 @@ export function tryReadJsonObjectSync(filePath: string): Record<string, unknown>
 }
 
 export const writeTextAtomic: typeof writeFsSafeTextAtomic = async (filePath, content, options) => {
-  // The public SDK treats empty prefixes as defaults and ignores unrelated options.
   await writeFsSafeTextAtomic(filePath, content, {
     mode: options?.mode,
     dirMode: options?.dirMode,

@@ -44,7 +44,6 @@ const isSelectedJournal = (file: string) =>
   file.endsWith(`${path.sep}operation.sqlite`) &&
   path.dirname(file).endsWith(".control");
 
-// Capture native methods reflectively; each interception forwards its original receiver.
 const prepare: DatabaseSync["prepare"] = Reflect.get(DatabaseSync.prototype, "prepare");
 DatabaseSync.prototype.prepare = function (sql) {
   const statement = prepare.call(this, sql);

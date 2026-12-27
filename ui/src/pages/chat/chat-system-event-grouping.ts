@@ -6,7 +6,6 @@ export type SystemEventRenderItem =
   | SystemEventGroup;
 type RenderItem = SystemEventRenderItem;
 
-/** Presentation only: semantic turn and run grouping has already finished. */
 export function coalesceSystemEvents(items: RenderItem[]): RenderItem[] {
   const result: RenderItem[] = [];
   let events: SystemEventItem[] = [];

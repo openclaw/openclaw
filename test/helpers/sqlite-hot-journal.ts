@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { assertReliabilityForcedExit } from "../../scripts/lib/sqlite-reliability-process.js";
 
-/** Spill an actual uncommitted transaction, then join its killed writer without polling. */
 export function createHotSqliteRollbackJournal(params: {
   path: string;
   mutationSql: string;

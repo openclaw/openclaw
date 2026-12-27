@@ -12,7 +12,6 @@ export function listMatchedTestFiles(config: VitestConfig): string[] {
   const exclude = (testConfig.exclude ?? []).map((pattern) =>
     isAbsolute(pattern) ? toRepoPath(relative(cwd, pattern)) : toRepoPath(pattern),
   );
-  // Prune globs during discovery; compare literal unit-fast exclusions afterward.
   const exactFiles = new Set(exclude.filter((pattern) => /^[\w/.-]+\.test\.ts$/u.test(pattern)));
   return globSync(testConfig.include ?? [], {
     cwd,

@@ -10,82 +10,65 @@ read_when:
 
 <AccordionGroup>
   <Accordion title="What is OpenClaw, in one paragraph?">
-    OpenClaw is an AI assistant you run on your own infrastructure - for yourself, or shared with your team. It replies on the messaging surfaces you already use (Discord, Google Chat, iMessage, Mattermost, Signal, Slack, Telegram, WebChat, WhatsApp, and bundled channel plugins such as QQ Bot) and can also do voice plus hosted widgets in chat, on session dashboards, and in the macOS panel. The **Gateway** is the always-on control plane; the assistant is the product. The same gateway scales from one person's WhatsApp to a shared workspace bot with [multi-user sessions](/concepts/multi-user).
+    OpenClaw is an AI assistant that you run on your own machine or server, for yourself or your team. It replies in the chat apps you already use, such as Discord, iMessage, Signal, Slack, Telegram, and WhatsApp. It can also talk, run tools, and show widgets. The **Gateway** is the program that stays on and connects everything.
   </Accordion>
 
   <Accordion title="Can my team share one OpenClaw?">
-    Yes. A shared gateway is a supported, first-class deployment: sessions carry an immutable creator, an assignable owner, and the people who prompted them; the Control UI shows who is viewing and typing in real time; and commits from shared sessions can carry `Co-authored-by` trailers for the people who steered them. [Named operator roles](/gateway/operator-scopes#named-operator-roles) bound what each teammate can do.
+    Yes. The Control UI shows who is viewing and typing, and each session has an owner. [Operator roles](/gateway/operator-scopes#named-operator-roles) limit what each person can do.
 
-    One boundary to respect: a gateway is one trust domain. Share it with people who trust each other; mutually adversarial users need separate gateways. See [Multiplayer](/start/multiplayer), [Multi-user mode](/concepts/multi-user), and [Security](/gateway/security).
+    Share a Gateway only with people who trust each other. Everyone else needs a separate one. See [Multiplayer](/start/multiplayer) and [Security](/gateway/security).
 
   </Accordion>
 
   <Accordion title="Value proposition">
-    OpenClaw is not "just a Claude wrapper." It is a **local-first control plane** that runs a capable assistant on **your own hardware**, reachable from the chat apps you already use, with stateful sessions, memory, and tools - without handing your workflows to a hosted SaaS.
-
-    - **Your devices, your data**: run the Gateway wherever you want (Mac, Linux, VPS) and keep the workspace and session history local.
-    - **Real channels, not a web sandbox**: Discord/iMessage/Signal/Slack/Telegram/WhatsApp/etc, plus mobile voice and hosted widgets.
-    - **Model-agnostic**: use Anthropic, MiniMax, OpenAI, OpenRouter, etc., with per-agent routing and failover.
-    - **Local-only option**: run local models so all data can stay on your device.
-    - **Multi-agent routing**: separate agents per channel, account, or task, each with its own workspace and defaults.
-    - **Open source and hackable**: inspect, extend, and self-host without vendor lock-in.
-
-    Docs: [Gateway](/gateway), [Channels](/channels), [Multi-agent](/concepts/multi-agent), [Memory](/concepts/memory).
+    - **Your devices, your data**: the Gateway, workspace, and session history stay on your hardware.
+    - **Real channels**: use it from your chat apps, not only a website.
+    - **Any model**: use Anthropic, MiniMax, OpenAI, OpenRouter, and others, or local models only.
+    - **Several agents**: give each channel, account, or task its own workspace and settings.
+    - **Open source**: inspect, extend, and self-host it.
 
   </Accordion>
 
   <Accordion title="I just set it up - what should I do first?">
-    Good first projects: build a website (WordPress, Shopify, or a static site); prototype a mobile app (outline, screens, API plan); organize files and folders; connect Gmail and automate summaries or follow-ups.
-
-    It can handle large tasks, but works best split into phases with sub-agents for parallel work.
+    Start with something small: summarize your inbox, organize a folder, or build a simple website. Split large tasks into steps.
 
   </Accordion>
 
   <Accordion title="What are the top five everyday use cases for OpenClaw?">
     - **Personal briefings**: summaries of inbox, calendar, and news you care about.
     - **Research and drafting**: quick research, summaries, and first drafts for emails or docs.
-    - **Reminders and follow-ups**: cron- or heartbeat-driven nudges and checklists.
+    - **Reminders and follow-ups**: scheduled nudges and checklists.
     - **Browser automation**: filling forms, collecting data, repeating web tasks.
     - **Cross-device coordination**: send a task from your phone, let the Gateway run it on a server, get the result back in chat.
 
   </Accordion>
 
   <Accordion title="Can OpenClaw help with lead gen, outreach, ads, and blogs for a SaaS?">
-    Yes, for **research, qualification, and drafting**: scanning sites, building shortlists, summarizing prospects, writing outreach or ad copy drafts.
-
-    For **outreach or ad runs**, keep a human in the loop. Avoid spam, follow local laws and platform policies, and review anything before it sends. Let OpenClaw draft; you approve.
-
-    Docs: [Security](/gateway/security).
+    Yes, for **research and drafts**: finding prospects, summarizing them, and writing outreach or ad copy. Review everything before it is sent, avoid spam, and follow local laws and platform rules.
 
   </Accordion>
 
   <Accordion title="Is OpenClaw owned by OpenAI?">
-    No. OpenClaw is stewarded by the [OpenClaw Foundation](https://openclaw.org), an independent 501(c)(3). OpenAI is one of several donors, and its creator works there. Donors do not own, control, or direct the project. Codex is one [agent harness](/concepts/agent-runtimes) plugin among several, and no lab's model is privileged in the code.
+    No. The [OpenClaw Foundation](https://openclaw.org), an independent 501(c)(3), runs the project. OpenAI is one of several donors, and OpenClaw's creator works there. Donors do not control the project, and OpenClaw does not favor any lab's model.
 
   </Accordion>
 
   <Accordion title="What does OpenClaw send to the Foundation?">
-    By default, OpenClaw checks for updates daily. The Foundation's update service records the OpenClaw version, operating system, Node.js version, CPU architecture, whether the request came from the Gateway or CLI, and Cloudflare-derived country, region, city, and timezone. The analytics record does not contain the raw IP address.
+    By default, OpenClaw checks for updates daily. The request includes the OpenClaw and Node.js versions, operating system, CPU type, and whether it came from the Gateway or CLI. The Foundation records an approximate location from the request, but not the IP address. Installation counts and update results can also be sent, without an identifier.
 
-    Anonymous feature statistics are opt-in. Identifier-free installation counts and update outcomes can be sent without feature opt-in when the receiver advertises support. Gateway update telemetry does not send prompts, messages, model names, credentials, file paths, or persistent install or machine identifiers.
+    Prompts, messages, model names, credentials, and file paths are not sent. Anonymous feature statistics are off unless you turn them on.
 
-    Set `update.checkOnStart: false` or `OPENCLAW_NO_AUTO_UPDATE=1` to stop Gateway update telemetry and automatic updates. Manual updates still work. [ClawHub and other controls](/gateway/telemetry#telemetry-controls) are separate, as is traffic to the model providers and chat platforms you configure. See [Is all data used with OpenClaw saved locally?](/help/faq/where-things-live-on-disk#is-all-data-used-with-openclaw-saved-locally).
+    To stop this and automatic updates, set `update.checkOnStart: false` or `OPENCLAW_NO_AUTO_UPDATE=1`. ClawHub has its own setting. See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
   </Accordion>
 
   <Accordion title="How is OpenClaw funded, and how does that compare?">
-    The Foundation is funded by donations and has no product to sell: no paid tier, no hosted service, no token. It is not venture-backed. Some other self-hosted agents are built by venture-funded companies that sell a subscription their agent offers during setup. That is a difference in incentives, not a judgment of their engineering; see the [governance comparison](/start/why-openclaw#governance).
+    Donations fund the Foundation. There is no paid tier, hosted service, token, or venture funding. Some other self-hosted agents come from venture-funded companies that sell a subscription. See the [governance comparison](/start/why-openclaw#governance).
 
   </Accordion>
 
   <Accordion title="What are the advantages vs Claude Code for web development?">
-    OpenClaw is an **assistant and coordination layer**, not an IDE replacement. Use Claude Code or Codex for the fastest direct coding loop inside a repo. Use OpenClaw for durable memory, cross-device access, and tool orchestration.
-
-    - Persistent memory and workspace across sessions.
-    - Multi-platform access (Telegram, WhatsApp, TUI, WebChat).
-    - Tool orchestration (browser, files, scheduling, hooks).
-    - Always-on Gateway (run on a VPS, interact from anywhere).
-    - Nodes for local browser/screen/camera/exec.
+    Use Claude Code or Codex for direct coding in a repo. Use OpenClaw when you want an assistant that is always on, remembers across sessions, works from your chat apps, and can use your other devices. It is not an IDE replacement.
 
   </Accordion>
 </AccordionGroup>

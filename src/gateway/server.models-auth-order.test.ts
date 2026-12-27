@@ -20,7 +20,6 @@ import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.t
 
 const { createSelectedGlobalSessionStore } = setupGatewaySessionsHandlerTestHarness();
 
-// This handler fixture starts a Gateway after selecting its shared auth owner.
 beforeAll(async () => {
   await import("./server-start.js");
 });
@@ -31,7 +30,6 @@ test("models.authOrderSet keeps main priority and Reset agent-owned", async () =
   const cfg = getRuntimeConfig();
   const agentDir = resolveAgentDir(cfg, agentId);
   const siblingDir = resolveAgentDir(cfg, "work");
-  // Select the shared owner before startup captures process-stable auth snapshots.
   writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
   await reloadSharedAuthStoreOwnership(process.env);
   const provider = "fixture";
@@ -77,7 +75,6 @@ test("models.authOrderSet keeps main priority and Reset agent-owned", async () =
       agentId,
     });
     expect(allowed.ok, JSON.stringify(allowed)).toBe(true);
-    // The first status after acknowledgement must already reflect the committed owner.
     expect(await readStatus()).toMatchObject({
       profileOrder: updatedOrder,
       profileOrderStored: true,
@@ -93,6 +90,67 @@ test("models.authOrderSet keeps main priority and Reset agent-owned", async () =
     expect(loadPersistedAuthProfileStore(agentDir)?.order?.[provider]).toBeUndefined();
     expect(loadAuthProfileStoreWithoutExternalProfiles().order?.[provider]).toEqual(initialOrder);
     expect(loadAuthProfileStoreForRuntime(siblingDir).order?.[provider]).toEqual(initialOrder);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("models.authStatus labels stored plans without exposing them to non-admin readers", async () => {
+  await createSelectedGlobalSessionStore();
+  const provider = "fixture";
+  const cases = [
+    { chatgptPlanType: "pro", planLabel: "Pro" },
+    { chatgptPlanType: "prolite", planLabel: "Pro Lite" },
+    { chatgptPlanType: "promax", planLabel: "Pro Max" },
+    { chatgptPlanType: "go", planLabel: "Go" },
+    { chatgptPlanType: "team", planLabel: "Business" },
+    { chatgptPlanType: "  Future_Plus  ", planLabel: "Future Plus" },
+    { subscriptionType: "max", planLabel: "Max" },
+    { subscriptionType: "google-ai-ultra", planLabel: "Google AI Ultra plan" },
+    { subscriptionType: "future-ultra", planLabel: "Future Ultra" },
+    { chatgptPlanType: " ", subscriptionType: "plus", planLabel: "Plus" },
+    { chatgptPlanType: "prolite", subscriptionType: "team", planLabel: "Pro Lite" },
+    { planLabel: undefined },
+    { chatgptPlanType: " ", subscriptionType: " ", planLabel: undefined },
+  ];
+  writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+  await reloadSharedAuthStoreOwnership(process.env);
+  saveAuthProfileStore({
+    version: 1,
+    profiles: Object.fromEntries(
+      cases.map(({ planLabel: _planLabel, ...metadata }, index) => [
+        `${provider}:${index}`,
+        {
+          type: "oauth",
+          provider,
+          access: "synthetic-access",
+          refresh: "synthetic-refresh",
+          expires: Date.now() + 60 * 60_000,
+          ...metadata,
+        },
+      ]),
+    ),
+  });
+  const harness = await startGatewayServerHarness();
+  try {
+    await prepareGatewayReplyRuntimeForTest();
+    for (const admin of [true, false]) {
+      const { ws } = await harness.openClient({
+        scopes: admin ? ["operator.admin", "operator.read"] : ["operator.read"],
+      });
+      const reply = await rpcReq<ModelAuthStatusResult>(ws, "models.authStatus", {
+        agentId: "main",
+      });
+      expect(reply.ok, JSON.stringify(reply.error)).toBe(true);
+      const profiles = reply.payload?.providers.find(
+        (entry) => entry.provider === provider,
+      )?.profiles;
+      expect(profiles).toHaveLength(cases.length);
+      for (const [index, { planLabel }] of cases.entries()) {
+        const profile = profiles?.find((entry) => entry.profileId === `${provider}:${index}`);
+        expect(profile?.planLabel).toBe(admin ? planLabel : undefined);
+      }
+    }
   } finally {
     await harness.close();
   }
@@ -147,7 +205,6 @@ test("an admin can rename and clear one owned account without changing credentia
     };
     const readAccount = async (ws: typeof admin) =>
       (await status(ws))?.profiles.find((profile) => profile.profileId === profileId);
-    // The first request synchronizes the test harness's session config.
     expect(await readAccount(admin)).toMatchObject({ renameSupported: true, planLabel: "Pro" });
     const configBeforeRename = await readFile(resolveConfigPath());
     expect((await rename(reader, "main", "Not allowed")).error).toMatchObject({

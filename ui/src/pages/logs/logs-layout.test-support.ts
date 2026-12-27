@@ -1,7 +1,6 @@
 import { vi } from "vitest";
 
 export function installLogsViewport() {
-  // jsdom has no layout; browser scenarios own native positioning proof.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
     this: HTMLElement,
   ) {

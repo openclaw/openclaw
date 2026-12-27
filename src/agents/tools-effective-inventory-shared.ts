@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { supportsModelTools } from "./model-tool-support.js";
 import { normalizeAgentRuntimeTools } from "./runtime-plan/tools.js";
 import { summarizeToolDescriptionText } from "./tool-description-summary.js";
 import { resolveToolDisplay } from "./tool-display.js";
@@ -66,6 +67,10 @@ export function buildEffectiveToolInventory(
     rawDescriptionFallback?: "summary";
   },
 ): { entries: EffectiveToolInventoryEntry[]; notices: EffectiveToolInventoryNotice[] } {
+  // Warm MCP tools are projected separately from the base inventory.
+  if (params.runtimeModel && !supportsModelTools(params.runtimeModel)) {
+    return { entries: [], notices: [] };
+  }
   const diagnostics: RuntimeToolSchemaDiagnostic[] = [];
   const normalizedTools = normalizeAgentRuntimeTools({
     tools: params.tools,

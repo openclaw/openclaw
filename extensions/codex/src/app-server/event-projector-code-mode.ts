@@ -30,7 +30,6 @@ function readStringLiteral(literal: string): string {
   if (quote === "`") {
     body = body.replace(/\r\n?/gu, "\n");
   }
-  // Decode only JSON escapes plus escaped quotes. Never evaluate JavaScript.
   return JSON.parse(
     `"${body.replace(/\\[\s\S]|["\r\n\t]/gu, (token) =>
       token === "\\'" || token === "\\`"
@@ -59,7 +58,6 @@ function readLiteral(input: string): unknown {
   return Object.fromEntries(entries);
 }
 
-/** A literal input binding, one awaited native call, and its unmodified text output. */
 export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | undefined {
   if (typeof source !== "string") {
     return undefined;
@@ -77,7 +75,6 @@ export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | un
     return undefined;
   }
   try {
-    // Parse only: reject invalid bindings/syntax within the recognized grammar.
     parse(`"use strict"; (async () => {\n${source}\n});`, { ecmaVersion: "latest" });
     const input = readLiteral(match.literal ?? operand);
     const tool = match.tool ?? match.boundTool;
@@ -102,9 +99,7 @@ export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | un
         },
       };
     }
-  } catch {
-    // Unsupported literals retain the outer exec transcript.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -123,4 +118,11 @@ export function codeModeCommandFailed(output: string): boolean {
   } catch {
     return false;
   }
+}
+
+const CODE_MODE_NESTED_CALL_ID =
+  /^exec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+export function isCodeModeNestedCallId(id: string): boolean {
+  return CODE_MODE_NESTED_CALL_ID.test(id);
 }

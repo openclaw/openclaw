@@ -1,11 +1,5 @@
-/**
- * Ordered before_tool_call policy chain.
- *
- * Ordering is behavior: loop admission, owner probes,
- * trusted policies, approvals, normal hooks, and final owner approval must
- * remain in this sequence.
- */
 import { isDeepStrictEqual } from "node:util";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { freezeDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { buildAgentHookContextExecRequestFields } from "../plugins/hook-agent-context.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -24,7 +18,10 @@ import type {
 } from "../plugins/types.js";
 import { isPlainObject } from "../utils.js";
 import {
+  attachOrdinaryApproval,
+  cancelPendingToolApproval,
   mergeParamsWithApprovalOverrides,
+  readNativeApprovalPreflight,
   resolveBeforeToolCallApprovalOutcome,
 } from "./agent-tools.before-tool-call.approval.js";
 import {
@@ -37,17 +34,18 @@ import type {
   HookContext,
   HookOutcome,
 } from "./agent-tools.before-tool-call.types.js";
+import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
 import {
   getCodeModeExecBeforeHookMetadataForToolKind,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const BEFORE_TOOL_CALL_HOOK_FAILURE_REASON =
   "Tool call blocked because before_tool_call hook failed";
 
-/** Keep receipt routing private without widening observable hook outcomes. */
 function markPrivateDecision(
   outcome: HookOutcome,
   marker: "genericDecision" | "ownerDecision",
@@ -70,16 +68,26 @@ export function hasBeforeToolCallPolicy(): boolean {
   );
 }
 
-export async function runBeforeToolCallHook(args: {
+export function runBeforeToolCallHook(args: {
   toolName: string;
   params: unknown;
   toolKind?: PluginHookToolKind;
   toolInputKind?: PluginHookToolInputKind;
   toolCallId?: string;
+  attemptId?: string;
   ctx?: HookContext;
   signal?: AbortSignal;
+  /** Decision-only callers cannot apply replacement arguments. */
+  requiresUnchangedParams?: boolean;
   approvalMode?: "request" | "report" | "deny" | "defer";
 }): Promise<HookOutcome> {
+  return runBeforeToolCallHookForRun(args);
+}
+
+export async function runBeforeToolCallHookForRun(
+  args: Parameters<typeof runBeforeToolCallHook>[0],
+  nativeRun?: OperationalRunInstanceRef,
+): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
   const params = args.params;
   if (args.ctx?.awaitSessionDiffBaseline) {
@@ -91,6 +99,10 @@ export async function runBeforeToolCallHook(args: {
     const hasBeforeToolCallHooks = hookRunner?.hasHooks("before_tool_call") === true;
     const policyRegistry = getGlobalHookRunnerRegistry() ?? undefined;
     const shouldRunTrustedPolicies = hasTrustedToolPolicies(policyRegistry);
+    const nativeRefusal = readNativeApprovalPreflight(args);
+    const fixedInput = args.requiresUnchangedParams
+      ? { snapshot: cloneHookIsolationValue("before_tool_call", params) }
+      : undefined;
     const normalizedParams = isPlainObject(params) ? params : {};
     if (!shouldRunTrustedPolicies && !hasBeforeToolCallHooks) {
       return { blocked: false, params };
@@ -99,6 +111,7 @@ export async function runBeforeToolCallHook(args: {
       args.ctx?.cwd || args.ctx?.sandbox
         ? {
             ...(args.ctx.cwd ? { cwd: args.ctx.cwd } : {}),
+            ...(args.ctx.remoteCwd ? { remoteCwd: true } : {}),
             ...(args.ctx.sandbox ? { sandbox: args.ctx.sandbox } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
           }
@@ -127,50 +140,64 @@ export async function runBeforeToolCallHook(args: {
       ...(args.ctx?.trigger && { trigger: args.ctx.trigger }),
       ...buildAgentHookContextExecRequestFields(),
     });
-    const toolContext = buildToolContext(toolIdentity);
-    // Policies form a mutation chain. Reconcile each decision against the prior
-    // alias pair so an explicit blank rewrite remains fail-closed.
-    let trustedPolicyParams = normalizedParams;
+    const evaluateTrustedPolicies = async (
+      candidateParams: Record<string, unknown>,
+      candidateIdentity: typeof toolIdentity,
+      candidateDerivedPaths?: readonly string[],
+      preserveInvalidAliases = false,
+    ) => {
+      // Policies form a mutation chain. Reconcile each decision against the prior
+      // alias pair so an explicit blank rewrite remains fail-closed.
+      let policyChainParams = candidateParams;
+      return await runTrustedToolPolicies(
+        {
+          toolName,
+          params: candidateParams,
+          ...candidateIdentity,
+          ...(args.ctx?.runId && { runId: args.ctx.runId }),
+          ...(args.toolCallId && { toolCallId: args.toolCallId }),
+          ...(candidateDerivedPaths ? { derivedPaths: candidateDerivedPaths } : {}),
+        },
+        buildToolContext(candidateIdentity),
+        {
+          ...(policyRegistry ? { registry: policyRegistry } : {}),
+          ...(args.ctx?.config ? { config: args.ctx.config } : {}),
+          deriveEvent: deriveToolEventParams,
+          normalizeEvent(eventValue) {
+            // A second policy pass must not revive aliases explicitly cleared by a hook.
+            // Preserve the invalid input for the tool validator while still honoring vetoes.
+            if (preserveInvalidAliases) {
+              return { params: candidateParams };
+            }
+            const normalizedEventParams = reconcileCodeModeExecBeforeHookParams({
+              owner: { toolKind: eventValue.toolKind },
+              originalParams: policyChainParams,
+              hookParams: policyChainParams,
+              adjustedParams: eventValue.params,
+            });
+            if (!isPlainObject(normalizedEventParams)) {
+              return undefined;
+            }
+            policyChainParams = normalizedEventParams;
+            const normalizedEventIdentity = getCodeModeExecBeforeHookMetadataForToolKind({
+              toolKind: eventValue.toolKind,
+              params: normalizedEventParams,
+            });
+            return {
+              params: normalizedEventParams,
+              ...(normalizedEventIdentity
+                ? { event: normalizedEventIdentity, ctx: normalizedEventIdentity }
+                : {}),
+            };
+          },
+        },
+      );
+    };
     const trustedPolicyResult = shouldRunTrustedPolicies
-      ? await runTrustedToolPolicies(
-          {
-            toolName,
-            params: normalizedParams,
-            ...toolIdentity,
-            ...(args.ctx?.runId && { runId: args.ctx.runId }),
-            ...(args.toolCallId && { toolCallId: args.toolCallId }),
-            ...(derivedToolParams.derivedPaths
-              ? { derivedPaths: derivedToolParams.derivedPaths }
-              : {}),
-          },
-          toolContext,
-          {
-            ...(policyRegistry ? { registry: policyRegistry } : {}),
-            ...(args.ctx?.config ? { config: args.ctx.config } : {}),
-            deriveEvent: deriveToolEventParams,
-            normalizeEvent(eventValue) {
-              const normalizedEventParams = reconcileCodeModeExecBeforeHookParams({
-                owner: { toolKind: eventValue.toolKind },
-                originalParams: trustedPolicyParams,
-                hookParams: trustedPolicyParams,
-                adjustedParams: eventValue.params,
-              });
-              if (!isPlainObject(normalizedEventParams)) {
-                return undefined;
-              }
-              trustedPolicyParams = normalizedEventParams;
-              const normalizedEventIdentity = getCodeModeExecBeforeHookMetadataForToolKind({
-                toolKind: eventValue.toolKind,
-                params: normalizedEventParams,
-              });
-              return {
-                params: normalizedEventParams,
-                ...(normalizedEventIdentity
-                  ? { event: normalizedEventIdentity, ctx: normalizedEventIdentity }
-                  : {}),
-              };
-            },
-          },
+      ? await evaluateTrustedPolicies(
+          normalizedParams,
+          toolIdentity,
+          derivedToolParams.derivedPaths,
         )
       : undefined;
     if (trustedPolicyResult?.block) {
@@ -191,6 +218,8 @@ export async function runBeforeToolCallHook(args: {
       const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
         result: trustedPolicyResult,
         approvalMode: args.approvalMode,
+        fixedInput,
+        nativeRefusal,
         toolName,
         ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
         ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -234,6 +263,11 @@ export async function runBeforeToolCallHook(args: {
         : policyAdjustedParams;
       const hookEventParams = isPlainObject(hookParamsValue) ? hookParamsValue : {};
       const callerIdentity = getGatewayToolCallerIdentity();
+      const run = nativeRun ?? callerIdentity?.operationalRunInstance;
+      if (policyAdjustedToolContext.requester?.senderIsOwner && hasMixedCliInput(run)) {
+        const { senderIsOwner: _opener, ...requester } = policyAdjustedToolContext.requester;
+        policyAdjustedToolContext.requester = requester;
+      }
       const receipt =
         callerIdentity?.executionIdentityToken && callerIdentity.receiptAuthority
           ? {
@@ -251,6 +285,7 @@ export async function runBeforeToolCallHook(args: {
           ...policyAdjustedToolIdentity,
           ...(args.ctx?.runId && { runId: args.ctx.runId }),
           ...(args.toolCallId && { toolCallId: args.toolCallId }),
+          ...(args.attemptId && { attemptId: args.attemptId }),
           ...(policyAdjustedDerivedToolParams.derivedPaths
             ? { derivedPaths: policyAdjustedDerivedToolParams.derivedPaths }
             : {}),
@@ -284,27 +319,8 @@ export async function runBeforeToolCallHook(args: {
               hookParams: hookEventParams,
               adjustedParams: rawHookCandidateParams,
             });
-      if (hookResult?.requireApproval) {
-        const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
-          result: trustedApprovalBoundary ? { ...hookResult, params: undefined } : hookResult,
-          approvalMode: args.approvalMode,
-          toolName,
-          ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
-          ...(args.ctx ? { ctx: args.ctx } : {}),
-          signal: args.signal,
-          baseParams: trustedApprovalBoundary ? hookCandidateParams : policyAdjustedParams,
-        });
-        if (approvalOutcome) {
-          if (approvalOutcome.blocked) {
-            return approvalOutcome;
-          }
-          if (approvalOutcome.deferredApproval) {
-            return approvalOutcome;
-          }
-          finalParams = approvalOutcome.params;
-          finalApprovalResolution = approvalOutcome.approvalResolution ?? finalApprovalResolution;
-        }
-      } else if (
+      if (
+        !hookResult?.requireApproval &&
         trustedApprovalBoundary &&
         !isDeepStrictEqual(approvedParamsSnapshot, hookCandidateParams)
       ) {
@@ -318,13 +334,147 @@ export async function runBeforeToolCallHook(args: {
         };
       }
 
-      if (!trustedApprovalBoundary && hookResult?.params) {
-        finalParams = reconcileCodeModeExecBeforeHookParams({
-          owner: { toolKind: args.toolKind },
-          originalParams: policyAdjustedParams,
-          hookParams: policyAdjustedParams,
-          adjustedParams: mergeParamsWithApprovalOverrides(finalParams, hookResult.params),
+      let postHookCandidateParams =
+        !trustedApprovalBoundary && hookResult?.params
+          ? reconcileCodeModeExecBeforeHookParams({
+              owner: { toolKind: args.toolKind },
+              originalParams: policyAdjustedParams,
+              hookParams: policyAdjustedParams,
+              adjustedParams: mergeParamsWithApprovalOverrides(finalParams, hookResult.params),
+            })
+          : hookCandidateParams;
+      const hookMutatedParams =
+        hookResult?.params !== undefined &&
+        !isDeepStrictEqual(
+          trustedApprovalBoundary ? approvedParamsSnapshot : policyAdjustedParams,
+          postHookCandidateParams,
+        );
+      const evaluatePostHookCandidate = async (
+        candidate: unknown,
+        ordinaryInput?: { snapshot: unknown },
+      ): Promise<HookOutcome> => {
+        const reEvalNormalizedParams = isPlainObject(candidate) ? candidate : {};
+        const reEvalToolIdentity =
+          getCodeModeExecBeforeHookMetadataForToolKind({
+            toolKind: args.toolKind,
+            params: reEvalNormalizedParams,
+          }) ?? policyAdjustedToolIdentity;
+        const reEvalDerivedToolParams = await deriveToolParams(
+          toolName,
+          reEvalNormalizedParams,
+          deriveOptions,
+        );
+        const postHookTrustedPolicyResult = await evaluateTrustedPolicies(
+          reEvalNormalizedParams,
+          reEvalToolIdentity,
+          reEvalDerivedToolParams.derivedPaths,
+          args.toolKind === "code_mode_exec" &&
+            readNonBlankString(reEvalNormalizedParams.code) === undefined &&
+            readNonBlankString(reEvalNormalizedParams.command) === undefined,
+        );
+        if (postHookTrustedPolicyResult?.block) {
+          const outcome: HookOutcome = {
+            blocked: true,
+            kind: "veto",
+            deniedReason: "plugin-before-tool-call",
+            reason:
+              postHookTrustedPolicyResult.blockReason ||
+              "Tool call blocked by trusted plugin policy",
+            params: candidate,
+          };
+          markPrivateDecision(outcome, "genericDecision");
+          return outcome;
+        }
+        if (postHookTrustedPolicyResult?.requireApproval) {
+          const approval = await resolveBeforeToolCallApprovalOutcome({
+            result: postHookTrustedPolicyResult,
+            ordinaryInput,
+            approvalMode: args.approvalMode,
+            fixedInput,
+            nativeRefusal,
+            toolName,
+            ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
+            ...(args.ctx ? { ctx: args.ctx } : {}),
+            signal: args.signal,
+            baseParams: candidate,
+          });
+          if (approval) {
+            return approval;
+          }
+        }
+        return { blocked: false, params: postHookTrustedPolicyResult?.params ?? candidate };
+      };
+      const didReEvaluateTrustedPolicies = shouldRunTrustedPolicies && hookMutatedParams;
+      if (didReEvaluateTrustedPolicies) {
+        const ordinary = hookResult?.requireApproval;
+        let snapshot: unknown;
+        let outcome: HookOutcome;
+        try {
+          if (ordinary) {
+            snapshot = cloneHookIsolationValue("before_tool_call", postHookCandidateParams);
+          }
+          outcome = await evaluatePostHookCandidate(
+            postHookCandidateParams,
+            ordinary ? { snapshot } : undefined,
+          );
+        } catch (err) {
+          if (ordinary) {
+            cancelPendingToolApproval(ordinary);
+          }
+          throw err;
+        }
+        if (outcome.blocked) {
+          if (ordinary) {
+            cancelPendingToolApproval(ordinary);
+          }
+          return outcome;
+        }
+        if (outcome.deferredApproval) {
+          if (ordinary) {
+            attachOrdinaryApproval(outcome.deferredApproval, ordinary, snapshot);
+          }
+          return outcome;
+        }
+        if (ordinary && !isDeepStrictEqual(snapshot, outcome.params)) {
+          cancelPendingToolApproval(ordinary);
+          return {
+            blocked: true,
+            kind: "failure",
+            disposition: "blocked",
+            deniedReason: "plugin-approval",
+            reason: "Tool parameters changed after ordinary approval request",
+            params: snapshot,
+          };
+        }
+        postHookCandidateParams = outcome.params;
+        finalApprovalResolution = outcome.approvalResolution ?? finalApprovalResolution;
+      }
+
+      if (hookResult?.requireApproval) {
+        const usePrecomputedCandidate = trustedApprovalBoundary || didReEvaluateTrustedPolicies;
+        const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
+          result: usePrecomputedCandidate ? { ...hookResult, params: undefined } : hookResult,
+          approvalMode: args.approvalMode,
+          fixedInput,
+          nativeRefusal,
+          toolName,
+          ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
+          ...(args.ctx ? { ctx: args.ctx } : {}),
+          signal: args.signal,
+          baseParams: usePrecomputedCandidate ? postHookCandidateParams : policyAdjustedParams,
         });
+        if (approvalOutcome) {
+          if (approvalOutcome.blocked) {
+            return approvalOutcome;
+          }
+          if (approvalOutcome.deferredApproval) {
+            return approvalOutcome;
+          }
+          finalParams = approvalOutcome.params;
+          finalApprovalResolution = approvalOutcome.approvalResolution ?? finalApprovalResolution;
+        }
+      } else if (!trustedApprovalBoundary && hookResult?.params) {
+        finalParams = postHookCandidateParams;
       }
     }
     const allowed: HookOutcome = {

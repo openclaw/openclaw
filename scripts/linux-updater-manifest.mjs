@@ -209,8 +209,6 @@ function readImmutableManifest(repository, source) {
   ) {
     throw new Error("Immutable Linux publication identity or metadata digest is invalid.");
   }
-  // Linux updater assets are permanent. Non-Linux companions built by the same
-  // workflow may be withdrawn by deleting them; a present one must still match.
   const withdrawnCompanionAssets = [];
   for (const entry of proof.assets) {
     const matches = current.assets.filter((asset) => asset.name === entry.name);
@@ -340,8 +338,6 @@ function uploadManifest(options, destination, current, candidate, latest, record
     previousManifestSha256: current ? hash(current.bytes) : null,
   });
 
-  // Callers share one publication concurrency group; these rereads also catch
-  // manual release changes before this writer replaces the carried manifest.
   const liveLatest = readRelease(options.repository);
   if (liveLatest.tagName !== latest.tagName) {
     throw new Error("GitHub latest changed before Linux manifest publication.");
@@ -382,8 +378,6 @@ function uploadManifest(options, destination, current, candidate, latest, record
   } catch (error) {
     uploadError = error;
   }
-  // A failed command may have uploaded successfully. Reconcile exact bytes
-  // once; never repeat an uncertain write or rebuild the signed bundle.
   let remote;
   try {
     remote = downloadAsset(options.repository, destination.tagName);
@@ -560,7 +554,6 @@ function status(options, record) {
       compareReleaseVersions(current.version, selected.version) < 0 ||
       (current.version === selected.version && !current.bytes.equals(selected.bytes));
     if (canonical && !needsChannelPublication && !needsUpdaterPublication) {
-      // The release API can return fresh bytes before either public URL converges.
       const expectedHash = hash(canonical.bytes);
       for (const path of [
         `download/v${latestVersion.version}/latest.json`,

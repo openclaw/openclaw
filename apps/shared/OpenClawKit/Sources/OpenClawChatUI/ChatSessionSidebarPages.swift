@@ -86,7 +86,7 @@ struct ChatSidebarSummarySignals: View {
         }.first { $0.kind == .attention }
         HStack(spacing: 5) {
             if self.summary.unread > 0 {
-                Text(self.summary.unread.formatted()).monospacedDigit().foregroundStyle(.tint)
+                Text(self.summary.unread.formatted()).monospacedDigit().foregroundStyle(OpenClawChatTheme.unreadMark)
                     .accessibilityLabel(String(format: String(localized: "%lld unread threads"), self.summary.unread))
             }
             if let attention = self.attention {

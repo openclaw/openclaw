@@ -17,9 +17,8 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 
-// Small on purpose: the relay bounds child admission at a fraction of this, and
-// each pending-admission test waits out that bound on real timers.
 const GATEWAY_TIMEOUT_MS = 300;
 
 const cleanups: (() => void)[] = [];
@@ -45,6 +44,7 @@ async function createRelayFixture(label: string, ttlMs?: number) {
   const relay = createCodexNativeHookRelay({
     options: { enabled: true, gatewayTimeoutMs: GATEWAY_TIMEOUT_MS, ttlMs },
     events: ["pre_tool_use"],
+    nativeToolNames: buildCodexNativeToolNames(),
     agentId: undefined,
     sessionId,
     sessionKey: undefined,

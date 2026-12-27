@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#
-# Shared logging helpers for shell-based Docker E2E lanes.
-# They centralize temporary log naming and the small success/failure print
-# pattern used by Docker scenario scripts.
+
+
+
+
 
 docker_e2e_lifecycle_trace_enabled() {
   case "${OPENCLAW_PLUGIN_LIFECYCLE_TRACE:-}" in
@@ -161,7 +161,7 @@ run_logged_print_heartbeat() {
   local next_heartbeat=$interval_seconds
   local status=0
   while kill -0 "$command_pid" 2>/dev/null; do
-    # Poll promptly so short commands do not pay a one-second wrapper tax.
+
     /bin/sleep 0.1
     local elapsed_seconds=$((SECONDS - started_at))
     if kill -0 "$command_pid" 2>/dev/null && \

@@ -3,7 +3,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 export type RedactionEdit = { start: number; end: number; replacement: string };
 type RedactionPiece = { start: number; end: number; replacement?: string };
 
-/** Compose sorted, disjoint current-value edits while retaining original source spans. */
 export function composeRedactionEdits(
   length: number,
   previous: RedactionEdit[],
@@ -92,7 +91,6 @@ export function composeRedactionEdits(
       flush();
       continue;
     }
-    // Splitting an earlier replacement retains its full source span on each fragment.
     const sameEmptySpan =
       pending &&
       pending.start === piece.start &&
@@ -110,7 +108,6 @@ export function composeRedactionEdits(
   return composed;
 }
 
-/** Project source-span replacements onto a value that already contains replacements. */
 export function rebaseRedactionEdits(
   previous: RedactionEdit[],
   edits: RedactionEdit[],
@@ -160,7 +157,6 @@ export function mergeRedactionEdits(edits: RedactionEdit[]): RedactionEdit[] {
       edit.replacement !== previous.replacement
     ) {
       previous.end = Math.max(previous.end, edit.end);
-      // Conflicting captures cannot retain a hint exposing another captured value.
       previous.replacement = "***";
     }
   }

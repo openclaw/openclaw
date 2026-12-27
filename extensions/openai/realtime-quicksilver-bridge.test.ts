@@ -791,7 +791,6 @@ describe("GPT-Live bridge delegation admission", () => {
     delegate("third");
     expect(harness.onToolCall).toHaveBeenCalledTimes(2);
 
-    // Provider IDs belong to a connection, never a process-global replay cache.
     const fresh = createHarness({ model: "gpt-live-1-codex" });
     await fresh.bridge.connect();
     try {

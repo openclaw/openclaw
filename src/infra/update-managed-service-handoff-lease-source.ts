@@ -1,4 +1,3 @@
-// Embedded into the sealed handoff script; shares its captured lease and command state.
 export const MANAGED_HANDOFF_LEASE_SOURCE = String.raw`
 function initialTriageAction() {
   return { kind: "triage", phase: "reserved", lifetime: { kind: "native", unit: params.serviceRecovery.unit, scope: params.scopeUnit, placement: { kind: "pending" } } };

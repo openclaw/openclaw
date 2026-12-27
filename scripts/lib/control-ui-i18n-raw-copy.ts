@@ -246,7 +246,6 @@ export function collectControlUiRawCopyFromSource(sourceFile: ts.SourceFile): Ra
   ] as const) {
     for (const match of source.matchAll(pattern)) {
       const rawText = match[2];
-      // JSX owns its attributes, including excluding metadata and callback strings.
       if (
         rawText &&
         (kind !== "html-attribute" ||
@@ -361,9 +360,7 @@ export async function syncControlUiRawCopyBaseline(options: {
     try {
       const parsed = JSON.parse(current) as Partial<RawCopyBaseline>;
       currentEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
-    } catch {
-      // Invalid baseline reports as a full delta below.
-    }
+    } catch {}
     throw new Error(
       [
         "control-ui raw-copy baseline drift detected.",

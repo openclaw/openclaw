@@ -1,4 +1,3 @@
-// Verifies session descriptions stay with the selected TUI conversation.
 import { describe, expect, it, vi } from "vitest";
 import {
   createBaseState,

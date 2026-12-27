@@ -31,7 +31,6 @@ const surfaceFor = (turnTools: AnyAgentTool[], sessionTools = turnTools, hostSys
 
 describe("resolveTurnToolSurface", () => {
   it("keeps a gated dependency non-callable for dependent affordances", () => {
-    // A spawn tool may enable result collection only while its reader is callable.
     let readerCallable: boolean | undefined;
     const reader = bindAgentToolAvailability(tool("agents_wait"), { prepare: () => {} });
     const spawn = bindAgentToolAvailability(tool("sessions_spawn"), {
@@ -77,7 +76,6 @@ describe("resolveTurnToolSurface on a system turn", () => {
         expect(result.details).toMatchObject({ gated: true });
       }
       await expectOwnerGated(tools, "gateway");
-      // Descendants never inherit the system turn's partial access.
       expect(exportedTools.map((entry) => entry.name)).toEqual([]);
       expect(callableTools.map((entry) => entry.name)).toEqual([]);
     },
@@ -114,11 +112,9 @@ describe("resolveTurnToolSurface on a system turn", () => {
   });
 
   it.each([
-    // Every host-started event turn takes one rule, whatever its source label.
     ["event", "internal_system", "cron", true],
     ["event", "internal_system", "cron_failure_repair", true],
     ["event", "internal_system", "exec", true],
-    // Scheduled runs can carry hook-mapped external content.
     ["cron", "internal_system", "cron", false],
     ["user", "internal_system", "cron", false],
     [undefined, "internal_system", "cron", false],
@@ -126,7 +122,6 @@ describe("resolveTurnToolSurface on a system turn", () => {
   ] as const)(
     "recognizes trigger=%s provenance=%s/%s as a host system turn: %s",
     (trigger, kind, sourceTool, expected) => {
-      // A full provenance record: its label must not change the rule.
       const inputProvenance: { kind: string; sourceTool: string } = { kind, sourceTool };
       expect(isHostSystemTurn({ trigger, inputProvenance })).toBe(expected);
     },
@@ -141,18 +136,7 @@ describe("resolveTurnToolSurface on a system turn", () => {
   });
 });
 
-it.each([
-  [
-    "a turn policy",
-    (wrapped: AnyAgentTool) =>
-      resolveTurnToolSurface({
-        turnTools: [],
-        sessionTools: [wrapped],
-        outsideTurnReason: (name) => `${name} refused`,
-        ownerOnlyDenied: new Set(),
-      }).tools[0]!,
-  ],
-])("never hands the source's preparer to a tool %s refuses", async (_label, refuse) => {
+it("never hands the source's preparer to a tool a turn policy refuses", async () => {
   let ran = false;
   const source = fakeTool("exec", "exec");
   source.execute = async () => {
@@ -161,8 +145,12 @@ it.each([
   };
   const wrapped = wrapToolWithBeforeToolCallHook(source);
   expect(getInternalToolExecutionPreparer(wrapped)).toBeDefined();
-  const refused = refuse(wrapped);
-  // The agent loop and the definition adapter prefer the preparer over execute.
+  const refused = resolveTurnToolSurface({
+    turnTools: [],
+    sessionTools: [wrapped],
+    outsideTurnReason: (name) => `${name} refused`,
+    ownerOnlyDenied: new Set(),
+  }).tools[0]!;
   expect(getInternalToolExecutionPreparer(refused)).toBeUndefined();
   expect((await refused.execute("call", {})).details).toMatchObject({ gated: true });
   expect(ran).toBe(false);

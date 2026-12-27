@@ -18,6 +18,7 @@ import {
 import { inspectors } from "../infra/gateway-suspend-coordinator.test-support.js";
 import { sanitizeHostExecEnv, setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
 import type { RunExit, SpawnInput } from "../process/supervisor/types.js";
+import type { OwedWake } from "../sessions/wake.js";
 import { createCodingToolsGatewayCaller } from "./agent-tools.caller.js";
 import {
   getActiveBackgroundExecSessionCount,
@@ -38,7 +39,7 @@ import {
 vi.mock("../config/sessions/session-accessor.sqlite-entry.js", () => ({
   patchSessionEntryCore: async () => null,
 }));
-const enqueueSessionEventMock = vi.hoisted(() => vi.fn());
+const wakeMock = vi.hoisted(() => vi.fn());
 const enqueueSystemEventWithReceiptMock = vi.hoisted(() => vi.fn());
 const supervisorMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 let unsubscribeDiagnostics: (() => void) | undefined;
@@ -51,8 +52,9 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     storePath: "/synthetic/sessions.json",
     generation: "test",
   }),
-  enqueueSessionEventForHost: enqueueSessionEventMock,
 }));
+// mock-isolation: Process tests check that a result is handed over once, not how its chat is woken.
+vi.mock("../sessions/wake.js", () => ({ wakeForOwed: wakeMock }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({
   owe: async () => {},
@@ -70,10 +72,9 @@ vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => s
 beforeEach(() => {
   resetGatewaySuspendCoordinatorForLifecycleRestart();
   resetProcessRegistryForTests();
-  enqueueSessionEventMock.mockReset().mockReturnValue({
-    id: "exec-event",
-    cancel: vi.fn(() => true),
-    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+  wakeMock.mockReset().mockReturnValue({
+    withdraw: vi.fn(() => true),
+    settled: Promise.resolve(true),
   });
   enqueueSystemEventWithReceiptMock.mockReset().mockReturnValue(vi.fn(() => true));
   supervisorMock.spawn.mockReset();
@@ -143,8 +144,6 @@ function captureCompletions(sessionKey?: string) {
 }
 
 function prepareSuspension(requestId: string) {
-  // This test owns only the background-exec registry. Other process-global
-  // activity counters may legitimately stay busy in the non-isolated suite.
   const inspect = inspectors({ getBackgroundExecSessions: getActiveBackgroundExecSessionCount });
   return prepareGatewaySuspend({
     requestId,
@@ -154,11 +153,8 @@ function prepareSuspension(requestId: string) {
   });
 }
 
-function requireSystemEventCall(): [string, Record<string, unknown>] {
-  return expectDefined(enqueueSessionEventMock.mock.calls[0], "expected system event call") as [
-    string,
-    Record<string, unknown>,
-  ];
+function requireOwed(): OwedWake["owed"] {
+  return expectDefined(wakeMock.mock.calls[0]?.[0] as OwedWake | undefined, "expected a wake").owed;
 }
 
 describe("sandbox exec preparation failures", () => {
@@ -400,9 +396,9 @@ it("keeps suspension busy until failed cleanup settles after a process timeout",
   expect(finalizeExec).toHaveBeenCalledOnce();
   expect(getActiveBackgroundExecSessionCount()).toBe(0);
   expect(run.session.finalizing).toBe(false);
-  expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
-  expect(requireSystemEventCall()[0]).toContain("Exec failed");
-  expect(requireSystemEventCall()[0]).toContain("during cleanup");
+  expect(wakeMock).toHaveBeenCalledTimes(1);
+  expect(requireOwed().text).toContain("Exec failed");
+  expect(requireOwed().text).toContain("during cleanup");
   const retained = getFinishedSession(run.session.id);
   const outputBeforeLateCallback = {
     aggregated: retained?.aggregated,
@@ -496,8 +492,6 @@ describe("runExecProcess PTY fallback", () => {
     await nextImmediate();
 
     const event = expectDefined(events[0], "Expected exec process completed event");
-    // The payload stays untrusted, but exporters need the ambient trace context marked
-    // OpenClaw-owned or the exec span cannot be nested under the run that spawned it.
     expect(metadata.get(event)).toMatchObject({ trusted: false, trustedTraceContext: true });
     expect(event).toMatchObject({
       type: "exec.process.completed",
@@ -525,7 +519,6 @@ describe("runExecProcess Gateway credential withholding", () => {
   async function launchAfterReload(requestedNewValue?: string) {
     vi.stubEnv("OLD_HOOK_TOKEN", "synthetic-old-hook-token");
     vi.stubEnv("NEW_HOOK_TOKEN", "synthetic-new-hook-token");
-    // Prepare while hooks.token still references OLD_HOOK_TOKEN.
     setGatewayCredentialEnvKeys("hooks.token", ["OLD_HOOK_TOKEN"]);
     const prepared = sanitizeHostExecEnv({
       overrides: requestedNewValue ? { NEW_HOOK_TOKEN: requestedNewValue } : undefined,
@@ -540,7 +533,6 @@ describe("runExecProcess Gateway credential withholding", () => {
     const handle = await runTestExecProcess({
       env: prepared,
       workdir: process.cwd(),
-      // Approval revalidation is the last await before launch; hooks.token reloads here.
       beforeSpawn: async () => {
         setGatewayCredentialEnvKeys("hooks.token", ["NEW_HOOK_TOKEN"]);
         return undefined;
@@ -566,12 +558,7 @@ describe("runExecProcess Gateway credential withholding", () => {
 
 it.each([
   ["empty timeout", undefined, undefined],
-  [
-    "UTF-16 tail boundary",
-    // The retained tail (this fixture's 1,000-char cap) starts inside the emoji's surrogate pair.
-    `${"a".repeat(101)}🎉${"b".repeat(999)}`,
-    "b".repeat(999),
-  ],
+  ["UTF-16 tail boundary", `${"a".repeat(101)}🎉${"b".repeat(999)}`, "b".repeat(999)],
 ] as const)("preserves timeout notification policy for %s", async (_name, stdout, head) => {
   supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) =>
     managedExit(
@@ -599,22 +586,17 @@ it.each([
   markBackgrounded(run.session);
   const outcome = await run.promise;
   expect(outcome.status).toBe("failed");
-  const [message, options] = requireSystemEventCall();
+  const { text: message, kind, to } = requireOwed();
   expect(message).toContain("Exec failed");
   expect(message).toContain("external side effects may already have completed");
   expect(message).toContain("Verify the resulting state before retrying");
   expect(message).toContain("Do not automatically rerun commands unless repeating them is safe");
-  expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
-  expect(options).toMatchObject({
-    sessionKey: "agent:main:main",
-    source: "exec",
-    expectedTarget: expect.objectContaining({ sessionKey: "agent:main:main" }),
-  });
+  expect(wakeMock).toHaveBeenCalledTimes(1);
+  expect({ kind, to }).toMatchObject({ kind: "exec", to: { sessionKey: "agent:main:main" } });
   if (head) {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
     expect(message).not.toMatch(loneSurrogate);
     expect(message).not.toContain("�");
-    // The 1,000-char retention cap dropped the start; the output file still has it.
     expect(message).toContain(head);
     const [, file] = /\nFull output: (\S+) \(1104 bytes\)\n/.exec(message) ?? [];
     expect(await fs.readFile(file!, "utf8")).toBe(stdout);

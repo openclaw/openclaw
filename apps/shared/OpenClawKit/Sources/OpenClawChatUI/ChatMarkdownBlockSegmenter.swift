@@ -15,6 +15,56 @@ enum ChatMarkdownBlock: Equatable {
     case thematicBreak
 }
 
+extension ChatMarkdownBlock {
+    func fencedCode(isComplete: Bool) -> [ChatCodeBlock] {
+        switch self {
+        case let .code(code): code.isFenced ? [code] : []
+        case let .list(list): list.fencedCode(isComplete: isComplete)
+        case let .quote(blocks): blocks.flatMap { $0.fencedCode(isComplete: isComplete) }
+        case let .disclosure(disclosure): disclosure.blocks.flatMap { $0.fencedCode(isComplete: isComplete) }
+        default: []
+        }
+    }
+
+    static func mayHoldCode(_ markdown: String) -> Bool {
+        markdown.contains("```") || markdown.contains("~~~")
+    }
+
+    static func codeCount(in markdown: String) -> Int {
+        self.fencedCode(in: markdown, isComplete: true).count
+    }
+
+    static func fencedCode(in markdown: String, isComplete: Bool) -> [ChatCodeBlock] {
+        guard self.mayHoldCode(markdown) else { return [] }
+        return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: isComplete)
+            .flatMap { $0.fencedCode(isComplete: isComplete) }
+    }
+}
+
+extension ChatMarkdownList {
+    var codeCount: Int {
+        self.fencedCode(isComplete: true).count
+    }
+
+    func fencedCode(isComplete: Bool) -> [ChatCodeBlock] {
+        self.items.flatMap { $0.content.flatMap { $0.fencedCode(isComplete: isComplete) } }
+    }
+}
+
+extension ChatMarkdownListItemContent {
+    var codeCount: Int {
+        self.fencedCode(isComplete: true).count
+    }
+
+    func fencedCode(isComplete: Bool) -> [ChatCodeBlock] {
+        switch self {
+        case let .markdown(markdown): ChatMarkdownBlock.fencedCode(in: markdown, isComplete: isComplete)
+        case let .code(code): code.isFenced ? [code] : []
+        case let .list(list): list.fencedCode(isComplete: isComplete)
+        }
+    }
+}
+
 struct ChatMarkdownDisclosure: Equatable {
     let summary: String?
     let isExpanded: Bool
@@ -34,6 +84,7 @@ struct ChatCodeBlock: Equatable {
     /// True when the fence was closed or the message finished streaming.
     /// Open fences render as plain mono text so every streaming delta stays cheap.
     let isComplete: Bool
+    var isFenced = true
 }
 
 struct ChatMathBlock: Equatable {
@@ -206,10 +257,89 @@ enum ChatMarkdownBlockSegmenter {
     static let maxDisclosureDepth = 32
     static let maxQuoteDepth = 6
 
+    struct Streaming {
+        private var checkpoint: (source: Substring, blocks: [ChatMarkdownBlock])?
+        private(set) var reusedPrefixCount = 0
+
+        mutating func segments(markdown: String, isComplete: Bool) -> [ChatMarkdownBlock] {
+            self.reusedPrefixCount = 0
+            if isComplete {
+                self.checkpoint = nil
+                return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true)
+            }
+
+            var prefix: [ChatMarkdownBlock] = []
+            var tail = markdown[...]
+            if let checkpoint = self.checkpoint,
+               markdown.utf8.starts(with: checkpoint.source.utf8),
+               let start = String.Index(
+                   markdown.utf8.index(markdown.utf8.startIndex, offsetBy: checkpoint.source.utf8.count),
+                   within: markdown)
+            {
+                prefix = checkpoint.blocks
+                tail = markdown[start...]
+            } else {
+                self.checkpoint = nil
+            }
+
+            if !prefix.isEmpty, !Self.canSplit(tail) || tail.utf8.starts(with: [0xEF, 0xBB, 0xBF]) {
+                // cmark ignores a BOM at the start of a standalone document.
+                self.checkpoint = nil
+                return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
+            }
+
+            self.reusedPrefixCount = prefix.count
+            var boundary: CheckpointBoundary?
+            let blocks = ChatMarkdownBlockSegmenter.segments(
+                markdown: prefix.isEmpty ? markdown : String(tail),
+                isComplete: false,
+                findingCheckpoint: true,
+                boundary: &boundary)
+            if let boundary, !prefix.isEmpty || Self.canSplit(tail),
+               let newline = tail.utf8.indices.lazy.filter({ tail.utf8[$0] == 0x0A })
+                   .dropFirst(boundary.lineEnd - 1).first
+            {
+                let end = tail.utf8.index(after: newline)
+                self.checkpoint = (markdown[..<end], prefix + blocks.prefix(boundary.blockCount))
+            }
+            return prefix.isEmpty ? blocks : prefix + blocks
+        }
+
+        private static func canSplit(_ tail: Substring) -> Bool {
+            // References affect the whole document; disclosures and math have state
+            // outside the AST. CR invalidates the line offsets used by checkpoints.
+            !tail.utf8.contains { $0 == 0x5B || $0 == 0x3C || $0 == 0x24 || $0 == 0x0D }
+        }
+    }
+
+    private struct CheckpointBoundary {
+        let lineEnd: Int
+        let blockCount: Int
+    }
+
     /// Extracts top-level structural blocks. The parser owns CommonMark
     /// container and reference semantics; nested list content stays attached
     /// to its owning list item.
     static func segments(markdown: String, isComplete: Bool, quoteDepth: Int = 0) -> [ChatMarkdownBlock] {
+        var boundary: CheckpointBoundary?
+        return self.segments(
+            markdown: markdown,
+            isComplete: isComplete,
+            quoteDepth: quoteDepth,
+            findingCheckpoint: false,
+            boundary: &boundary)
+    }
+
+    private static func segments(
+        markdown: String,
+        isComplete: Bool,
+        quoteDepth: Int = 0,
+        findingCheckpoint: Bool,
+        boundary: inout CheckpointBoundary?) -> [ChatMarkdownBlock]
+    {
+        if markdown.first?.isLetter == true, !markdown.utf8.contains(0x0A), !markdown.utf8.contains(0x0D) {
+            return [.prose(markdown)]
+        }
         let (source, document) = self.parsedSourcePreservingDisclosureReferences(markdown)
         let mathResult = self.mathExtractions(
             source: source,
@@ -264,7 +394,10 @@ enum ChatMarkdownBlockSegmenter {
                     && opener.isClose(source.lines[lineRange.index(before: lineRange.endIndex)])
                 extractions.append(Extraction(
                     lineRange: lineRange,
-                    block: .code(self.codeBlock(code, isComplete: closed || isComplete))))
+                    block: .code(self.codeBlock(
+                        code,
+                        isComplete: closed || isComplete,
+                        endsInPartialFence: !isComplete && self.endsInPartialFence(code, source: source)))))
                 continue
             }
 
@@ -316,7 +449,13 @@ enum ChatMarkdownBlockSegmenter {
             return left.lineRange.upperBound > right.lineRange.upperBound
         }
 
-        let unfolded = self.unfold(extractions, source: source, proseEnd: proseEnd, isComplete: isComplete)
+        let unfolded = self.unfold(
+            extractions,
+            source: source,
+            proseEnd: proseEnd,
+            isComplete: isComplete,
+            findingCheckpoint: findingCheckpoint,
+            boundary: &boundary)
         let blocks = self.foldDisclosures(unfolded)
         let reparsesListContent = blocks.contains { block in
             switch block {
@@ -482,11 +621,19 @@ enum ChatMarkdownBlockSegmenter {
         return raw.hasSuffix("]")
     }
 
-    private static func codeBlock(_ code: Markdown.CodeBlock, isComplete: Bool) -> ChatCodeBlock {
-        ChatCodeBlock(
+    private static func codeBlock(
+        _ code: Markdown.CodeBlock,
+        isComplete: Bool,
+        isFenced: Bool = true,
+        endsInPartialFence: Bool = false) -> ChatCodeBlock
+    {
+        var text = code.code.hasSuffix("\n") ? code.code.dropLast() : code.code[...]
+        if !isComplete, endsInPartialFence { text = text[..<(text.lastIndex(of: "\n") ?? text.startIndex)] }
+        return ChatCodeBlock(
             language: code.language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() },
-            code: code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code,
-            isComplete: isComplete)
+            code: String(text),
+            isComplete: isComplete,
+            isFenced: isFenced)
     }
 
     /// A block quote's content, segmented again from its lines without their `>` markers so the
@@ -905,7 +1052,9 @@ enum ChatMarkdownBlockSegmenter {
                 if let code = child as? Markdown.CodeBlock {
                     content.append(.code(self.codeBlock(
                         code,
-                        isComplete: isComplete || self.fenceIsClosed(code, source: source))))
+                        isComplete: isComplete || self.fenceIsClosed(code, source: source),
+                        isFenced: self.fence(of: code, source: source) != nil,
+                        endsInPartialFence: !isComplete && self.endsInPartialFence(code, source: source))))
                 } else if child is Markdown.OrderedList || child is Markdown.UnorderedList {
                     guard let nested = self.list(
                         child,
@@ -936,6 +1085,24 @@ enum ChatMarkdownBlockSegmenter {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard let first = lines.first, let opener = FenceOpener.parse(first) else { return true }
         return lines.count > 1 && opener.isClose(lines[lines.count - 1])
+    }
+
+    private static func fence(of code: Markdown.CodeBlock, source: SourceBuffer) -> FenceOpener? {
+        code.range.flatMap { source.dedentedText(in: $0) }
+            .flatMap { FenceOpener.parse(String($0.prefix { $0 != "\n" })) }
+    }
+
+    private static func endsInPartialFence(_ code: Markdown.CodeBlock, source: SourceBuffer) -> Bool {
+        guard let range = code.range, range.upperBound.line == source.lines.count,
+              range.upperBound.line > range.lowerBound.line,
+              let line = source.lines.last?.trimmingCharacters(in: .whitespaces),
+              let mark = line.first, mark == "`" || mark == "~", line.allSatisfy({ $0 == mark })
+        else { return false }
+        var node: (any Markup)? = Document(parsing: source.markdown + String(repeating: mark, count: 100))
+        while let current = node, !(current is Markdown.CodeBlock) {
+            node = current.children.reversed().first
+        }
+        return (node as? Markdown.CodeBlock).map { $0.code.utf8.count < code.code.utf8.count } ?? false
     }
 
     fileprivate struct SourceBuffer {
@@ -1147,11 +1314,13 @@ enum ChatMarkdownBlockSegmenter {
 }
 
 extension ChatMarkdownBlockSegmenter {
-    fileprivate static func unfold(
+    private static func unfold(
         _ extractions: [Extraction],
         source: SourceBuffer,
         proseEnd: Int,
-        isComplete: Bool) -> [UnfoldedBlock]
+        isComplete: Bool,
+        findingCheckpoint: Bool,
+        boundary: inout CheckpointBoundary?) -> [UnfoldedBlock]
     {
         var unfolded: [UnfoldedBlock] = []
         var disclosureTokenizer = DisclosureTokenizer()
@@ -1172,6 +1341,19 @@ extension ChatMarkdownBlockSegmenter {
             switch extraction.content {
             case let .block(block):
                 unfolded.append(.block(block))
+                let end = extraction.lineRange.upperBound
+                if findingCheckpoint, end < source.lines.count {
+                    switch block {
+                    case .heading where extraction.lineRange.count == 1:
+                        boundary = CheckpointBoundary(lineEnd: end, blockCount: unfolded.count)
+                    case .code, .table:
+                        if end + 1 < source.lines.count, source.lines[end].isEmpty {
+                            boundary = CheckpointBoundary(lineEnd: end + 1, blockCount: unfolded.count)
+                        }
+                    default:
+                        break
+                    }
+                }
             case let .html(html):
                 unfolded.append(contentsOf: disclosureTokenizer.tokenize(
                     html,

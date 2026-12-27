@@ -26,7 +26,6 @@ function recover(
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
     currentAttemptCompletedAssistant: assistant,
-    // Projection can omit the call batch; only this attempt's settlement counts.
     messagesSnapshot: [assistant],
     toolMetas: [{ toolName: "exec", toolCallId: "settled-exec", replaySafe: false }],
     itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
@@ -81,8 +80,16 @@ it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
   ],
   ["yield", { yieldDetected: true }],
   [
-    "accepted child",
-    { acceptedSessionSpawns: [{ runId: "child", childSessionKey: "agent:main:subagent:child" }] },
+    "announcing child",
+    {
+      acceptedSessionSpawns: [
+        {
+          runId: "child",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: true,
+        },
+      ],
+    },
   ],
   [
     "provider failure",

@@ -19,7 +19,6 @@ import { isJsonObject } from "./native-hook-relay-utils.js";
 const { relays } = nativeHookRelayState;
 const log = createSubsystemLogger("agents/harness/native-hook-relay");
 
-/** Capture synchronous inputs before the relay owner admits its deferred policy read. */
 export function prepareNativeHookRelayMcpPolicy(
   params: Pick<
     RegisterNativeHookRelayParams,
@@ -45,7 +44,6 @@ export function prepareNativeHookRelayMcpPolicy(
     if (!isCurrent()) {
       return undefined;
     }
-    // Native names lose raw identity; Codex applies its prepared per-tool approval config.
     return (
       autoApproveMcpTools ||
       (agentId ? (await loadMcpToolGrants(agentId, { path: stateDbPath })).length > 0 : false) ||
@@ -54,7 +52,6 @@ export function prepareNativeHookRelayMcpPolicy(
   });
 }
 
-/** Preserve the first failure while joining work admitted during a pending drain. */
 export async function drainNativeHookRelayWork(params: {
   policyReady: Promise<void>;
   bridge: NativeHookRelayBridgeRegistration;
@@ -125,7 +122,6 @@ export async function resolveNativeHookRelayInvocationBinding(
   if (!lifetime) {
     throw new Error("native hook relay registration is inactive");
   }
-  // Gateway fallback shares policy readiness without depending on HTTP locator publication.
   await racePromiseWithAbortSignal(lifetime.policyReady, signal);
   signal?.throwIfAborted();
   assertNativeHookRelayRegistrationCurrent(registration);
@@ -182,7 +178,6 @@ export async function resolveNativeHookRelayInvocationBinding(
       registration: {
         ...registration,
         assertActive,
-        // Retained child custody replaces the foreground execution policy owner.
         assertActiveAsync: undefined,
         runBeforeToolCall: retained.runBeforeToolCall,
         signal,
@@ -196,8 +191,6 @@ export async function resolveNativeHookRelayInvocationBinding(
   const foregroundTurn = lifetime.foregroundTurn;
   const assertExecutionAdmissionCurrent = () => {
     assertNativeHookRelayForegroundCurrent(registration, lifetime);
-    // Stable hook commands can discover a successor's token. Only the accepted
-    // native turn or a separately admitted child belongs to this run.
     if (
       foregroundTurn !== undefined &&
       !(claim && lifetime.retention?.allowPreToolUse(claim)) &&

@@ -1,10 +1,37 @@
 import { vi } from "vitest";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, CronJobsListResult } from "../api/types.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { createSidebarAttentionStore } from "../app/sidebar-attention-store.ts";
+import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
+
+export async function readSidebarOpenClawIdAttention(client: GatewayBrowserClient) {
+  const { readSidebarHealthAttention } = await import("./sidebar-attention-health.ts");
+  let latest: SidebarHealthAttention | null = null;
+  readSidebarHealthAttention(
+    client,
+    () => true,
+    true,
+    () => null,
+    () => null,
+    null,
+    (attention) => {
+      latest = attention;
+    },
+  );
+  return vi.waitFor(
+    () => {
+      if (!latest?.openClawId) {
+        throw new Error("OpenClaw ID attention has not loaded");
+      }
+      return latest.openClawId;
+    },
+    { interval: 1 },
+  );
+}
 
 export type CompactCronPage = CronJobsListResult<CronCompactJob>;
 
@@ -49,6 +76,7 @@ export function createStore(
     snapshot: { approvalQueue: [] },
     subscribe: () => () => undefined,
   } as unknown as ApplicationContext["overlays"],
+  acquireChannels?: ApplicationContext["acquireChannels"],
 ) {
   const agentSelection =
     selection ??
@@ -66,6 +94,7 @@ export function createStore(
     } as unknown as ApplicationContext["agents"],
     overlays,
     connectionBootstrap,
+    acquireChannels,
   });
 }
 

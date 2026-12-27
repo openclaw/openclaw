@@ -208,6 +208,7 @@ suite.define(() => {
               "sessions.patchMany",
               "sessions.delete",
               "sessions.deleteMany",
+              "sessions.groups.create",
               "sessions.groups.put",
               "sessions.groups.rename",
               "sessions.groups.update",

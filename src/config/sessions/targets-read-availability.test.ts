@@ -86,7 +86,6 @@ describe("session store availability", () => {
         setRuntimeConfigSnapshot(cfg);
         const result = readTargets(cfg, "main");
         if (discovered) {
-          // A false absence here would destroy live worker placements.
           expect(result.available).toBe(true);
           if (result.available) {
             expect(result.targets.length).toBeGreaterThan(0);

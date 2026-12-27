@@ -11,34 +11,23 @@ export type SessionPendingInputOwner = Omit<
   "preparedAuthority" | "sources"
 > & {
   sessionActor?: SessionActorStorageBinding;
-  /** Immutable facts decoded from this owner's accepted bytes before projections escape. */
   requesterOrigin?: RequesterOrigin;
-  /** Captured physical locator, or native incognito locator, for comparisons and workers. */
   workerDatabasePath: string;
   config?: OpenClawConfig;
   assertCurrent: () => void;
-  /** Foreign sampling retains each source locator and file generation through worker validation. */
   assertReadCurrent: () => void | Promise<void>;
   assertMentionInvitationCurrent?: () => void;
   authority?: SessionPendingInputAuthority;
-  /** Published only after the exact input was consumed by a committed transcript write. */
   consumed?: true;
-  /** Host-only link published with committed aggregate consumption. */
   promotedOwner?: SessionPendingInputOwner;
-  /** Prompt authority is revoked; this owner still holds terminal disposition custody. */
   settling?: true;
   finish: (
     disposition: Exclude<SessionPendingInputState, "queued">,
     endCause: SessionPendingInputEndCause,
   ) => void;
-  /** Release consumed input custody without a terminal write. */
   release: () => void;
-  /** Relinquish process custody without changing the accepted input's durable state. */
   relinquish: () => void;
-  /** Host-only staged retry custody; inbound dedupe spends it once. */
   dedupeRetryAvailable?: true;
-  /** Graceful shutdown leaves this accepted input for the session's ordinary FIFO. */
   preserveQueuedForRestart?: true;
-  /** Aggregate authority is the exact source closures, never persisted source identifiers. */
   sources?: readonly SessionPendingInputOwner[];
 };

@@ -146,7 +146,6 @@ it("retains an old checkout used yesterday after its run lease has ended", async
     clock.mockReturnValue(yesterday + 60_000);
     const next = await acquireWorktreeRunLease(created.id, { env });
     expect(getRegistryWorktree(env, created.id)?.lastActiveAt).toBe(yesterday);
-    // A long-running use refreshes activity when its last holder releases custody.
     clock.mockReturnValue(yesterday + 10 * 60_000);
     await next.release();
   } finally {

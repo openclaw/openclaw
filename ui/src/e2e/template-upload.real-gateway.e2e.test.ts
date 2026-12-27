@@ -23,8 +23,6 @@ const suite = createControlUiE2eSuite({
   name: "Template upload with a real built Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    // CI's prebuilt setup binds stamps to clean source and verifies the asset generation.
-    // Explicit entrypoint prevents a missing build from falling back to source preparation.
     for (const file of [
       "dist/index.js",
       "dist/.buildstamp",
@@ -33,8 +31,6 @@ const suite = createControlUiE2eSuite({
     ]) {
       expect((await readFile(file)).length, file).toBeGreaterThan(0);
     }
-    // Installation now starts the agent’s greeting. Keep that real Gateway path,
-    // but script only its loopback model response; this is not external-provider proof.
     const provider = await reserveTestPortListener({
       offsets: [0],
       createListener: () =>
@@ -137,8 +133,6 @@ suite.define(() => {
     const url = new URL("templates", handoff.browserUrl);
     url.hash = new URL(handoff.browserUrl).hash;
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      // Network review/install completion is not the renderer's one-second polling budget.
-      // Observe the real browser RPC; never call the owner directly or extend a timeout.
       const receipts = {
         "templates.add.plan": Promise.withResolvers<boolean>(),
         "templates.add.apply": Promise.withResolvers<boolean>(),
@@ -214,7 +208,6 @@ suite.define(() => {
       const agent = config.agents.entries["upload-proof"];
       expect(agent).toBeTruthy();
       expect((await stat(agent.workspace)).isDirectory()).toBe(true);
-      // The manifest’s Markdown body owns SOUL.md, not undeclared archive files.
       expect(await readFile(path.join(agent.workspace, "SOUL.md"), "utf8")).toBe(
         "Synthetic upload proof.\n",
       );

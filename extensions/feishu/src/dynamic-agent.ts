@@ -61,10 +61,6 @@ function resolveDynamicAgentId(accountId: string, senderOpenId: string): string 
   return `feishu-${accountId.slice(0, 12)}-${identityDigest}`;
 }
 
-/**
- * Refresh an existing DM binding or create its dynamic agent when current
- * account policy permits config writes.
- */
 export async function maybeCreateDynamicAgent(params: {
   cfg: OpenClawConfig;
   runtime: PluginRuntime;
@@ -95,8 +91,6 @@ export async function maybeCreateDynamicAgent(params: {
   }
   const agentId = resolveDynamicAgentId(accountId, senderOpenId);
   const currentAgentExists = Object.hasOwn(currentCfg.agents?.entries ?? {}, agentId);
-  // Legacy unscoped agents are indistinguishable from valid default-account state.
-  // Keep maxAgents as a hard cap instead of auto-rebinding or deleting ambiguous user data.
   if (!currentAgentExists && isAtDynamicAgentLimit(currentCfg, currentDynamicCfg)) {
     log(
       `feishu: maxAgents limit (${currentDynamicCfg.maxAgents}) reached, not creating agent for ${senderOpenId}`,
@@ -107,8 +101,6 @@ export async function maybeCreateDynamicAgent(params: {
     return { created: false, updatedCfg: currentCfg };
   }
 
-  // The config mutation lock owns the final duplicate/limit checks. This keeps
-  // simultaneous DM creations and policy updates from producing stale writes.
   let skippedCfg: OpenClawConfig | undefined;
   const committed = await runtime.config
     .mutateConfigFile<DynamicAgentMutationResult>({

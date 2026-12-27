@@ -16,7 +16,6 @@ const thread = `${pane} .chat-thread`;
 const samples = 90;
 const intervalMs = 1_000 / 60;
 
-/** Pace trusted driver input rather than dispatching a burst of synthetic DOM events. */
 async function pacedInput(
   input: (index: number) => Promise<void>,
   serial = false,
@@ -39,13 +38,10 @@ async function pacedInput(
       intervals.push(sentAt - previousSend);
     }
     previousSend = sentAt;
-    // A physical device does not await the renderer's acknowledgement. Keep
-    // native commands ordered at the device rate, then drain before releasing.
     const delivery = input(index).catch((error: unknown) => {
       failure ??= error instanceof Error ? error : new Error(String(error));
     });
     if (serial) {
-      // Viewport commands reconfigure the driver and cannot overlap in Firefox.
       await delivery;
     } else {
       deliveries.push(delivery);
@@ -134,7 +130,6 @@ function chatScenario(size: "realistic" | "large"): EngineScenario {
 }
 
 async function prepareTop(page: Page, selector: string) {
-  // Positioning belongs to setup. Measured scrolling below always uses native wheel input.
   await page
     .locator(selector)
     .evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
@@ -161,23 +156,24 @@ async function expandSidebar(page: Page, gateway: MockGatewayControls, count: nu
 }
 
 async function prepareSessions(page: Page, count: number) {
-  await page.locator(".sessions-table tbody .session-data-row").first().waitFor();
+  await page.locator(".session-list .session-row").first().waitFor();
   const toggle = page.getByRole("button", { name: "Filters", exact: true });
   await toggle.click();
   const filters = page.locator(".sessions-filter-popover:popover-open");
+  await filters.locator(".sessions-filter-popover__more > summary").click();
   await filters.getByLabel("Limit", { exact: true }).fill(String(count));
   await filters.getByLabel("Limit", { exact: true }).press("Tab");
-  await page
-    .locator(".data-table-pagination__info")
-    .getByText(new RegExp(String(count)))
-    .waitFor();
+  await page.locator(".sessions-load-more button").waitFor();
   if ((await filters.getAttribute("aria-modal")) === "true") {
     await filters.locator(".oc-sheet__close").click();
   } else {
     await toggle.click();
   }
   await filters.waitFor({ state: "hidden" });
-  await page.locator(".data-table-pagination__size").selectOption("100");
+  await page.locator(".sessions-load-more button").click();
+  await page.waitForFunction(
+    () => document.querySelectorAll(".session-list .session-row").length === 100,
+  );
   await frames(page);
 }
 
@@ -185,8 +181,6 @@ function splitSettings(): NonNullable<EngineScenario["settings"]> {
   return {
     chatSplitLayout: {
       activePaneId: "gesture-pane-0",
-      // The active pane must initially fit both conversation and Review; the
-      // window-resize gesture then exercises its actual narrow transition.
       columnWeights: [0.7, 0.3],
       columns: sessionKeys.map((sessionKey, index) => ({
         id: `gesture-column-${index}`,
@@ -240,7 +234,6 @@ function splitFixture(base: EngineScenario): Pick<EngineScenario, "settings" | "
   };
 }
 
-/** Continuous input only; route loading and fixture positioning finish in prepare. */
 export function createEngineGestureScenarios(): readonly EngineScenario[] {
   const scenarios: EngineScenario[] = [];
   const settings = createEnginePageScenarios().find(({ id }) => id === "page-advanced-visit")!;
@@ -260,8 +253,6 @@ export function createEngineGestureScenarios(): readonly EngineScenario[] {
         scenarios.push({
           ...base,
           id: `gesture-${surface}-${action}-${size}`,
-          // Mobile WebKit has no wheel implementation; touch has different semantics.
-          // Hover sweeps likewise describe a desktop pointer, not a finger gesture.
           viewports: ["desktop"],
           route:
             surface === "sessions"

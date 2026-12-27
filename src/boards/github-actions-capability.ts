@@ -43,7 +43,6 @@ const paramsSchema = z.strictObject({
     .string()
     .min(1)
     .max(255)
-    // Git ref names forbid C0 and DEL (git-check-ref-format, rule 4).
     .refine((value) => !containsAsciiControlCharacter(value))
     .optional(),
   status: z
@@ -86,7 +85,6 @@ const queriesSchema = z
   )
   .max(8);
 
-/** Stored definitions use the same selectors as the Actions adapter, with no runtime defaults. */
 export function normalizeBoardWidgetDataQueries(value: unknown): BoardWidgetDataQuery[] {
   if (value === undefined) {
     return [];
@@ -122,7 +120,6 @@ export function normalizeGitHubActionsGrant(tool: string): string {
   return `${GITHUB_ACTIONS_GRANT_PREFIX}${parsed.data}`;
 }
 
-/** The same closed contract owns URL construction and the exact repository grant. */
 export function resolveGitHubActionsRequest(params: Record<string, unknown>) {
   const parsed = paramsSchema.safeParse(params);
   if (!parsed.success) {

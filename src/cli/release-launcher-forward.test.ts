@@ -5,9 +5,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
 const metadata = vi.hoisted(() => ({ unsafePath: "", foreignOwner: false, writable: false }));
-// Fixed external ownership facts let unprivileged CI exercise root's loader policy.
 vi.mock("node:fs", async (original) => {
   const native = await original<typeof NodeFs>();
   return {
@@ -25,10 +25,7 @@ vi.mock("node:fs", async (original) => {
 });
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.skipIf(process.platform === "win32").each([
   { unsafe: "launcher", foreignOwner: true, writable: false, forwards: false },

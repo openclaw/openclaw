@@ -1,4 +1,3 @@
-// Preserve binary64 precision and prefix cosine semantics without decoding each row.
 export function createEmbeddingScorer(queryVec: number[]): (blob: Uint8Array) => number {
   const queryNorms = new Float64Array(queryVec.length + 1);
   let querySquaredNorm = 0;
@@ -18,7 +17,6 @@ export function createEmbeddingScorer(queryVec: number[]): (blob: Uint8Array) =>
     let normB = 0;
     for (let i = 0; i < count; i += 1) {
       const value = view.getFloat64(i * 8, true);
-      // Even an unused tail coordinate must be valid, matching the storage decoder.
       if (!Number.isFinite(value)) {
         return 0;
       }

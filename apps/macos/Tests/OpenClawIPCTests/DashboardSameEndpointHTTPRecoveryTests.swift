@@ -121,6 +121,108 @@ struct DashboardSameEndpointHTTPRecoveryTests {
         }
     }
 
+    @Test func `personal sign in reachability recovery`() async throws {
+        try await TestIsolation.withIsolatedState {
+            _ = AppKitTestSupport.application
+            let state = AppStateStore.shared
+            let originalMode = state.connectionMode
+            state.connectionMode = .remote
+            defer { state.connectionMode = originalMode }
+
+            let reservation = try await DashboardHTTPFixture.start()
+            let signInURL = reservation.url("/personal-sign-in/")
+            reservation.stop()
+            let fixture = try DashboardIdentityFixture(announcement: nil)
+            let endpoint = fixture.source.snapshot()
+            let control = ControlChannel(gateway: fixture.connection, endpointRevision: { endpoint.revision ?? 0 })
+            let manager = DashboardManager._testMake(
+                connectionProvider: { _ in fixture.connection },
+                browserIdentityURLProvider: { _, _ in signInURL },
+                endpointStateProvider: {
+                    .ready(
+                        mode: .remote,
+                        url: endpoint.config.url,
+                        token: endpoint.config.token,
+                        password: endpoint.config.password,
+                        routeRevision: endpoint.revision ?? 0)
+                },
+                automaticGatewayProfileRefreshEnabled: false,
+                primaryEndpointProvider: { _ in endpoint })
+            let result: Result<Void, Error>
+            do {
+                _ = try await fixture.connection.request(method: "health", params: nil)
+                try await TestWait.observed("healthy native connection") { control.state == .connected }
+                let nativeLease = try #require(await fixture.connection.captureServerLease())
+                try await manager.show()
+                let failed = try #require(manager._testController())
+                try #require(failed.currentURL == signInURL)
+                let auth = failed.auth
+                try #require(auth.usesBrowserIdentity && auth.token == nil && auth.password == nil)
+                try #require(failed.documentHost.tlsParams == nil)
+                try await TestWait.state("rendered WebKit navigation failure") {
+                    guard failed.isShowingFailurePage, !failed.webView.isLoading else { return false }
+                    let hasReload = try? await failed.webView.evaluateJavaScript(
+                        "!!document.getElementById('dashboard-reload')") as? Bool
+                    return hasReload == true
+                }
+                try #require(fixture.connection.serverLeaseMatchesCurrentState(nativeLease))
+                let copy = try #require(try await failed.webView
+                    .evaluateJavaScript("document.body.innerText") as? String)
+                try await Self.capture(failed.webView, name: "dashboard-personal-sign-in-failure")
+                #expect(
+                    copy.contains("not your SSH connection") && copy.contains("network that can reach it"),
+                    "Unreachable personal sign-in must explain the separate SSH and browser paths and how to recover")
+
+                let dnsFailure = URLError(.cannotFindHost)
+                failed.webView(failed.webView, didFailProvisionalNavigation: nil, withError: dnsFailure)
+                try await TestWait.state("rendered DNS navigation failure") {
+                    guard !failed.webView.isLoading else { return false }
+                    let text = try? await failed.webView.evaluateJavaScript("document.body.innerText") as? String
+                    return text?.contains(dnsFailure.localizedDescription) == true
+                }
+                let dnsCopy = try #require(try await failed.webView
+                    .evaluateJavaScript("document.body.innerText") as? String)
+                #expect(
+                    dnsCopy.contains("not your SSH connection") &&
+                        dnsCopy.contains("network that can reach it"),
+                    "DNS failures must explain how the browser sign-in address is reached")
+
+                let marker = "Recovered personal sign-in fixture"
+                let html = """
+                <!doctype html><html><head><title>Personal sign-in fixture</title>
+                <style>html,body{margin:0;background:#f5f6f7;color:#202124;font:18px -apple-system}
+                main{margin:80px 60px;padding:32px;background:white;border-radius:16px}</style></head>
+                <body><main><h1 id="personal-sign-in">\(marker)</h1></main></body></html>
+                """
+                let recovered = try await DashboardHTTPFixture.start(
+                    port: reservation.port, html: html,
+                    contentSecurityPolicy: "default-src 'none'; style-src 'unsafe-inline'")
+                defer { recovered.stop() }
+                manager.recoverDashboard(failed)
+                try await TestWait.state("personal sign-in reloaded on the same address") {
+                    guard let current = manager._testController(), current !== failed,
+                          !current.isShowingFailurePage, !current.webView.isLoading,
+                          current.webView.url == signInURL else { return false }
+                    let text = try? await current.webView.evaluateJavaScript(
+                        "document.getElementById('personal-sign-in')?.textContent") as? String
+                    return text == marker
+                }
+                let current = try #require(manager._testController())
+                #expect(current.currentURL == signInURL)
+                #expect(current.auth == auth)
+                #expect(current.documentHost.tlsParams == nil)
+                try #require(fixture.connection.serverLeaseMatchesCurrentState(nativeLease))
+                try await Self.capture(current.webView, name: "dashboard-personal-sign-in-reloaded")
+                result = .success(())
+            } catch { result = .failure(error) }
+            manager.close()
+            await control.disconnect()
+            await fixture.connection.shutdown()
+            NSWindow.removeFrame(usingName: manager.mainWindowAutosaveName)
+            try result.get()
+        }
+    }
+
     private static func capture(_ webView: WKWebView, name: String) async throws {
         guard let directory = ProcessInfo.processInfo.environment["OPENCLAW_TEST_MENU_CAPTURE_DIR"] else { return }
         let configuration = WKSnapshotConfiguration()

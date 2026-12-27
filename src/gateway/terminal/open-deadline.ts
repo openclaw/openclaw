@@ -15,8 +15,6 @@ type TerminalOpenDeadline = {
   controller: AbortController;
 };
 
-/** Seeds the terminal-open deadline on the monotonic clock so an NTP step
- *  cannot inflate or shrink the remaining open budget. */
 export function createTerminalOpenDeadline(): TerminalOpenDeadline {
   return {
     expiresAtMs: performance.now() + TERMINAL_OPEN_DEADLINE_MS,

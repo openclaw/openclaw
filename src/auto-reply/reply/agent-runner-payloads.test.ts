@@ -127,7 +127,6 @@ describe("buildReplyPayloads media filter integration", () => {
       createTestRegistry([
         channelPlugin("slack", ({ threadId, replyToId, replyToIsExplicit, replyDelivery }) => {
           const allowedReply = replyDelivery?.replyToMode === "off" ? undefined : replyToId;
-          // Slack uses the known root for inherited replies, but explicit targets win.
           const resolved =
             replyToIsExplicit === false ? (threadId ?? allowedReply) : (allowedReply ?? threadId);
           return {

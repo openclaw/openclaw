@@ -1,5 +1,3 @@
-// Capability registry tests cover plugin-owned capability precedence and
-// config-derived image-provider fallback registration.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { resolvePluginCapabilityProvider } from "../plugins/capability-provider-runtime.js";

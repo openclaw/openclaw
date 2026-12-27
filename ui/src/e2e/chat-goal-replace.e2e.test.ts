@@ -105,7 +105,6 @@ suite.define(() => {
         if (artifacts) {
           await captureFrame(artifacts, "saved.png", page.locator("body"), [card, input]);
         }
-        // The ordinary Goal entry path submits a structured, literal objective.
         await input.fill("/goal");
         await input.press("Enter");
         await page.locator(".agent-chat__goal-mode").waitFor();
@@ -146,7 +145,7 @@ suite.define(() => {
       },
     );
   });
-  it("starts a new goal from an achieved goal without a manual clear", async () => {
+  it("confirms a new goal after preserving the achieved goal on Cancel without a manual clear", async () => {
     const artifacts = captureProof
       ? createControlUiE2eArtifactDir("goal-completed-start")
       : undefined;
@@ -186,10 +185,29 @@ suite.define(() => {
         await input.fill("/goal start Write the rollout notes");
         await input.press("Enter");
         try {
+          const dialog = page.getByRole("dialog", { name: "Replace goal objective?" });
+          await dialog.waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await exactButton(dialog, "Cancel").click();
+          await dialog.waitFor({ state: "hidden" });
+          expect(await input.inputValue()).toBe("Write the rollout notes");
+          await card.getByText("Goal achieved", { exact: true }).waitFor();
+          expect(await card.locator(".agent-chat__goal-objective").textContent()).toBe(
+            "Verify the deployment checklist",
+          );
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.goal.clear")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.goal.update")).toHaveLength(0);
+          await input.press("Enter");
+          await dialog.waitFor();
+          await exactButton(dialog, "Replace objective").click();
           const request = await gateway.waitForRequest("chat.send");
           expect(request.params).toMatchObject({
             message: "Write the rollout notes",
-            intent: { kind: "session-goal-start" },
+            intent: {
+              kind: "session-goal-start",
+              expectedCompletedGoal: { id: "completed-goal", updatedAt: now },
+            },
           });
           expect(await page.getByRole("dialog").count()).toBe(0);
           expect(await gateway.getRequests("sessions.goal.clear")).toHaveLength(0);
@@ -216,7 +234,7 @@ suite.define(() => {
           });
           await gateway.emitGatewayEvent("sessions.changed", { ...row, goal, reason: "goal" });
           await expect.poll(() => input.inputValue()).toBe("");
-          await card.getByText("Pursuing goal", { exact: true }).waitFor();
+          await card.getByText("Goal active", { exact: true }).waitFor();
           expect(await card.locator(".agent-chat__goal-objective").textContent()).toBe(
             "Write the rollout notes",
           );
@@ -229,7 +247,7 @@ suite.define(() => {
     );
   });
 
-  it("confirms a running goal without stopping on Cancel and adopts its resumed turn", async () => {
+  it("replaces a running goal's objective in place without stopping its turn", async () => {
     const artifacts = captureProof
       ? createControlUiE2eArtifactDir("goal-replace-running")
       : undefined;
@@ -285,7 +303,7 @@ suite.define(() => {
         const dialog = page.getByRole("dialog", { name: "Replace goal objective?" });
         await dialog.waitFor();
         expect(await dialog.textContent()).toContain(
-          "Interrupt this reply, replace the objective, and resume the goal.",
+          "Update the objective without changing the goal’s status.",
         );
         if (artifacts) {
           await captureFrame(artifacts, "running-confirmation.png", page.locator("body"), [
@@ -304,7 +322,6 @@ suite.define(() => {
             input,
           ]);
         }
-        // The ordinary picker must remain usable while the same turn is executing.
         await input.press("Escape");
         await input.fill("/goal");
         await input.press("Enter");
@@ -330,49 +347,22 @@ suite.define(() => {
           expectedGoalUpdatedAt: now,
         });
         const committed = { ...goal, objective: proposal, updatedAt: now + 1 };
-        await gateway.setSessionsListResponse({
-          sessions: [{ ...row, goal: committed, activeRunIds: ["resumed-deployment-turn"] }],
-        });
+        await gateway.setSessionsListResponse({ sessions: [{ ...row, goal: committed }] });
         await gateway.resolveDeferred(method, {
           action: "replace",
           operationId: (request.params as { operationId: string }).operationId,
-          status: "started",
+          status: "updated",
           sessionId: row.sessionId,
           goalId: goal.id,
           goal: committed,
-          runId: "resumed-deployment-turn",
         });
         await expect.poll(() => input.inputValue()).toBe("");
         await expect
           .poll(() => card.locator(".agent-chat__goal-objective").textContent())
           .toBe(proposal);
-        await gateway.emitGatewayEvent("agent", {
-          runId: "resumed-deployment-turn",
-          sessionKey,
-          seq: 1,
-          stream: "lifecycle",
-          ts: Date.now(),
-          data: { phase: "start", startedAt: Date.now() },
-        });
-        await gateway.emitGatewayEvent("chat", {
-          runId: "resumed-deployment-turn",
-          sessionKey,
-          seq: 2,
-          state: "delta",
-          deltaText: "I have resumed with the updated objective and am drafting the rollout notes.",
-          message: chatMessage(
-            "assistant",
-            "I have resumed with the updated objective and am drafting the rollout notes.",
-          ),
-        });
-        await page
-          .getByRole("paragraph")
-          .filter({
-            hasText: "I have resumed with the updated objective and am drafting the rollout notes.",
-          })
-          .waitFor();
-        await card.getByText("Pursuing goal", { exact: true }).waitFor();
+        await card.getByText("Goal active", { exact: true }).waitFor();
         await exactButton(page, "Stop").waitFor();
+        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         if (artifacts) {
           await captureFrame(artifacts, "running-after.png", page.locator("body"), [card, input]);

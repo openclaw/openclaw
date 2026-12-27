@@ -6,7 +6,6 @@ export type SessionArchiveUndoIntent =
   | { kind: "invalidate" }
   | { kind: "archive" | "undo"; digest: string; expiresAt: number };
 
-/** Fields an Archive or Undo receipt request may carry; identity stays exact and store-checked. */
 const ARCHIVE_UNDO_REQUEST_FIELDS = new Set([
   "archived",
   "requestArchiveUndo",
@@ -17,7 +16,6 @@ const ARCHIVE_UNDO_REQUEST_FIELDS = new Set([
   "expectedLifecycleRevision",
 ]);
 
-/** A receipt request names one exact session occurrence and carries no other fields. */
 export function isArchiveUndoRequestShape(
   patch: object,
   targets: readonly { expectedSessionId?: string }[],
@@ -27,7 +25,6 @@ export function isArchiveUndoRequestShape(
   return allowed(patch) && targets.every((target) => target.expectedSessionId && allowed(target));
 }
 
-/** Ordinary single Restore may compare the archived occurrence only with an exact identity. */
 export function isArchivedOccurrenceRestore(patch: {
   archived?: boolean;
   expectedSessionId?: string;
@@ -35,7 +32,6 @@ export function isArchivedOccurrenceRestore(patch: {
   return Boolean(patch.expectedSessionId) && patch.archived === false;
 }
 
-/** The committed row is still the occurrence this Archive projected. */
 export function isSameSessionOccurrence(
   committed: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
   projected: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,

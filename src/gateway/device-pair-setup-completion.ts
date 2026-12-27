@@ -12,12 +12,11 @@ import type {
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 
 export type SetupHandoff = {
+  recoveryGeneration?: string;
   record: DeviceBootstrapTokenRecord;
   completion?: DevicePairSetupCompletionRecord;
 };
 
-// Consumption retires the bearer and records an uncertain handoff before the
-// response. A separate confirmation makes operator-visible success truthful.
 export async function consumeSetupHandoff(params: {
   token: string;
   deviceId: string;
@@ -37,7 +36,6 @@ export async function consumeSetupHandoff(params: {
   });
 }
 
-/** Confirm the response completed before the operator can observe success. */
 export async function confirmSetupHandoffDelivery(params: {
   handoff: SetupHandoff;
   baseDir?: string;
@@ -69,7 +67,6 @@ function broadcastSetupHandoff(
     access: completion.access,
     ts: completion.completedAtMs,
   } satisfies DevicePairSetupCompletedEvent;
-  // The retained completion owns recovery when a slow operator socket drops this frame.
   broadcast(
     deliveryState === "confirmed"
       ? "device.pair.setup.completed"
@@ -79,7 +76,6 @@ function broadcastSetupHandoff(
   );
 }
 
-/** Broadcast the already-committed completion; status reconciliation owns delivery loss. */
 export function broadcastSetupHandoffCompletion(params: {
   handoff: SetupHandoff;
   broadcast: GatewayBroadcastFn;
@@ -87,7 +83,6 @@ export function broadcastSetupHandoffCompletion(params: {
   broadcastSetupHandoff(params, "confirmed");
 }
 
-/** Tell the operator that replay is blocked but credential delivery is unknown. */
 export function broadcastSetupHandoffDeliveryUncertain(params: {
   handoff: SetupHandoff;
   broadcast: GatewayBroadcastFn;
