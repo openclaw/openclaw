@@ -5,11 +5,11 @@ import { findSshMachineWithMovedCredential } from "./ssh-machine-credentials.js"
 const ref = { source: "file", provider: "vault", id: "/lab" } as const;
 const lab = { host: "lab.example", user: "operator", port: 22, password: ref };
 const moved = { host: "other.example" };
-const config = { gateway: { nodes: { ssh: { Lab: lab } } } };
+const saved = { gateway: { nodes: { ssh: { Lab: lab } } } };
 const find = (settings: unknown, partial: boolean) =>
   findSshMachineWithMovedCredential({
     submitted: { gateway: { nodes: { ssh: { Lab: settings } } } },
-    snapshot: { config, sourceConfig: config },
+    snapshot: { config: saved, sourceConfig: saved },
     partial,
   });
 

@@ -5,12 +5,15 @@ import { redactConfigSnapshot, REDACTED_SENTINEL } from "../../config/redact-sna
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
+import * as sshClient from "../../infra/ssh-client.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import {
   createConfigHandlerHarness,
   createConfigWriteSnapshot,
   flushConfigHandlerMicrotasks,
 } from "./config.test-helpers.js";
 import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
+import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
 
 const readConfigFileSnapshotForWriteMock = vi.fn();
 const writeConfigFileMock = vi.fn();
@@ -294,34 +297,59 @@ it.each(["config.set", "config.apply"])(
   },
 );
 
-it.each(["config.patch", "config.set", "config.apply"])(
-  "%s does not sign in to an SSH machine after the writer loses access",
-  async (method) => {
-    const ssh = await import("../../agents/bash-tools.exec-ssh.js");
-    using verify = vi.spyOn(ssh, "runSshMachineCommand");
-    verify.mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
-    mockPreviousConfig({});
-    const access = new AbortController();
-    prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(
-      async ({ config }: { config: OpenClawConfig }) => {
-        access.abort(new Error("access revoked"));
-        return { config };
-      },
-    );
-    const { options } = prepareWrite(method, {
-      gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "operator", port: 22 } } } },
+describe.each(["config.patch", "config.set", "config.apply"])(
+  "%s SSH writer authority",
+  (method) => {
+    it.each(["aborted request", "revoked source"])("skips sign-in on %s", async (reason) => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      mockPreviousConfig({});
+      const access = new AbortController();
+      const { options } = prepareWrite(method, {
+        gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "operator", port: 22 } } } },
+      });
+      const source = new AbortController();
+      const caller = captureGatewayDeviceRevocation(
+        options.context,
+        { role: "operator" },
+        () => true,
+        undefined,
+        {
+          isCurrent: () => !source.signal.aborted,
+          subscribe: (revoke) => {
+            source.signal.addEventListener("abort", revoke);
+            return () => source.signal.removeEventListener("abort", revoke);
+          },
+        },
+      );
+      try {
+        const request = {
+          ...options,
+          signal: access.signal,
+          hasCurrentClientAuthority: caller.isCurrent,
+        };
+        const handler = bindGatewayRequestHandlerMutationAuthority(
+          request,
+          { ...request },
+          undefined,
+        );
+        prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(
+          async ({ config }: { config: OpenClawConfig }) => {
+            (reason === "aborted request" ? access : source).abort(new Error("access revoked"));
+            return { config };
+          },
+        );
+        await expect(expectDefined(configHandlers[method], method)(handler)).rejects.toThrow(
+          reason === "aborted request" ? "access revoked" : "Operator execution ended",
+        );
+        expect(verify).not.toHaveBeenCalled();
+        expect(writeConfigFileMock).not.toHaveBeenCalled();
+      } finally {
+        caller.release();
+      }
     });
-    await expect(
-      expectDefined(
-        configHandlers[method],
-        method,
-      )({
-        ...options,
-        signal: access.signal,
-      }),
-    ).rejects.toThrow("access revoked");
-    expect(verify).not.toHaveBeenCalled();
-    expect(writeConfigFileMock).not.toHaveBeenCalled();
   },
 );
 
@@ -344,6 +372,8 @@ it.each(["config.patch", "config.set", "config.apply"])(
     expect(verify.mock.calls[0]?.[0].machine.settings.password).toBe("resolved-placeholder");
 
     verify.mockRestore();
+    using discovery = vi.spyOn(sshClient, "resolveSshClient");
+    discovery.mockReturnValue("ssh");
     const { respond } = await runWrite(method, withPassword(password));
     expectRpcError(respond, { message: expect.stringContaining("gateway.nodes.ssh.Lab.password") });
     expect(writeConfigFileMock).not.toHaveBeenCalled();
