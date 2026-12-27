@@ -57,7 +57,10 @@ export function widgetVisibilityPending(widget: BoardWidget, plugins?: ControlUi
     widget.pluginKind &&
     !widget.frameUrl &&
     !/^(session|browser):/u.test(widget.pluginKind) &&
-    plugins.isLoading(pluginIdForWidgetKind(widget.pluginKind)),
+    plugins.isLoading(pluginIdForWidgetKind(widget.pluginKind)) &&
+    !plugins
+      .registrations("widgets")
+      .some(({ pluginId, value }) => `${pluginId}:${value.id}` === widget.pluginKind),
   );
 }
 
@@ -66,14 +69,18 @@ export function subscribeBoardCommands(
   plugins: ControlUiPluginCapability | undefined,
   captureSelection: () => () => boolean,
   handle: (event: BoardCommandEvent) => void,
+  dockTabId?: () => string,
 ) {
   const focus: BoardCommandEvent[] = [];
   let dock: BoardCommandEvent | undefined;
   let appliedDock: BoardCommandEvent | undefined;
-  let waiting: { current: () => boolean; stop: () => void } | undefined;
+  let waiting:
+    | { current: () => boolean; stopPlugins: () => void; stopBoard: () => void }
+    | undefined;
 
   function clear() {
-    waiting?.stop();
+    waiting?.stopPlugins();
+    waiting?.stopBoard();
     waiting = undefined;
     focus.length = 0;
     dock = undefined;
@@ -113,14 +120,16 @@ export function subscribeBoardCommands(
         break;
       }
     }
-    if (dock && dock !== appliedDock && board.tabs.some((tab) => ready(tab.tabId))) {
+    const target = dock && dockTabId?.();
+    if (dock && dock !== appliedDock && target && ready(target)) {
       handle(dock);
       appliedDock = dock;
     }
-    if (plugins && (focus.length || (board.tabs.length && dock !== appliedDock))) {
+    if (plugins && (focus.length || (target && dock !== appliedDock))) {
       waiting = {
         current: captureSelection(),
-        stop: waiting?.stop ?? plugins.subscribe(() => drain()),
+        stopPlugins: waiting?.stopPlugins ?? plugins.subscribe(() => drain()),
+        stopBoard: waiting?.stopBoard ?? provider.snapshot$.subscribe(() => drain()),
       };
       return;
     }

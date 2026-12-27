@@ -56,7 +56,7 @@ import { createChatPaneDiscussionState } from "./chat-pane-discussion-state.ts";
 import { createChatPanePresence } from "./chat-pane-presence.ts";
 import type { ContinueInTerminalDialogState } from "./chat-pane-session-menu-contract.ts";
 import type { PendingSessionPanelToggle } from "./chat-pane-session-panel-toggle.ts";
-import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
+import type { PaneSessionChangeOptions, ResolvedBoardView } from "./chat-pane-shared.ts";
 import { SessionParticipationTracker } from "./chat-pane-state.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
@@ -782,6 +782,7 @@ export abstract class ChatPaneStateOwner {
           layout === this.state?.sidebarLayout;
       },
       (event) => this.handleBoardCommand(event),
+      () => this.resolveBoardView().activeTabId,
     );
   }
 
@@ -795,6 +796,7 @@ export abstract class ChatPaneStateOwner {
   ): void;
   protected abstract refreshSwarmRoster(): void;
   protected abstract resolveBoardProvider(): BoardProvider;
+  protected abstract resolveBoardView(): ResolvedBoardView;
   protected abstract handleBoardCommand(event: BoardCommandEvent): void;
   protected abstract reconcileWaitingApprovalSnapshot(
     approvalQueue?: ApplicationContext["overlays"]["snapshot"]["approvalQueue"],

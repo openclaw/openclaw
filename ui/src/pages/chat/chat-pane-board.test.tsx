@@ -767,12 +767,13 @@ describe("chat pane board shell", () => {
   );
 
   it.each([
-    ["phone", true],
-    ["research", true],
-    ["research", false],
+    ["phone", true, false],
+    ["research", true, false],
+    ["phone", true, true],
+    ["research", false, true],
   ] as const)(
-    "keeps Expand when pending focus changes to %s (chart present: %s)",
-    (tabId, chart) => {
+    "keeps Expand when pending focus changes to %s (chart present: %s, research selected: %s)",
+    (tabId, chart, researchSelected) => {
       const { pane, provider, saved, app, otherTabs, register } = loadingBoard();
       saved.tabs.push(...otherTabs, {
         tabId: "phone",
@@ -784,10 +785,15 @@ describe("chat pane board shell", () => {
         saved.widgets.push(createBoardWidget({ name: "chart", tabId: "research" }));
       }
       saved.widgets.push({ ...app, name: "phone", tabId: "phone" });
+      if (researchSelected) {
+        pane.selectBoardTab("research");
+      }
       provider.emitCommand({ kind: "focus_tab", tabId: "main" });
       provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
-      if (tabId === "phone" || !chart) {
+      if (researchSelected) {
         expect(pane.state.sidebarLayout.expanded).toBe(true);
+      } else {
+        expect(pane.onFaceChange).not.toHaveBeenCalled();
       }
       provider.emitCommand({ kind: "focus_tab", tabId });
       if (tabId === "research") {
@@ -799,6 +805,29 @@ describe("chat pane board shell", () => {
       expect(pane.resolveBoardView().activeTabId).toBe("research");
     },
   );
+
+  it("focuses an already registered widget during a catalog refresh", () => {
+    const { pane, provider, saved, otherTabs } = loadingBoard();
+    saved.tabs.push(...otherTabs);
+    pane.selectBoardTab("research");
+    Object.assign(pane.context.plugins, {
+      registrations: () => [{ pluginId: "example", value: { id: "board" } }],
+    });
+    provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+    expect(pane.resolveBoardView().activeTabId).toBe("main");
+    expect(slots(pane)).toContain("dashboard");
+  });
+
+  it("applies pending focus as soon as a chart moves onto the tab", async () => {
+    const { pane, provider, saved, otherTabs } = loadingBoard();
+    saved.tabs.push(...otherTabs);
+    saved.widgets.push(createBoardWidget({ name: "chart", tabId: "research" }));
+    pane.selectBoardTab("research");
+    provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+    expect(pane.resolveBoardView().activeTabId).toBe("research");
+    await provider.applyOps([{ kind: "widget_move", name: "chart", tabId: "main" }]);
+    expect(pane.resolveBoardView().activeTabId).toBe("main");
+  });
 
   it("keeps the earlier web focus when the later tab registers as mobile-only", () => {
     const { pane, provider, saved, app, otherTabs, register } = loadingBoard();
