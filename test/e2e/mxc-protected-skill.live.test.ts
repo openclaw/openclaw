@@ -101,10 +101,14 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
       const directory = command.installedSkillRoots[name];
       expect(directory).toBe(path.join(sandbox.workspaceDir, "skills", name));
       const marker = path.join(directory!, "marker.txt");
-      const result = await command.run({ argv: [path.join(directory!, program), marker] });
+      const argv = [path.join(directory!, program), marker];
+      const result = await command.run({ argv });
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe("readonly fixture");
       expect(await fs.readFile(marker, "utf8")).toBe("readonly fixture");
+      await fs.writeFile(marker, "operator replacement");
+      await expect(command.run({ argv })).rejects.toThrow("Refresh the sandbox");
+      expect(await fs.readFile(path.join(install, "marker.txt"), "utf8")).toBe("readonly fixture");
     } finally {
       sandbox[Symbol.dispose]?.();
     }

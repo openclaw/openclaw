@@ -54,11 +54,11 @@ it("binds the synchronized source and rechecks the actual command grants", async
     return installation!.assertCommand(spec);
   }
   await expect(check([workspace], [])).resolves.toBeUndefined();
-  await expect(check([workspace], [source])).rejects.toThrow("installation changed");
-  await expect(check([source], [])).rejects.toThrow("installation changed");
+  await expect(check([workspace], [source])).rejects.toThrow("remove writable grants");
+  await expect(check([source], [])).rejects.toThrow("Use a read-only workspace");
   const writableAlias = path.join(temp.dir, "writable-source");
   await fs.symlink(source, writableAlias, process.platform === "win32" ? "junction" : "dir");
-  await expect(check([workspace], [writableAlias])).rejects.toThrow("installation changed");
+  await expect(check([workspace], [writableAlias])).rejects.toThrow("remove writable grants");
   await fs.writeFile(copyHelper, "modified bytes");
   await expect(check([workspace], [])).rejects.toThrow("installation changed");
   expect(await binding.attest(candidate)).toBeNull();

@@ -8,6 +8,7 @@ import { normalizeMxcPathForComparison } from "./path-comparison.js";
 type Candidate = Parameters<NonNullable<SandboxBackendHandle["attestInstalledSkill"]>>[0];
 type Identity = { dev: bigint; ino: bigint };
 type ProtectedInstallation = { digest: string; directory: string; identities: Identity[] };
+type InstallationInspection = ProtectedInstallation | "policy-conflict" | null;
 export type MxcFilesystemPolicy = { readonlyPaths: string[]; readwritePaths: string[] };
 
 const MAX_INSTALLATION_ENTRIES = 10_000;
@@ -65,7 +66,7 @@ async function inspectInstallation(
   agentWorkspace: string,
   readonlyRoots: string[],
   writableRoots: string[],
-): Promise<ProtectedInstallation | null> {
+): Promise<InstallationInspection> {
   const copy = path.dirname(candidate.materializedFile);
   const physicalWorkspace = await realpath(workspace);
   const directory = await realpath(copy);
@@ -78,13 +79,17 @@ async function inspectInstallation(
     source !== candidate.sourceRoot.realPath ||
     path.dirname(sourceMarker) !== source ||
     inside(await realpath(agentWorkspace), source) ||
-    inside(physicalWorkspace, source) ||
+    inside(physicalWorkspace, source)
+  ) {
+    return null;
+  }
+  if (
     !readonlyRoots.includes(physicalWorkspace) ||
     writableRoots.some((root) =>
       [source, directory].some((target) => inside(root, target) || inside(target, root)),
     )
   ) {
-    return null;
+    return "policy-conflict";
   }
   const ids = await Promise.all([
     stat(source, { bigint: true }),
@@ -145,7 +150,7 @@ export function createMxcInstalledSkillAttestation(
       if (!readonlyWorkspace) {
         return null;
       }
-      let installation: ProtectedInstallation | null;
+      let installation: InstallationInspection;
       try {
         installation = await inspect(
           candidate,
@@ -157,7 +162,7 @@ export function createMxcInstalledSkillAttestation(
       } catch {
         return null;
       }
-      if (!installation) {
+      if (!installation || installation === "policy-conflict") {
         return null;
       }
       const expected = installation;
@@ -169,22 +174,28 @@ export function createMxcInstalledSkillAttestation(
           if (!command) {
             throw new Error("MXC command has no matching filesystem policy.");
           }
+          let current: InstallationInspection = null;
           let cause: unknown;
           try {
             command.physical ??= physicalPolicy(command.policy);
-            const current = await inspect(candidate, await command.physical);
-            if (
-              current?.directory === expected.directory &&
-              current.digest === expected.digest &&
-              current.identities.every((identity, index) => {
-                const original = expected.identities[index];
-                return original?.dev === identity.dev && original.ino === identity.ino;
-              })
-            ) {
-              return;
-            }
+            current = await inspect(candidate, await command.physical);
           } catch (error) {
             cause = error;
+          }
+          if (current === "policy-conflict") {
+            throw new Error(
+              "MXC command policy cannot protect this installed skill. Use a read-only workspace and remove writable grants overlapping the source or synchronized directory.",
+            );
+          }
+          if (
+            current?.directory === expected.directory &&
+            current.digest === expected.digest &&
+            current.identities.every((identity, index) => {
+              const original = expected.identities[index];
+              return original?.dev === identity.dev && original.ino === identity.ino;
+            })
+          ) {
+            return;
           }
           throw new Error(
             "MXC protected skill installation changed. Refresh the sandbox before running a command.",
