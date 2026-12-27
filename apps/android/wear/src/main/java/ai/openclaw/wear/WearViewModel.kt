@@ -530,7 +530,18 @@ internal class WearViewModel(
       app.proxyClient.events.collect(::handleEvent)
     }
     viewModelScope.launch {
-      app.proxyClient.preferredPhoneChanges.collect(::handlePreferredPhoneChange)
+      app.proxyClient.preferredPhoneChanges.collect { nodeId ->
+        routeLossReloadAvailable = true
+        reloadForPreferredPhone(nodeId)
+      }
+    }
+    viewModelScope.launch {
+      app.proxyClient.routeInvalidations.collect {
+        if (routeLossReloadAvailable) {
+          routeLossReloadAvailable = false
+          reloadForPreferredPhone(nodeId = null)
+        }
+      }
     }
     viewModelScope.launch {
       realtimeTalkClient.channelFailure.collect { failure ->
@@ -1822,16 +1833,6 @@ internal class WearViewModel(
     } else {
       loadSessions(event.sourceNodeId)
     }
-  }
-
-  private fun handlePreferredPhoneChange(nodeId: String?) {
-    if (nodeId == null) {
-      if (!routeLossReloadAvailable) return
-      routeLossReloadAvailable = false
-    } else {
-      routeLossReloadAvailable = true
-    }
-    reloadForPreferredPhone(nodeId)
   }
 
   private fun reloadForPreferredPhone(nodeId: String?) {

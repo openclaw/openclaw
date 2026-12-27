@@ -24,11 +24,11 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(application = WearApplication::class, sdk = [35])
 class WearSilentPhoneRetryTest {
-  private enum class PhoneBehavior { Answering, Silent, Rejecting, SlowRoster }
+  private enum class PhoneBehavior { Answering, Silent, SilentOnce, Rejecting, SlowRoster }
 
   private val sends = mutableListOf<String>()
   private val phones = mutableMapOf<String, PhoneBehavior>()
-  private var reachable = "phone-a"
+  private var reachable: String? = "phone-a"
   private lateinit var client: WearProxyClient
 
   @Test
@@ -64,6 +64,23 @@ class WearSilentPhoneRetryTest {
       idleFor(Duration.ofSeconds(15))
 
       assertEquals("phone-b", viewModel.state.value.phoneNodeId)
+    }
+  }
+
+  @Test
+  fun phoneLossFromCapabilityUpdateIsHandledAfterTheRetryIsSpent() {
+    withPhones { viewModel ->
+      phones["phone-a"] = PhoneBehavior.SilentOnce
+      viewModel.refresh()
+      idleFor(Duration.ofSeconds(15))
+      assertEquals("phone-a", viewModel.state.value.phoneNodeId)
+
+      reachable = null
+      client.updatePreferredPhoneNodeId(null)
+      idleFor(Duration.ofSeconds(1))
+
+      assertEquals(null, viewModel.state.value.phoneNodeId)
+      assertEquals(WearConversationFailure.PHONE_UNAVAILABLE, viewModel.state.value.failure)
     }
   }
 
@@ -106,6 +123,10 @@ class WearSilentPhoneRetryTest {
     sends += nodeId
     val behavior = if (sends.size > MAX_SENDS) PhoneBehavior.Answering else phones.getValue(nodeId)
     if (behavior == PhoneBehavior.Rejecting) throw IOException("companion rejected")
+    if (behavior == PhoneBehavior.SilentOnce) {
+      phones[nodeId] = PhoneBehavior.Answering
+      return
+    }
     val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
     val result =
       when {
