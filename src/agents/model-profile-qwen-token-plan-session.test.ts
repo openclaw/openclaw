@@ -743,8 +743,10 @@ it.each([
 it.each([
   ["qwen", "qwen4-max", "extra_body", "high"],
   ["qwen-token-plan", "qwen3.8-max", "extraBody", "xhigh"],
+  ["qwen", "qwen4-max", "extraBody", undefined],
+  ["qwen-token-plan", "qwen3.8-max", "extra_body", undefined],
 ] as const)(
-  "respects a retained native clear on %s/%s with %s",
+  "checks the native effort before clearing a copy on %s/%s with %s and tier %s",
   async (providerId, id, key, effort) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
@@ -752,13 +754,18 @@ it.each([
       api: "openai-completions",
       baseUrl: "https://example.invalid/v1",
       reasoning: true,
-      compat: { supportedReasoningEfforts: [effort] },
+      compat: { supportedReasoningEfforts: effort ? [effort] : [] },
     });
     const stream = configuredTransport(model, "high", { [key]: clearEffort });
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     assert(original && typeof original === "object");
-    expect(original).toMatchObject({ enable_thinking: true, reasoning_effort: effort });
+    expect(original).toMatchObject({ enable_thinking: true });
+    if (effort) {
+      expect(original).toHaveProperty("reasoning_effort", effort);
+    } else {
+      expect(original).not.toHaveProperty("reasoning_effort");
+    }
     expect(await send(stream, () => undefined)).toEqual(original);
     for (const deep of [false, true]) {
       const copy = await send(stream, (source) => {
@@ -766,7 +773,7 @@ it.each([
         expect(source).toHaveProperty("reasoning_effort", null);
         return deep ? Promise.resolve(structuredClone(source)) : { ...source };
       });
-      expect(copy).toEqual({ ...original, ...clearEffort });
+      expect(copy).toEqual(effort ? { ...original, ...clearEffort } : original);
     }
     for (const edit of ["delete", "replace", "pin"]) {
       const sent = await send(stream, (source) => {

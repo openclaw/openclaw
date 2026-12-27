@@ -238,7 +238,7 @@ function patchQwenEffortPayload(
   // A proxy can accept an exact wire override such as max even though Qwen
   // normally translates that logical choice to xhigh.
   if (
-    (override === null || override) &&
+    override &&
     override === payload.reasoning_effort &&
     override !== "none" &&
     override !== "off"
@@ -261,7 +261,9 @@ function patchQwenEffortPayload(
         ? middle
         : allowed[0];
   if (selected) {
-    payload.reasoning_effort = selected;
+    // A copied clear can suppress a generated tier. It must not introduce
+    // the field when this account has no native tier to send.
+    payload.reasoning_effort = override === null ? null : selected;
   } else {
     delete payload.reasoning_effort;
   }
