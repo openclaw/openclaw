@@ -31,27 +31,38 @@ class ToolActivityPresentationTest {
         tool("write").copy(activity = skipped.copy(itemId = "blocked", title = "Save draft", status = "blocked"), activityPrepared = true),
       )
     assertEquals("Check process (failed), Outcome unknown, Read draft (skipped), Find tools (failed), Save draft (blocked)", completedToolGroupSummary(tools))
+    assertEquals("Check process (failed)", completedToolGroupSummary(listOf(tools[1], tools[1])))
     assertEquals("", completedToolGroupSummary(listOf(tools.first())))
     assertEquals("", completedToolGroupSummary(listOf(tool("exec").copy(activityPrepared = true))))
     assertEquals("", completedToolGroupSummary(emptyList()))
   }
 
   @Test
-  fun `loaded and cached summaries count work instead of tool names`() {
+  fun `loaded and cached summaries use web action wording`() {
     for (prefix in listOf("", "mcp__openclaw__", "mcp_openclaw_")) {
-      for (prepared in listOf(false, true)) {
+      for ((status, expected) in listOf(
+        null to "File reads, File changes, Commands, Searches, Page fetches",
+        "completed" to "Read files, Changed files, Ran commands, Searched, Fetched pages",
+        "running" to "Reading files, Changing files, Running commands, Searching, Fetching pages",
+      )) {
         val tools =
-          listOf("ToolSearch", "exec", "exec", "exec", "read", "read").mapIndexed { index, name ->
+          listOf("ToolSearch", "exec", "exec", "exec", "read", "read", "edit", "write", "grep", "web_fetch").mapIndexed { index, name ->
             val id = "call-$index"
             tool("$prefix$name").copy(
               toolCallId = id,
-              activity = if (prepared) ChatAgentActivity(id, "tool", "end", name, toolCallId = id, status = "completed") else null,
-              activityPrepared = prepared,
+              activity = status?.let { ChatAgentActivity(id, "tool", if (it == "running" && name != "ToolSearch") "start" else "end", name, toolCallId = id, status = if (name == "ToolSearch") "completed" else it) },
+              activityPrepared = status != null,
             )
           }
-        assertEquals("3 commands, 2 file reads", completedToolGroupSummary(tools))
+        assertEquals(expected, completedToolGroupSummary(tools))
       }
     }
+    val cached = tool("exec").copy(toolCallId = "cached-command")
+    val completed = cached.copy(toolCallId = "completed-command", activity = ChatAgentActivity("done", "tool", "end", "Run command", toolCallId = "completed-command", status = "completed"), activityPrepared = true, isError = true)
+    val running = cached.copy(toolCallId = "running-command", activity = ChatAgentActivity("running", "tool", "start", "Run command", toolCallId = "running-command", status = "running"), activityPrepared = true)
+    assertEquals("Commands", completedToolGroupSummary(listOf(cached, cached)))
+    assertEquals("Ran commands", completedToolGroupSummary(listOf(cached, completed)))
+    assertEquals("Running commands", completedToolGroupSummary(listOf(completed, cached, running)))
   }
 
   @Test

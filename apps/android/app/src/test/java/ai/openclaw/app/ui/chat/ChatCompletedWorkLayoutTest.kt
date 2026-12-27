@@ -332,7 +332,7 @@ class ChatCompletedWorkLayoutTest {
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
     capture("live-tools-collapsed")
-    composeRule.onNode(hasText("1 file read, 1 command") and hasClickAction()).assertIsDisplayed()
+    composeRule.onNode(hasText("File reads, Commands") and hasClickAction()).assertIsDisplayed()
     composeRule
       .onNode(hasText(nativeString("Tool activity")) and hasClickAction())
       .assertIsDisplayed()
@@ -717,7 +717,7 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    val group = composeRule.onNode(hasClickAction() and hasText("1 file read, 1 command"))
+    val group = composeRule.onNode(hasClickAction() and hasText("File reads, Commands"))
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
     group.performClick()
@@ -726,7 +726,7 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     group.performClick()
-    for ((prefix, secondRun, expected) in listOf(Triple("same", "read-run", "1 file read"), Triple("cross", "other-run", "2 file reads"), Triple("live", null, "1 file read"))) {
+    for ((prefix, secondRun, visible) in listOf(Triple("same", "read-run", false), Triple("cross", "other-run", true), Triple("live", null, true))) {
       val firstRun = if (prefix == "live") null else "read-run"
       showToolResults(
         listOf(
@@ -746,8 +746,21 @@ class ChatCompletedWorkLayoutTest {
           },
           toolResult("$prefix-second", "read", "Second read detail", false, toolCallId = "shared-read", runId = secondRun),
         ),
+        activity =
+          if (prefix == "live") {
+            null
+          } else {
+            Json
+              .parseToJsonElement(
+                """[{"messageId":"$prefix-first","items":[{"itemId":"tool:shared-read","toolCallId":"shared-read","name":"read","kind":"tool","phase":"end","title":"Read file","status":"completed"}]},{"messageId":"$prefix-second","items":[]}]""",
+              ).jsonArray
+          },
       )
-      composeRule.onNode(hasClickAction() and hasText(expected)).assertIsDisplayed()
+      if (visible) {
+        composeRule.onNode(hasClickAction() and hasText(if (prefix == "live") "File reads" else "Read files")).assertIsDisplayed()
+      } else {
+        composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+      }
       if (prefix == "live") {
         for ((index, hidden) in listOf(true, false, true).withIndex()) {
           composeRule.runOnIdle {
@@ -762,9 +775,10 @@ class ChatCompletedWorkLayoutTest {
           capture("duplicate-live-visibility-$index")
           if (hidden) {
             composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
-            composeRule.onNodeWithText("1 file read").assertDoesNotExist()
+            composeRule.onNodeWithText("File reads").assertDoesNotExist()
+            composeRule.onNodeWithText("Reading files").assertDoesNotExist()
           } else {
-            composeRule.onNode(hasClickAction() and hasText("1 file read")).assertIsDisplayed()
+            composeRule.onNode(hasClickAction() and hasText("Reading files")).assertIsDisplayed()
           }
         }
       }
