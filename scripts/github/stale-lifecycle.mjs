@@ -438,11 +438,10 @@ function latestForcePush(snapshot, through = Infinity) {
 
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   const start = reviewWaitStart(snapshot, marker, since, status, end);
-  const reviewed = marker.at <= end ? marker.at : (marker.prior ?? start);
   return Math.max(
     start,
     ...(snapshot.changeRequests ?? [])
-      .filter((request) => request.dismissed && request.at > reviewed && request.until <= end)
+      .filter((request) => request.dismissed && request.at > start && request.until <= end)
       .map((request) => request.until),
   );
 }

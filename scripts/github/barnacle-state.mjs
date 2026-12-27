@@ -548,17 +548,27 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   if (shared && !ordered.some(approvalCapable)) {
     return {};
   }
-  let afterApproval = false;
+  let pendingApproval;
   const matching = [];
   for (const run of ordered) {
     if (shared && !run.pull_requests?.length) {
-      afterApproval ||= required(run);
+      if (required(run)) {
+        pendingApproval = run;
+      }
       continue;
     }
-    if (!sameRepository || approvalCapable(run) || afterApproval) {
+    if (
+      shared &&
+      pendingApproval &&
+      !pendingApproval.pull_requests?.length &&
+      (singleSkip(run) || unexecuted?.has(run))
+    ) {
+      continue;
+    }
+    if (!sameRepository || approvalCapable(run) || pendingApproval) {
       matching.push(run);
     }
-    afterApproval = required(run);
+    pendingApproval = required(run) ? run : undefined;
   }
   const confirmed = matchingCiHandoff(pr, matching.toReversed(), uniqueSource, unexecuted);
   if (!shared) {
@@ -687,7 +697,6 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       ci.forkRun && (await forkRunOutcome(io, ci.forkRun, checkApproval, ci.approvalSince ?? 0));
     if (
       execution?.jobless &&
-      ci.approvalSince &&
       pr.base?.repo?.id === pr.head.repo.id &&
       ci.forkRun.actor?.id !== GITHUB_ACTIONS_BOT
     ) {

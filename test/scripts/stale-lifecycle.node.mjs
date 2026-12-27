@@ -1342,6 +1342,21 @@ describe("Barnacle maintainer handoffs", () => {
       assert.equal((await scan(NOW)).reason, "maintainer-handoff");
       assert.equal((await scan(NOW)).since, Date.parse(firstProof));
       assert.equal((await scan(Date.parse("2026-10-17T00:00:00Z"))).reason, "maintainer-handoff");
+      const request = h.state.reviews[0];
+      request.state = "DISMISSED";
+      const resumed = "2026-10-10T00:00:00.000Z";
+      h.state.timeline.push({
+        event: "review_dismissed",
+        actor: human,
+        created_at: resumed,
+        dismissed_review: { review_id: request.id, state: "changes_requested" },
+      });
+      const due = Date.parse(resumed) + 7 * DAY;
+      const queue = async (at) =>
+        (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+      assert.deepEqual(await queue(due - 1), []);
+      assert.partialDeepStrictEqual((await queue(due))[0], { since: resumed, priority: "remind" });
+      h.state.timeline.pop();
       h.state.reviews = [];
       h.state.pr.labels = ["stale"];
       h.state.timeline.push(statusEvent(status, "2026-10-05T00:00:00Z", "unlabeled"));
@@ -2277,7 +2292,23 @@ describe("Barnacle maintainer handoffs", () => {
         ? { data: { jobs: [{ ...h.job, run_id: later.id }], total_count: 1 } }
         : empty();
     assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    h.state.workflowRuns[0].pull_requests = [];
+    pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12, state: "closed" }],
+    });
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    for (const conclusion of ["skipped", "cancelled"]) {
+      h.run.conclusion = conclusion;
+      assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    }
+    h.run.conclusion = "failure";
+    h.state.workflowRuns.push({ ...prior, id: 902 });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.state.workflowRuns.pop();
     later.pull_requests = [{ number: 12 }];
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.state.workflowRuns[0].pull_requests = [{ number: 10 }];
+    pulls.list = listPulls;
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     later.pull_requests = [{ number: 10 }];
     actions.listJobsForWorkflowRunAttempt = list;
