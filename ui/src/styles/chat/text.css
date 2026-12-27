@@ -375,7 +375,6 @@
     margin: 0;
     border: 0;
     border-collapse: collapse;
-    background: transparent;
     box-shadow: none;
     overflow: visible;
   }
@@ -414,7 +413,6 @@
 
   :where(th) {
     border-bottom-color: var(--border-strong);
-    background: transparent;
     color: color-mix(in srgb, currentColor 78%, transparent);
     font-weight: 500;
   }
