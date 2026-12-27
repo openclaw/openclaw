@@ -751,6 +751,15 @@ describe("Muse native MSP harness", () => {
     if (status) {
       expect(terminal(result)).toMatchObject({ error: { cause: { status } } });
     }
+    if (prompt === "quota") {
+      expect(terminal(result)).toMatchObject({
+        error: { cause: { status: 429, rateLimitResetAt: Date.UTC(2030, 0, 2, 3, 4) } },
+      });
+    } else {
+      expect(terminal(result)).not.toMatchObject({
+        error: { cause: { rateLimitResetAt: expect.anything() } },
+      });
+    }
     expect(result.replayMetadata?.replaySafe).toBe(false);
   });
 
