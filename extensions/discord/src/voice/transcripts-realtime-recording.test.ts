@@ -571,7 +571,7 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Second question?"]);
   });
 
-  it.each(["success", "rejection"] as const)(
+  it.each(["success", "rejection", "empty"] as const)(
     "keeps an earlier reply after a later batch append: %s",
     async (outcome) => {
       const f = await fixture("bidi");
@@ -580,7 +580,7 @@ defineDiscordVoiceTests((harness) => {
         .mockResolvedValueOnce(unavailable)
         .mockImplementationOnce(async () => {
           await batch.promise;
-          return { text: "Second question?" };
+          return { text: outcome === "empty" ? "" : "Second question?" };
         });
       await startTranscripts(f.manager, f.sink);
       await f.audio(OWNER, 1);
@@ -604,12 +604,11 @@ defineDiscordVoiceTests((harness) => {
         batch.resolve();
         await f.entry.processingQueue;
       }
-      await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(outcome === "empty" ? 1 : 2));
       await f.manager.leave({ guildId: "g1" });
-      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
-        "Second question?",
-        "Earlier reply.",
-      ]);
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(
+        outcome === "empty" ? ["Earlier reply."] : ["Second question?", "Earlier reply."],
+      );
     },
   );
 
@@ -759,36 +758,46 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
   });
 
-  it("does not hold the first answer behind a new question", async () => {
-    const f = await fixture("bidi");
-    const batch = createDeferred<void>();
-    await startTranscripts(f.manager, f.sink);
-    await f.audio(OWNER, 1);
-    lastRealtimeBridgeParams().onEvent?.({
-      direction: "server",
-      type: "response.created",
-      responseId: "first",
-    });
-    transcribeAudioFileMock.mockImplementationOnce(async () => {
-      await batch.promise;
-      return { text: "Next question?" };
-    });
-    const previous = f.streams.get(OWNER);
-    const receiving = f.begin(OWNER);
-    try {
-      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
-      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
-      await receiving;
-      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
-      lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
-      await vi.waitFor(() =>
-        expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Previous answer."),
-      );
-    } finally {
-      batch.resolve();
-      await f.entry.processingQueue;
-    }
-  });
+  it.each(["event", "audio"])(
+    "does not hold the first answer behind a new question (%s)",
+    async (kind) => {
+      const f = await fixture("bidi");
+      const batch = createDeferred<void>();
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 1);
+      if (kind === "audio") {
+        lastRealtimeBridgeParams().audioSink.sendAudio(Buffer.alloc(3840, 32));
+      } else {
+        lastRealtimeBridgeParams().onEvent?.({
+          direction: "server",
+          type: "response.created",
+          responseId: "first",
+        });
+      }
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Next question?" };
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      try {
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        if (kind === "audio") {
+          lastRealtimeBridgeParams().audioSink.sendAudio(Buffer.alloc(3840, 32));
+        }
+        lastRealtimeBridgeParams().onTranscript?.("assistant", "Previous answer.", true);
+        await vi.waitFor(() =>
+          expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("Previous answer."),
+        );
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+    },
+  );
 
   it("settles an in-flight answer on leave without waiting for a later unresolved input", async () => {
     const f = await fixture("bidi");

@@ -95,6 +95,7 @@ export class DiscordRealtimePlayback<TState> {
       player: DiscordRealtimePlayer;
       harness: RealtimeVoiceSessionHarness<TState>;
       markProviderGenerationObserved: () => void;
+      onAudibleOutput?: () => void;
       onTerminalError: (error: Error) => void;
       providerId: () => string | undefined;
       realtimeConfig: () => DiscordRealtimeVoiceConfig;
@@ -135,6 +136,7 @@ export class DiscordRealtimePlayback<TState> {
         this.stopAfterPlaybackFailure("direct-output-error", restoreDiscordAudioError(event.error));
       }
       if (event.type === "continuous-start") {
+        this.params.onAudibleOutput?.();
         this.params.harness.outputActivity.markPlaybackStarted();
       }
       if (event.type === "continuous-flushed" && event.marker === this.pendingDirectCompletion) {
@@ -305,6 +307,9 @@ export class DiscordRealtimePlayback<TState> {
     this.params.markProviderGenerationObserved();
     if (realtimePcm24kMono.length === 0) {
       return;
+    }
+    if (audible) {
+      this.params.onAudibleOutput?.();
     }
     this.params.bridge()?.setMediaTimestamp(this.outputAudioMs());
     const pendingBytes = Array.from(this.outputs).reduce(

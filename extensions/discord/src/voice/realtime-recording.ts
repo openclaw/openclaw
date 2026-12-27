@@ -51,7 +51,7 @@ export class DiscordRealtimeRecordingInput {
     void result
       .then(
         (outcome) => {
-          if (outcome.status === "transcribed") {
+          if (outcome.status === "transcribed" || outcome.status === "empty") {
             this.batchWrite = "superseded";
           } else if (outcome.status === "excluded" && outcome.appendFailed) {
             this.batchWrite = "failed";

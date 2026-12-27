@@ -72,6 +72,7 @@ export class DiscordRealtimeSpeakerSession {
     ReturnType<typeof createDeferred<void>>
   >();
   private responseStartedAt: number | undefined;
+  private inferredResponse = false;
   private lastReplyInput: DiscordRealtimeRecordingInput | undefined;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -169,6 +170,13 @@ export class DiscordRealtimeSpeakerSession {
           surfaceLabel: "the Discord voice channel",
         }),
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
+      onAudibleOutput: () => {
+        if (this.responseStartedAt === undefined && this.replyInputs.length) {
+          this.responseInput = this.replyInputs.at(-1);
+          this.responseStartedAt = Date.now();
+          this.inferredResponse = true;
+        }
+      },
       stopTerminally: () => {
         this.lifecycle.status = "stopped";
         this.assistantIsClosed = true;
@@ -294,6 +302,11 @@ export class DiscordRealtimeSpeakerSession {
           if (!suppressed) {
             this.recordAssistantFinal(text);
           }
+          if (this.inferredResponse && text.trim()) {
+            this.inferredResponse = false;
+            this.responseInput = undefined;
+            this.responseStartedAt = undefined;
+          }
         }
         if (this.lifecycle.status === "closing") {
           if (role === "user" && isFinal && text.trim()) {
@@ -356,6 +369,7 @@ export class DiscordRealtimeSpeakerSession {
         }
         this.responseInput = undefined;
         this.responseStartedAt = undefined;
+        this.inferredResponse = false;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
@@ -645,6 +659,7 @@ export class DiscordRealtimeSpeakerSession {
     this.lastReplyInput = undefined;
     this.responseInput = undefined;
     this.responseStartedAt = undefined;
+    this.inferredResponse = false;
     this.replyInputs.length = 0;
     this.pendingQuestions.length = 0;
   }
@@ -804,6 +819,7 @@ export class DiscordRealtimeSpeakerSession {
       this.resetProviderContinuity(event.type);
     }
     if (event.direction === "server" && event.type === "response.created") {
+      this.inferredResponse = false;
       this.responseStartedAt = Date.now();
       this.responseInput = this.replyInputs.at(-1);
       this.playback.beginResponse();
