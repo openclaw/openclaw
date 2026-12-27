@@ -245,8 +245,8 @@ When a reply fails, a card explains why and offers what you can do:
 ### Chat transcript layout
 
 Your messages appear on the right. Assistant replies and tool output appear on the left.
-Shared sessions show other participants' names and avatars. **Replying to** and
-**From** link to the original message or session.
+Shared chats show names and avatars. **Replying to** marks quotes and nonadjacent replies.
+**From** opens the source session.
 
 - Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
 - In wide desktop panes, select a mark in the left margin to jump to its message.

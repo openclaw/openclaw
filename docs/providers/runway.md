@@ -75,6 +75,12 @@ Use `runway/aleph2` for video edits, or `runway/gen4.5` or `runway/gen4_turbo`
 for image animation. For Aleph edits, omit the aspect ratio to keep the input
 framing.
 
+## Recovering a finished video
+
+If Runway finishes a video but its download stalls, the error includes the Runway
+task ID. Use that ID to retrieve the completed video through the Runway API instead
+of starting another generation. The failed download does not return a local file.
+
 ## Advanced configuration
 
 Set custom headers, proxy settings, and private-network policy for Runway API

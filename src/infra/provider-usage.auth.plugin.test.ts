@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { fingerprintAuthProfileCredential } from "../agents/execution-auth-binding.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { resolveProviderAuths } from "./provider-usage.auth.js";
 
@@ -133,6 +134,52 @@ describe("provider usage auth boundary", () => {
       { provider: "zai", token: "first-key" },
     ]);
   });
+
+  it.each(["requested", "generic fallback", "different", "missing"] as const)(
+    "only binds an API key returned for the exact requested usage profile (%s)",
+    async (selection) => {
+      const store = seed(
+        {
+          active: { type: "api_key", provider: "zai", key: "active-key" },
+          saved: { type: "api_key", provider: "zai", key: "saved-key" },
+        },
+        { zai: ["active"] },
+      );
+      const matched = selection === "requested" || selection === "generic fallback";
+      resolveKey.mockResolvedValue(
+        selection === "missing"
+          ? null
+          : {
+              apiKey: "saved-key",
+              provider: "zai",
+              profileId: matched ? "saved" : "active",
+            },
+      );
+      resolvePlugin.mockImplementationOnce(async ({ context }) => {
+        if (selection === "generic fallback") {
+          return undefined;
+        }
+        const candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.({
+          envDirect: ["host-key"],
+        });
+        expect(candidates).toEqual(selection === "requested" ? ["saved-key"] : []);
+        return candidates?.[0] ? { token: candidates[0] } : { handled: true };
+      });
+      const auth = await resolveProviderAuths({
+        providers: ["zai"],
+        requiredAuthProfileId: "saved",
+        config: {},
+        env: { ZAI_API_KEY: "host-key" },
+        store,
+      });
+      expect(auth).toEqual(
+        matched ? [{ provider: "zai", token: "saved-key", authProfileId: "saved" }] : [],
+      );
+      expect(resolveKey).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ profileId: "saved", allowProfileFallback: false }),
+      );
+    },
+  );
 
   it("never resolves a binding owned by another provider", async () => {
     // A binding for openai must not send its secret to deepseek's usage endpoint.
@@ -277,7 +324,11 @@ describe("provider usage auth boundary", () => {
       { [profileId]: { type: "api_key", provider: "deepseek", key: "saved-deepseek-secret" } },
       { deepseek: [] },
     );
-    resolveKey.mockResolvedValue({ apiKey: "saved-deepseek-secret", provider: "deepseek" });
+    resolveKey.mockResolvedValue({
+      apiKey: "saved-deepseek-secret",
+      provider: "deepseek",
+      profileId,
+    });
     let firstCandidate: string | undefined;
     resolvePlugin.mockImplementationOnce(async ({ context }) => {
       firstCandidate = (await context.resolveApiKeyCandidatesFromConfigAndStore?.({}))?.[0];
@@ -298,7 +349,9 @@ describe("provider usage auth boundary", () => {
     });
 
     expect(firstCandidate).toBe("saved-deepseek-secret");
-    expect(auths).toEqual([{ provider: "deepseek", token: "saved-deepseek-secret" }]);
+    expect(auths).toEqual([
+      { provider: "deepseek", token: "saved-deepseek-secret", authProfileId: profileId },
+    ]);
   });
 
   it.each(["outside rotation", "cooling down", "recovering first", "unavailable"])(
@@ -523,6 +576,7 @@ describe("provider usage auth boundary", () => {
       resolveKey.mockImplementation(async ({ profileId }) => ({
         apiKey: profileId === bound ? "bound-key" : "active-key",
         provider: "deepseek",
+        profileId,
       }));
       let candidates: string[] | undefined;
       let legacy: string | undefined;
@@ -623,6 +677,53 @@ describe("provider usage auth boundary", () => {
       profileId: "anthropic:admin",
       agentDir: "/tmp/openclaw-agent",
     });
+  });
+
+  it("reports only the fingerprint of the OAuth credential used after renewal", async () => {
+    const profileId = "anthropic:plan";
+    const credential = {
+      type: "oauth" as const,
+      provider: "anthropic",
+      access: "fresh-access",
+      refresh: "fresh-refresh",
+      expires: 1_900_000_000_000,
+    };
+    const store = seed(
+      {
+        [profileId]: {
+          ...credential,
+          access: "expired-access",
+          refresh: "old-refresh",
+          expires: 1,
+        },
+      },
+      {},
+    );
+    const resolved = {
+      apiKey: credential.access,
+      provider: credential.provider,
+      profileId,
+      credential,
+    };
+    resolveKey.mockResolvedValueOnce(resolved);
+    resolvePlugin.mockImplementationOnce(
+      async ({ context }) => (await context.resolveOAuthToken()) ?? { handled: true },
+    );
+    const onResolvedOAuthFingerprint = vi.fn();
+    const auth = await resolveProviderAuths({
+      providers: ["anthropic"],
+      config: {},
+      env: {},
+      store,
+      requiredAuthProfileId: profileId,
+      onResolvedOAuthFingerprint,
+    });
+    expect(auth).toEqual([
+      { provider: "anthropic", token: credential.access, authProfileId: profileId },
+    ]);
+    expect(onResolvedOAuthFingerprint).toHaveBeenCalledExactlyOnceWith(
+      fingerprintAuthProfileCredential({ profileId, credential }),
+    );
   });
 
   it.each(["anthropic", "openai"])(

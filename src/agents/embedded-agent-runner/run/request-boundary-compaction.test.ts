@@ -46,6 +46,7 @@ import {
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
+import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
   promptCacheKeepWarmCandidateKey,
@@ -408,6 +409,10 @@ async function fixture(
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
     beforeBoundaryCompaction?: () => Promise<string>;
     projectedHistory?: true;
+    onFallbackRequested?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["onFallbackRequested"];
+    summaryHandOff?: Parameters<typeof createRequestBoundaryCompaction>[0]["summaryHandOff"];
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -492,6 +497,8 @@ async function fixture(
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
+          onFallbackRequested: options.onFallbackRequested,
+          summaryHandOff: options.summaryHandOff,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -1387,8 +1394,8 @@ describe("warm text compaction at the request boundary", () => {
     expect(f.onCompacted).not.toHaveBeenCalled();
   });
 
-  async function oversizedHistory() {
-    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
+  async function oversizedHistory(options: Parameters<typeof fixture>[0] = {}) {
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 }, ...options });
     await f.sessionManager.appendMessageAsync({
       role: "user",
       content: "Latest request",
@@ -1447,6 +1454,93 @@ describe("warm text compaction at the request boundary", () => {
     await resumed.submit("continue after restoring provider balance");
     expect(resumed.session.getLastAssistantText()).toBe("done");
     expect(resumed.session.sessionId).toBe(sessionId);
+  });
+
+  it("hands a failed summary on without writing a checkpoint", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({ onFallbackRequested });
+    const before = structuredClone(f.sessionManager.getBranch());
+    replies = ["billing-error", "billing-error"];
+
+    const handedOver = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(handedOver).toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason: "billing", provider: model.provider, model: model.id }),
+    );
+    expect(f.sessionManager.getBranch()).toEqual(before);
+  });
+
+  it.each([
+    { need: "optional", contextWindow: 32_000, guard: false },
+    { need: "required", contextWindow: 8_000, guard: false },
+    { need: "history-guarded", contextWindow: 32_000, guard: true },
+  ])(
+    "asks no model again for a $need summary once the fallbacks failed, and reports their failure once",
+    async ({ need, contextWindow, guard }) => {
+      const failed = new FailoverError("Insufficient Balance", { reason: "billing" });
+      const onFallbackRequested = vi.fn();
+      const f = await oversizedHistory({
+        model: { ...model, contextWindow },
+        onFallbackRequested,
+        summaryHandOff: { failed },
+      });
+      if (guard) {
+        vi.spyOn(f.sessionManager, "getHistoryGuardPressure").mockReturnValueOnce({
+          shouldCompact: true,
+          historyDropped: false,
+        });
+      }
+
+      const result = f.prepareRequest();
+
+      if (need === "optional") {
+        await expect(result).resolves.toBeUndefined();
+        await expect(f.prepareRequest()).resolves.toBeUndefined();
+      } else if (need === "required") {
+        await expect(result).rejects.toBe(failed);
+        await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+      } else {
+        await expect(result).rejects.toBe(failed);
+      }
+      expect(requests).toEqual([]);
+      expect(onFallbackRequested).not.toHaveBeenCalled();
+    },
+  );
+
+  it("announces a summary retried on another account only once", async () => {
+    const f = await oversizedHistory({ summaryHandOff: { retrying: true } });
+    replies = ["summary"];
+
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(hookCalls).not.toContain("hooks:before");
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("hands off an optional summary after an unrelated engine decline", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({
+      model: { ...model, contextWindow: 32_000 },
+      onFallbackRequested,
+    });
+    declineEngineCompaction("warm-run");
+    replies = ["billing-error", "billing-error"];
+
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(onFallbackRequested).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a summary refused as too long on the chat's model", async () => {
+    const onFallbackRequested = vi.fn();
+    const f = await oversizedHistory({ onFallbackRequested });
+    replies = ["too-long", "too-long"];
+
+    const failure = await f.prepareRequest().catch((error: unknown) => error);
+
+    expect(failure).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(onFallbackRequested).not.toHaveBeenCalled();
   });
 
   it("does not reuse a fitting request's compaction error on a later oversized request", async () => {
@@ -2158,11 +2252,27 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     { carrier: false, requested: 512, verified: undefined, defer: true, measured: true },
     { carrier: true, requested: 512, verified: 3_000, defer: true, measured: true },
+    {
+      carrier: false,
+      requested: 512,
+      verified: undefined,
+      defer: false,
+      measured: true,
+      clientHistoryTokens: 1_024,
+    },
+    {
+      carrier: false,
+      requested: 2_300,
+      verified: undefined,
+      defer: false,
+      measured: false,
+      clientHistoryTokens: 1_300,
+    },
     { carrier: false, requested: 2_048, verified: 512, defer: false, measured: true },
     { carrier: true, requested: 2_048, verified: 512, defer: false, measured: false },
   ])(
-    "uses the requested reply after tools (requested $requested, verified $verified, measured $measured)",
-    async ({ carrier, requested, verified, defer, measured }) => {
+    "reserves the requested reply and client history after tools ($requested, $verified, $measured, $defer)",
+    async ({ carrier, requested, verified, defer, measured, clientHistoryTokens }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -2186,7 +2296,8 @@ describe("warm text compaction at the request boundary", () => {
         return createRequestBoundaryCompaction({
           session: f.session,
           resolveOutputTokens: () => verified,
-          runId: "pr205959-check-" + String(carrier),
+          runId: `tool-retry-${String(carrier)}-${clientHistoryTokens ?? 0}`,
+          clientHistoryTokens,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -2197,7 +2308,12 @@ describe("warm text compaction at the request boundary", () => {
         })(
           f.session.agent.streamFn,
           { ...model, maxTokens: 4_096 },
-          { messages, systemPrompt: measured ? undefined : "Read a record. ".repeat(1_400) },
+          {
+            messages,
+            systemPrompt: measured
+              ? undefined
+              : "Read a record. ".repeat(clientHistoryTokens ? 1_000 : 1_400),
+          },
           { maxTokens: requested },
           measured
             ? { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 }

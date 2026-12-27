@@ -230,7 +230,7 @@ export function fullReleaseConcurrencyBranchPrefix(
 }
 
 function usage() {
-  console.error(`Usage: node scripts/full-release-validation-at-sha.mjs [--sha <target-sha>] [--target-ref <canonical-release-branch-or-tag>] [--workflow-sha <qualification-sha>] [--trusted-workflow-ref <candidate|main|release-publish-tag>] [--admission-workflow-sha <P-sha>] [--admission-workflow-ref <main|release-publish-tag>] [--pin-admission-workflow] [--request-file <path>] [--keep-branch] [--dry-run] [-- -f key=value ...]
+  console.error(`Usage: node scripts/full-release-validation-at-sha.mjs [--sha <target-sha>] [--target-ref <canonical-release-branch-or-tag>] [--workflow-sha <qualification-sha>] [--trusted-workflow-ref <candidate|main|release-publish-tag>] [--admission-workflow-sha <P-sha>] [--admission-workflow-ref <main|release-publish-tag>] [--pin-admission-workflow] [--request-file <path>] [--keep-branch] [--fail-on-blocked] [--dry-run] [-- -f key=value ...]
        node scripts/full-release-validation-at-sha.mjs --reconcile-request <path>
        node scripts/full-release-validation-at-sha.mjs --resume-request <path>
 
@@ -266,7 +266,9 @@ dispatches Full Release Validation with the full Validation SHA as its ref input
 and expected_sha as its immutable identity,
 watches the parent run, independently verifies admitted frozen coverage and exact
 child/artifact identities using P, then deletes the temporary
-workflow ref by default. --keep-branch retains that ref. Exact-target and changelog-only Release SHA
+workflow ref by default. --keep-branch retains that ref. --fail-on-blocked exits
+nonzero when a validated blocker leaves diagnostics running, without canceling them.
+Exact-target and changelog-only Release SHA
 evidence reuse stay enabled; pass -f reuse_evidence=false to force a fresh
 run. --dry-run looks up prior parent evidence without dispatching; any match
 is provisional until P authenticates the new admission. Child workflows collect
@@ -477,6 +479,7 @@ export function parseArgs(argv: string[]) {
     specifiedInputs: [] as string[],
     pinAdmissionWorkflow: false,
     keepBranch: false,
+    failOnBlocked: false,
     skipLocalMockPreflight: false,
     dryRun: false,
     inputs,
@@ -519,6 +522,10 @@ export function parseArgs(argv: string[]) {
     }
     if (arg === "--keep-branch") {
       args.keepBranch = true;
+      continue;
+    }
+    if (arg === "--fail-on-blocked") {
+      args.failOnBlocked = true;
       continue;
     }
     if (arg === "--skip-local-mock-preflight") {
@@ -3142,6 +3149,9 @@ async function executeFrozenDispatch(options: {
     if (parentRunId) {
       console.log(`Parent run: https://github.com/openclaw/openclaw/actions/runs/${parentRunId}`);
       parentConclusion = waitForWorkflowRun(parentRunId, workflowSha, record);
+      if (parentConclusion === "pending" && args.failOnBlocked) {
+        throw new Error("Full Release Validation is blocked while diagnostics continue");
+      }
       if (parentConclusion === "success") {
         verifyReleaseEvidence(
           parentRunId,
