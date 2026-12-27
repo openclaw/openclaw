@@ -113,15 +113,17 @@ function model<A extends Api>(api: A, provider = "openai", id = "gpt-5.5") {
   });
 }
 
-it.each(["anthropic", "bedrock"] as const)(
+it.each(["anthropic", "anthropic-late-close", "bedrock"] as const)(
   "stops %s generation at the terminal record but drains the response",
   async (provider) => {
     const started = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(started);
     const { signal } = new AbortController();
-    const anthropic = provider === "anthropic";
+    const anthropic = provider !== "bedrock";
     const target = anthropic ? { ...anthropicModel, reasoning: false } : bedrockModel();
-    const times = anthropic ? [20, 40, 100, 110, 140, 160, 810] : [20, 100, 160, 810];
+    const times = anthropic
+      ? [20, 40, 100, 110, 160, provider === "anthropic" ? 160 : 810, 810]
+      : [20, 100, 160, 810];
     const stopClock = onLlmRequestActivity(signal, () => {
       clock.mockReturnValue(started + (times.shift() ?? 810));
     });

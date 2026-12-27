@@ -681,7 +681,7 @@ export async function runAnthropicStreamLifecycle(params: {
             const terminal = typeof stopReason === "string" && stopReason.length > 0;
             observeSearchUsage(usage, terminal);
             if (terminal) {
-              stopReasonAt = Date.now();
+              stopReasonAt ??= Date.now();
               terminalStopReason = stopReason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
@@ -782,7 +782,7 @@ export async function runAnthropicStreamLifecycle(params: {
           saveSearchReplay(output, search.entries, model, options);
         }
         refusalBuffer?.flush();
-        return messageStopAt ?? stopReasonAt;
+        return stopReasonAt ?? messageStopAt;
       } finally {
         const unpricedSearch = terminalSearchUsed ?? observedSearch;
         if (

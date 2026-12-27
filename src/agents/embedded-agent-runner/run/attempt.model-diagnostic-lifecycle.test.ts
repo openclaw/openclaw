@@ -639,6 +639,7 @@ describe("model diagnostic lifecycle", () => {
       expected: "go home",
     },
     { buffered: false, transform: "opencode", expected: "firstlast" },
+    { buffered: true, transform: "opencode", expected: "firstlast", bound: 30 },
     {
       buffered: false,
       transform: "later capture before punctuation",
@@ -1102,6 +1103,85 @@ describe("model diagnostic lifecycle", () => {
         expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", tied ? 20 : 30);
         expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+    },
+  );
+
+  it.each(["empty", "early", "live", "interleaved"] as const)(
+    "settles a Responses seed against its own empty completion (%s)",
+    async (scenario) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const model = responsesModel();
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        let requestObservation: ProviderRequestObservation | undefined;
+        const stream = await wrap((_model, _context, options) => {
+          requestObservation = requireRequestObservation(options);
+          return source;
+        })(model, { messages: [] });
+        const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+        const item = {
+          type: "message",
+          id: "seed",
+          role: "assistant",
+          content: [{ type: "output_text", text: "seed", annotations: [] }],
+        };
+        async function* wire() {
+          now += 20;
+          yield { type: "response.output_item.added", output_index: 0, item };
+          if (scenario === "early") {
+            const reader = stream[Symbol.asyncIterator]();
+            expect((await reader.next()).value).toMatchObject({ type: "text_start" });
+            await reader.return?.();
+          }
+          now += 40;
+          if (scenario === "live") {
+            yield {
+              type: "response.output_item.added",
+              output_index: 1,
+              item: { type: "reasoning", id: "thought", summary: [] },
+            };
+            yield { type: "response.reasoning_text.delta", output_index: 1, delta: "live" };
+          } else if (scenario === "interleaved") {
+            const retained = { ...item, id: "second" };
+            yield { type: "response.output_item.added", output_index: 1, item: retained };
+            yield { type: "response.output_item.done", output_index: 1, item: retained };
+          }
+          now += 20;
+          yield {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: { ...item, content: [] },
+          };
+          now += 20;
+          yield {
+            type: "response.completed",
+            response: { id: "resp", status: "completed", output: [] },
+          };
+        }
+        await processResponsesStream(wire(), message, source, model, { requestObservation });
+        source.push({ type: "done", reason: "stop", message });
+        source.end(message);
+        if (scenario !== "early") {
+          await drain(stream);
+          const result = await stream.result();
+          expect(result.content[0]).toMatchObject({ type: "text", text: "" });
+        }
+      });
+      if (scenario === "live") {
+        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, generationDurationMs: 40 });
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+      if (scenario === "early" || scenario === "interleaved") {
+        expect(events[1]).toHaveProperty(
+          "timeToFirstTokenUpperBoundMs",
+          scenario === "early" ? 20 : 60,
+        );
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
       }
     },
   );

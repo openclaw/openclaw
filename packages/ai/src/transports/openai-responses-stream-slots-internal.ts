@@ -79,8 +79,21 @@ export function createResponsesOutputTracker(
   let providerToolObserved = false;
   let visibleTextEmitted = false;
   let observedOutput = false;
-  let snapshotAt: number | undefined;
+  type Snapshot = { timestamp: number; kind: "initial" | "subsequent"; confirmed: boolean };
+  let snapshot: Snapshot | undefined;
+  let candidates: Map<object | undefined, Snapshot> | undefined;
+  let hasConfirmedSnapshot = false;
   let completionParts: WeakMap<object, Map<number, string>> | undefined;
+  const selectSnapshot = (next: Snapshot | undefined) => {
+    snapshot = next;
+    if (next?.confirmed) {
+      candidates = undefined;
+      completionParts = undefined;
+    }
+    if (options?.requestObservation) {
+      options.requestObservation.snapshot = next && { kind: next.kind, timestamp: next.timestamp };
+    }
+  };
   let terminalAllowsRetry = false;
   const identity = (item: ResponsesOutputIdentityItem): string | undefined => {
     if ((item.type === "reasoning" || item.type === "message") && item.id) {
@@ -140,7 +153,8 @@ export function createResponsesOutputTracker(
       update?: { index: number; text: string; completed: boolean },
     ) {
       if (
-        snapshotAt !== undefined ||
+        hasConfirmedSnapshot ||
+        candidates?.has(item) ||
         (update && (typeof update.text !== "string" || !update.text))
       ) {
         return;
@@ -173,19 +187,38 @@ export function createResponsesOutputTracker(
       } else if (!update && !content.some(partText)) {
         return;
       }
-      this.observeSnapshot();
+      this.observeSnapshot(item);
     },
-    observeSnapshot() {
-      if (snapshotAt !== undefined) {
+    observeSnapshot(item?: object) {
+      if (hasConfirmedSnapshot) {
         return;
       }
-      completionParts = undefined;
-      snapshotAt = Date.now();
-      if (options?.requestObservation) {
-        options.requestObservation.snapshot = {
-          kind: observedOutput ? "subsequent" : "initial",
-          timestamp: snapshotAt,
-        };
+      const candidate: Snapshot = {
+        kind: observedOutput ? "subsequent" : "initial",
+        timestamp: Date.now(),
+        confirmed: !item,
+      };
+      hasConfirmedSnapshot = candidate.confirmed;
+      if (item || candidates) {
+        (candidates ??= new Map()).set(item, candidate);
+      }
+      if (!snapshot) {
+        selectSnapshot(candidate);
+      }
+    },
+    completeTextSnapshot(item: object, text: string) {
+      const candidate = candidates?.get(item);
+      if (!candidate || !candidates) {
+        return;
+      }
+      if (text && options?.projectSnapshotText?.(text) !== "") {
+        candidate.confirmed = true;
+        hasConfirmedSnapshot = true;
+      } else {
+        candidates.delete(item);
+      }
+      if (candidate === snapshot) {
+        selectSnapshot(candidates.values().next().value);
       }
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {
@@ -201,8 +234,8 @@ export function createResponsesOutputTracker(
             (event.type === "toolcall_delta" && event.delta.length > 0) ||
             event.type === "toolcall_end";
           const outgoing = detachPartialSnapshot(event);
-          if (snapshotAt !== undefined) {
-            recordAssistantEventSnapshot(outgoing, snapshotAt);
+          if (snapshot) {
+            recordAssistantEventSnapshot(outgoing, snapshot.timestamp, !snapshot.confirmed);
           }
           sink.push(outgoing);
         },

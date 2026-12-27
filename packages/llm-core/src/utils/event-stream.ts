@@ -48,9 +48,18 @@ export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
 }
 
-export function recordAssistantEventSnapshot(event: object, snapshotAt: number): void {
+export function recordAssistantEventSnapshot(
+  event: object,
+  snapshotAt: number,
+  provisional = false,
+): void {
   const now = Date.now();
-  assistantEventTimes.set(event, { first: now, last: now, snapshotAt });
+  assistantEventTimes.set(event, {
+    first: now,
+    last: now,
+    snapshotAt,
+    provisional: provisional || undefined,
+  });
 }
 
 export function updateAssistantTextPrefix(event: Record<string, unknown>, length: number) {
