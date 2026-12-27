@@ -103,7 +103,7 @@ export function registerGoalAutomaticContinuationCases(
     );
     await queued.promise;
   };
-  it.each(["before selection", "after claim", "upkeep"] as const)(
+  it.each(["before selection", "after claim", "final read", "upkeep"] as const)(
     "gives a waiting foreground request priority over automatic work (%s)",
     async (when) => {
       const failure = new Error("Direct request failed");
@@ -133,8 +133,25 @@ export function registerGoalAutomaticContinuationCases(
               .mockImplementationOnce(async (turn) => {
                 expect(turn.queued.goalContinuation).toBeDefined();
                 expect(turn.queued.controllerInput?.claim).toBeDefined();
-                queueDirect();
-                return prepare(turn);
+                if (when !== "final read") {
+                  queueDirect();
+                  return prepare(turn);
+                }
+                const read = sessionReader.readSessionEntryInWorker;
+                let reads = 0;
+                using reader = vi.spyOn(sessionReader, "readSessionEntryInWorker");
+                reader.mockImplementation(async (...args) => {
+                  const entry = await read(...args);
+                  if (
+                    args[0].sessionKey === params.sessionKey &&
+                    turn.queued.controllerInput?.claim?.operation &&
+                    ++reads === 2
+                  ) {
+                    queueDirect();
+                  }
+                  return entry;
+                });
+                return await prepare(turn);
               });
             onTestFinished(() => spy.mockRestore());
           }
