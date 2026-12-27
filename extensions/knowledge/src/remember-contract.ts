@@ -199,7 +199,7 @@ export const FinishConversationInput = Type.Object(
           ...RememberItem.properties,
           excerpt: Type.String({
             ...RememberInput.properties.excerpt,
-            description: `${excerptGuidance} For a correction, quote the new user reply. To select a proposal confirmation, quote the proposal and the complete user reply separated by a blank line; both must be in the read window.`,
+            description: `${excerptGuidance} For a standalone correction, quote only the user’s correction. For a proposal confirmation, quote the proposal and complete user reply separated by a blank line, never the reply alone. Both must belong to the same observed exchange.`,
           }),
           replaces: Type.Optional(replaces),
         },

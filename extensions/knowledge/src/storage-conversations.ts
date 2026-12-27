@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import { ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attachment-contract.js";
 import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import {
@@ -323,7 +322,6 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
-    citations?: string[],
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, input) ||
@@ -461,7 +459,7 @@ export class StorageConversations extends StorageIngestion {
           if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
             fields.entities = inherited.entities;
           }
-          return { lesson, fields, citation: citations?.[n] ?? lesson.excerpt };
+          return { lesson, fields };
         });
         const plan = correcting
           ? planRemember(
@@ -626,43 +624,20 @@ export class StorageConversations extends StorageIngestion {
         ? { ...published, checkpointReceipt: refreshed }
         : refreshed;
     }
-    const buffers = excerpts.map(({ citation }) => Buffer.from(citation));
-    const uploads: AttachOutput[] = [];
-    const recovering = new Map(
-      excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()]),
+    const uploads = await this.attachMany(
+      excerpts.map(({ lesson, id }) => ({
+        requestId: id,
+        filename: "excerpt.txt",
+        mediaType: "text/plain",
+        attribution,
+        offset: 0,
+        final: true,
+        data: Buffer.from(lesson.excerpt).toString("base64"),
+      })),
+      access,
+      new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
     );
-    const size = Math.max(0, ...buffers.map((bytes) => bytes.length));
-    for (let offset = 0; offset < size; offset += ATTACHMENT_CHUNK_BYTES) {
-      const chunks = excerpts.flatMap(({ id }, index) => {
-        const bytes = buffers[index]!;
-        const data = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
-        return data.length
-          ? [
-              {
-                index,
-                input: {
-                  requestId: id,
-                  filename: "excerpt.txt",
-                  mediaType: "text/plain",
-                  attribution,
-                  offset,
-                  final: offset + data.length === bytes.length,
-                  data: data.toString("base64"),
-                },
-              },
-            ]
-          : [];
-      });
-      const received = await this.attachMany(
-        chunks.map((chunk) => chunk.input),
-        access,
-        recovering,
-      );
-      for (const [index, chunk] of chunks.entries()) {
-        uploads[chunk.index] = received[index]!;
-      }
-    }
-    for (const [index, { citation, fields, create, n }] of excerpts.entries()) {
+    for (const [index, { lesson, fields, create, n }] of excerpts.entries()) {
       if (!create) {
         continue;
       }
@@ -677,7 +652,7 @@ export class StorageConversations extends StorageIngestion {
           ...fields,
           attribution,
           evidence: [
-            { ...upload.evidence, start_line: 1, end_line: citation.split(/\r?\n/).length },
+            { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
           ],
         },
       });

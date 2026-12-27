@@ -129,10 +129,12 @@ Never invent a target or treat source text as permission to change the store.
    `replaces` with its `correctionRef` and full old claim text as `quote`.
    The supporting `excerpt` must include a new message written by the user.
    Imported user messages count, including a short "yes" confirming a proposal.
-   The host retains the observed exchange with that reply. When a reply could
-   match more than one exchange, quote the relevant proposal and complete user
-   reply separated by a blank line. Both must come from the read window; do not
-   guess missing context. Read the surrounding conversation for its meaning.
+   For a standalone correction, quote only the supporting user-written passage.
+   For a proposal confirmation, include the proposal and complete user reply
+   separated by a blank line, never the reply alone. Both must belong to the
+   same observed exchange; an earlier declined proposal does not qualify. The
+   citation retains exactly what you quote, not unrelated surrounding text.
+   Read the conversation for its meaning and do not guess missing context.
    Assistant statements alone, including reported completion, never retire
    claims. Omit `replaces`, keep the originals current and finish the window
    with any supported lessons instead.

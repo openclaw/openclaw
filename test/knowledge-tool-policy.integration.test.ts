@@ -2237,6 +2237,46 @@ it.each([0, 1])(
   },
 );
 
+it.each(["crossed confirmation", "standalone correction"])(
+  "keeps correction citations within the selected exchange: %s",
+  async (scenario) => {
+    const s = await conversationHarness();
+    const proposal = "Shall we move delivery to May 22?";
+    const crossed = scenario === "crossed confirmation";
+    s.messages.splice(
+      0,
+      s.messages.length,
+      ...(crossed
+        ? [
+            { role: "assistant", timestamp: 1000, content: proposal },
+            { role: "user", timestamp: 1001, content: "No. Keep May 15." },
+            { role: "assistant", timestamp: 1002, content: "Shall we use a blue box?" },
+            { role: "user", timestamp: 1003, content: "yes" },
+          ]
+        : [
+            { role: "user", timestamp: 1000, content: "Use green labels." },
+            { role: "assistant", timestamp: 1001, content: "Green labels noted." },
+            { role: "user", timestamp: 1003, content: s.snippets[0] },
+          ]),
+    );
+    const run = await s.open("citation-boundary");
+    await run.plan();
+    await run.history();
+    const excerpt = crossed ? proposal + "\n\nyes" : s.snippets[0]!;
+    const publication = run.finish([{ ...s.lesson(), excerpt }]);
+    if (crossed) {
+      await expect(publication).rejects.toThrow(/exact quote/);
+      await s.unchanged();
+    } else {
+      const saved = (await publication) as { items: { key: string; id: string }[] };
+      const id = saved.items.find((item) => item.key === "lesson0")!.id;
+      s.messages.splice(0);
+      const result = await s.tool("knowledge_record", { id, includeEvidence: true });
+      expect(result.evidence[0].excerpt).toBe(excerpt);
+    }
+  },
+);
+
 it("retains the proposal with a short confirmation in a new successor", async () => {
   const s = await conversationHarness();
   const proposal = "Shall we move delivery from May 15 to May 22?";
@@ -2250,7 +2290,7 @@ it("retains the proposal with a short confirmation in a new successor", async ()
   await run.plan();
   await run.history({ offset: 0, limit: 1 });
   await run.history({ offset: 1, limit: 1 });
-  const receipt = (await run.finish([{ ...s.lesson(), excerpt: "yes" }])) as {
+  const receipt = (await run.finish([{ ...s.lesson(), excerpt: proposal + "\n\nyes" }])) as {
     items: { key: string; id: string }[];
   };
   const successor = receipt.items.find((item) => item.key === "lesson0")!;
@@ -2325,12 +2365,14 @@ it("retains the proposal with a short confirmation in a new successor", async ()
     {
       kind: "decision",
       text: "Delivery on July 8.",
-      excerpt: "yes",
+      excerpt: question + "\n\nyes",
       replaces: [{ correctionRef: current.correctionRef, quote: "Delivery on June 3." }],
     },
   ])) as { items: { key: string; id: string }[] };
   const id = written.items.find((item) => item.key === "lesson0")!.id;
   s.messages.splice(0);
+  const retained = await s.tool("knowledge_record", { id, includeEvidence: true });
+  expect(retained.evidence[0].excerpt).toBe(question + "\n\nyes");
   const citation = (await s.detail(id)).metadata.evidence[0];
   const source = { id, path: citation.path, sha256: citation.sha256 };
   expect(

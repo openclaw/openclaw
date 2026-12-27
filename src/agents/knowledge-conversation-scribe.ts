@@ -542,7 +542,7 @@ export class ConversationScribeWork {
     key: string,
     through: number,
     corrections: string[] = [],
-  ): number | { listedAt: number; citations: string[] } | "covered" | undefined {
+  ): number | "covered" | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -564,26 +564,13 @@ export class ConversationScribeWork {
     }
     if (corrections.length) {
       const messages = window.sources?.toReversed().flat() ?? [];
-      const transcript = messages.map(({ text }) => text).join("\n\n");
-      let offset = 0;
-      const starts = messages.map(({ text }) => {
-        const start = offset;
-        offset += text.length + 2;
-        return start;
-      });
       const quotes = [...new Set(corrections)];
       const matches = quotes.map((excerpt) =>
         messages.flatMap((message, index) => {
           const reply = message.text.trim();
           const suffix = "\n\n" + reply;
-          const contextual =
-            Boolean(reply) &&
-            excerpt.endsWith(suffix) &&
-            hasExactUserMessageExcerpt(
-              transcript.slice(0, starts[index]),
-              excerpt.slice(0, -suffix.length),
-            );
-          if (!contextual && !hasExactUserMessageExcerpt(message.text, excerpt)) {
+          const direct = hasExactUserMessageExcerpt(message.text, excerpt);
+          if (!direct && (!reply || !excerpt.endsWith(suffix))) {
             return [];
           }
           let start = index;
@@ -593,14 +580,14 @@ export class ConversationScribeWork {
               break;
             }
           }
-          return [
-            {
-              user: message.user,
-              citation: contextual
-                ? excerpt
-                : [...messages.slice(start, index).map(({ text }) => text), excerpt].join("\n\n"),
-            },
-          ];
+          const context = messages
+            .slice(start, index)
+            .map(({ text }) => text)
+            .join("\n\n");
+          if (!direct && !hasExactUserMessageExcerpt(context, excerpt.slice(0, -suffix.length))) {
+            return [];
+          }
+          return [{ user: message.user, exchange: context + suffix }];
         }),
       );
       if (matches.some((entries) => entries.length === 0)) {
@@ -617,22 +604,16 @@ export class ConversationScribeWork {
       if (window.updatedAt === undefined) {
         return undefined;
       }
-      const citations = matches.map((entries) => {
+      for (const entries of matches) {
         const passages = [
-          ...new Set(entries.filter(({ user }) => user).map(({ citation }) => citation)),
+          ...new Set(entries.filter(({ user }) => user).map(({ exchange }) => exchange)),
         ];
         if (passages.length !== 1) {
           throw new Error(
             "The correction quote matches more than one reply. Quote the proposal, a blank line, and the complete user reply to select its context. Nothing was published.",
           );
         }
-        return passages[0]!;
-      });
-      const retained = new Map(quotes.map((quote, index) => [quote, citations[index]!]));
-      return {
-        listedAt: window.updatedAt,
-        citations: corrections.map((quote) => retained.get(quote)!),
-      };
+      }
     }
     return window.updatedAt;
   }
