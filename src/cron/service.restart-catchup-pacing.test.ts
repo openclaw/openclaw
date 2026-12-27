@@ -73,13 +73,14 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       .mockResolvedValueOnce({
         status: "error",
         provider: "openai",
-        error: "Rate limit (RPM). Try again in 5s. Retry-After: 45 seconds.",
+        error:
+          "Rate limit (RPM). Requested 1, Limit 30. Try again in 1.25 SECS, then continue. Retry-After:\n45 seconds.",
       })
       .mockResolvedValueOnce({
         status: "error",
         provider: "openai",
         error:
-          "Provider says to retry in 2 minutes.\nError details: Rate limit reached on requests per minute (RPM). Try again in 128ms.; Retry-After: 90 seconds | 429",
+          "Provider says to retry in 2 minutes.\nError details: Rate limit reached on requests per minute (RPM). Try again in 128ms.; Retry-After: 70 seconds | 429",
         rateLimitResetAt: FIRST_RUN_AT + 135000,
       })
       .mockResolvedValue({
@@ -116,6 +117,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
   });
   it.each([
     "HTTP 429 Too Many Requests",
+    "429 requests per month. See RPM limits for details.",
     "All models failed (2): first: rate limit TPM | second: 429 Too Many Requests",
     "insufficient_quota: You exceeded your current quota",
     "Rate limit (RPM): Limit 30, Requested 1. TPM: Limit 100, Requested 200.",
