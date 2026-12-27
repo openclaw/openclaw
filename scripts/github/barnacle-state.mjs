@@ -678,6 +678,39 @@ async function uniqueCiSource(io, pr) {
   return matching.length === 1 && matching[0].number === pr.number;
 }
 
+async function observedApprovalHistory(io, intervals, unexecuted, checkOverlap) {
+  const approvalIntervals = [];
+  let pending = 0;
+  let released = 0;
+  let executedRunAt = 0;
+  let incomplete = false;
+  for (const { since, through, replacement } of intervals ?? []) {
+    pending ||= since;
+    if (singleSkip(replacement) || unexecuted.has(replacement)) {
+      if (pending) {
+        approvalIntervals.push({ since: pending, through });
+      }
+      pending = 0;
+      continue;
+    }
+    const outcome = await forkRunOutcome(io, replacement, checkOverlap, pending);
+    if (outcome.jobless) {
+      continue;
+    }
+    executedRunAt = Math.max(executedRunAt, outcome.executedRunAt ?? 0);
+    released = Math.max(released, outcome.released ?? 0);
+    incomplete ||= !outcome.released && !outcome.unexecuted;
+    approvalIntervals.push(...(outcome.approvalIntervals ?? []));
+    if (outcome.approvalSince && outcome.released) {
+      approvalIntervals.push({ since: outcome.approvalSince, through: outcome.released });
+    } else if (pending) {
+      approvalIntervals.push({ since: pending, through });
+    }
+    pending = 0;
+  }
+  return { approvalIntervals, pending, released, executedRunAt, incomplete };
+}
+
 async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
   const unexecuted = new Set();
   const jobless = new Set();
@@ -695,8 +728,15 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       uniqueSource = await uniqueCiSource(io, pr);
       continue;
     }
+    const history = await observedApprovalHistory(
+      io,
+      ci.approvalIntervals,
+      unexecuted,
+      checkApproval || Boolean(ci.task),
+    );
+    const approvalSince = history.pending || ci.approvalSince || 0;
     const execution =
-      ci.forkRun && (await forkRunOutcome(io, ci.forkRun, checkApproval, ci.approvalSince ?? 0));
+      ci.forkRun && (await forkRunOutcome(io, ci.forkRun, checkApproval, approvalSince));
     if (
       execution?.jobless &&
       pr.base?.repo?.id === pr.head.repo.id &&
@@ -713,44 +753,24 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       continue;
     }
     const result = execution?.released ? execution : ci;
-    const checkOverlap = checkApproval || Boolean(ci.task);
-    const checkRelease = result.released && pr.base?.repo?.id;
-    if (
-      (!ci.approvalIntervals?.length && !ci.unattributedRuns?.length && !ci.unattributedApproval) ||
-      (!checkOverlap && !checkRelease)
-    ) {
-      return result;
+    const { approvalIntervals } = history;
+    approvalIntervals.push(...(execution?.approvalIntervals ?? []));
+    const currentSince = execution?.released ? execution.approvalSince : approvalSince;
+    if (currentSince && result.released) {
+      approvalIntervals.push({ since: currentSince, through: result.released });
     }
-    let released = result.released;
-    let executedRunAt = execution?.executedRunAt ?? 0;
-    let protection = result.protection;
-    const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
-    if (result.approvalSince && result.released) {
-      approvalIntervals.push({ since: result.approvalSince, through: result.released });
+    if (ci.task) {
+      return { ...ci, since: history.pending || ci.since, approvalIntervals };
     }
-    for (const { since, through, replacement } of ci.approvalIntervals ?? []) {
-      if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
-        const outcome = await forkRunOutcome(io, replacement, checkOverlap, since);
-        if (outcome.jobless) {
-          continue;
-        }
-        executedRunAt = Math.max(executedRunAt, outcome.executedRunAt ?? 0);
-        if (checkRelease && !outcome.released && !outcome.unexecuted) {
-          protection = "unknown-ci-authorization";
-        } else if (checkRelease && outcome.released > released) {
-          released = outcome.released;
-        }
-        approvalIntervals.push(...(outcome.approvalIntervals ?? []));
-        if (outcome.approvalSince && outcome.released) {
-          approvalIntervals.push({ since: outcome.approvalSince, through: outcome.released });
-          continue;
-        }
-      }
-      if (since) {
-        approvalIntervals.push({ since, through });
-      }
+    if (!result.released) {
+      return { ...result, approvalIntervals };
     }
-    if (checkRelease) {
+    const released = Math.max(result.released, history.released);
+    const executedRunAt = Math.max(execution?.executedRunAt ?? 0, history.executedRunAt);
+    if (history.incomplete) {
+      return { protection: "unknown-ci-authorization", approvalIntervals };
+    }
+    if (pr.base?.repo?.id) {
       if (ci.unattributedApproval && executedRunAt <= ci.unattributedApproval) {
         return { protection: "unknown-ci-authorization" };
       }
@@ -765,7 +785,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
         }
       }
     }
-    return { ...result, released, protection, approvalSince: 0, approvalIntervals };
+    return { ...result, released, approvalSince: 0, approvalIntervals };
   }
 }
 

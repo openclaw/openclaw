@@ -3035,6 +3035,48 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("carries an approval through empty fork failures to the first verified execution", async () => {
+    const executed = "2026-10-12T00:00:00.000Z";
+    const h = forkRun(executed);
+    Object.assign(h.run, {
+      run_attempt: 1,
+      created_at: "2026-10-09T00:00:00Z",
+      pull_requests: [{ number: 10 }],
+    });
+    const approval = { ...h.run, id: 897, created_at: firstProof, conclusion: "action_required" };
+    const empty = { ...h.run, id: 898, created_at: "2026-10-05T00:00:00Z" };
+    h.state.workflowRuns.push(approval, empty);
+    handOff(h.state, READY, "2026-10-08T00:00:00Z");
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    let count = 0;
+    actions.getWorkflowRunAttempt = async ({ run_id }) => ({
+      data: h.state.workflowRuns.find((run) => run.id === run_id),
+    });
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.run_id === h.run.id ? list(params) : { data: { jobs: [], total_count: count } };
+    const scan = async (at = NOW) => runStaleLifecycle({ ...h.options, now: () => at });
+    const expected = { task: "review", since: firstProof, priority: "remind" };
+    assert.partialDeepStrictEqual((await scan()).maintainerQueue[0], expected);
+    h.state.workflowRuns.unshift({ ...empty, id: 899, created_at: "2026-10-06T00:00:00Z" });
+    assert.partialDeepStrictEqual((await scan()).maintainerQueue[0], expected);
+    h.run.conclusion = "action_required";
+    assert.partialDeepStrictEqual((await scan()).maintainerQueue[0], {
+      ...expected,
+      task: "authorize CI",
+    });
+    h.run.conclusion = "failure";
+    count = 1;
+    assert.deepEqual((await scan()).maintainerQueue, []);
+    count = 0;
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(READY, "2026-10-10T00:00:00Z", "unlabeled"));
+    const due = Date.parse(executed) + 7 * DAY;
+    assert.equal((await scan(due - 1)).decisions[0].eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).decisions[0].action, "warn");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps the fork handback after a confirmed empty first-attempt failure, not a missing read", async () => {
     const h = forkRun(RECENT);
     Object.assign(h.run, { run_attempt: 1, pull_requests: [{ number: 10 }] });
