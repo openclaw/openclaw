@@ -1521,7 +1521,6 @@ it.each([
       approval("inspect"),
       await humanReplyCheckpoint(() => {
         if (!duringSeal) {
-          session.stopped = true;
           session.stoppedBySlack = true;
         }
       }),
@@ -1530,7 +1529,7 @@ it.each([
   );
 
   expect(startSlackStreamMock).toHaveBeenCalledOnce();
-  expect(stopSlackStreamMock).toHaveBeenCalledTimes(duringSeal ? 1 : 0);
+  expect(stopSlackStreamMock).toHaveBeenCalledOnce();
   expectNativeStreamText(FINAL_REPLY_TEXT, 0);
   expectNoCalls(deliverRepliesMock, emitSlackMessageSentHooksMock);
 });

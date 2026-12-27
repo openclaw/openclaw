@@ -554,6 +554,15 @@ export type SlackNativeStreamSnapshot = {
 
 export const EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT: SlackNativeStreamSnapshot = { tasks: new Map() };
 
+export function buildSlackStoppedProgressChunks(previous: SlackNativeStreamSnapshot) {
+  const { title, status } = finalStates.stopped;
+  const chunks: AnyChunk[] = [{ type: "plan_update", title }];
+  if (previous.tasks.has(SLACK_SUMMARY_TASK_ID)) {
+    chunks.push({ type: "task_update", id: SLACK_SUMMARY_TASK_ID, title, status });
+  }
+  return reconcileSlackNativeTaskChunks({ previous, chunks }).chunks;
+}
+
 const SLACK_TASK_FIELD_SEPARATOR = " · ";
 
 function resolveTaskFieldDelta(

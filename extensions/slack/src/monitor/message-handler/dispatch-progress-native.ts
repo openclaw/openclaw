@@ -77,11 +77,15 @@ export function createSlackNativeProgressTransport(params: {
       return false;
     }
     delivery.streamLedger.record(update);
-    await appendSlackStream({
+    const result = await appendSlackStream({
       session,
       ...(update.text ? { text: update.text } : {}),
       ...(update.chunks?.length ? { chunks: update.chunks } : {}),
     });
+    // session.delivered can refer to an earlier update. Keep rejected tasks out of the snapshot.
+    if (result === "stopped") {
+      return false;
+    }
     const delivered = markDelivered(delivery.nativeProgressStreamThreadTs);
     return update.chunks?.length ? delivered : true;
   };

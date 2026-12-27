@@ -25,7 +25,10 @@ import {
 import { createSlackDraftStream } from "../../draft-stream.js";
 import { formatSlackError } from "../../errors.js";
 import { SLACK_TEXT_LIMIT } from "../../limits.js";
-import { buildSlackProgressTextBlocks } from "../../progress-blocks.js";
+import {
+  buildSlackProgressTextBlocks,
+  buildSlackStoppedProgressChunks,
+} from "../../progress-blocks.js";
 import { applyAppendOnlyStreamUpdate } from "../../stream-mode.js";
 import { appendSlackStream } from "../../streaming.js";
 import { resolveExplicitSlackProgressTitle } from "./dispatch-helpers.js";
@@ -242,7 +245,12 @@ export function createSlackProgressRuntime(runtimeParams: {
 
   const appendNativeProgressCompletion = async () => {
     const session = delivery.streamSession;
-    if (!session || delivery.streamFailed || nativeStream.completionSent) {
+    if (
+      !session ||
+      session.stoppedBySlack ||
+      delivery.streamFailed ||
+      nativeStream.completionSent
+    ) {
       return;
     }
     const chunks = buildNativeProgressCompletionChunks(nativeProgressTerminalStatus);
@@ -256,7 +264,9 @@ export function createSlackProgressRuntime(runtimeParams: {
     );
     try {
       delivery.streamLedger.record({ chunks });
-      await appendSlackStream({ session, chunks });
+      if ((await appendSlackStream({ session, chunks })) === "stopped") {
+        return;
+      }
       nativeStream.commitNarration(narrationUpdate.next);
       nativeStream.completionSent = true;
       delivery.observedReplyDelivery ||= session.delivered;
@@ -313,6 +323,9 @@ export function createSlackProgressRuntime(runtimeParams: {
   });
   const buildNativeProgressCompletionChunks = nativeStream.buildCompletionChunks;
   const terminalChunks = (outcome?: AgentRunTerminalOutcome, delivered = false) => {
+    if (delivery.streamSession?.stoppedBySlack) {
+      return buildSlackStoppedProgressChunks(nativeStream.snapshot);
+    }
     if (nativeStream.completionSent) {
       return undefined;
     }
@@ -331,6 +344,7 @@ export function createSlackProgressRuntime(runtimeParams: {
 
   const drainNativeProgressBeforeClose = async () => {
     if (useNativeProgressStreaming && !nativeStream.completionSent) {
+      await nativeTransport.waitForStart();
       await withNativeStreamOrder(() => nativeStream.drainBeforeClose());
     }
   };
@@ -347,7 +361,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     if (delivery.streamSession && !nativeUpdatesStopped && !livenessTick) {
       livenessTick = setInterval(() => {
         const session = delivery.streamSession;
-        if (session && !session.stopped && !nativeStreamOrder.inTask) {
+        if (session && !session.stopped && !session.stoppedBySlack && !nativeStreamOrder.inTask) {
           nativeUpdates.update(true);
         }
       }, SLACK_NATIVE_PROGRESS_TICK_MS);
@@ -582,9 +596,6 @@ export function createSlackProgressRuntime(runtimeParams: {
   const finishNativeProgressTurn = async (
     completionChunks: ReturnType<typeof buildNativeProgressCompletionChunks>,
   ) => {
-    if (delivery.nativeProgressStreamStartPromise) {
-      await delivery.nativeProgressStreamStartPromise.catch(() => null);
-    }
     const closeout = await delivery.finishStream(completionChunks);
     if (completionChunks?.length && closeout.landed) {
       nativeStream.completionSent = true;

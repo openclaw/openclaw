@@ -1172,12 +1172,53 @@ describe("slack delivery trace goldens", () => {
     },
   );
 
-  it("discards a Slack-stopped native stream without a duplicate final or stop request", async () => {
+  it("does not add a rejected task to the card when Stop arrives during append", async () => {
+    const events = await runSlackTrace("progress-native-unified", {
+      steps: turnSteps(
+        { kind: "tool-progress", name: "write", phase: "start" },
+        { kind: "advance", ms: 2000 },
+        { kind: "tool-progress", name: "read", phase: "start" },
+        { kind: "advance", ms: 2000 },
+        { kind: "cancel" },
+      ),
+      beforeStep: (step) => {
+        if (step.kind === "tool-progress" && step.name === "read") {
+          traceState.rejectStreamCode = "internal_error";
+        }
+      },
+      record: (call) => {
+        if (call.method === "chat.appendStream" && traceState.rejectStreamCode) {
+          traceState.rejectStreamCode = undefined;
+          markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
+            call.target!,
+          ]);
+        }
+      },
+    });
+    expect(wirePayloads(events, "chat.appendStream")).toMatchObject([
+      { chunks: expect.arrayContaining([expect.objectContaining({ title: "Read" })]) },
+    ]);
+    expect(wirePayloads(events, "chat.stopStream")).toMatchObject([
+      {
+        chunks: [
+          { type: "plan_update", title: "Stopped" },
+          { type: "task_update", title: "Write", status: "complete" },
+        ],
+      },
+    ]);
+  });
+
+  it.each([false, true])("ends the card on Slack Stop (tool rows: %s)", async (toolProgress) => {
     let streamTs: string | undefined;
     const events = await runSlackTrace("progress-native-unified", {
       name: "slack-stopped-native-stream",
+      configure: (prepared) => {
+        prepared.account.config.streaming = {
+          mode: "progress",
+          progress: { style: "card", nativeTaskCards: true, toolProgress },
+        };
+      },
       steps: turnSteps(
-        { kind: "partial", text: NATIVE_PROGRESS_NARRATION },
         { kind: "tool-progress", name: "write", phase: "start" },
         { kind: "advance", ms: 2000 },
         { kind: "cancel" },
@@ -1196,11 +1237,25 @@ describe("slack delivery trace goldens", () => {
           ]);
         }
       },
-      normalize: true,
     });
     const outMethods = events.filter((event) => event.dir === "out").map((event) => event.kind);
-    expect(outMethods).toContain("chat.startStream");
-    expect(outMethods).not.toContain("chat.stopStream");
+    expect(wirePayloads(events, "chat.startStream")).toHaveLength(1);
+    expect(wirePayloads(events, "chat.stopStream")).toEqual([
+      {
+        channel: CHANNEL_ID,
+        ts: streamTs,
+        chunks: [
+          { type: "plan_update", title: "Stopped" },
+          {
+            type: "task_update",
+            id: toolProgress ? expect.stringMatching(/^tool_write_/) : "openclaw_summary",
+            title: toolProgress ? "Write" : "Stopped",
+            status: "complete",
+          },
+        ],
+      },
+    ]);
+    expect(outMethods).not.toContain("chat.appendStream");
     expect(outMethods).not.toContain("chat.postMessage");
     expect(collectSlackWireTexts(events).join("\n")).not.toContain("Late answer");
     expect(traceRuntimeError).not.toHaveBeenCalled();
