@@ -57,6 +57,7 @@ type ClaudeCliTurn = {
       started: ReturnType<typeof createDeferred<void>>;
     }
   >;
+  startedSignals: Map<string, ReturnType<typeof createDeferred<void>>>;
   heldResult?: Record<string, unknown>;
   error?: Error;
 };
@@ -286,8 +287,10 @@ async function handleRequest(
 }
 
 function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
-  for (const input of turn.injectedInputs.values()) {
-    input.started.reject(error);
+  for (const [uuid, input] of turn.injectedInputs) {
+    if (!turn.startedSignals.has(uuid)) {
+      input.started.reject(error);
+    }
   }
 }
 
@@ -451,7 +454,10 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     const injected = injectedUuid ? turn.injectedInputs.get(injectedUuid) : undefined;
     if (injected && injectedUuid && message.state === "started") {
       turn.promptInputUuid = injectedUuid;
-      injected.started.resolve();
+      turn.startedSignals.set(injectedUuid, injected.started);
+      if (!turn.events.write(message)) {
+        await once(turn.events, "drain", { signal: turn.controller.signal });
+      }
       await emitHeldInterimResult(turn);
     } else if (
       injected &&
@@ -462,8 +468,10 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         message.state === "refused")
     ) {
       if (message.state === "completed") {
-        injected.started.resolve();
-      } else {
+        if (!turn.startedSignals.has(injectedUuid)) {
+          injected.started.resolve();
+        }
+      } else if (!turn.startedSignals.has(injectedUuid)) {
         injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
       }
       turn.injectedInputs.delete(injectedUuid);
@@ -788,6 +796,7 @@ export async function* executeClaudeCli(
     foregroundBashToolUseIds: new Set(),
     pendingBackgroundTaskIds: new Set(),
     injectedInputs: new Map(),
+    startedSignals: new Map(),
     taskNotifications: new Map(),
   };
   session.currentTurn = turn;
@@ -873,6 +882,14 @@ export async function* executeClaudeCli(
     for await (const record of turn.events) {
       if (record.type !== "result") {
         yield record;
+        if (
+          record.type === "command_lifecycle" &&
+          record.state === "started" &&
+          typeof record.command_uuid === "string"
+        ) {
+          turn.startedSignals.get(record.command_uuid)?.resolve();
+          turn.startedSignals.delete(record.command_uuid);
+        }
         continue;
       }
       const runs = Array.from(turn.childRuns.values(), (r) =>
@@ -900,6 +917,10 @@ export async function* executeClaudeCli(
     session.handle.close("abort", error);
     throw turn.error ?? error;
   } finally {
+    for (const started of turn.startedSignals.values()) {
+      started.resolve();
+    }
+    turn.startedSignals.clear();
     turn.controller.abort();
     context.abortSignal?.removeEventListener("abort", abort);
     if (session.currentTurn === turn) {

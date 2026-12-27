@@ -780,3 +780,139 @@ it("retains a held response across a warning, trailing thinking and later silent
     { content: [{ type: "text", text: "Beta." }] },
   ]);
 });
+
+it("saves pre-steer native replies in order, honors mirrors/receipts/dedup, and skips room_event", async () => {
+  const { target, runParams } = await transcriptFixture("pre-steer-save");
+  const collector = collectCliNativeReplies(runParams, "claude-opus-5-6");
+  collector.callbacks.onNativeReply({
+    text: "Mirrored echo",
+    cliSessionId: "s1",
+    externalId: "m1",
+    timestamp: 0,
+  });
+  collector.callbacks.onNativeReply({
+    text: "First note",
+    cliSessionId: "s1",
+    externalId: "e1",
+    timestamp: 1,
+  });
+  collector.callbacks.onNativeReply({
+    text: "Rejected draft",
+    cliSessionId: "s1",
+    externalId: "rej1",
+    timestamp: 2,
+  });
+  collector.callbacks.onNativeReplyRejected("rej1");
+  const mirrored = [{ text: "Mirrored echo" }];
+  expect(await collector.callbacks.saveNativeReplies(new Set(["Mirrored echo"]))).toEqual(["e1"]);
+  expect(await collector.callbacks.saveNativeReplies(new Set(["Mirrored echo"]))).toEqual([]);
+  const savedE1 = collector.saved.get("e1");
+  expect(savedE1).toMatchObject({ text: "First note" });
+  expect(savedE1?.idempotencyKey).toBeTruthy();
+  expect(savedE1?.terminalAnchor).toBeTruthy();
+  const stopRows = resolveCliAssistantRows({
+    output: {
+      text: "First note",
+      resumeCheckpointId: "e1",
+      messagingToolSourceReplyPayloads: mirrored,
+    },
+    finalMessageText: "First note",
+    cliSessionId: "s1",
+    nativeReplies: collector.replies.values(),
+    savedNativeReplies: collector.saved,
+    sourceReplyWasDelivered: false,
+  });
+  expect(stopRows).toMatchObject({
+    text: "",
+    nativeReplies: [],
+    savedReceipt: {
+      idempotencyKey: savedE1?.idempotencyKey,
+      terminalAnchor: savedE1?.terminalAnchor,
+    },
+  });
+  const settledStop = await persistCliAssistantTranscript({
+    runParams,
+    ...stopRows,
+    modelId: "claude-opus-5-6",
+    stopReason: "stop",
+  });
+  expect(settledStop).toMatchObject({
+    owned: true,
+    idempotencyKey: savedE1?.idempotencyKey,
+    terminalAnchor: savedE1?.terminalAnchor,
+  });
+  expect(
+    resolveCliAssistantRows({
+      output: {
+        text: "First note\n\nWaiting...",
+        yielded: true,
+        messagingToolSourceReplyPayloads: mirrored,
+      },
+      cliSessionId: "s1",
+      nativeReplies: [
+        ...collector.replies.values(),
+        { text: "Waiting...", cliSessionId: "s1", externalId: "e2", timestamp: 2 },
+      ],
+      savedNativeReplies: collector.saved,
+      sourceReplyWasDelivered: false,
+    }),
+  ).toMatchObject({ text: "Waiting...", nativeReplies: [{ externalId: "e2" }] });
+  expect(
+    resolveCliAssistantRows({
+      output: {
+        text: "First note\n\nPartial",
+        pendingNativeText: "Partial",
+        messagingToolSourceReplyPayloads: mirrored,
+      },
+      cliSessionId: "s1",
+      nativeReplies: collector.replies.values(),
+      savedNativeReplies: collector.saved,
+      sourceReplyWasDelivered: false,
+    }),
+  ).toMatchObject({ text: "Partial", nativeReplies: [] });
+  expect(
+    resolveCliAssistantRows({
+      output: {
+        text: "First note",
+        resumeCheckpointId: "e1",
+        unframedTerminalResult: true,
+        messagingToolSourceReplyPayloads: mirrored,
+      },
+      finalMessageText: "First note",
+      cliSessionId: "s1",
+      nativeReplies: collector.replies.values(),
+      savedNativeReplies: collector.saved,
+      sourceReplyWasDelivered: false,
+    }),
+  ).toMatchObject({ text: "First note", nativeReplies: [] });
+  expect(
+    resolveCliAssistantRows({
+      output: {
+        text: "First note suffix",
+        resumeCheckpointId: "e1",
+        unframedTerminalResult: true,
+      },
+      finalMessageText: "First note suffix",
+      cliSessionId: "s1",
+      nativeReplies: collector.replies.values(),
+      sourceReplyWasDelivered: false,
+    }),
+  ).toMatchObject({
+    text: "First note suffix",
+    nativeIdentity: { cliSessionId: "s1", externalId: "e1" },
+  });
+  expect(
+    (await transcriptMessages(target)).map((m) => (m as { content?: unknown }).content),
+  ).toEqual([[{ type: "text", text: "First note" }]]);
+  const roomCollector = collectCliNativeReplies(
+    { ...runParams, currentInboundEventKind: "room_event" },
+    "claude-opus-5-6",
+  );
+  roomCollector.callbacks.onNativeReply({
+    text: "Room note",
+    cliSessionId: "s1",
+    externalId: "r1",
+    timestamp: 2,
+  });
+  expect(await roomCollector.callbacks.saveNativeReplies()).toEqual([]);
+});

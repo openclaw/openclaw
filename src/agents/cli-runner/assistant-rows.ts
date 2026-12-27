@@ -3,6 +3,7 @@ import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
+import type { SavedCliNativeReply } from "./cli-run-transcript.js";
 
 function includeStreamedNarration(
   replies: CliNativeReply[],
@@ -66,6 +67,7 @@ export function resolveCliAssistantRows(params: {
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
+  savedNativeReplies?: ReadonlyMap<string, SavedCliNativeReply>;
   preserveNativeWrites?: boolean;
   sourceReplyWasDelivered: boolean;
 }): {
@@ -73,9 +75,10 @@ export function resolveCliAssistantRows(params: {
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
+  savedReceipt?: Pick<SavedCliNativeReply, "idempotencyKey" | "terminalAnchor">;
 } {
   const { output } = params;
-  let replies = output.yielded ? [] : [...params.nativeReplies];
+  let replies = output.yielded && !params.savedNativeReplies?.size ? [] : [...params.nativeReplies];
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
     replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
@@ -137,22 +140,41 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
+  const saved = params.savedNativeReplies;
+  const savedEntry = terminal ? saved?.get(terminal.externalId) : undefined;
+  const terminalSaved = Boolean(savedEntry);
+  const alreadySaved = Boolean(
+    terminal && !output.unframedTerminalResult && savedEntry?.text === terminal.text,
+  );
+  const active = alreadySaved ? undefined : terminal;
+  const allReplies =
+    active &&
+    params.deliveryText &&
+    output.preToolText?.length &&
+    !params.sourceReplyWasDelivered &&
+    !output.terminalInterruption &&
+    !output.yielded
+      ? includeStreamedNarration(replies, active, params.deliveryText, output.preToolText)
+      : replies;
   return {
-    text: params.sourceReplyWasDelivered
-      ? ""
-      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
-    ...(terminal
-      ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
+    text:
+      params.sourceReplyWasDelivered || alreadySaved
+        ? ""
+        : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+    ...(active && !(terminalSaved && output.unframedTerminalResult)
+      ? { nativeIdentity: { cliSessionId: active.cliSessionId, externalId: active.externalId } }
+      : {}),
+    ...(alreadySaved && savedEntry
+      ? {
+          savedReceipt: {
+            idempotencyKey: savedEntry.idempotencyKey,
+            terminalAnchor: savedEntry.terminalAnchor,
+          },
+        }
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
-    nativeReplies:
-      terminal &&
-      params.deliveryText &&
-      output.preToolText?.length &&
-      !params.sourceReplyWasDelivered &&
-      !output.terminalInterruption &&
-      !output.yielded
-        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
-        : replies,
+    nativeReplies: saved?.size
+      ? allReplies.filter((reply) => "offset" in reply || !saved.has(reply.externalId))
+      : allReplies,
   };
 }

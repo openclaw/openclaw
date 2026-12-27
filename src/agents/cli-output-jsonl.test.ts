@@ -1319,6 +1319,7 @@ describe("parseCliJsonl", () => {
     [
       "replayed user steering",
       [
+        { type: "command_lifecycle", state: "started" },
         userRecord([textBlock("Check README.md too.")], {
           isReplay: true,
           parent_tool_use_id: null,

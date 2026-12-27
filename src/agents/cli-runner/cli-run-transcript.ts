@@ -94,14 +94,22 @@ export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
   return output.terminalInterruption ? "aborted" : "stop";
 }
 
+export type SavedCliNativeReply = {
+  text: string;
+  idempotencyKey?: string;
+  terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
+};
+
 export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
   formatReport?: (text: string) => string | undefined,
 ) {
   const replies = new Map<string, CliNativeReply>();
+  const saved = new Map<string, SavedCliNativeReply>();
   return {
     replies,
+    saved,
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
@@ -118,6 +126,38 @@ export function collectCliNativeReplies(
           }
         }
       },
+      saveNativeReplies: async (mirroredTexts?: ReadonlySet<string>): Promise<string[]> => {
+        if (runParams.currentInboundEventKind === "room_event") {
+          return [];
+        }
+        const savedIds: string[] = [];
+        for (const reply of replies.values()) {
+          if (saved.has(reply.externalId) || !reply.text || mirroredTexts?.has(reply.text.trim())) {
+            continue;
+          }
+          const write = await persistCliAssistantTranscript({
+            runParams,
+            text: reply.text,
+            modelId,
+            nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+            interim: true,
+            phase: reply.phase,
+            tainted: reply.tainted,
+            stopReason: "stop",
+            timestamp: reply.timestamp,
+          });
+          if (!write.owned) {
+            break;
+          }
+          saved.set(reply.externalId, {
+            text: reply.text,
+            idempotencyKey: write.idempotencyKey,
+            terminalAnchor: write.terminalAnchor,
+          });
+          savedIds.push(reply.externalId);
+        }
+        return savedIds;
+      },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -125,7 +165,7 @@ export function collectCliNativeReplies(
         text: "",
         modelId,
         stopReason: isAbortError(error) ? "aborted" : "error",
-        nativeReplies: replies.values(),
+        nativeReplies: [...replies.values()].filter((reply) => !saved.has(reply.externalId)),
       }),
   };
 }
@@ -280,6 +320,7 @@ export async function persistCliAssistantTranscript(params: {
   stopReason: StopReason;
   yielded?: true;
   nativeIdentity?: { cliSessionId: string; externalId: string };
+  savedReceipt?: Pick<SavedCliNativeReply, "idempotencyKey" | "terminalAnchor">;
   sourceReplyCheckpointKey?: string;
   interim?: true;
   phase?: "commentary";
@@ -354,13 +395,18 @@ export async function persistCliAssistantTranscript(params: {
       });
     }
   }
-  const admission = usageOnly
-    ? runParams.userTurnTranscriptRecorder?.getAdmissionReceipt()
-    : undefined;
+  const admission =
+    usageOnly && !params.savedReceipt?.terminalAnchor
+      ? runParams.userTurnTranscriptRecorder?.getAdmissionReceipt()
+      : undefined;
+  const terminalAnchor = params.savedReceipt?.terminalAnchor ?? admission;
   const noReply = {
-    owned: roomEvent,
+    owned: roomEvent || Boolean(params.savedReceipt),
     committedCheckpointId,
-    ...(admission ? { terminalAnchor: admission } : {}),
+    ...(params.savedReceipt?.idempotencyKey
+      ? { idempotencyKey: params.savedReceipt.idempotencyKey }
+      : {}),
+    ...(terminalAnchor ? { terminalAnchor } : {}),
   };
   if (
     !runParams.persistAssistantTranscript ||
@@ -488,7 +534,9 @@ export async function persistCliAssistantTranscript(params: {
     }
     return {
       ...receipt,
-      ...(!usageOnly && result.anchor ? { terminalAnchor: result.anchor } : {}),
+      ...((!usageOnly || params.savedReceipt) && result.anchor
+        ? { terminalAnchor: result.anchor }
+        : {}),
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);

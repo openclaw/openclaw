@@ -307,6 +307,7 @@ export async function executePluginOwnedProcess(params: {
   setOnActiveLoopbackAskUserDeadlineChange?: (listener: (() => void) | undefined) => void;
   onNoOutputTimeout?: (error: FailoverError) => void;
   onInterrupted?: (reason: CliTerminalInterruption["reason"]) => boolean;
+  onSteerStarted?: () => Promise<void>;
   mcpCapture?: {
     captureKey?: string;
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
@@ -359,6 +360,7 @@ export async function executePluginOwnedProcess(params: {
   let watchdog: ReturnType<typeof createCliPluginWatchdog> | undefined;
 
   let messageInjection: CliBackendMessageInjection | undefined;
+  let waitAcceptedInputs: (() => Promise<void>) | undefined;
   let turnStatus: ReplyBackendTurnStatus | undefined;
   const detachReplyBackend = attachCliReplyBackend(
     run,
@@ -387,6 +389,9 @@ export async function executePluginOwnedProcess(params: {
             );
           }
           params.mcpCapture?.onInputSubmitted?.(recorder);
+        },
+        registerAcceptedInputsWaiter: (wait) => {
+          waitAcceptedInputs = wait;
         },
       }),
     },
@@ -550,6 +555,10 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
+      if (next.value.type === "command_lifecycle" && next.value.state === "started") {
+        await waitAcceptedInputs?.();
+        await params.onSteerStarted?.();
+      }
       const before = params.parsedTerminalCount?.();
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
       const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
@@ -616,6 +625,7 @@ export async function executePluginOwnedProcess(params: {
     try {
       await closePluginIterator(iterator);
     } finally {
+      await waitAcceptedInputs?.();
       await worktreeOwner?.settle();
     }
   }

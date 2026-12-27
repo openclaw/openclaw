@@ -138,9 +138,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       appendAssistantText(text);
     } else {
-      nativeReplies.flushCommentary(assistantText.length);
+      const commentaryId = nativeReplies.flushCommentary(assistantText.length);
       if (text) {
-        params.onCommentaryText?.(text);
+        params.onCommentaryText?.(
+          text,
+          commentaryId && sessionId
+            ? { cliSessionId: sessionId, externalId: commentaryId }
+            : undefined,
+        );
       }
     }
   };
@@ -430,7 +435,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       resumeCheckpointId = undefined;
       pendingNativeText = "";
     }
-    if (stopHook) {
+    if (stopHook === "steer") {
+      nativeReplies.start(undefined);
+    } else if (stopHook) {
       resetReplySegment();
     }
 
@@ -443,6 +450,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
+      const unframedTerminalResult = Boolean(pendingNativeText?.trim());
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
@@ -520,6 +528,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
+        ...(unframedTerminalResult ? { unframedTerminalResult: true } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       if (!stoppedTurn || nextText) {

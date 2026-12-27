@@ -102,6 +102,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const context = await harness.context(fixture, { liveSession, prompt: "first input" });
   expect(resultDetail(await collect(context))).toMatchObject({ answer: "first" });
   let injection: CliBackendMessageInjection | undefined;
+  let injected: Promise<unknown> | undefined;
   const records: Record<string, unknown>[] = [];
   for await (const record of executeClaudeCli(
     withClaudeCliTestDeadline({
@@ -119,9 +120,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         throw new Error("Expected native message injection");
       }
       expect(injection.isAvailable()).toBe(true);
-      await injection.queueMessage("current injected input", async (submit) => submit());
+      injected = injection.queueMessage("current injected input", async (submit) => submit());
     }
   }
+  await injected;
   const results = records.filter((record) => record.type === "result");
   expect(results).toHaveLength(2);
   expect(results[0]).toMatchObject({ openclaw_interim_result: true });
@@ -413,4 +415,59 @@ for await (const line of createInterface({input:process.stdin})) {
     openclaw_current_input_task: true,
     usage: { input_tokens: 10, output_tokens: 2 },
   });
+});
+
+it("yields command_lifecycle started in order and resolves queueMessage only after the reader advances past it", async () => {
+  const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = f => process.stdout.write(JSON.stringify(f)+"\n");
+let hooks, n = 0;
+for await (const line of createInterface({input:process.stdin})) {
+  const m = JSON.parse(line);
+  if (m.type === "control_request") {
+    hooks = m.request.hooks;
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+    send({type:"system",subtype:"init",session_id:"s1",capabilities:["msg_lifecycle_v1"]});
+  } else if (m.type === "user" && ++n === 1) {
+    send({type:"command_lifecycle",command_uuid:m.uuid,state:"started"});
+    send({type:"control_request",request_id:"p1",request:{subtype:"hook_callback",callback_id:hooks.UserPromptSubmit[0].hookCallbackIds[0],input:{hook_event_name:"UserPromptSubmit",prompt:m.message.content}}});
+  } else if (m.type === "control_response" && m.response.request_id === "p1") {
+    send({type:"system",subtype:"ready"});
+  } else if (m.type === "user" && n === 2) {
+    send({type:"assistant",uuid:"pre",message:{id:"m1",role:"assistant",content:[{type:"text",text:"before"}]}});
+    send({type:"command_lifecycle",command_uuid:m.uuid,state:"started"});
+    send({type:"command_lifecycle",command_uuid:m.uuid,state:"cancelled"});
+    send({type:"assistant",uuid:"post",message:{id:"m2",role:"assistant",content:[{type:"text",text:"after"}]}});
+    send({type:"result",subtype:"success",result:"after"});
+  }
+}
+`;
+  let injection: CliBackendMessageInjection | undefined;
+  const ctx = await harness.context(fixture, {
+    liveSession: createLiveSession(),
+    registerMessageInjection: (next) => {
+      injection = next;
+    },
+  });
+  const order: string[] = [];
+  let steer: Promise<unknown> | undefined;
+  for await (const record of executeClaudeCli(ctx)) {
+    if (record.type === "system" && record.subtype === "ready") {
+      steer = injection
+        ?.queueMessage("s1", async (submit) => submit())
+        .then(() => {
+          order.push("accepted");
+        });
+    } else if (record.type === "assistant" && typeof record.uuid === "string") {
+      order.push(record.uuid);
+    } else if (record.type === "command_lifecycle" && record.state === "started") {
+      await Promise.resolve();
+      order.push("saved-pre-steer");
+    }
+  }
+  await steer;
+  expect(order).toContain("pre");
+  expect(order.indexOf("pre")).toBeLessThan(order.indexOf("saved-pre-steer"));
+  expect(order.indexOf("saved-pre-steer")).toBeLessThan(order.indexOf("accepted"));
+  expect(order.indexOf("saved-pre-steer")).toBeLessThan(order.indexOf("post"));
 });

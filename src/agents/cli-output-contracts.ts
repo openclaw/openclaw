@@ -58,6 +58,7 @@ export type CliOutput = {
   streamedTextParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;
+  unframedTerminalResult?: boolean;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
@@ -172,7 +173,10 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onToolResult?: (delta: CliToolResultDelta) => void;
   onDisplayToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onDisplayToolResult?: (delta: CliToolResultDelta) => void;
-  onCommentaryText?: (text: string) => void;
+  onCommentaryText?: (
+    text: string,
+    nativeId?: { cliSessionId: string; externalId: string },
+  ) => void;
   onSessionId?: (sessionId: string) => void;
   onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;

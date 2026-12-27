@@ -73,6 +73,7 @@ const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
 type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
+  saveNativeReplies?: (mirroredTexts?: ReadonlySet<string>) => Promise<string[]>;
 };
 
 export async function executeCliProcess(params: {
@@ -316,7 +317,7 @@ export async function executeCliProcess(params: {
           ) {
             (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
               key: cliNativeReplyKey({ cliSessionId, externalId }),
-              end,
+              end: Math.max(0, end - params.events.liveSectionBase()),
             });
           }
         },
@@ -532,6 +533,14 @@ export async function executeCliProcess(params: {
           params.toolTracking.setOnActiveLoopbackAskUserDeadlineChange,
         onNoOutputTimeout: (error) => {
           pluginTimeout.error = error;
+        },
+        onSteerStarted: async () => {
+          const savedIds = await params.options?.saveNativeReplies?.(
+            params.toolTracking.getMirroredSourceReplyTexts(),
+          );
+          if (savedIds?.length) {
+            params.events.startLiveAssistantSection(new Set(savedIds));
+          }
         },
         onInterrupted: (reason) => {
           const partialOutput = interruptedOutput();

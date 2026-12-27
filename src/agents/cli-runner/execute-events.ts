@@ -6,6 +6,7 @@ import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import {
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
+  type AgentAssistantProjection,
   type AgentAssistantSourceReceipt,
   type AgentEventStream,
 } from "../../infra/agent-events.js";
@@ -40,7 +41,7 @@ import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
-import { cliAssistantItemId } from "./assistant-identity.js";
+import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
@@ -75,11 +76,13 @@ export function createCliEventHandlers(params: {
     stream: AgentEventStream,
     data: () => Record<string, unknown>,
     source?: AgentAssistantSourceReceipt,
+    projection?: AgentAssistantProjection,
   ) => {
     if (emitLiveEvents) {
       emitAgentEventWithAssistantSourceIfCurrent(
         { runId: runParams.runId, stream, data: data() },
         source,
+        projection,
       );
     }
   };
@@ -107,6 +110,8 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
+  let cumulativeAssistantText = "";
+  let liveTextOffset = 0;
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   const toolArgsByCallId = new Map<
     string,
@@ -525,7 +530,10 @@ export function createCliEventHandlers(params: {
       });
     }
   };
-  const emitCliCommentaryText = (text: string) => {
+  const emitCliCommentaryText = (
+    text: string,
+    nativeId?: { cliSessionId: string; externalId: string },
+  ) => {
     if (!emitLiveEvents || params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
@@ -540,12 +548,66 @@ export function createCliEventHandlers(params: {
     commentaryCounter += 1;
     emitLiveEvent("item", () => ({
       kind: "preamble",
-      itemId: `commentary-${runParams.runId}-${commentaryCounter}`,
+      itemId: nativeId
+        ? cliInterimAssistantItemId(runParams.runId, nativeId)
+        : `commentary-${runParams.runId}-${commentaryCounter}`,
       phase: "end",
       title: "commentary",
       status: "running",
       progressText: visibleText,
     }));
+  };
+  const liveSectionBase = () =>
+    liveTextOffset > 0
+      ? liveTextOffset +
+        (cumulativeAssistantText.slice(liveTextOffset).match(/^\n+/)?.[0].length ?? 0)
+      : 0;
+  const startLiveAssistantSection = (savedIds: ReadonlySet<string>) => {
+    const base = liveSectionBase();
+    if (cumulativeAssistantText.length <= base) {
+      return;
+    }
+    const entries = assistantSource.nativeReplies;
+    let committedEnd = 0;
+    if (entries?.size && savedIds.size) {
+      for (const [id, entry] of [...entries.entries()].toSorted((a, b) => a[1].end - b[1].end)) {
+        if (!savedIds.has(id)) {
+          break;
+        }
+        committedEnd = Math.max(committedEnd, entry.end);
+      }
+    }
+    if (committedEnd <= 0) {
+      return;
+    }
+    const nextOffset = Math.min(cumulativeAssistantText.length, base + committedEnd);
+    const nextBase =
+      nextOffset + (cumulativeAssistantText.slice(nextOffset).match(/^\n+/)?.[0].length ?? 0);
+    const shift = nextBase - base;
+    liveTextOffset = nextOffset;
+    if (entries) {
+      for (const [id, entry] of entries) {
+        if (savedIds.has(id) || entry.end <= committedEnd) {
+          entries.delete(id);
+        } else {
+          entries.set(id, { ...entry, end: Math.max(0, entry.end - shift) });
+        }
+      }
+    }
+    const text = applyPluginTextReplacements(
+      cumulativeAssistantText,
+      context.backendResolved.textTransforms?.output,
+    );
+    const remaining = applyPluginTextReplacements(
+      cumulativeAssistantText.slice(liveTextOffset).replace(/^\n+/, ""),
+      context.backendResolved.textTransforms?.output,
+    );
+    emitLiveEvent(
+      "assistant",
+      () => ({ itemId: assistantSource.itemId, text, delta: "", replace: true }),
+      assistantSource,
+      { itemId: cliAssistantItemId(runParams.runId), text: remaining, replace: true },
+    );
   };
   const emitCliAssistantDelta = ({ text, delta, replace }: CliStreamingDelta) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
@@ -572,6 +634,10 @@ export function createCliEventHandlers(params: {
       ? sourceText.slice(assistantVisibleText.length)
       : sourceText;
     assistantVisibleText = sourceText;
+    cumulativeAssistantText = sourceText;
+    if (replace && sourceText.length < liveTextOffset) {
+      liveTextOffset = sourceText.length;
+    }
     const preparedText = applyPluginTextReplacements(
       sourceText,
       context.backendResolved.textTransforms?.output,
@@ -590,6 +656,16 @@ export function createCliEventHandlers(params: {
         ...(replace ? { replace } : {}),
       }),
       assistantSource,
+      liveTextOffset > 0
+        ? {
+            itemId: cliAssistantItemId(runParams.runId),
+            text: applyPluginTextReplacements(
+              sourceText.slice(liveTextOffset).replace(/^\n+/, ""),
+              context.backendResolved.textTransforms?.output,
+            ),
+            replace: Boolean(replace),
+          }
+        : undefined,
     );
   };
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
@@ -670,6 +746,8 @@ export function createCliEventHandlers(params: {
     emitCliCompaction,
     finalizeParsedTools,
     emitCliCommentaryText,
+    liveSectionBase,
+    startLiveAssistantSection,
     emitCliAssistantDelta,
     emitCliCompletedReply,
     emitCliThinkingDelta,

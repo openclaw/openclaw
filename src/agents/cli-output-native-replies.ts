@@ -43,6 +43,7 @@ export function createClaudeNativeReplies(
     startSegment,
     flushCommentary(visibleLength: number) {
       textStart = Math.min(textStart, visibleLength);
+      return [...ids].at(-1);
     },
     coveredByResult(text: string, checkpointId: string | undefined) {
       if (
@@ -74,7 +75,7 @@ export function createClaudeNativeReplies(
     get rejectedAt() {
       return rejectedAt;
     },
-    observe(record: Record<string, unknown>): "refused" | "boundary" | undefined {
+    observe(record: Record<string, unknown>): "refused" | "boundary" | "steer" | undefined {
       if (isClaudeSubagentRecord(record)) {
         return undefined;
       }
@@ -87,6 +88,9 @@ export function createClaudeNativeReplies(
       }
       if (hookEligible && isClaudeStopHookFeedbackRecord(record)) {
         return ids.size > 0 || textLength() > textStart ? "refused" : "boundary";
+      }
+      if (record.type === "command_lifecycle" && record.state === "started") {
+        return "steer";
       }
       return isClaudeStopHookNotification(record) ? "boundary" : undefined;
     },

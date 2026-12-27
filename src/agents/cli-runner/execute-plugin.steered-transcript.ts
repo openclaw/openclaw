@@ -37,9 +37,22 @@ export function createSteeredCliMessageInjection(params: {
     submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
+  registerAcceptedInputsWaiter?: (wait: () => Promise<void>) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   let lastInput: Promise<void> = Promise.resolve();
+  let acceptedInput: Promise<void> = Promise.resolve();
+  const ACCEPTED_INPUT_SETTLE_MICROTASK_TICKS = 4;
+  params.registerAcceptedInputsWaiter?.(async () => {
+    let pending: Promise<void>;
+    do {
+      pending = acceptedInput;
+      await pending;
+      for (let i = 0; i < ACCEPTED_INPUT_SETTLE_MICROTASK_TICKS; i += 1) {
+        await Promise.resolve();
+      }
+    } while (acceptedInput !== pending);
+  });
   const queueMessage = async (
     originalText: string,
     options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
@@ -152,6 +165,7 @@ export function createSteeredCliMessageInjection(params: {
       markInputRead?.();
       await earlierInput;
       accepted = true;
+      acceptedInput = settled.promise;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
         const persisted = await recorder.persistApproved({ cwd });

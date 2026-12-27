@@ -281,3 +281,48 @@ it("keeps display-only, empty, and suppressed thinking out of output phases", as
     tracking.finalizeCapture(() => {});
   }
 });
+
+it("starts a new live assistant section at steer and keeps the offset across completed replies", () => {
+  const context = buildContext("live-steer-section");
+  const tracking = createCliToolTracking(context);
+  const handlers = createCliEventHandlers({
+    context,
+    toolTracking: tracking,
+    getRunState: () => ({ failed: false, error: undefined }),
+  });
+  const events: Array<{ data: Record<string, unknown>; projection?: unknown }> = [];
+  const off = onAgentEvent((evt) => {
+    if (evt.stream === "assistant") {
+      events.push({
+        data: evt.data,
+        projection: (evt as { assistantProjection?: unknown }).assistantProjection,
+      });
+    }
+  });
+  try {
+    handlers.emitCliAssistantDelta({
+      text: "Before steer\n\nUnsettled note",
+      delta: "Before steer\n\nUnsettled note",
+    });
+    handlers.emitCliCompletedReply("Before steer", 0);
+    (handlers.assistantSource.nativeReplies ??= new Map()).set("e1", {
+      key: "s1:e1",
+      end: "Before steer".length,
+    });
+    handlers.startLiveAssistantSection(new Set(["e1"]));
+    handlers.emitCliAssistantDelta({
+      text: "Before steer\n\nUnsettled note\n\nAfter steer",
+      delta: "\n\nAfter steer",
+    });
+    expect(events.at(-2)).toMatchObject({
+      data: { text: "Before steer\n\nUnsettled note", replace: true },
+      projection: { text: "Unsettled note", replace: true },
+    });
+    expect(events.at(-1)).toMatchObject({
+      data: { text: "Before steer\n\nUnsettled note\n\nAfter steer" },
+      projection: { text: "Unsettled note\n\nAfter steer", replace: false },
+    });
+  } finally {
+    off();
+  }
+});

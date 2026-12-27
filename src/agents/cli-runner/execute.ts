@@ -106,6 +106,7 @@ type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   forkImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   onPromptPrepared?: (prompt: string) => void;
+  saveNativeReplies?: (mirroredTexts?: ReadonlySet<string>) => Promise<string[]>;
 };
 
 export async function executePreparedCliRun(

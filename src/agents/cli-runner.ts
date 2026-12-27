@@ -731,6 +731,7 @@ async function runPreparedCliAgentOwned(
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),
+            savedNativeReplies: nativeReplies.saved,
             sourceReplyWasDelivered,
           }),
           modelId: context.modelId,
