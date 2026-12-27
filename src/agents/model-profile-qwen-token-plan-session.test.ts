@@ -54,6 +54,7 @@ registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
   providers = await registerProviderPlugins(
+    await loadBundledProviderPlugin("deepseek"),
     await loadBundledProviderPlugin("kimi"),
     await loadBundledProviderPlugin("qwen"),
     await loadBundledProviderPlugin("xiaomi"),
@@ -618,6 +619,23 @@ it.each([
   ["zai", "glm-5.2", "high", "extra_body", binaryTemplate, clearTemplate],
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
+  ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
+  [
+    "deepseek",
+    "deepseek-v4-pro",
+    "off",
+    "extraBody",
+    highOnly,
+    { ...clearEffort, temperature: 0.2 },
+  ],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    "extraBody",
+    highOnly,
+    { ...clearEffort, ...disabledSwitch, temperature: 0.2 },
+  ],
   ["zai", "glm-5.2", "high", "extraBody", highOnly, clearEffort],
   ["zai", "glm-5.2", "off", "extraBody", offAsLow, clearEffort, undefined, clearedOff],
   ["zai", "glm-5.2", "high", "extra_body", {}, switchWithClear],

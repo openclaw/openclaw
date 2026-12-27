@@ -24,8 +24,25 @@ export function wrapProviderPayloadHook(
 export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverrides");
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [copiedPayloadOverrides]?: WeakMap<object, (original: Record<string, unknown>) => void>;
+  [copiedPayloadOverrides]?: WeakMap<
+    object,
+    (original: Record<string, unknown>, validated: Record<string, unknown>) => void
+  >;
 };
+
+// Commit validation without moving restored fields to the end of a cached
+// prompt or changing the identity of the object returned by the hook.
+export function applyValidatedPayload(
+  target: Record<string, unknown>,
+  validated: Record<string, unknown>,
+): Record<string, unknown> {
+  for (const key of Object.keys(target)) {
+    if (!Object.hasOwn(validated, key)) {
+      delete target[key];
+    }
+  }
+  return Object.assign(target, validated);
+}
 
 export function streamWithPayloadPatch(
   underlying: StreamFn,
@@ -46,11 +63,20 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            patchPayload(replacement);
-            const restore = patchOptions?.[copiedPayloadOverrides]?.get(replacement);
-            if (restore && reconcileEdit && edited) {
-              restore(edited);
-              reconcileEdit(replacement, () => patchPayload(replacement));
+            // The policy hook registers copies during its patch. Only the
+            // subsequent provider patches should restore retained overrides.
+            const overrides = patchOptions?.[copiedPayloadOverrides];
+            const restore = overrides?.get(replacement);
+            const validated = restore && edited ? { ...replacement } : replacement;
+            patchPayload(validated);
+            if (restore && edited) {
+              restore(edited, validated);
+              if (reconcileEdit) {
+                // Later tool wrappers must respect the provider's final decision.
+                reconcileEdit(validated, () => patchPayload(validated));
+                overrides?.delete(replacement);
+              }
+              applyValidatedPayload(replacement, validated);
             }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider

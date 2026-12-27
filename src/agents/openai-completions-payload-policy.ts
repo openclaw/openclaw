@@ -1,6 +1,7 @@
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  applyValidatedPayload,
   copiedPayloadOverrides,
   streamWithPayloadPatch,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -66,12 +67,12 @@ function restoreCopiedClear(
   const input = asOptionalRecord(payload.chat_template_kwargs);
   const keepTop =
     Object.hasOwn(body, "enable_thinking") && payload.enable_thinking === body.enable_thinking;
-  return (original: Record<string, unknown>) => {
-    payload.reasoning_effort = null;
-    if (keepTop && Object.hasOwn(payload, "enable_thinking")) {
-      payload.enable_thinking = body.enable_thinking;
+  return (original: Record<string, unknown>, checked: Record<string, unknown>) => {
+    checked.reasoning_effort = null;
+    if (keepTop && Object.hasOwn(checked, "enable_thinking")) {
+      checked.enable_thinking = body.enable_thinking;
     }
-    const validated = asOptionalRecord(payload.chat_template_kwargs);
+    const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {
       // A standalone template inherits the provider switch. A template in
       // extra_body replaces it entirely. Compare with the switch the hook saw.
@@ -102,12 +103,7 @@ function restoreCopiedClear(
       ) {
         delete output.preserve_thinking;
       }
-      // Reinsert removed fields in their original order for prompt caching.
-      // Never restore a field the provider dropped outside this policy.
-      const keys = new Set([...Object.keys(input), ...Object.keys(output)]);
-      payload.chat_template_kwargs = Object.fromEntries(
-        [...keys].filter((key) => Object.hasOwn(output, key)).map((key) => [key, output[key]]),
-      );
+      checked.chat_template_kwargs = applyValidatedPayload({ ...input }, output);
     }
   };
 }
