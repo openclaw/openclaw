@@ -4,6 +4,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { isAmbientCredentialAllowedByProviderAuthPin } from "./ambient-auth.js";
 import {
@@ -17,19 +18,9 @@ import type { AuthProfileStore } from "./types.js";
 
 const pluginMetadataMocks = vi.hoisted(() => {
   vi.resetModules();
-  const snapshot = {
-    plugins: [
-      {
-        id: "fixture-provider",
-        origin: "bundled",
-        providerAuthAliases: { "fixture-provider-plan": "fixture-provider" },
-      },
-    ],
-    diagnostics: [],
-  };
   return {
-    getCurrentPluginMetadataSnapshot: vi.fn(() => snapshot),
-    loadPluginMetadataSnapshot: vi.fn(() => snapshot),
+    getCurrentPluginMetadataSnapshot: vi.fn(),
+    loadPluginMetadataSnapshot: vi.fn(),
   };
 });
 
@@ -38,8 +29,16 @@ vi.mock("../../plugins/current-plugin-metadata-snapshot.js", async (importOrigin
   getCurrentPluginMetadataSnapshot: pluginMetadataMocks.getCurrentPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/plugin-metadata-snapshot.js", () => ({
+vi.mock("../../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/plugin-metadata-snapshot.js")>()),
   loadPluginMetadataSnapshot: pluginMetadataMocks.loadPluginMetadataSnapshot,
+}));
+
+vi.mock("../../plugins/plugin-metadata-snapshot-required.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/plugin-metadata-snapshot-required.js")>()),
+  getCurrentPluginMetadataSnapshotRequiredRuntime:
+    pluginMetadataMocks.getCurrentPluginMetadataSnapshot,
+  loadPluginMetadataSnapshotRuntime: pluginMetadataMocks.loadPluginMetadataSnapshot,
 }));
 
 vi.mock("./external-auth.js", async (importOriginal) => ({
@@ -69,8 +68,16 @@ function storeWith(
 describe("resolveAuthProfileOrder", () => {
   beforeEach(() => {
     clearPluginMetadataLifecycleCaches();
-    pluginMetadataMocks.getCurrentPluginMetadataSnapshot.mockClear();
-    pluginMetadataMocks.loadPluginMetadataSnapshot.mockClear();
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture-provider",
+          providerAuthAliases: { "fixture-provider-plan": "fixture-provider" },
+        },
+      ],
+    });
+    pluginMetadataMocks.getCurrentPluginMetadataSnapshot.mockReset().mockReturnValue(snapshot);
+    pluginMetadataMocks.loadPluginMetadataSnapshot.mockReset().mockReturnValue(snapshot);
   });
 
   it("includes pending OAuth refresh only for settlement-aware runtime resolution", () => {

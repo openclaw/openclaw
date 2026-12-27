@@ -6,10 +6,11 @@ import {
   createOAuthRefreshCredential,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
-import { modelsAuthListCommand } from "./auth-list.js";
+import { modelsAuthListCommand, renderGatewayModelsAuthList } from "./auth-list.js";
 import { modelsAuthOrderGetCommand, modelsAuthOrderUpdateCommand } from "./auth-order.js";
 import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
 
@@ -354,32 +355,74 @@ describe("modelsAuthListCommand", () => {
     mocks.loadModelsConfig.mockResolvedValue(cfg);
     mocks.ensureAuthProfileStore.mockReturnValue(
       createAuthProfileStoreFixture({
-        "openrouter:default": createApiKeyCredential("openrouter", "sk-or-test"),
-        "arcee:default": createApiKeyCredential("arcee", "sk-arcee-direct"),
+        "openrouter:b": createApiKeyCredential("openrouter", "synthetic-b"),
+        "openrouter:c": createApiKeyCredential("openrouter", "synthetic-c"),
+        "arcee:a": createApiKeyCredential("arcee", "synthetic-direct"),
       }),
     );
+    const status: ModelAuthStatusResult = {
+      ts: NOW,
+      providers: [
+        {
+          provider: "arcee",
+          authProvider: "openrouter",
+          displayName: "Arcee",
+          status: "static",
+          profiles: [
+            { profileId: "arcee:a", provider: "arcee", type: "api_key", status: "static" },
+          ],
+        },
+        {
+          provider: "openrouter",
+          authProvider: "openrouter",
+          displayName: "OpenRouter",
+          status: "static",
+          profiles: [
+            { profileId: "openrouter:c", type: "api_key", status: "static" },
+            { profileId: "openrouter:b", type: "api_key", status: "static" },
+          ],
+        },
+      ],
+    };
+    const liveList = (provider?: string) => {
+      const runtime = createRuntimeEnv();
+      renderGatewayModelsAuthList(status, { provider, json: true }, runtime);
+      return vi.mocked(runtime.writeJson).mock.calls[0]?.[0];
+    };
 
-    const { filtered, unfiltered } = await withPluginMetadataSnapshotScope(
-      snapshot,
-      async () => ({
-        filtered: await list({ provider: "arcee", json: true }),
-        unfiltered: await list({ json: true }),
-      }),
-      { trustConfigIdentity: true },
-    );
+    const { filtered, unfiltered, liveFiltered, liveCanonical, liveUnfiltered } =
+      await withPluginMetadataSnapshotScope(
+        snapshot,
+        async () => ({
+          filtered: await list({ provider: "arcee", json: true }),
+          unfiltered: await list({ json: true }),
+          liveFiltered: liveList("arcee"),
+          liveCanonical: liveList("openrouter"),
+          liveUnfiltered: liveList(),
+        }),
+        { trustConfigIdentity: true },
+      );
 
     expect(mocks.externalCliDiscoveryForProviderAuth).toHaveBeenCalledWith({
       cfg,
       provider: "openrouter",
     });
-    expect(filtered.jsonPayloads[0]).toMatchObject({
-      provider: "openrouter",
-      profiles: [summary("openrouter:default", "api_key")],
-    });
-    expect(unfiltered.jsonPayloads[0]).toMatchObject({
-      provider: null,
-      profiles: [summary("arcee:default", "api_key"), summary("openrouter:default", "api_key")],
-    });
+    for (const result of [filtered.jsonPayloads[0], liveFiltered, liveCanonical]) {
+      expect(result).toMatchObject({
+        provider: "openrouter",
+        profiles: [summary("openrouter:b", "api_key"), summary("openrouter:c", "api_key")],
+      });
+    }
+    for (const result of [unfiltered.jsonPayloads[0], liveUnfiltered]) {
+      expect(result).toMatchObject({
+        provider: null,
+        profiles: [
+          summary("arcee:a", "api_key"),
+          summary("openrouter:b", "api_key"),
+          summary("openrouter:c", "api_key"),
+        ],
+      });
+    }
   });
 });
 

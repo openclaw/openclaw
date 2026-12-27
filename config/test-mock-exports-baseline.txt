@@ -1074,7 +1074,6 @@
 ["src/agents/auth-profiles/oauth.peer-settlement.test.ts","../../llm/oauth.js","c061af9753771a2efc273a40344d4624e41fa5a4f8caffc9c05e2897fbc0dbe1",1]
 ["src/agents/auth-profiles/oauth.test.ts","../cli-credentials.js","3d307fe21804d00febcb53ca6db0f4bcdacbc8aec9cc5df5224a51449e36ec98",1]
 ["src/agents/auth-profiles/oauth.validator-fallback.test.ts","../../llm/oauth.js","c061af9753771a2efc273a40344d4624e41fa5a4f8caffc9c05e2897fbc0dbe1",1]
-["src/agents/auth-profiles/order.test.ts","../../plugins/plugin-metadata-snapshot.js","864210ade719601c34497b7db3744af6e7911876b01741ff3766b177dd35fd98",1]
 ["src/agents/auth-profiles/session-override.test-support.ts","../../plugins/provider-model-routes.js","c0954b2f1be7311c964206a926a30e64da830e25cff4033c6a6c88397331b87d",1]
 ["src/agents/auth-profiles/session-override.user-link.test.ts","../model-runtime-choice.js","7f26e428365f8032102ad2b312937a5ada4b04f8a8288b7769629dd009f1796c",1]
 ["src/agents/auth-profiles/upsert-with-lock.test.ts","./credential-normalize.js","a2c4f44312343522b11eafdcd119da46f23bfec09da07308a80e74cc24e8c379",1]

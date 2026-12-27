@@ -171,6 +171,7 @@ describe("personal account fallback cooldown summaries", () => {
             sessionCtx: { ChatType: "group" },
             resolvedVerboseLevel: undefined,
           })?.text;
+          expect(text).not.toMatch(/anthropic:[abc]/);
           if (bound) {
             expect(text).toMatch(/retry in (?:60 minutes|1 hour)/);
             expect(text).not.toContain("account 1");
@@ -180,7 +181,6 @@ describe("personal account fallback cooldown summaries", () => {
             /^⚠️ Retry with account 3 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
           );
           expect(text).toContain("choose another model or set up fallbacks in Settings");
-          expect(text).not.toContain("anthropic:a");
         },
       );
     },

@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
@@ -162,19 +163,23 @@ export function renderGatewayModelsAuthList(
   if (status.unavailable) {
     throw new Error(status.unavailable.message);
   }
-  const provider = opts.provider?.trim() ? resolveProviderIdForAuth(opts.provider) : undefined;
+  const requestedProvider = normalizeProviderId(opts.provider ?? "") || undefined;
+  const provider = requestedProvider
+    ? (status.providers.find((entry) => normalizeProviderId(entry.provider) === requestedProvider)
+        ?.authProvider ?? resolveProviderIdForAuth(requestedProvider))
+    : undefined;
   const matchingProviders = status.providers.filter((entry) => {
     if (!provider) {
       return true;
     }
     return (
-      resolveProviderIdForAuth(entry.provider) === provider ||
-      resolveProviderIdForAuth(entry.authProvider ?? entry.provider) === provider
+      (entry.authProvider ?? resolveProviderIdForAuth(entry.provider)) === provider ||
+      entry.profiles.some((profile) => profile.provider === provider)
     );
   });
   const profiles = matchingProviders
     .flatMap((entry) => {
-      const normalizedProvider = resolveProviderIdForAuth(entry.authProvider ?? entry.provider);
+      const normalizedProvider = entry.authProvider ?? resolveProviderIdForAuth(entry.provider);
       return entry.profiles.map((profile) => {
         const expiresAt =
           profile.type === "api_key" ? undefined : timestampMsToIsoString(profile.expiry?.at);
@@ -188,7 +193,7 @@ export function renderGatewayModelsAuthList(
             : profile.profileId;
         return {
           id: profile.profileId,
-          provider: normalizedProvider,
+          provider: profile.provider ?? normalizedProvider,
           type: profile.type,
           label,
           status: profile.status,
@@ -220,6 +225,7 @@ export function renderGatewayModelsAuthList(
         };
       });
     })
+    .filter((profile) => !provider || profile.provider === provider)
     .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
 
   const shadowedEnvKeys = matchingProviders.flatMap((entry) => {
@@ -235,7 +241,7 @@ export function renderGatewayModelsAuthList(
     }
     return [
       {
-        provider: resolveProviderIdForAuth(entry.authProvider ?? entry.provider),
+        provider: entry.authProvider ?? resolveProviderIdForAuth(entry.provider),
         envVar: entry.apiKey.envVar ?? null,
         shadowedBy,
       },
