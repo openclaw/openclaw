@@ -998,8 +998,11 @@ an earlier warning can still be visible while the item is protected.
   restart the clock. When a status survives a push, reminders use the first
   verified review on the new head, including when the review history is the
   only record of the head change, not the older label date. Generic blocked
-  history does not prove a prior wait. A removed status needs matching review
-  evidence before it can restart inactivity. A known unpaired label is ignored;
+  history does not prove a prior wait. A confirming review keeps the age of
+  an uninterrupted bot-applied proof status on the same head. When a review
+  replaces a blocked assignment, Barnacle checks the [outgoing status and review date](https://github.com/openclaw/clawsweeper/blob/27f1202b8b6edb0bdde4f6f8eca397920a31dd5d/docs/pr-review-comments.md#L1097-L1100)
+  against the matching label interval. Those fields alone do not start or end
+  a wait. A known unpaired label is ignored;
   ambiguous history preserves the PR without asserting a handback.
 - **CI:** Only an explicit `action_required` on the latest matching pull-request
   run of `ci.yml` queues CI authorization. Barnacle checks the head SHA, source
