@@ -734,19 +734,28 @@ function labelHandoff(snapshot, witnesses) {
   const labels = labelsOf(pr);
   const active = PR_HANDOFFS.filter((name) => labels.includes(name));
   const marker = reviewMarker(snapshot);
-  if (
-    marker?.handback &&
-    marker.head === pr.head.sha &&
-    active.every((name) => name === marker.handback)
-  ) {
+  if (marker?.handback && marker.head === pr.head.sha && active.length <= 1) {
     const outgoing = [marker.handback];
     const applied = labelTime(snapshot, outgoing, "labeled");
-    const cleared = active.length ? Infinity : labelTime(snapshot, outgoing, "unlabeled");
+    const cleared = active.includes(marker.handback)
+      ? Infinity
+      : labelTime(snapshot, outgoing, "unlabeled");
+    if (
+      marker.state === "needs-changes" &&
+      cleared &&
+      Number.isFinite(cleared) &&
+      applied &&
+      labelTime(snapshot, PR_HANDOFFS, "labeled") === applied &&
+      typedOutgoing(snapshot, marker, marker.handback, applied, cleared)
+    ) {
+      return clearedPrHandoff(snapshot, cleared, witnesses, marker, outgoing);
+    }
     const incoming = PR_HANDOFFS.filter(
       (status) => status !== marker.handback && matchesHandoff(marker, status),
     );
     const removed = labelTime(snapshot, incoming, "unlabeled");
     if (
+      active.every((name) => name === marker.handback) &&
       applied &&
       applied <= marker.at &&
       marker.at <= removed &&

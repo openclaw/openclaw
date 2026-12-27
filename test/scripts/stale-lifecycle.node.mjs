@@ -1055,12 +1055,23 @@ describe("Barnacle maintainer handoffs", () => {
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     const due = Date.parse(RECENT) + 7 * DAY;
     assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    const current = h.state.comments.at(-1);
+    const proof = current.body;
+    const handedBack =
+      reviewHistory(WARNING, "passed.") +
+      authorVerdict(RECENT, ` handback=${proofKind} handoff_reviewed_at=${firstProof}`);
+    current.body = handedBack;
+    current.updated_at = RECENT;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    current.body = proof;
     const writer = h.state.reviews.pop();
     assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
     h.state.pr.labels.pop();
     h.state.timeline.push(statusEvent(READY, new Date(NOW).toISOString(), "unlabeled"));
     assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
     h.state.reviews.push(writer);
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    current.body = handedBack;
     assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
     assert.equal((await scan(due)).action, "warn");
     h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
