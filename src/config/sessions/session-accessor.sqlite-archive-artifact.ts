@@ -218,6 +218,21 @@ function writeDurableFileExclusive(filePath: string, content: Buffer): void {
   }
 }
 
+// creat(2) with O_EXCL is a kernel-atomic vacant-name claim and, unlike
+// link(2), is not denied on hardlink-less filesystems. Returns true when this
+// publisher now owns the (empty) destination name.
+function claimArchiveNameExclusive(archivePath: string): boolean {
+  try {
+    fs.closeSync(fs.openSync(archivePath, "wx", 0o600));
+    return true;
+  } catch (error) {
+    if (hasErrnoCode(error, "EEXIST")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export function hashSessionArchiveBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -226,7 +241,14 @@ export function hashSessionArchiveBytes(bytes: Uint8Array): string {
 // several FUSE and network mounts - unlike EEXIST, which means a concurrent
 // publisher won the name. These refusals mean a hardlink publish can never
 // succeed on that filesystem.
-const HARDLINK_DENIED_ERRNOS = ["EACCES", "EPERM", "EXDEV", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"] as const;
+const HARDLINK_DENIED_ERRNOS = [
+  "EACCES",
+  "EPERM",
+  "EXDEV",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "ENOSYS",
+] as const;
 
 function isHardlinkDenied(error: unknown): boolean {
   return HARDLINK_DENIED_ERRNOS.some((code) => hasErrnoCode(error, code));
@@ -248,10 +270,20 @@ export function publishEncodedSessionTranscriptArchive(params: {
   }
   fs.mkdirSync(archiveDirectory, { recursive: true, mode: 0o700 });
   if (fs.existsSync(archivePath)) {
-    if (hashSessionArchiveBytes(fs.readFileSync(archivePath)) !== params.sha256) {
+    const existing = fs.readFileSync(archivePath);
+    if (hashSessionArchiveBytes(existing) === params.sha256) {
+      return archivePath;
+    }
+    // A zero-length file where a non-empty archive is expected is an
+    // interrupted exclusive claim (a publisher crashed between claiming the
+    // name and renaming its file over it), never a published archive:
+    // encodeSessionArchiveContent only produces empty bytes for empty content,
+    // and that case matches the hash above. Heal it instead of poisoning the
+    // digest name forever with a collision error.
+    if (existing.length > 0 || params.bytes.length === 0) {
       throw new Error(`SQLite transcript archive collision for ${params.archiveName}`);
     }
-    return archivePath;
+    fs.rmSync(archivePath, { force: true });
   }
 
   const tempPath = `${archivePath}.${randomUUID()}.tmp`;
@@ -262,12 +294,23 @@ export function publishEncodedSessionTranscriptArchive(params: {
   } catch (error) {
     if (hasErrnoCode(error, "EEXIST")) {
       // A concurrent publisher won the name; keep their archive.
-    } else if (isHardlinkDenied(error) && !fs.existsSync(archivePath)) {
-      // The filesystem refuses link(2) outright, so publishing by hardlink
-      // can never succeed. The exclusive temporary file is a sibling of the
-      // target, which does not exist, so a rename is an equally atomic
-      // no-clobber publish; the post-publish hash check still verifies it.
-      fs.renameSync(tempPath, archivePath);
+    } else if (isHardlinkDenied(error)) {
+      // The filesystem refuses link(2) outright, so a hardlink publish can
+      // never succeed there. Claim the vacant name with an exclusive create
+      // (atomic, and unlike link(2) it works on hardlink-less filesystems),
+      // then move the fully written, fsynced temporary file over that claim.
+      // The rename is atomic and only ever replaces the empty file this
+      // publisher just claimed - never a concurrent publisher's archive. An
+      // occupied destination keeps theirs; the post-publish hash check below
+      // still verifies whichever file remains.
+      if (claimArchiveNameExclusive(archivePath)) {
+        try {
+          fs.renameSync(tempPath, archivePath);
+        } catch (renameError) {
+          fs.rmSync(archivePath, { force: true });
+          throw renameError;
+        }
+      }
     } else {
       throw error;
     }
