@@ -158,14 +158,14 @@ describe("chat tool icon ownership", () => {
     snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
     update();
     const image = createDeferred<string | null>();
-    fetch.mockReturnValueOnce(image.promise);
-    icon("read");
-    icon("meeting_status");
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    fetch.mockResolvedValueOnce(null).mockReturnValueOnce(image.promise);
+    const tools = ["read", "unseen_status", "meeting_status"];
+    tools.forEach((id) => icon(id));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     snapshot.phase = reconnect ? "reconnecting" : "connected";
     show(false);
     update();
-    expect(fetch.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    expect(fetch.mock.calls[1]?.[0].signal?.aborted).toBe(true);
     if (reconnect) {
       image.reject(new Error("offline"));
       snapshot.phase = "connected";
@@ -178,10 +178,9 @@ describe("chat tool icon ownership", () => {
     expect(icon("meeting_status")).toBeUndefined();
     show(true);
     flush();
-    expect(icon("read", "cached")).toBeUndefined();
-    expect(icon("meeting_status", "cached")).toBeUndefined();
+    expect(tools.map((id) => icon(id, "cached"))).toEqual([undefined, undefined, undefined]);
     await vi.dynamicImportSettled();
-    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([2, reconnect ? 1 : 2]);
+    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([2, reconnect ? 2 : 3]);
     await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
     expect(request).toHaveBeenCalledTimes(reconnect ? 4 : 2);
   });

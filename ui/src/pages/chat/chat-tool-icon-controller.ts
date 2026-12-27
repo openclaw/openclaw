@@ -195,7 +195,8 @@ export function createChatToolIcons(
     }
 
     return {
-      pause: () => loader?.reconcileKeys(new Set(Object.keys(urls()))),
+      pause: () =>
+        loader?.reconcileKeys(new Set([...artwork.keys()].filter((id) => !loader?.isLoading(id)))),
       get(name: string, mode?: "cached" | "open") {
         const keys = toolKeys();
         const images = urls();
