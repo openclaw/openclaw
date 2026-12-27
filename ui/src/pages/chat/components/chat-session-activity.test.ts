@@ -7,7 +7,10 @@ import {
 } from "../../../e2e/chat-source-previews.test-support.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
-import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
+import {
+  createMessageGroupHarness,
+  mountTranscriptItems,
+} from "./chat-message-native.test-support.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import { latestTranscriptAnnouncement } from "./chat-transcript-announcement.ts";
 import {
@@ -37,7 +40,7 @@ function update(id: string, source = sourceKey) {
     __openclaw: { id, runId: "run-" + id, turnBoundary: true },
   };
 }
-function chain(messages: unknown[], searchActive = false) {
+function chain(messages: unknown[], searchActive = false, showToolCalls = true) {
   return projectTranscriptChain(
     buildChatItems({
       paneId: "activity-test",
@@ -47,9 +50,9 @@ function chain(messages: unknown[], searchActive = false) {
       streamSegments: [],
       stream: null,
       streamStartedAt: null,
-      showToolCalls: true,
+      showToolCalls,
     }),
-    { ...options, searchActive },
+    { ...options, searchActive, showToolCalls },
   );
 }
 afterEach(() => {
@@ -539,15 +542,78 @@ describe("session activity", () => {
       };
       const history = sourcePreviewHistory(`${location.origin}/chat/trip-planning`);
       const projection = chain([request, ...history.slice(1)]);
-      drawMessage(groupWith(projection, "Pack a repair kit"));
-      expect(container.querySelector(".chat-group--inter-session")).not.toBeNull();
+      const root = mountTranscriptItems(container, projection.transcriptItems, {
+        showReasoning: false,
+        agentId: "main",
+      });
       await vi.waitFor(() => {
-        const titles = [...container.querySelectorAll(".chat-source-card__title")];
+        const titles = [
+          ...container.querySelectorAll(".chat-group--inter-session .chat-source-card__title"),
+        ];
         expect(titles.map((title) => title.textContent)).toEqual([
           sourcePreviewFixture.checklistTitle,
           sourcePreviewFixture.forecastTitle,
         ]);
       });
+      root.unmount();
+    });
+
+    it.each([
+      ["with hidden tools", false, false],
+      ["with hidden tools after a model change", false, true],
+      ["with visible tools", true, false],
+    ])("keeps one sign-in with the reply %s", (_case, showToolCalls, modelChanged) => {
+      const [request, , reply] = peerExchange({ repliesToSource: true });
+      const history = [
+        request,
+        ...(modelChanged
+          ? [
+              {
+                role: "assistant",
+                content: "Model changed.",
+                timestamp: 1050,
+                openclawDeliveryMirror: {
+                  kind: "model-fallback",
+                  runId: "peer-run",
+                  fromModel: "Primary",
+                  toModel: "Backup",
+                  reason: "capacity",
+                },
+                __openclaw: { id: "fallback" },
+              },
+            ]
+          : []),
+        {
+          role: "toolResult",
+          toolName: "fieldnotes__list_items",
+          toolCallId: "checklist",
+          isError: true,
+          content: "Sign-in required.",
+          details: {
+            mcpConnect: {
+              serverName: "Fieldnotes",
+              authorizationUrl: "https://accounts.fieldnotes.example/sign-in",
+            },
+          },
+          timestamp: 1100,
+          __openclaw: { id: "tool", seq: 2, runId: "peer-run" },
+        },
+        reply,
+      ];
+      const projection = chain(history, false, showToolCalls);
+      expect(projection.transcriptItems.some((item) => item.kind === "divider")).toBe(modelChanged);
+      const root = mountTranscriptItems(container, projection.transcriptItems, {
+        showReasoning: false,
+        showToolCalls,
+        agentId: "main",
+      });
+      const signIns = [
+        ...container.querySelectorAll('a[href="https://accounts.fieldnotes.example/sign-in"]'),
+      ];
+      expect(signIns).toHaveLength(1);
+      expect(signIns[0]!.closest(".chat-group--inter-session")?.textContent).toContain("END reply");
+      expect(container.querySelectorAll(".chat-group")).toHaveLength(showToolCalls ? 3 : 2);
+      root.unmount();
     });
 
     it.each([

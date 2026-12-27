@@ -351,14 +351,6 @@ export function coalesceAgentRunFrames(
       }
       continue;
     }
-    if (item.kind === "group" && item.recipientSession) {
-      const runGroups = [...detached, ...parts.flatMap(chatItemGroups)].filter(
-        (group) => group.runId === candidateRunId,
-      );
-      flush();
-      result.push(runGroups.length > 0 ? { ...item, runGroups } : item);
-      continue;
-    }
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
       chatItemGroups(item).some(groupEndsRunInFailure);
@@ -371,6 +363,8 @@ export function coalesceAgentRunFrames(
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
+    } else if (item.kind === "group" && item.recipientSession) {
+      flush();
     }
   }
   flush();

@@ -6,7 +6,6 @@ import { personActivityLink } from "../../../components/person-activity-link.ts"
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { messageClientSourcesLabel } from "../../../lib/chat/message-client-source.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
-import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
@@ -59,7 +58,6 @@ import {
 import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx";
 import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
 import { ChatSessionActivity } from "./chat-session-activity.solid.tsx";
-import { ChatSourceStrip } from "./chat-source-strip.tsx";
 import { ChatSubagentCompletion } from "./chat-subagent-completion.tsx";
 
 export type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
@@ -678,17 +676,6 @@ function SessionActivityGroup(props: {
       options={options()}
       renderEntry={(item, index) => {
         const prepared = createMemo(() => prepareGroupMessage(props.group, item(), options()));
-        const sources = createMemo(() =>
-          props.group.runId && props.group.runGroups && item() === props.group.messages.at(-1)
-            ? extractChatSourcePreviews({
-                groups: [...props.group.runGroups, props.group],
-                answer: item().message,
-                runId: props.group.runId,
-                basePath: options().basePath,
-                sessionPublicOrigin: options().sessionPublicOrigin,
-              })
-            : [],
-        );
         let actionOwner: HTMLDivElement | undefined;
         return {
           actionsRef: (element: HTMLDivElement) => {
@@ -722,7 +709,7 @@ function SessionActivityGroup(props: {
                   ),
                 }}
               />
-              <ChatSourceStrip sources={sources()} fetchFavicon={options().fetchLinkFavicon} />
+              <Show when={item() === props.group.messages.at(-1)}>{options().frameOutcome}</Show>
             </>
           ),
           actions: (

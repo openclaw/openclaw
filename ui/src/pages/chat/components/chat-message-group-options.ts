@@ -22,7 +22,6 @@ export type RenderMessageGroupOptions = Omit<
     frameReplyLine?: ReplyLine;
     mainKey?: string;
     basePath?: string;
-    sessionPublicOrigin?: string;
     onOpenSidebar?: (content: SidebarContent) => void;
     loadFullAssistantMessage?: SidebarFullMessageLoader;
     getAssistantMessageExpansion?: (
@@ -55,6 +54,7 @@ export type RenderMessageGroupOptions = Omit<
 
 export type NativeMessageGroupOptions = Omit<RenderMessageGroupOptions, "frameContent"> & {
   frameContent?: JSX.Element[];
+  frameOutcome?: JSX.Element;
   frameHeader?: boolean;
   frameFooter?: boolean;
 };
