@@ -805,6 +805,22 @@ describe("Barnacle maintainer handoffs", () => {
       "unknown-maintainer-handoff",
     );
     marker.body = typed;
+    const runs = h.state.workflowRuns;
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-04T00:00:00Z" }];
+    const prior = requestedChanges("2026-09-30T12:00:00Z").reviews[0];
+    h.state.reviews = [
+      prior,
+      { ...prior, id: 8, node_id: "review-8", submittedAt: "2026-10-06T00:00:00Z" },
+    ];
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    assert.partialDeepStrictEqual((await scan(due))[0], {
+      since: firstProof,
+      task: "authorize CI",
+    });
+    prior.submittedAt = "2026-10-02T00:00:00Z";
+    assert.deepEqual(await scan(due), []);
+    h.state.reviews = [];
+    h.state.workflowRuns = runs;
     h.state.timeline.push(statusEvent("status: ⏳ waiting on author", "2026-10-02T00:00:00Z"));
     assert.deepEqual(await scan(due), []);
     h.state.timeline.pop();

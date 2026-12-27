@@ -828,12 +828,17 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     const reviewed = outgoing
       ? marker.prior
       : marker.reviews.find((review) => review.ready && review.at <= approvalStart)?.at;
-    const assigned = Math.max(since, reviewed ?? 0);
+    const start = currentHeadWait(historical, marker, since, active[0], approvalStart);
+    const assigned = Math.max(start, reviewed ?? 0);
+    const confirmed =
+      matchesHandoff(marker, active[0]) &&
+      marker.assignmentStart >= since &&
+      marker.assignmentStart <= approvalStart;
     const author = AUTHOR_STATUSES.filter((name) => labels.includes(name));
     const authorAt = labelTime({ timeline }, AUTHOR_STATUSES, "labeled");
     if (
       !since ||
-      (!outgoing && applied.actor?.id !== CLAWSWEEPER) ||
+      (!outgoing && !confirmed && applied.actor?.id !== CLAWSWEEPER) ||
       !Number.isFinite(authorAt) ||
       (author.length && !authorAt) ||
       (authorAt && authorAt >= assigned) ||
@@ -841,7 +846,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     ) {
       return approvalStart;
     }
-    return currentHeadWait(historical, marker, since, active[0], approvalStart);
+    return start;
   }
   const prior = labelHandoff(historical, []);
   return prior.task ? prior.since : approvalStart;
