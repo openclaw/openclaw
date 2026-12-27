@@ -131,8 +131,13 @@ export function prependOlderChatItems(
   const retainedLedgerStart = inputOrder.keys.indexOf(turn.prompt.key);
   const pageMessages = new Set(pageHistory);
   const headMessages = new Set(retained.slice(0, cuts[1]));
+  const seamMessages = new Set(seamHistory);
   const head = after.slice(0, start);
   const archived = input.archiveNotice?.key;
+  const liveHandoffRunId =
+    input.liveContextHandoff && (!input.runId || input.runId === input.liveContextHandoff.runId)
+      ? input.liveContextHandoff.runId
+      : undefined;
   const count = (counts: ReadonlyMap<string, number> | undefined, runId: string) =>
     counts?.get(runId) ?? 0;
   if (
@@ -150,12 +155,25 @@ export function prependOlderChatItems(
     [...countSourceKeys(seamHistory)].some(
       ([key, seen]) => seen > 1 !== (sourceKeys.get(key) ?? 0) > 1,
     ) ||
+    seamStart !== turn.index ||
+    before
+      .slice(0, seamStart)
+      .some((item, index) => !sameSeamItem(retainedItems[index]!, item, same)) ||
     seamTurn.some(
       (item, index) =>
         !sameSeamItem(item, after[start + index]!, same) ||
         !sameSeamItem(retainedItems[turn.index + index]!, item, same),
     ) ||
     pageFacts.modelBefore !== seamFacts.modelBefore ||
+    [...(pageFacts.modelBoundRuns ?? [])].some(([runId, origin]) => {
+      const lastReply = facts.modelLastReplyByRun?.get(runId);
+      return (
+        (lastReply !== undefined &&
+          (!seamMessages.has(lastReply) ||
+            (pageMessages.has(origin) && !headMessages.has(lastReply)))) ||
+        (runId === liveHandoffRunId && pageMessages.has(origin))
+      );
+    }) ||
     pageFacts.fallbackBefore !== seamFacts.fallbackBefore ||
     [...(pageFacts.completionIds ?? [])].some(
       (id) => facts.completionIds?.has(id) && !seamFacts.completionIds?.has(id),
@@ -212,6 +230,10 @@ export function prependOlderChatItems(
       ],
       people: pageFacts.people,
       prompts,
+      modelLastReplyByRun: new Map([
+        ...(pageFacts.modelLastReplyByRun ?? []),
+        ...(facts.modelLastReplyByRun ?? []),
+      ]),
       lastReplyByPromptRun: new Map([
         ...(pageFacts.lastReplyByPromptRun ?? []),
         ...(facts.lastReplyByPromptRun ?? []),

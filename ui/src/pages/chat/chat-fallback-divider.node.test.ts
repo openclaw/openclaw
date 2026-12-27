@@ -181,6 +181,19 @@ describe("model fallback transcript dividers", () => {
       timestamp,
       __openclaw: { id: `reply-${timestamp}`, ...(contextHandoff ? { contextHandoff } : {}) },
     });
+    const switchTo = (model: string, previous: string, timestamp: number) => ({
+      role: "user",
+      content: "Keep going",
+      timestamp,
+      __openclaw: {
+        id: `input-${timestamp}`,
+        modelSelection: {
+          provider: "fixture",
+          model,
+          previous: { provider: "fixture", model: previous },
+        },
+      },
+    });
     const fallback = (timestamp: number, fromModel: string, toModel: string) => ({
       ...notice,
       timestamp,
@@ -284,6 +297,362 @@ describe("model fallback transcript dividers", () => {
       ]);
     });
 
+    const itemOrder = (items: ReturnType<typeof buildItems>) =>
+      items.flatMap((item) =>
+        item.kind === "notice" || item.kind === "divider"
+          ? [item.label]
+          : item.kind === "group"
+            ? [item.role]
+            : [],
+      );
+    const transitionsInOrder = (messages: unknown[], persistCommentary = true) =>
+      itemOrder(buildItems({ messages, persistCommentary }));
+
+    it("keeps a later handoff below the change that opened the turn", () => {
+      const items = transitionsInOrder([
+        reply("a", 1000),
+        switchTo("b", "a", 2000),
+        { ...reply("b", 3000), stopReason: "toolUse" },
+        reply("c", 4000, { previousModel: "fixture/a", omitted: 9 }),
+        fallback(5000, "fixture/b", "fixture/c"),
+      ]);
+      expect(items).toEqual([
+        "assistant",
+        "Model changed from fixture/a to fixture/b.",
+        "user",
+        "assistant",
+        "Context handoff fixture/a → fixture/c",
+        "assistant",
+      ]);
+    });
+
+    const execWake = [
+      { ...userTurn(3000), provenance: { kind: "internal_system", sourceTool: "exec" } },
+      { ...reply("b", 4000, { previousModel: "fixture/a", omitted: 9 }), runId: "run-1" },
+    ];
+    it.each([false, true])(
+      "keeps the handoff above the exec wake reply (fallback=%s)",
+      (mirror) => {
+        const items = transitionsInOrder(
+          projectChatDisplayMessages([
+            userTurn(1000),
+            reply("a", 2000),
+            ...execWake,
+            ...(mirror ? [fallback(5000, "fixture/a", "fixture/b")] : []),
+          ]),
+        );
+        expect(items.filter(Boolean)).toEqual([
+          "user",
+          "assistant",
+          "Context handoff fixture/a → fixture/b",
+          "assistant",
+        ]);
+      },
+    );
+
+    it("keeps the preceding turn's handoff when an exec wake has its own", () => {
+      const items = transitionsInOrder(
+        projectChatDisplayMessages([
+          reply("x", 500),
+          userTurn(1000),
+          reply("a", 2000, { previousModel: "fixture/x", omitted: 5 }),
+          ...execWake,
+        ]),
+      );
+      expect(items.filter(Boolean)).toEqual([
+        "assistant",
+        "Context handoff fixture/x → fixture/a",
+        "user",
+        "assistant",
+        "Context handoff fixture/a → fixture/b",
+        "assistant",
+      ]);
+    });
+
+    it.each([false, true])("keeps hidden exec wake notices (handoff=%s)", (handoff) => {
+      const messages = projectChatDisplayMessages([
+        reply("x", 500),
+        userTurn(1000),
+        reply("a", 2000, { previousModel: "fixture/x", omitted: 5 }),
+        execWake[0],
+        {
+          role: "assistant",
+          content: "Checking the result.",
+          timestamp: 3500,
+          runId: "run-1",
+          openclawStreamFallback: { source: "segment", itemId: "progress" },
+        },
+        handoff ? execWake[1] : { ...reply("b", 4000), runId: "run-1" },
+      ]);
+      expect(transitionsInOrder(messages, false).filter(Boolean)).toEqual([
+        "assistant",
+        "Context handoff fixture/x → fixture/a",
+        "user",
+        "assistant",
+        handoff
+          ? "Context handoff fixture/a → fixture/b"
+          : "Model changed from fixture/a to fixture/b.",
+        "assistant",
+      ]);
+    });
+
+    it("keeps the handoff label when the record has no previous model", () => {
+      expect(
+        transitions([reply("a", 1000), switchTo("b", "a", 2000), reply("b", 3000, { omitted: 9 })]),
+      ).toMatchObject([{ label: "Context handoff fixture/a → fixture/b" }]);
+    });
+
+    it("keeps a handoff above its own prompt when a queued prompt follows", () => {
+      const items = transitionsInOrder([
+        { ...reply("a", 1000), __openclaw: { id: "r-a", runId: "run-a" } },
+        { ...userTurn(2000), __openclaw: { id: "u-x", runId: "run-x" } },
+        { ...userTurn(2500), __openclaw: { id: "u-q", runId: "run-q" } },
+        {
+          ...reply("b", 3000),
+          __openclaw: {
+            id: "r-b",
+            runId: "run-x",
+            contextHandoff: { previousModel: "fixture/a", omitted: 9 },
+          },
+        },
+      ]);
+      expect(items).toEqual([
+        "assistant",
+        "Context handoff fixture/a → fixture/b",
+        "user",
+        "user",
+        "assistant",
+      ]);
+    });
+
+    it("does not leave a model change from a failed attempt's handoff", () => {
+      const items = transitionsInOrder([
+        reply("a", 1000),
+        switchTo("b", "a", 2000),
+        { ...reply("b", 2500, { previousModel: "fixture/a", omitted: 8 }), stopReason: "error" },
+        reply("c", 3000, { previousModel: "fixture/a", omitted: 9 }),
+        fallback(3500, "fixture/b", "fixture/c"),
+      ]);
+      expect(items).toEqual([
+        "assistant",
+        "Context handoff fixture/a → fixture/c",
+        "user",
+        "assistant",
+      ]);
+    });
+
+    it("keeps a handoff without previousModel before its prompt when a fallback follows", () => {
+      const items = transitionsInOrder([
+        reply("a", 1000),
+        userTurn(2000),
+        reply("b", 3000, { omitted: 9 }),
+        fallback(4000, "fixture/a", "fixture/b"),
+      ]);
+      expect(items).toEqual([
+        "assistant",
+        "Context handoff fixture/a → fixture/b",
+        "user",
+        "assistant",
+      ]);
+    });
+
+    it("keeps a source-keyed turn's reply run across queued prompts", () => {
+      const x = {
+        ...userTurn(2000),
+        __openclaw: { id: "u-x", idempotencyKey: "channel-user:v1:x" },
+      };
+      const q = {
+        ...userTurn(3000),
+        __openclaw: { id: "u-q", idempotencyKey: "channel-user:v1:q" },
+      };
+      const q2 = {
+        ...userTurn(3100),
+        __openclaw: { id: "u-q2", idempotencyKey: "channel-user:v1:q2" },
+      };
+      const bRun = {
+        ...reply("b", 2500),
+        stopReason: "toolUse",
+        __openclaw: { id: "r-b1", runId: "run-r" },
+      };
+      const handoff = { previousModel: "fixture/a", omitted: 9 };
+      const bRunHandoff = {
+        ...bRun,
+        __openclaw: { ...bRun["__openclaw"], contextHandoff: handoff },
+      };
+      const bEndHandoff = {
+        ...reply("b", 3500),
+        __openclaw: { id: "r-b2", runId: "run-r", contextHandoff: handoff },
+      };
+      expect(transitionsInOrder([reply("a", 1000), x, bRunHandoff, q, bEndHandoff])).toEqual([
+        "assistant",
+        "Context handoff fixture/a → fixture/b",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+      ]);
+      expect(transitionsInOrder([bRunHandoff, q, bEndHandoff])).toEqual([
+        "Context handoff fixture/a → fixture/b",
+        "assistant",
+        "user",
+        "assistant",
+      ]);
+      const fallbackForRun = {
+        ...notice,
+        timestamp: 3500,
+        __openclaw: { id: "fallback-r", runId: "run-r" },
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          runId: "run-r",
+          fromModel: "fixture/a",
+          toModel: "fixture/b",
+        },
+      };
+      expect(transitionsInOrder([reply("a", 1000), x, bRun, q, fallbackForRun])).toEqual([
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "Model fallback: fixture/a → fixture/b",
+      ]);
+      const liveContextHandoff = {
+        runId: "run-r",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 9,
+        sentAt: 3200,
+      };
+      expect(
+        itemOrder(buildItems({ messages: [reply("a", 1000), x, bRun, q], liveContextHandoff })),
+      ).toEqual([
+        "assistant",
+        "Context handoff fixture/a → fixture/b",
+        "user",
+        "assistant",
+        "user",
+      ]);
+      expect(itemOrder(buildItems({ messages: [bRun, q], liveContextHandoff }))).toEqual([
+        "Context handoff fixture/a → fixture/b",
+        "assistant",
+        "user",
+      ]);
+      expect(itemOrder(buildItems({ messages: [bRun, q, q2], liveContextHandoff }))).toEqual([
+        "Context handoff fixture/a → fixture/b",
+        "assistant",
+        "user",
+        "user",
+      ]);
+    });
+
+    it("normalizes CLI and API aliases for live handoff reasons and repeated fallbacks", () => {
+      const aliasReply = {
+        ...reply("b", 2000),
+        provider: "claude-cli",
+        __openclaw: {
+          id: "r-alias",
+          runId: "run-alias",
+          contextHandoff: { previousModel: "fixture/a", omitted: 9 },
+        },
+      };
+      expect(
+        buildItems({
+          messages: [reply("a", 1000), userTurn(1500), aliasReply],
+          liveContextHandoff: {
+            runId: "run-alias",
+            route: "anthropic/b",
+            previousModel: "fixture/a",
+            reason: "rate_limit",
+            omitted: 9,
+            sentAt: 1800,
+          },
+        }).filter((item) => item.kind === "notice" || item.kind === "divider"),
+      ).toMatchObject([
+        {
+          label: "Context handoff fixture/a → claude-cli/b",
+          description: "Reason: rate limit",
+        },
+      ]);
+      const topLevelRunReply = {
+        ...reply("b", 2000),
+        provider: "claude-cli",
+        runId: "run-alias",
+        __openclaw: {
+          id: "r-alias-top",
+          contextHandoff: { previousModel: "fixture/a", omitted: 9 },
+        },
+      };
+      expect(
+        buildItems({
+          messages: [reply("a", 1000), userTurn(1500), topLevelRunReply],
+          liveContextHandoff: {
+            runId: "run-alias",
+            route: "anthropic/b",
+            previousModel: "fixture/a",
+            reason: "rate_limit",
+            omitted: 9,
+            sentAt: 1800,
+          },
+        }).filter((item) => item.kind === "notice" || item.kind === "divider"),
+      ).toMatchObject([
+        {
+          label: "Context handoff fixture/a → claude-cli/b",
+          description: "Reason: rate limit",
+        },
+      ]);
+      expect(
+        transitions([
+          fallback(2000, "fixture/a", "anthropic/b"),
+          fallback(2500, "fixture/a", "claude-cli/b"),
+        ]),
+      ).toMatchObject([{ label: "Model fallback: fixture/a → anthropic/b" }]);
+    });
+
+    it("anchors a handoff without previousModel above its prompt for any mirror order", () => {
+      const silent = {
+        ...reply("b", 2500),
+        content: "NO_REPLY",
+        __openclaw: { id: "hidden-no-prev", runId: "run-1", contextHandoff: { omitted: 9 } },
+      };
+      const mirror = {
+        ...notice,
+        timestamp: 2600,
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          fromModel: "fixture/a",
+          toModel: "fixture/b",
+          reason: "rate_limit",
+        },
+      };
+      expect(
+        transitionsInOrder(
+          projectChatDisplayMessages([reply("a", 1000), userTurn(2000), silent, mirror]),
+        ),
+      ).toEqual(["assistant", "Context handoff fixture/a → fixture/b", "user"]);
+      expect(
+        transitionsInOrder([
+          reply("a", 1000),
+          userTurn(2000),
+          fallback(2500, "fixture/a", "fixture/b"),
+          reply("b", 3000, { omitted: 9 }),
+        ]),
+      ).toEqual(["assistant", "Context handoff fixture/a → fixture/b", "user", "assistant"]);
+      expect(
+        transitionsInOrder([
+          reply("a", 1000),
+          userTurn(2000),
+          { ...reply("a", 2500), stopReason: "toolUse" },
+          fallback(2750, "fixture/a", "fixture/b"),
+          reply("b", 3000, { omitted: 9 }),
+        ]),
+      ).toEqual([
+        "assistant",
+        "user",
+        "assistant",
+        "Context handoff fixture/a → fixture/b",
+        "assistant",
+      ]);
+    });
+
     it("marks a cold return of the same model once, without a model change", () => {
       const items = transitions([
         reply("a", 1000),
@@ -362,7 +731,7 @@ describe("model fallback transcript dividers", () => {
     it("shows the prompt shrinking across a handoff inline and on hover", () => {
       const items = transitions([
         prompt(reply("a", 1000), 182_400),
-        userTurn(2000),
+        switchTo("b", "a", 2000),
         prompt(
           reply("b", 3000, {
             previousModel: "fixture/a",
@@ -437,15 +806,26 @@ describe("model fallback transcript dividers", () => {
         buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
           item.kind === "notice" || item.kind === "divider" ? [item] : [],
         );
-      const running = [prompt(reply("a", 1000), 182_400), userTurn(2000)];
+      const running = [prompt(reply("a", 1000), 182_400), switchTo("b", "a", 2000)];
       expect(build(running, "run-live")).toEqual([
         expect.objectContaining({
           label: "Context handoff fixture/a → fixture/b",
           handoffDetail: "Context handoff sent",
         }),
       ]);
-      expect(build(running, "run-other")).toEqual([]);
-
+      const answered = [...running, reply("b", 3000)];
+      expect(build(answered, "run-live")).toEqual([
+        expect.objectContaining({ label: "Context handoff fixture/a → fixture/b" }),
+      ]);
+      expect(build(answered, "run-other")).toEqual([
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
+      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
       const saved = [
         ...running,
         prompt(
@@ -469,7 +849,7 @@ describe("model fallback transcript dividers", () => {
       // A bounded view after a short chat plus a long new request can be larger than before.
       const items = transitions([
         prompt(reply("a", 1000), 20_000),
-        userTurn(2000),
+        switchTo("b", "a", 2000),
         prompt(
           reply("b", 3000, { previousModel: "fixture/a", omitted: 2, promptTokensBefore: 20_000 }),
           30_000,
@@ -495,12 +875,14 @@ describe("model fallback transcript dividers", () => {
         });
       const items = transitions([
         reply("a", 1000),
-        userTurn(2000),
+        switchTo("b", "a", 2000),
         reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }),
         // A warm return replays the whole history and records nothing.
-        userTurn(4000),
+        switchTo("a", "b", 4000),
         reply("a", 5000),
-        userTurn(6000),
+        // When a second model answers mid-turn after the opening model, the later fallback
+        // takes its own handoff divider with its reason still shown.
+        switchTo("b", "a", 6000),
         reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
         reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
         fallback(8000, "fixture/b", "fixture/c"),
@@ -518,7 +900,7 @@ describe("model fallback transcript dividers", () => {
         userTurn(14_000),
         reply("d", 15_000),
         // The model that last answered, not the previous selection, handed the context off.
-        userTurn(16_000),
+        switchTo("c", "b", 16_000),
         reply("c", 17_000, { previousModel: "fixture/d", omitted: 5 }),
       ]);
       expect(items).toEqual([

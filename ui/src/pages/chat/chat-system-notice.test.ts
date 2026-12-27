@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { sanitizeChatHistoryMessages } from "../../../../src/gateway/chat-display-projection.sanitize.ts";
 import { operatorRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
 import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
@@ -13,6 +14,7 @@ import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
 import { chatItemStartsDisplayTurn, chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
+import { rememberLiveTerminalRun } from "./terminal-message-identity.ts";
 
 const clients = [{ id: "cli", mode: "cli", displayName: "Release helper" }];
 const baseMessage = nativeMessage("user", "[System] Continue the interrupted turn.", 1000, {
@@ -703,257 +705,320 @@ describe("skill review notices", () => {
   });
 });
 
-describe("model changes follow the running turn and saved answers", () => {
-  const prompt = (id: string, selected = "b", extra = {}) =>
-    nativeMessage("user", id, 1, {
-      id,
-      idempotencyKey: id + ":user",
-      modelSelection: {
-        provider: "demo",
-        model: selected,
-        previous: { provider: "demo", model: "a" },
+describe("model changes confirmed by the reply", () => {
+  const input = (runId: string, timestamp: number, model?: string, steerTargetRunId?: string) =>
+    nativeMessage("user", runId, timestamp, {
+      id: `${runId}:input`,
+      runId,
+      steerTargetRunId,
+      modelSelection: model && {
+        provider: "fixture",
+        model,
+        previous: { provider: "fixture", model: "a" },
       },
-      ...extra,
     });
-  const answer = (model: string, extra = {}, metadata = {}) =>
-    nativeMessage("assistant", model, 1, metadata, { provider: "demo", model, ...extra });
-  const a = answer("a"),
-    b = answer("b"),
-    c = answer("c");
-  const ask = prompt("ask"),
-    next = prompt("next"),
-    steer = prompt("steer", "b", { steerTargetRunId: "r" });
-  const cli = answer("c", { provider: "claude-cli", api: "cli" });
-  const fallback = (from = "b", to = "c", phase?: "restored", target = "demo/") => ({
+  const answer = (runId: string, timestamp: number, model: string, stopReason = "stop") => ({
+    role: "assistant",
+    content: `Reply from ${model}`,
+    timestamp,
+    __openclaw: { id: `${runId}:answer`, runId },
+    provider: "fixture",
+    model,
+    stopReason,
+  });
+  const first = [input("first", 1), answer("first", 2, "a")];
+  const active = [input("active", 3), answer("active", 5, "a")] as const;
+  const next = input("next", 5, "b");
+  const later = [input("later", 6, "b"), answer("later", 7, "b")];
+  const reply = answer("next", 6, "b");
+  const stopped = { ...reply, stopReason: "aborted" };
+  const channel = {
+    ...nativeMessage("user", "channel", 3, { id: "c" }),
+    idempotencyKey: "channel-user:v1:x",
+  };
+  const forwarded = [
+    {
+      role: "assistant",
+      content: "Forwarded",
+      timestamp: 4,
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    },
+    answer("forwarded", 5, "b"),
+  ];
+  const change = (prompt: string, to = "b") => [{ from: "fixture/a", to: `fixture/${to}`, prompt }];
+  const fallback = {
     role: "assistant",
     provider: "openclaw",
-    model: "delivery-mirror",
-    api: "openclaw-transcript",
-    timestamp: 1,
-    content: "Switching",
+    content: "Fallback",
+    timestamp: 7,
     openclawDeliveryMirror: {
       kind: "model-fallback",
-      runId: "r",
-      fromModel: "demo/" + from,
-      toModel: target + to,
-      reason: "rate_limit",
-      phase,
+      runId: "next",
+      fromModel: "fixture/a",
+      toModel: "fixture/b",
     },
-  });
-  const fail = answer(
-    "b",
-    { stopReason: "error" },
-    { contextHandoff: { previousModel: "demo/a", omitted: 4 } },
-  );
-  const handoff = answer("c", {}, { contextHandoff: { previousModel: "demo/a", omitted: 2 } });
-  const change = (at: number, from = "a", to = "b") => [
-    at,
-    "Model changed from demo/" + from + " to demo/" + to + ".",
-    undefined,
-  ];
-  const backup = (at: number, from = "b") => [
-    at,
-    "Model fallback: demo/" + from + " → demo/c",
-    "Reason: rate limit",
-  ];
-  const context = [1, "Context handoff demo/a → demo/c", "Reason: rate limit"];
+  };
+
   it.each([
-    ["saved answer", [a, ask, b], [change(1)]],
+    ["ordinary switch", [next, reply], change("next")],
     [
-      "first tool step",
+      "CLI and API routes for the same model are equivalent",
       [
-        a,
-        ask,
-        answer("b", {
-          stopReason: "toolUse",
-          content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
-        }),
-        b,
-      ],
-      [change(1)],
-    ],
-    ["steer", [a, steer, answer("a"), next, b], [change(3)]],
-    ["start", [a, ask], [change(1)], { runId: "ask", model: "demo/b" }],
-    ["steer while running", [a, ask, steer], [], { runId: "ask", model: "demo/a" }],
-    ["queued behind A", [a, ask, next], [], { runId: "ask", model: "demo/a" }],
-    [
-      "queue starts on C",
-      [a, ask, a, next],
-      [change(3, "a", "c")],
-      { runId: "next", model: "demo/c" },
-    ],
-    ["saved on expected B", [a, ask, b], [change(1)], { runId: "ask", model: "demo/b" }],
-    ["saved on C instead", [a, ask, c], [change(1, "a", "c")], { runId: "ask", model: "demo/b" }],
-    ["saved on A instead", [a, ask, a], [], { runId: "ask", model: "demo/b" }],
-    ["live fallback", [a, ask, fallback(), c], [backup(1)], { runId: "ask", model: "demo/b" }],
-    [
-      "fallback awaiting answer",
-      [a, ask, fallback()],
-      [backup(1)],
-      { runId: "ask", model: "demo/b" },
-    ],
-    ["reload during reply", [a, ask], [], { runId: "ask", model: undefined }],
-    ["reload after reply", [a, ask, b], [change(1)]],
-    ["error before answer", [a, ask, answer("b", { stopReason: "error" })], []],
-    ["switch back", [a, steer, answer("a"), prompt("next", "a"), answer("a")], []],
-    ["stop before answer", [a, ask], []],
-    ["cut off", [a, ask, answer("b", { stopReason: "aborted" }), next, b], [change(3)]],
-    ["retargeted queue", [a, ask, c], [change(1, "a", "c")]],
-    ["failed handoff", [a, ask, fail], []],
-    ["fallback first", [a, ask, fail, fallback(), c], [backup(1)]],
-    ["fallback last", [a, ask, fail, c, fallback()], [backup(1)]],
-    ["short history first", [a, ask, fail, fallback(), handoff], [context]],
-    ["short history last", [a, ask, fail, handoff, fallback()], [context]],
-    [
-      "restoration",
-      [c, ask, b, fallback("c", "b", "restored")],
-      [[1, "Returned to selected model: demo/c → demo/b", "Reason: rate limit"]],
-    ],
-    [
-      "different failed choice",
-      [a, ask, fallback(), c, next, fallback("x"), answer("c")],
-      [backup(1), backup(4, "x")],
-    ],
-    [
-      "reuse after another answer",
-      [a, ask, fallback(), c, next, answer("a"), prompt("last"), fallback(), answer("c")],
-      [backup(1), change(4, "c", "a"), backup(7)],
-    ],
-    ["Claude CLI unchanged", [cli, ask], [], { runId: "ask", model: "anthropic/c" }],
-    [
-      "Gemini CLI unchanged",
-      [answer("c", { provider: "google-gemini-cli", api: "cli" }), ask],
-      [],
-      { runId: "ask", model: "google/c" },
-    ],
-    [
-      "saved Claude CLI reply with transcript marker",
-      [a, ask, answer("c", { provider: "claude-cli", api: "cli" }, { importedFrom: "claude-cli" })],
-      [[1, "Model changed from demo/a to anthropic/c.", undefined]],
-    ],
-    [
-      "same model handed from API to CLI",
-      [
-        answer("c", { provider: "anthropic" }),
-        ask,
-        answer(
-          "c",
-          { provider: "claude-cli" },
-          { contextHandoff: { previousModel: "anthropic/c", omitted: 2 } },
-        ),
-      ],
-      [],
-    ],
-    [
-      "fallback to a CLI model",
-      [a, ask, cli, fallback("b", "c", undefined, "anthropic/")],
-      [[1, "Model fallback: demo/b → anthropic/c", "Reason: rate limit"]],
-    ],
-    [
-      "next turn while the selection is down",
-      [a, ask, c, fallback(), next],
-      [backup(1)],
-      { runId: "next", model: "demo/b" },
-    ],
-    [
-      "two backups in one turn",
-      [a, ask, fallback("b", "d"), c, fallback("d")],
-      [[1, "Model fallback: demo/b → demo/d", "Reason: rate limit"], backup(2, "d")],
-    ],
-    [
-      "next turn after two backups",
-      [a, ask, fallback("b", "d"), c, fallback("d"), next],
-      [[1, "Model fallback: demo/b → demo/d", "Reason: rate limit"], backup(2, "d")],
-      { runId: "next", model: "demo/b" },
-    ],
-    [
-      "next turn after a stop with two backups",
-      [
-        a,
-        ask,
-        fallback("b", "d"),
-        c,
-        fallback("d"),
         next,
-        fallback("b", "d"),
-        answer("c", { stopReason: "aborted" }),
-        prompt("last"),
+        { ...reply, provider: "anthropic" },
+        later[0],
+        { ...later[1], provider: "claude-cli" },
+        input("again", 8),
+        { ...answer("again", 9, "b"), provider: "anthropic" },
       ],
-      [
-        [1, "Model fallback: demo/b → demo/d", "Reason: rate limit"],
-        backup(2, "d"),
-        [5, "Model fallback: demo/b → demo/d", "Reason: rate limit"],
-      ],
-      { runId: "last", model: "demo/b" },
+      [{ from: "fixture/a", to: "anthropic/b", prompt: "next" }],
     ],
     [
-      "next turn after the second backup was stopped",
-      [a, ask, fallback("b", "d"), c, next],
-      [[1, "Model fallback: demo/b → demo/d", "Reason: rate limit"], change(2, "a", "c")],
-      { runId: "next", model: "demo/b" },
+      "a changed CLI model keeps its recorded provider",
+      [next, { ...reply, provider: "claude-cli" }],
+      [{ from: "fixture/a", to: "claude-cli/b", prompt: "next" }],
     ],
-    ["mid-turn switch", [a, ask, answer("a"), b], [change(3)]],
-    ["partial page", [steer, b], []],
-    ["heartbeat", [a, answer("b", {}, { turnBoundary: true }), c, next, answer("a")], []],
-    ...["exec", "restart", "subagent"].map(
-      (source) =>
-        [
-          source,
-          [a, answer("b", {}, { turnBoundary: true, continuation: { source } })],
-          [change(1)],
-        ] as const,
-    ),
-    ["reset", [a, nativeMessage("system", "Reset", 1, { kind: "reset", id: "reset" }), ask, b], []],
     [
-      "import and delivery",
+      "accepted steer",
+      [active[0], input("steer", 4, "b", "active"), active[1], ...later],
+      change("later"),
+    ],
+    [
+      "retargeted queue",
+      [active[0], input("queued", 4, "b"), active[1], answer("queued", 6, "c")],
+      change("queued", "c"),
+    ],
+    ["channel input keyed by its source", [channel, reply], change("channel")],
+    [
+      "a Claude CLI tool result does not replace the channel prompt",
       [
-        a,
-        answer("b", { api: "anthropic-messages" }, { importedFrom: "claude-cli" }),
-        answer("mirror", { provider: "openclaw" }),
+        channel,
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "call", content: "done" }],
+          timestamp: 4,
+          __openclaw: { importedFrom: "claude-cli" },
+        },
+        { ...reply, api: "cli", provider: "claude-cli" },
+      ],
+      [{ from: "fixture/a", to: "claude-cli/b", prompt: "channel" }],
+    ],
+    [
+      "channel source key stored only in message metadata",
+      [
+        nativeMessage("user", "channel", 3, { id: "c", idempotencyKey: channel.idempotencyKey }),
+        reply,
+      ],
+      change("channel"),
+    ],
+    ["a forwarded turn does not use up the change", [...forwarded, ...later], change("later")],
+    [
+      "a forwarded reply cannot answer an unanswered channel input",
+      [channel, ...forwarded, ...later],
+      change("later"),
+    ],
+    ["switch back before sending", [input("next", 5, "a"), answer("next", 6, "a")], []],
+    ["stop before any reply", [next], []],
+    ["aborted attempt", [next, stopped], []],
+    ["failed attempt", [next, { ...reply, stopReason: "error" }], []],
+    ["timed-out attempt", [next, { ...reply, stopReason: "timeout" }, ...later], change("later")],
+    [
+      "reloaded openclawAbort attempt",
+      [next, { ...reply, openclawAbort: { aborted: true, runId: "next" } }, ...later],
+      change("later"),
+    ],
+    [
+      "interrupted row does not erase a prior tool step",
+      [
         next,
-        answer("a"),
+        { ...reply, stopReason: "toolUse" },
+        { ...reply, __openclaw: { id: "next:aborted", runId: "next" }, stopReason: "timeout" },
+        ...later,
       ],
+      change("next"),
+    ],
+    ["saved reply without a picker stamp", [input("next", 5), reply], change("next")],
+    [
+      "old reply without model metadata",
+      [next, { ...reply, provider: undefined, model: undefined }],
       [],
     ],
-    ["dated response", [a, answer("a", { responseModel: "a-20261220" })], []],
+    ["next turn after Stop", [next, stopped, ...later], change("later")],
+    ["reset", [nativeMessage("system", "Reset", 3, { kind: "reset" }), next, reply], []],
     [
-      "old notice",
+      "heartbeat model is not the preceding reply model",
+      [{ ...answer("heartbeat", 4, "b"), __openclaw: { turnBoundary: true } }, next, reply],
+      change("next"),
+    ],
+    [
+      "late media cannot own a reply",
       [
-        a,
+        active[0],
+        nativeMessage("user", "Late image", 4, { lateMedia: true }),
+        answer("active", 5, "b"),
+      ],
+      change("active"),
+    ],
+    ["fallback explains its own route", [next, reply, fallback], []],
+    [
+      "legacy session-model-change row stays hidden after Stop",
+      [
         {
           role: "custom",
           customType: "session-model-change",
-          content: "changed",
-          details: { from: "demo/a", to: "demo/b" },
+          display: true,
+          content: "Model changed from fixture/a to fixture/b.",
+          details: { from: "fixture/a", to: "fixture/b" },
+          timestamp: 4,
+          __openclaw: { id: "legacy-stop" },
         },
-        ask,
-        b,
+        next,
+        stopped,
       ],
-      [change(1)],
+      [],
     ],
-  ] as const)("%s", (name, rows, expected, running?: { runId: string; model?: string }) => {
-    const messages = rows.map((row, i) => ({ ...row, timestamp: i + 1 }));
-    const items = buildCachedChatItems(
-      createProps({
-        messages,
-        runId: running?.runId,
-        runActive: Boolean(running),
-        expectedModel: running?.model,
-      }),
-    );
-    if (name === "steer") {
-      expect(items[4]).toMatchObject({
-        kind: "group",
-        role: "user",
-        messages: [{ message: { content: "next" } }],
-      });
-    }
+    [
+      "legacy session-model-change row does not duplicate a confirmed reply",
+      [
+        {
+          role: "custom",
+          customType: "session-model-change",
+          display: true,
+          content: "Model changed from fixture/a to fixture/b.",
+          details: { from: "fixture/a", to: "fixture/b" },
+          timestamp: 4,
+          __openclaw: { id: "legacy-ok" },
+        },
+        next,
+        reply,
+      ],
+      change("next"),
+    ],
+  ] as const)("%s", (_, tail, expected) => {
+    resetChatThreadState();
+    const items = render(sanitizeChatHistoryMessages([...first, ...tail]), []);
     expect(
-      items.flatMap((item, index) =>
-        (item.kind === "notice" && item.modelChange) || (item.kind === "divider" && item.fallback)
-          ? [[index, item.label, item.description]]
-          : [],
-      ),
+      items.flatMap((item, index) => {
+        if (item.kind !== "notice" || !item.modelChange) {
+          return [];
+        }
+        const following = items[index + 1];
+        const prompt = following?.kind === "group" ? following.messages[0]?.message : undefined;
+        return [
+          {
+            ...item.modelChange,
+            prompt: (prompt as { content?: unknown } | undefined)?.content,
+          },
+        ];
+      }),
     ).toEqual(expected);
+  });
+
+  it("keeps live-aborted and handoff-bearing interrupted rows from confirming a switch", () => {
+    const modelChanges = (messages: unknown[]) => {
+      resetChatThreadState();
+      const items = render(messages, []);
+      return items.flatMap((item, index) => {
+        if (item.kind !== "notice" || !item.modelChange) {
+          return [];
+        }
+        const following = items[index + 1];
+        const prompt = following?.kind === "group" ? following.messages[0]?.message : undefined;
+        return [
+          {
+            ...item.modelChange,
+            icon: item.icon,
+            prompt: (prompt as { content?: unknown } | undefined)?.content,
+          },
+        ];
+      });
+    };
+    const liveAborted = rememberLiveTerminalRun(
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Partial" }],
+        timestamp: 6,
+        provider: "fixture",
+        model: "b",
+        __openclaw: { id: "next:live-aborted" },
+      },
+      "next",
+      "aborted",
+    );
+    expect(modelChanges([...first, next, liveAborted, ...later])).toEqual([
+      { from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "later" },
+    ]);
+
+    const liveAbortedHandoff = rememberLiveTerminalRun(
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Partial" }],
+        timestamp: 6,
+        provider: "fixture",
+        model: "b",
+        __openclaw: {
+          id: "next:live-handoff",
+          runId: "next",
+          contextHandoff: { previousModel: "fixture/a", omitted: 9 },
+        },
+      },
+      "next",
+      "aborted",
+    );
+    expect(modelChanges([...first, next, liveAbortedHandoff, ...later])).toEqual([
+      { from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "later" },
+    ]);
+
+    const savedAbortedHandoff = {
+      ...reply,
+      openclawAbort: { aborted: true, runId: "next" },
+      __openclaw: {
+        id: "next:saved-handoff",
+        runId: "next",
+        contextHandoff: { previousModel: "fixture/a", omitted: 9 },
+      },
+    };
+    expect(
+      modelChanges(sanitizeChatHistoryMessages([...first, next, savedAbortedHandoff, ...later])),
+    ).toEqual([{ from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "later" }]);
+
+    const trailingLiveAborted = rememberLiveTerminalRun(
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Partial" }],
+        timestamp: 7,
+        provider: "fixture",
+        model: "b",
+        __openclaw: { id: "next:trailing-aborted" },
+      },
+      "next",
+      "aborted",
+    );
+    expect(
+      modelChanges([
+        ...first,
+        next,
+        { ...reply, stopReason: "toolUse" },
+        trailingLiveAborted,
+        ...later,
+      ]),
+    ).toEqual([{ from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "next" }]);
+  });
+
+  it("drops a legacy session-model-change row even when details are missing", () => {
+    resetChatThreadState();
+    const legacy = {
+      role: "custom",
+      customType: "session-model-change",
+      display: true,
+      content: "Model changed from fixture/a to fixture/b.",
+      timestamp: 4,
+      __openclaw: { id: "legacy-raw" },
+    };
+    expect(
+      render(sanitizeChatHistoryMessages([...first, legacy]), []).some(
+        (item) => item.kind === "notice",
+      ),
+    ).toBe(false);
   });
 });

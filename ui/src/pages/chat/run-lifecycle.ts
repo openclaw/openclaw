@@ -577,12 +577,6 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
   if (options.outcome && runId) {
     retireToolStreamLiveState(host, runId);
   }
-  if (
-    (options.outcome || options.clearLocalRun) &&
-    (!runId || host.chatExpectedModel?.runId === runId)
-  ) {
-    host.chatExpectedModel = undefined;
-  }
   if (options.clearLocalRun) {
     host.chatStream = null;
     host.chatStreamStartedAt = null;

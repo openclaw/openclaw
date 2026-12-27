@@ -104,12 +104,11 @@ it.each(["durable", "memory"])(
         withoutHostSql(() =>
           commitReplySessionInitialization({ ...scope, activeSessionKey: sessionKey, ...params }),
         );
-      const legacyEntry = {
+      await replaceSessionEntry(scope, {
         ...loadSessionEntry(scope)!,
         lastSubmittedModel: { model: "fixture", provider: "synthetic" },
         lastHeartbeatSentAt: 11,
-      };
-      await replaceSessionEntry(scope, legacyEntry);
+      });
       const committed = await commit({
         expectedRevision: snapshot.revision,
         sessionEntry: persistedCurrent,

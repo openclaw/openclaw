@@ -4,10 +4,12 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
+import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionTranscriptTurnLifecyclePatch } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
@@ -19,7 +21,10 @@ import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import { isVisibleUserInput } from "../../sessions/session-self-snooze.js";
-import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
+import type {
+  UserTurnInput,
+  PersistedUserTurnMessage,
+} from "../../sessions/user-turn-input.types.js";
 import {
   bindDeferredUserTurnAdmission,
   buildRunUserTurnIdempotencyKey,
@@ -89,6 +94,21 @@ export function createGatewayChatUserTurnController(params: {
 }): GatewayChatUserTurnController {
   const { admission, request, session, recordingRevision } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
+  const entry = session.entry;
+  const originProvider = entry?.modelOverrideFallbackOriginProvider;
+  const originModel = entry?.modelOverrideFallbackOriginModel;
+  const fallbackOrigin =
+    originProvider && originModel && hasSessionActiveAutoModelFallback(entry)
+      ? { provider: originProvider, model: originModel }
+      : undefined;
+  const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
+  const previousModel = resolveSessionSubmittedModelRef(entry);
+  const modelSelection = {
+    ...(selectedModel ? { provider: selectedModel.provider, model: selectedModel.model } : {}),
+    ...(previousModel
+      ? { previous: { provider: previousModel.provider, model: previousModel.model } }
+      : {}),
+  };
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const sender = request.goalContinuation
     ? undefined
@@ -271,6 +291,7 @@ export function createGatewayChatUserTurnController(params: {
         if (params.commandTranscriptInput?.text === undefined && params.commandTranscriptInput) {
           return null;
         }
+        const userMessage: PersistedUserTurnMessage = next;
         const metadata = { ...asOptionalRecord(Reflect.get(next, "__openclaw")) };
         delete metadata.activeSteer;
         delete metadata.chatRequestIdentity;
@@ -284,6 +305,12 @@ export function createGatewayChatUserTurnController(params: {
         if (isMemoryScribeSelection(scribe)) {
           metadata.knowledgeMemorySources = [...scribe.sources];
         }
+        const visibleHumanInput =
+          !params.client?.internal?.syntheticClient &&
+          !contextFreeCommand &&
+          userMessage.display !== false &&
+          userMessage.excludeFromContext !== true &&
+          (!userMessage.provenance || userMessage.provenance.kind === "external_user");
         return {
           ...next,
           ...(params.commandTranscriptInput
@@ -340,6 +367,7 @@ export function createGatewayChatUserTurnController(params: {
                   },
                 }
               : {}),
+            ...(visibleHumanInput ? { modelSelection } : {}),
             ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
           },
         };

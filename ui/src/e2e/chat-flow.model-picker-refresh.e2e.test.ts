@@ -53,7 +53,7 @@ function roster<Row extends object, Defaults extends object>(
 }
 
 suite.define(() => {
-  it("confirms remote model changes and records the submitted selection on reload", async () => {
+  it("confirms remote model changes and shows the model that answered after reload", async () => {
     const page = await newChatPage(suite, {
       ...createControlUiE2eContextOptions(),
       hasTouch: true,
@@ -61,7 +61,14 @@ suite.define(() => {
     const session = sessionInfo("model-target-proof", "demo-a");
     const history = [
       { role: "user", content: "Plan a small herb garden.", timestamp: 1 },
-      { role: "assistant", content: "Start with basil, mint, and parsley.", timestamp: 2 },
+      {
+        role: "assistant",
+        content: "Start with basil, mint, and parsley.",
+        timestamp: 2,
+        provider: "openai",
+        model: "demo-a",
+        stopReason: "stop",
+      },
     ];
     const gateway = await installMockGateway(page, {
       sessionKey: session.key,
@@ -127,28 +134,31 @@ suite.define(() => {
     });
     await composer.press("Enter");
     const send = await gateway.waitForRequest("chat.send");
+    const runId = requireRecord(send.params).idempotencyKey;
     const sent = {
       role: "user",
       content: "Suggest a watering schedule.",
       timestamp: 3,
-      __openclaw: {
-        id: "model-input",
-        seq: 3,
-        modelSelection: {
-          provider: "openai",
-          model: "demo-b",
-          previous: { provider: "openai", model: "demo-a" },
-        },
-      },
+      __openclaw: { id: "model-input", seq: 3, runId },
+    };
+    const answer = {
+      role: "assistant",
+      content: "Water every morning.",
+      timestamp: 4,
+      provider: "openai",
+      model: "demo-b",
+      stopReason: "stop",
+      __openclaw: { id: "model-answer", seq: 4, runId },
     };
     await gateway.setMethodResponse("chat.history", {
-      messages: sanitizeChatHistoryMessages([...history, sent]),
+      messages: sanitizeChatHistoryMessages([...history, sent, answer]),
       sessionId: session.sessionId,
     });
     await gateway.emitGatewayEvent("chat", {
       sessionKey: session.key,
-      runId: requireRecord(send.params).idempotencyKey,
+      runId,
       state: "final",
+      message: answer,
     });
     await gateway.emitGatewayEvent("sessions.changed", {
       sessionKey: session.key,
