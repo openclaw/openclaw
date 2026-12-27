@@ -994,22 +994,13 @@ test.each([
               {
                 role: "assistant",
                 content: "Delivered answer",
-                provider: "openclaw",
-                api: "openclaw-transcript",
-                model: "delivery-mirror",
-                openclawDeliveryMirror: {
-                  kind: "message-tool-source-reply",
-                  final: true,
-                  sourceTurnId: "reply",
-                },
+                quickChatSourceReply: true,
               },
             ]
           : []),
         {
           ...snapshot,
-          provider: "openclaw",
-          api: sourceStop ? "openclaw-transcript" : "openai-responses",
-          model: sourceStop ? "delivery-mirror" : "gateway-injected",
+          quickChatSourceReply: sourceStop,
           openclawAbort: { aborted: true, runId: "reply" },
         },
       ]

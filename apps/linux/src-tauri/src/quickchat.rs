@@ -1108,7 +1108,10 @@ fn reply_recovery_candidate(
         let content = history_reply_content(message);
         if failed || content != HistoryReplyContent::None {
             has_displayable |= content == HistoryReplyContent::Displayable;
-            recovered.push((*message).clone());
+            let mut recovered_message = (*message).clone();
+            recovered_message["quickChatSourceReply"] =
+                Value::Bool(is_source_reply_history_message(message, key));
+            recovered.push(recovered_message);
         }
     }
     if recovered.last().is_some_and(|message| {
@@ -2327,7 +2330,7 @@ mod tests {
             ("stopped", json!({"status":"error","stopReason":"stop"})),
             (
                 "source-error",
-                json!({"status":"error","error":"The task failed."}),
+                json!({"status":"error","error":"The provider connection closed."}),
             ),
             (
                 "source-stopped",
@@ -2465,7 +2468,7 @@ mod tests {
                     assert_eq!(messages[0]["content"], "Saved source answer");
                     assert_eq!(
                         messages[1]["openclawRunError"]["summary"],
-                        "The task failed."
+                        "The provider connection closed."
                     );
                 }
                 "stopped" => {
@@ -3467,7 +3470,7 @@ mod tests {
             reply.send(Ok(json!({
                 "runId": key,
                 "status": if case == "message-tool-error" { "error" } else { "ok" },
-                "error": "The task failed.",
+                "error": "The provider connection closed.",
                 "terminalReply": if case == "message-tool-silent-terminal" {
                     json!({"disposition": "silent"})
                 } else {
@@ -3522,6 +3525,11 @@ mod tests {
                 "{case}"
             );
             assert_eq!(recovered[0]["content"], "Commentary", "{case}");
+            assert_eq!(
+                recovered[1]["quickChatSourceReply"],
+                case.starts_with("message-tool"),
+                "{case}"
+            );
             let content = &recovered[1]["content"];
             let expected = if case.starts_with("message-tool") {
                 format!("{}End of saved answer", "Full answer. ".repeat(400))
@@ -3536,7 +3544,7 @@ mod tests {
             if case == "message-tool-error" {
                 assert_eq!(
                     recovered[2]["openclawRunError"]["summary"],
-                    "The task failed."
+                    "The provider connection closed."
                 );
             }
         } else {
