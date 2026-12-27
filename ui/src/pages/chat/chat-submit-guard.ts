@@ -19,7 +19,7 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 const submissionActionIds = new WeakMap<Event, string>();
 type PendingAdmission = {
   key: string;
-  signatures: ReadonlySet<string>;
+  signatures: Set<string>;
   isCurrent(): boolean;
 };
 const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
@@ -27,6 +27,7 @@ const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
 export type ChatSubmitGuard = {
   reservation?: ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>;
   releaseAdmission(): void;
+  preserveComposerAttachments(target: ChatHost): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
 };
 
@@ -166,6 +167,15 @@ export async function withChatSubmitGuard<T>(
     return await run({
       reservation,
       releaseAdmission,
+      preserveComposerAttachments: (target) => {
+        for (const claim of pendingAdmissions.get(target) ?? []) {
+          if (claim !== admission && claim.isCurrent()) {
+            for (const signature of admission.signatures) {
+              claim.signatures.delete(signature);
+            }
+          }
+        }
+      },
       canRetireAttachment: (attachment) => {
         const signature = chatAttachmentDraftSignature("", [attachment]);
         return (

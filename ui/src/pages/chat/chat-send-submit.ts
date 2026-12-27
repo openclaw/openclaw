@@ -59,6 +59,7 @@ import {
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
+  composerMatchesSubmittedDraft,
   type ChatComposerRetention,
   restoreWaitingChatComposer,
   settleChatCommandComposer,
@@ -732,21 +733,26 @@ async function submitChat(
           host.isSubmitPanePresented?.() !== false &&
           host.canRestoreComposer?.() !== false));
     const earlier = reservation?.earlier;
-    const clear = () => ({
-      ...(foreground()
-        ? clearComposer(
-            rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
-            Boolean(replyTarget),
-          )
-        : {}),
-      previousGoalDraftMode,
-    });
+    let composer: ReturnType<typeof captureChatCommandComposerRecovery> | undefined;
+    const clear = () => {
+      const snapshot = {
+        ...(foreground() &&
+        (!reservation?.ordered || host.chatGoalDraftMode === previousGoalDraftMode)
+          ? clearComposer(
+              rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+              Boolean(replyTarget),
+            )
+          : {}),
+        previousGoalDraftMode,
+      };
+      if (reservation?.ordered && snapshot.previousDraft !== undefined) {
+        composer = captureChatCommandComposerRecovery(host, admission.scope, snapshot);
+      }
+      return snapshot;
+    };
     const payload = attachments ? await prepareOutboxPayload(host, queued) : undefined;
     let recovery =
       earlier && !reservation?.cancelled && payload?.status !== "failed" ? clear() : undefined;
-    const composer =
-      recovery && captureChatCommandComposerRecovery(host, admission.scope, recovery);
-    const needsFailureRecovery = () => Boolean(earlier || (reservation?.ordered && !foreground()));
     const failWaiting = (error: string) => {
       if (reservation?.cancelled) {
         return false;
@@ -756,7 +762,23 @@ async function submitChat(
         recordHistory();
         setChatError(host, error);
       }
-      if (current && composer && restoreWaitingChatComposer(host, composer)) {
+      const composerWithInput =
+        current &&
+        (composer
+          ? restoreWaitingChatComposer(host, composer)
+          : foreground() &&
+            fromComposer &&
+            host.chatGoalDraftMode === previousGoalDraftMode &&
+            composerMatchesSubmittedDraft(
+              host,
+              previousDraft,
+              attachmentsToSend,
+              previousMentions,
+              previousReplyTarget,
+            ) &&
+            host);
+      if (composerWithInput) {
+        guard.preserveComposerAttachments(composerWithInput);
         retireOutboxPayload(queued);
         owner.change(host, queued.id);
       } else {
@@ -818,7 +840,7 @@ async function submitChat(
         if (reservation?.cancelled) {
           return false;
         }
-        if (needsFailureRecovery()) {
+        if (reservation?.ordered) {
           return failWaiting((canAdmit && error) || t("chat.sendErrors.sendFailed"));
         }
         if (error && canAdmit && foreground()) {
@@ -895,7 +917,7 @@ async function submitChat(
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
       const error = formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit));
-      if (admissionResult !== "unverified" && needsFailureRecovery()) {
+      if (admissionResult !== "unverified" && reservation?.ordered) {
         return failWaiting(error);
       }
       if (admissionResult !== "unverified") {

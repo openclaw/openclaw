@@ -59,6 +59,38 @@ function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAtt
       : retention === "references" && Boolean(attachment.workContext);
 }
 
+export function composerMatchesSubmittedDraft(
+  host: ChatHost,
+  submittedDraft: string,
+  submittedAttachments: ChatAttachment[],
+  submittedMentions: readonly HumanMention[] | undefined,
+  submittedReplyTarget: ChatReplyTarget | null | undefined,
+) {
+  return (
+    chatAttachmentDraftSignature(
+      host.chatMessage,
+      host.chatAttachments,
+      undefined,
+      host.chatMentions,
+      host.chatReplyTarget,
+    ) ===
+      chatAttachmentDraftSignature(
+        submittedDraft,
+        submittedAttachments,
+        undefined,
+        submittedMentions,
+        submittedReplyTarget,
+      ) &&
+    host.chatAttachments.every((attachment, index) => {
+      const submitted = submittedAttachments[index]!;
+      return (
+        attachment.workContext === submitted.workContext &&
+        getChatAttachmentDataUrl(attachment) === getChatAttachmentDataUrl(submitted)
+      );
+    })
+  );
+}
+
 export function clearSubmittedComposerState(
   host: ChatHost,
   submittedDraft: string,
@@ -69,17 +101,10 @@ export function clearSubmittedComposerState(
   sentReplyTarget = false,
 ) {
   if (
-    chatAttachmentDraftSignature(
-      host.chatMessage,
-      host.chatAttachments,
-      undefined,
-      host.chatMentions,
-      host.chatReplyTarget,
-    ) !==
-    chatAttachmentDraftSignature(
+    !composerMatchesSubmittedDraft(
+      host,
       submittedDraft,
       submittedAttachments,
-      undefined,
       submittedMentions,
       submittedReplyTarget,
     )
@@ -353,7 +378,7 @@ export function restoreWaitingChatComposer(host: ChatHost, recovery: ChatCommand
     return false;
   }
   restoreComposer(target, composer);
-  return true;
+  return target;
 }
 
 export function cancelChatDelivery(

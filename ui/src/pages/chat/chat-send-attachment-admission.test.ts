@@ -1284,34 +1284,44 @@ it("retries an account-switched waiting input from its original failed row", asy
   const { pane, state } = await visit(mountPage(original), original);
   await vi.waitFor(() => expect(pane.transcriptReady).toBe(true));
   const draft = waitingDrafts[0]!;
-  const row = expectDefined(
-    state.chatQueue.find((item) => item.text === draft.text.trim()),
-    "original account's waiting input",
-  );
+  const matches = state.chatQueue.filter((item) => item.text === draft.text.trim());
+  expect(matches).toHaveLength(1);
+  const row = expectDefined(matches[0], "original account's waiting input");
   expect(row.sendState).toBe("failed");
-  const rendered = await vi.waitFor(() =>
-    expectDefined(pane.querySelector(`[data-chat-queue-item="${row.id}"]`), "failed queue row"),
-  );
-  expect(rendered.querySelector(".chat-queue__error-text")?.textContent).toBe(
-    "Couldn’t send your message. Try again.",
+  const sendId = expectDefined(row.sendRunId, "original send ID");
+  const failedStatus = () =>
+    pane
+      .querySelector(`[data-message-id="msg:send:${sendId}:0"]`)
+      ?.closest(".chat-group")
+      ?.querySelector<HTMLElement>('.chat-send-status[data-send-state="failed"]');
+  await vi.waitFor(() =>
+    expect(failedStatus()?.title).toBe("Couldn’t send your message. Try again."),
   );
   for (const item of state.chatQueue.filter((candidate) => candidate.id !== row.id)) {
     state.removeQueuedMessage(item.id, "discard");
   }
+  expect(state.chatQueue.map((item) => item.id)).toEqual([row.id]);
   expect(send).not.toHaveBeenCalled();
-  expectDefined(
-    rendered.querySelector<HTMLButtonElement>('button[aria-label="Retry queued message"]'),
-    "Retry",
-  ).click();
-  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const retry = await vi.waitFor(() =>
+    expectDefined(
+      failedStatus()?.querySelector<HTMLButtonElement>("button.chat-send-status__retry"),
+      "Retry",
+    ),
+  );
+  retry.click();
+  await vi.waitFor(() => {
+    expect(send).toHaveBeenCalledOnce();
+    expect(state.chatQueue).toEqual([]);
+  });
   expect(send.mock.calls[0]?.[1]).toMatchObject({
     sessionKey: original,
     message: draft.text.trim(),
     replyToId: draft.reply.sourceMessageId,
     mentions: [{ profileId: "alex", start: 4, end: 9, access: "read" }],
   });
-  await vi.waitFor(() => expect(state.chatQueue).toEqual([]));
   expect(listStoredChatOutboxes(state)).toEqual([]);
+  expect(chatOutboxOwner(state).hasVolatile(state, row.id)).toBe(false);
+  expect(chatOutboxOwner(state).allItems(state)).toEqual([]);
   expect(state.chatMessage).toBe("A newer draft");
 });
 
@@ -1596,3 +1606,103 @@ it("keeps a verified Blob admission when its notification changes recovery owner
   expect(host.chatMessage).toBe("newer input");
   expect(host.request).not.toHaveBeenCalled();
 });
+
+it.each(["first", "waiting"] as const)(
+  "keeps the %s failed attachment in the live composer only, including after its sibling admits",
+  async (failed) => {
+    const { host, dataUrls } = admissionFixture("First caption");
+    const firstWrite = holdPayloadWrite(failed === "first");
+    const secondWrite = holdPayloadWrite(failed === "waiting");
+    const first = handleSendChat(host);
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    const failedCaption = failed === "first" ? "First caption" : "Second caption";
+    const admittedCaption = failed === "first" ? "Second caption" : "First caption";
+    try {
+      await enteredBeforeSettling(firstWrite.entered.promise, first);
+      host.chatMessage = "Second caption";
+      second = handleSendChat(host);
+      await enteredBeforeSettling(secondWrite.entered.promise, second);
+      host.chatMessage = failedCaption;
+      firstWrite.release.resolve();
+      expect(await first).toBe(failed !== "first");
+    } finally {
+      firstWrite.release.resolve();
+      secondWrite.release.resolve();
+      await Promise.all([first, second]);
+    }
+    expect(await second).toBe(failed !== "waiting");
+    expect(host.chatMessage).toBe(failedCaption);
+    expect(host.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(dataUrls);
+    const [admitted] = host.chatQueue;
+    expect(host.chatQueue.map(({ text }) => text)).toEqual([admittedCaption]);
+    const owner = chatOutboxOwner(host);
+    expect(owner.allItems(host).map(({ id }) => id)).toEqual([admitted!.id]);
+    expect(owner.hasVolatile(host, admitted!.id)).toBe(false);
+    await expectPayload(host, admitted, dataUrls);
+  },
+);
+
+it.each(["caption", "reply", "mentions", "file", "goal", "detached"] as const)(
+  "keeps the original failed attachment apart from a matching or displaced draft (%s)",
+  async (change) => {
+    const { text, mentions, reply } = waitingDrafts[0]!;
+    const { host, attachments, dataUrls } = admissionFixture(text, {
+      chatMentions: mentions,
+      chatReplyTarget: reply,
+    });
+    const owner = chatOutboxOwner(host);
+    const gate = holdPayloadWrite(change !== "goal");
+    const first =
+      change === "detached"
+        ? handleSendChat(host, text, {
+            attachmentsOverride: attachments,
+            mentionsOverride: mentions,
+          })
+        : handleSendChat(host);
+    let next: ReturnType<typeof handleSendChat> | undefined;
+    const newerReply = { ...reply, sourceMessageId: "another-message" };
+    const newerMentions = mentions.map((mention) => ({ ...mention, profileId: "another-person" }));
+    const replacement = "data:image/png;base64,YWJj";
+    try {
+      await enteredBeforeSettling(gate.entered.promise, first);
+      next = handleSendChat(host, "Waiting text", { replyTargetOverride: null });
+      if (change === "caption") {
+        host.chatMessage = text.trim();
+      } else if (change === "reply") {
+        host.chatReplyTarget = newerReply;
+      } else if (change === "mentions") {
+        host.chatMentions = newerMentions;
+      } else if (change === "file") {
+        host.chatAttachments = [{ ...attachments[0]!, dataUrl: replacement }, attachments[1]!];
+      } else if (change === "goal") {
+        host.chatGoalDraftMode = { action: "start" };
+        vi.spyOn(owner, "admit").mockReturnValueOnce("storage-failed");
+      }
+    } finally {
+      gate.release.resolve();
+      await Promise.all([first, next]);
+    }
+    expect(await first).toBe(false);
+    expect(await next).toBe(true);
+    expect(host.chatMessage).toBe(change === "caption" ? text.trim() : text);
+    expect(host.chatReplyTarget).toEqual(change === "reply" ? newerReply : reply);
+    expect(host.chatMentions).toEqual(change === "mentions" ? newerMentions : mentions);
+    expect(host.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+      change === "file" ? [replacement, dataUrls[1]] : dataUrls,
+    );
+    if (change === "goal") {
+      expect(host.chatGoalDraftMode).toEqual({ action: "start" });
+    }
+    const failures = owner.allItems(host).filter(({ sendState }) => sendState === "failed");
+    expect(failures).toHaveLength(1);
+    const [row] = failures;
+    expect(host.chatQueue.filter(({ id }) => id === row!.id)).toHaveLength(1);
+    const draft = expectDefined(owner.failedDraft(row!.id), "original failed input");
+    expect(draft).toMatchObject({ draftText: text, mentions, replyTarget: reply });
+    expect(draft.attachments.map(getChatAttachmentDataUrl)).toEqual(dataUrls);
+    expect(
+      listStoredChatOutboxes(host).flatMap(({ queue }) => queue.map((item) => item.text)),
+    ).toEqual(["Waiting text"]);
+    expect(host.request).not.toHaveBeenCalled();
+  },
+);
