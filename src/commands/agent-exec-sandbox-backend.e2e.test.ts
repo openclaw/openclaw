@@ -59,7 +59,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       const record = (value) => fs.appendFileSync(${JSON.stringify(receipt)}, value + "\\n");
       record("activated");
       const unregister = registerSandboxBackend("${id}", {
-        capabilities: api.pluginConfig?.durable ? {} : {runtimeLifetime: "command"},
+        ...(api.pluginConfig?.durable ? {} : { capabilities: {runtimeLifetime: "command"} }),
         ...(api.pluginConfig?.durable ? { reserveRuntimeId() { record("reserved"); return "fixture"; } } : {}),
         factory: async ({cfg}) => {
         record("provisioned " + cfg.workspaceAccess);
@@ -207,7 +207,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       }) => override({ plugins: { entries: { [id]: { config } } } });
       expect(await declined(...pluginConfig({ durable: true }))).toMatchObject({
         status: "error",
-        error: { message: expect.stringContaining("--state-dir") },
+        error: { message: expect.stringMatching(/Update the installed .* plugin.*--state-dir/u) },
       });
       const durableEvents = await fs.readFile(receipt, "utf8");
       expect(durableEvents.slice(events.length)).toBe("activated\nreleased\n");
