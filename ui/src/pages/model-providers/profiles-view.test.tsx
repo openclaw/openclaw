@@ -570,7 +570,7 @@ it.each([
     });
     const { container } = mount(orderedCard(pair), {
       ...props(),
-      accountUsage: { client, agentId: "main", revision: 0 },
+      accountUsage: () => ({ client, agentId: "main", method: "codex.accountUsage", revision: 0 }),
     });
     const waiting = ".model-providers__usage-segment[aria-hidden=true]";
     await waitForSolid(() =>
@@ -631,7 +631,7 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
     ),
     {
       ...props(),
-      accountUsage: { client, agentId: "main", revision: 0 },
+      accountUsage: () => ({ client, agentId: "main", method: "codex.accountUsage", revision: 0 }),
       canSignInAgain: () => true,
       onSignInAgain,
       onRequestLogout,

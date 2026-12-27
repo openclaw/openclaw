@@ -108,12 +108,21 @@
             settingsKey = "openclaw.control.settings.v1:" + scope;
             return JSON.parse(localStorage.getItem(settingsKey));
           }
-          if (selected) {
-            var target = new URL(selected, location.href);
-            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
-          }
-          if (!s) s = readSettings(bootScope);
+          var freshNavigation = false;
+          try {
+            var signals = [
+              window.navigation?.activation?.navigationType,
+              performance.getEntriesByType?.("navigation")?.[0]?.type,
+              performance.navigation?.type,
+            ].filter((type) => type !== undefined);
+            freshNavigation =
+              !new URLSearchParams(location.search).has("openclaw_mount_recovery") &&
+              signals.length > 0 &&
+              signals.every((type) => ["push", "replace", "navigate", 0].includes(type));
+          } catch (e) {}
+          if (!freshNavigation) root.toggleAttribute("data-openclaw-boot-reload", true);
           if (
+            !freshNavigation &&
             bootRoute === "chat" &&
             (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
               localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
@@ -128,6 +137,11 @@
             }
             requestAnimationFrame(expireWarmFrame);
           }
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s) s = readSettings(bootScope);
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }

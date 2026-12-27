@@ -51,7 +51,7 @@ Some releases add tables or columns without a version bump. Older builds at the 
 | Saved conversation routes                           | An update by the older build discards the saved route context                                                                                                                                             |
 | Web push in OpenClaw ID v2 browsers                 | Not delivered by older builds                                                                                                                                                                             |
 | Control UI reactions and Goal controls              | Unavailable until you upgrade again                                                                                                                                                                       |
-| Chats stored with `session.transcriptStorage: "v2"` | Builds older than agent schema 49 refuse the database from the first time it is opened with this setting, even after you switch back to `v1`. To downgrade, restore a backup from before you turned it on |
+| Chats stored with `session.transcriptStorage: "v2"` | Builds older than agent schema 50 refuse the database from the first time it is opened with this setting, even after you switch back to `v1`. To downgrade, restore a backup from before you turned it on |
 
 The first start after an upgrade can also build new indexes, which takes time and temporary disk space.
 

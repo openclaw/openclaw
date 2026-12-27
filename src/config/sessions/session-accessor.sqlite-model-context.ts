@@ -19,7 +19,6 @@ import {
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import {
-  executeSqliteQueryTakeFirstSync,
   executeSqliteQuerySync,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,

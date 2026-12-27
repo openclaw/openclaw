@@ -825,6 +825,7 @@ it.each<{
   rewritten?: boolean;
   events: Record<string, unknown>[];
   copied: string[];
+  helperKeeps?: string[];
 }>([
   {
     name: "a compaction that kept an old system prompt first",
@@ -873,6 +874,7 @@ it.each<{
       ...turn("later"),
     ],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+    helperKeeps: ["unselected"],
   },
   {
     name: "the last completed reply when the active turn has compacted",
@@ -946,7 +948,7 @@ it.each<{
   },
 ])(
   "copies only the model context for $name",
-  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied }) => {
+  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied, helperKeeps = [] }) => {
     const { root, storePath } = await createStore();
     const sessionId = "parent-context";
     const parent: Record<string, unknown>[] = [header(sessionId, root)];
@@ -989,7 +991,7 @@ it.each<{
     expect(side.context).toEqual(full.context);
     if (!forkFrom) {
       const helper = await forkHelperContext(storePath, sessionId);
-      expect(helper.ids).toEqual(side.ids);
+      expect(helper.ids).toEqual([...carried, ...helperKeeps, ...copied]);
       expect(helper.leaf).toBe(full.leaf);
       expect(helper.context).toEqual(full.context);
     }
