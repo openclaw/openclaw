@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
 import type {
   McpAuthLoginLinkResult,
   McpAuthStatusResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { getOrCreateSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { resolveMcpConnectSurface } from "../agents/agent-bundle-mcp-operator-connect.js";
+import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
 import { startOperatorMcpOAuthLink } from "../agents/mcp-oauth-link.js";
 import {
   clearMcpOAuthCredentials,
@@ -11,7 +15,16 @@ import {
   resolveMcpOAuthAccessToken,
 } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { getRuntimeConfigSnapshot, writeConfigFile } from "../config/config.js";
+import { resolveStateDir } from "../config/paths.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
+import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import { getCurrentPluginMetadataSnapshotState } from "../plugins/current-plugin-metadata-state.js";
+import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
+import { projectPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { prepareSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { mcpOAuthMetadata } from "./server.mcp-auth-login.forced-effects.test-support.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
@@ -79,8 +92,7 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
-  it("refuses a link that was issued before the operator disabled the server", async () => {
-    await clearMcpOAuthCredentials(identity());
+  async function startLink() {
     const started = await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", {
       serverName: "docs",
     });
@@ -88,18 +100,21 @@ describe("registered mcp.authLogin shared links", () => {
     if (link.status !== "redirect") {
       throw new Error("Expected a sign-in link");
     }
-    const authorization = new URL(link.authorizationUrl);
-    suite.expectedChallenge = expectDefined(
-      authorization.searchParams.get("code_challenge"),
-      "PKCE challenge",
-    );
-    const redirect = new URL(link.redirectUrl);
-    redirect.searchParams.set(
-      "state",
-      expectDefined(authorization.searchParams.get("state"), "OAuth state"),
-    );
+    return approvedRedirect(link.authorizationUrl);
+  }
+
+  function approvedRedirect(authorizationUrl: string) {
+    const { searchParams } = new URL(authorizationUrl);
+    suite.expectedChallenge = expectDefined(searchParams.get("code_challenge"), "PKCE challenge");
+    const redirect = new URL(expectDefined(searchParams.get("redirect_uri"), "redirect URL"));
+    redirect.searchParams.set("state", expectDefined(searchParams.get("state"), "OAuth state"));
     redirect.searchParams.set("code", "fixture-code");
-    const pending = await store();
+    return redirect;
+  }
+
+  it("retires a link that was issued before the operator disabled the server", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const redirect = await startLink();
     const requestCount = suite.requests.length;
     try {
       await suite.configure({ ...suite.config, enabled: false });
@@ -112,15 +127,115 @@ describe("registered mcp.authLogin shared links", () => {
       });
       expect(pasted.error?.message).toContain("has no shared OAuth sign-in");
       expect(suite.requests).toHaveLength(requestCount);
-      expect(await store()).toEqual(pending);
+      suite.expectPendingCleared(await store());
 
       await suite.configure();
-      expect((await fetch(redirect)).status).toBe(200);
+      expect((await fetch(redirect)).status).toBe(404);
+      const renewed = await startLink();
+      expect(renewed.searchParams.get("state")).not.toBe(redirect.searchParams.get("state"));
+      expect((await fetch(renewed)).status).toBe(200);
     } finally {
       await suite.configure();
       await clearMcpOAuthCredentials(identity());
     }
   });
+
+  it.each(["browser", "settings", "chat"] as const)(
+    "completes a plugin server without a config entry only while its plugin is on: %s",
+    async (path) => {
+      const previous = getCurrentPluginMetadataSnapshotState();
+      const metadata = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "docs-plugin",
+            configSchema: { type: "object", properties: {} },
+            mcpServers: { docs: suite.config },
+          },
+        ],
+      });
+      const selectedMetadata = projectPluginMetadataSnapshot(metadata, ["another-plugin"]);
+      const settings = (enabled: boolean): OpenClawConfig => ({
+        gateway: { port: gateway.port, reload: { mode: "off" } },
+        plugins: { entries: { "docs-plugin": { enabled } } },
+      });
+      const cfg = settings(true);
+      const runtime = await getOrCreateSessionMcpRuntime({
+        sessionId: randomUUID(),
+        workspaceDir: resolveStateDir(),
+        cfg,
+        manifestRegistry: metadata.manifestRegistry,
+      });
+      const chatTool = async () => {
+        const surface = await resolveMcpConnectSurface(runtime, await runtime.getCatalog(), {
+          cfg: expectDefined(getRuntimeConfigSnapshot() ?? undefined, "runtime config"),
+          metadata: selectedMetadata,
+          senderIsOwner: true,
+          chatType: "direct",
+        });
+        return expectDefined(surface.createExecute("docs"), "owner sign-in tool");
+      };
+      const start = async () => {
+        if (path !== "chat") {
+          return await startLink();
+        }
+        const link = readMcpConnectAction(await (await chatTool())("sign-in", {}));
+        return approvedRedirect(expectDefined(link, "sign-in button").authorizationUrl);
+      };
+      const finish = async (redirect: URL) => {
+        if (path === "browser") {
+          return (await fetch(redirect)).status === 200;
+        }
+        if (path === "settings") {
+          const result = await rpcReq<{ status: string }>(owner, "mcp.authLogin", {
+            serverName: "docs",
+            callbackUrl: redirect.href,
+          });
+          expect(result.ok, JSON.stringify(result.error)).toBe(true);
+          return result.payload?.status === "authorized";
+        }
+        const paste = await chatTool();
+        const result = await withPluginRuntimeGenerationScope(
+          { metadataSnapshot: selectedMetadata },
+          () => paste("paste", { callbackUrl: redirect.href }),
+        );
+        return !JSON.stringify(result).includes("expired");
+      };
+      await clearMcpOAuthCredentials(identity());
+      try {
+        await writeConfigFile(cfg);
+        setGatewayPluginMetadataSnapshot(metadata, {
+          config: cfg,
+          workspaceDir: runtime.workspaceDir,
+        });
+        const withdrawn = await start();
+        suite.effects.endpoint = async (request) => {
+          if (request.url === "/token") {
+            await writeConfigFile(settings(false));
+          }
+          return false;
+        };
+        expect(await finish(withdrawn)).toBe(false);
+        const refused = await store();
+        expect(refused.tokens).toBeUndefined();
+        suite.expectPendingCleared(refused);
+
+        suite.effects.endpoint = undefined;
+        await writeConfigFile(cfg);
+        expect(await finish(await start())).toBe(true);
+        expect((await store()).tokens?.access_token).toBe("fixture-access");
+      } finally {
+        suite.effects.endpoint = undefined;
+        await runtime.dispose();
+        if (previous.owner === "gateway") {
+          setGatewayPluginMetadataSnapshot(previous.snapshot);
+        } else {
+          setCurrentPluginMetadataSnapshot(previous.snapshot);
+        }
+        await suite.configure();
+        await clearMcpOAuthCredentials(identity());
+      }
+    },
+  );
 
   it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
     const expiresAt = Date.now() + 600_000;

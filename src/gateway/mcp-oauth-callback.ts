@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionMcpOAuthTransport } from "../agents/mcp-oauth-client-secret.js";
 import {
+  type McpOAuthIdentity,
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
@@ -13,7 +14,7 @@ import {
 } from "../agents/mcp-oauth-session-admission.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { findMcpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
-import { completeOAuthCallback } from "../agents/mcp-oauth.js";
+import { cancelMcpOAuthAuthorization, completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -133,7 +134,7 @@ export async function handleMcpOAuthCallback(
       config: params.config,
       metadata,
       serverName,
-      serverEnabled: params.config.mcp?.servers?.[serverName]?.enabled === false ? true : undefined,
+      serverEnabled: true,
     });
     return connection ? [{ serverName, resolved: connection.config }] : [];
   });
@@ -171,33 +172,41 @@ export async function handleMcpOAuthCallback(
         )
       : undefined;
   const configuredServer = requesterServer ?? sharedServer;
-  const readConfig = createRuntimeConfigReader(params.config);
-  const session = pending && readMcpOAuthAttemptSession(pending);
-  const isAdmitted = () =>
-    !sharedServer || isMcpOAuthAttemptAdmitted(readConfig(), sharedServer.serverName, session);
-  if (!configuredServer || !isAdmitted()) {
+  if (!configuredServer) {
     respondHtml(res, 404, EXPIRED_HTML);
     return true;
   }
-  if (url.searchParams.has("error")) {
-    respondHtml(res, 400, RETRY_HTML);
-    return true;
-  }
+  const identity: McpOAuthIdentity = {
+    storeKey,
+    principal: requesterServer ? "requester" : "operator",
+    serverName: configuredServer.serverName,
+    serverUrl: configuredServer.resolved.url,
+  };
+  const readConfig = createRuntimeConfigReader(params.config);
+  const session = pending && readMcpOAuthAttemptSession(pending);
+  const isAdmitted = () =>
+    !sharedServer ||
+    isMcpOAuthAttemptAdmitted({
+      config: readConfig(),
+      metadata: getGatewayPluginMetadataSnapshot(),
+      serverName: sharedServer.serverName,
+      storeKey,
+      session,
+    });
   const code = url.searchParams.get("code")?.trim();
-  if (!code || url.searchParams.getAll("iss").length > 1) {
-    respondHtml(res, 400, RETRY_HTML);
-    return true;
-  }
-
   const iss = url.searchParams.get("iss");
   try {
+    if (url.searchParams.has("error") || !code || url.searchParams.getAll("iss").length > 1) {
+      if (isAdmitted()) {
+        respondHtml(res, 400, RETRY_HTML);
+      } else {
+        await cancelMcpOAuthAuthorization(identity, state);
+        respondHtml(res, 404, EXPIRED_HTML);
+      }
+      return true;
+    }
     const result = await completeOAuthCallback(
-      {
-        storeKey,
-        principal: requesterServer ? "requester" : "operator",
-        serverName: configuredServer.serverName,
-        serverUrl: configuredServer.resolved.url,
-      },
+      identity,
       sharedServer
         ? {
             resolveConfig: () =>

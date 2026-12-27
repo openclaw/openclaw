@@ -2,7 +2,9 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runOutsidePluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveOperatorMcpOAuthConfig } from "../plugins/mcp-auth-status.js";
+import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
@@ -98,7 +100,20 @@ async function createOperatorMcpConnect(
           if (typeof callbackUrl !== "string") {
             throw new Error("callbackUrl is required");
           }
-          const status = await completeOperatorMcpOAuthLink({ ...link, callbackUrl }, connection);
+          const metadata =
+            context.metadata && context.metadata.pluginIds === undefined
+              ? context.metadata
+              : await runOutsidePluginMetadataSnapshotScope(() =>
+                  resolvePluginMetadataSnapshotAsync({
+                    config: context.cfg,
+                    workspaceDir: runtime.workspaceDir,
+                    allowWorkspaceScopedCurrent: true,
+                  }),
+                );
+          const status = await completeOperatorMcpOAuthLink(
+            { ...link, metadata, callbackUrl },
+            connection,
+          );
           if (status === "expired") {
             return {
               content: [

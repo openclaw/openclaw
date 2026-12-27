@@ -168,16 +168,19 @@ export async function completeOperatorMcpOAuthLink(
     }
     const readConfig = createRuntimeConfigReader(params.cfg);
     const session = readMcpOAuthAttemptSession(stored);
-    const isAdmitted = () => isMcpOAuthAttemptAdmitted(readConfig(), params.serverName, session);
-    if (!isAdmitted()) {
-      return "expired";
-    }
     const iss = callback.searchParams.get("iss");
     return await completeOAuthCallback(
       identity,
       {
         resolveConfig: () => resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
-        isAdmitted,
+        isAdmitted: () =>
+          isMcpOAuthAttemptAdmitted({
+            config: readConfig(),
+            metadata: params.metadata,
+            serverName: params.serverName,
+            storeKey: identity.storeKey,
+            session,
+          }),
       },
       {
         code,

@@ -2,7 +2,10 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
+import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { readMcpOAuthAuthorizationState } from "./mcp-oauth-authorization-facts.js";
+import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthSession, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export function resolveMcpOAuthSession(
@@ -22,20 +25,35 @@ export function readMcpOAuthAttemptSession(
     : undefined;
 }
 
-export function isMcpOAuthAttemptAdmitted(
-  cfg: OpenClawConfig,
-  serverName: string,
-  session: McpOAuthSession | undefined,
-): boolean {
-  if (cfg.mcp?.servers?.[serverName]?.enabled !== false) {
+export function isMcpOAuthAttemptAdmitted(params: {
+  config: OpenClawConfig;
+  metadata?: PluginMetadataSnapshot;
+  serverName: string;
+  storeKey: string;
+  session?: McpOAuthSession;
+}): boolean {
+  const { config, metadata, serverName, session } = params;
+  const isCurrentServer = (serverEnabled?: boolean) => {
+    const connection = resolveOperatorMcpOAuthConnection({
+      config,
+      metadata,
+      serverName,
+      serverEnabled,
+    });
+    return (
+      connection !== undefined &&
+      operatorMcpOAuthIdentity(serverName, connection.config.url).storeKey === params.storeKey
+    );
+  };
+  if (isCurrentServer()) {
     return true;
   }
-  if (!session) {
+  if (!session || !isCurrentServer(true)) {
     return false;
   }
   const overrides = loadExactSessionEntryReadOnly({
     ...session,
-    storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: session.agentId }),
+    storePath: resolveSessionStorePathCore(config.session?.store, { agentId: session.agentId }),
     clone: false,
   })?.entry.toolOverrides?.mcpServers;
   return Boolean(

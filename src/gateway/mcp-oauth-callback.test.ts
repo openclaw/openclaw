@@ -10,13 +10,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
 
 const mocks = vi.hoisted(() => ({
+  cancel: vi.fn(),
   complete: vi.fn(),
   readPending: vi.fn(),
   readStore: vi.fn(),
   context: { admission: { databasePath: "/synthetic/mcp/state.sqlite" } },
 }));
 
+// mock-isolation: settlement needs the real state store, which this file replaces.
 vi.mock("../agents/mcp-oauth.js", () => ({
+  cancelMcpOAuthAuthorization: mocks.cancel,
   completeOAuthCallback: mocks.complete,
 }));
 vi.mock("../agents/mcp-oauth-store.js", () => ({
@@ -90,11 +93,14 @@ async function dispatch(
   return { handled, response, warn };
 }
 
-function selectCalendarInSession() {
+const disabledCallbackConfig = () =>
+  sharedCallbackConfig({ source: "env", provider: "default", id: "UNUSED" });
+
+function selectCalendarInSession(enabled = true) {
   replaceSessionEntrySync(session, {
     sessionId: "owner-chat",
     updatedAt: Date.now(),
-    toolOverrides: { mcpServers: { calendar: true } },
+    toolOverrides: { mcpServers: { calendar: enabled } },
   });
 }
 
@@ -108,6 +114,7 @@ function expectPage(
 }
 
 beforeEach(() => {
+  mocks.cancel.mockReset().mockResolvedValue(undefined);
   mocks.complete.mockReset().mockResolvedValue("authorized");
   mocks.readPending.mockReset().mockResolvedValue(STORE_KEY);
   mocks.readStore.mockReset().mockResolvedValue({ lastAuthorizationUrl: AUTHORIZATION_URL });
@@ -243,13 +250,50 @@ it.each([undefined, { ...session, state: "an-earlier-attempt" }])(
     selectCalendarInSession();
     mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
     mocks.readStore.mockResolvedValue({ ...SHARED_PENDING, authorizationSession });
+    const exchange = vi.fn();
+    mocks.complete.mockImplementation(
+      async (_identity, settlement: { isAdmitted: () => boolean }) => {
+        if (!settlement.isAdmitted()) {
+          return "expired";
+        }
+        exchange();
+        return "authorized";
+      },
+    );
 
-    const config = sharedCallbackConfig({ source: "env", provider: "default", id: "UNUSED" });
-
-    expectPage(await dispatch(undefined, { config }));
-    expect(mocks.complete).not.toHaveBeenCalled();
+    expectPage(await dispatch(undefined, { config: disabledCallbackConfig() }));
+    expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(exchange).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  { callback: "a provider error", query: "error=access_denied" },
+  { callback: "no code", query: "" },
+  {
+    callback: "two issuers",
+    query: "code=authorization-code&iss=https://a.test&iss=https://b.test",
+  },
+])("retires a refused shared attempt when its callback carries $callback", async ({ query }) => {
+  const path = `/oauth/mcp/callback?${query}&state=state-1234567890`;
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue({
+    ...SHARED_PENDING,
+    authorizationSession: { ...session, state: "state-1234567890" },
+  });
+  selectCalendarInSession();
+
+  expectPage(await dispatch(path, { config: disabledCallbackConfig() }), 400, "didn’t complete");
+  expect(mocks.cancel).not.toHaveBeenCalled();
+
+  selectCalendarInSession(false);
+  expectPage(await dispatch(path, { config: disabledCallbackConfig() }));
+  expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ storeKey: SHARED_STORE_KEY }),
+    "state-1234567890",
+  );
+  expect(mocks.complete).not.toHaveBeenCalled();
+});
 
 it("asks for the app secret when a session's server cannot read it, before using the code", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);

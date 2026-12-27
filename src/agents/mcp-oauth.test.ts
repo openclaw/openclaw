@@ -976,27 +976,34 @@ describe("MCP OAuth provider", () => {
     expect(authMock).not.toHaveBeenCalled();
   });
 
-  itWithHome("does not clear a distinct attempt selected by a stale callback state", async () => {
-    const consumedState = "consumed-state";
-    const currentState = "current-state";
-    const current = {
-      codeVerifier: "current-verifier",
-      lastAuthorizationUrl: `https://auth.example.com/authorize?state=${currentState}`,
-      redirectUrl: "http://127.0.0.1:8989/oauth/callback",
-    };
-    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, current, consumedState);
+  it.each([
+    { caller: "a server without a session check", refused: false },
+    { caller: "a refused shared sign-in", refused: true },
+  ])("does not clear a distinct attempt selected by a stale state: $caller", ({ refused }) =>
+    withTempHome(async () => {
+      const consumedState = "consumed-state";
+      const currentState = "current-state";
+      const current = {
+        codeVerifier: "current-verifier",
+        lastAuthorizationUrl: `https://auth.example.com/authorize?state=${currentState}`,
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+      };
+      seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, current, consumedState);
+      const config = resolvedOAuthConfig(REMOTE_IDENTITY);
 
-    await expect(
-      completeOAuthCallback(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
-        code: "fixture-code",
-        state: consumedState,
-      }),
-    ).resolves.toBe("expired");
+      await expect(
+        completeOAuthCallback(
+          REMOTE_IDENTITY,
+          refused ? { resolveConfig: async () => config, isAdmitted: () => false } : config,
+          { code: "fixture-code", state: consumedState },
+        ),
+      ).resolves.toBe("expired");
 
-    expect(await readPending(consumedState)).toBeUndefined();
-    expect(await readStore()).toEqual(current);
-    expect(authMock).not.toHaveBeenCalled();
-  });
+      expect(await readPending(consumedState)).toBeUndefined();
+      expect(await readStore()).toEqual(current);
+      expect(authMock).not.toHaveBeenCalled();
+    }, "openclaw-mcp-oauth-"),
+  );
 
   itWithHome(
     "refuses pre-registered client credentials on first lookup for a different issuer",
