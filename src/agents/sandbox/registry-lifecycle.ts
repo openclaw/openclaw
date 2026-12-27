@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -7,12 +8,13 @@ import {
   GatewayRetainedWorkScope,
   isAsyncWorkScopeActiveHere,
 } from "../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import type { SandboxContainerEngine } from "./container-engine.js";
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
@@ -27,13 +29,32 @@ type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
 type RuntimeUseTarget =
   | { scopeKey: string; workspaceDir?: string }
   | { scopeKey?: string; workspaceDir: string };
-type RuntimeSlot = { reservations: number; active: number; pruning?: Promise<void> };
+type RuntimeSlot = {
+  reservations: number;
+  active: number;
+  pruning?: Promise<void>;
+  idle?: Deferred;
+};
+type EngineId = SandboxContainerEngine["id"];
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
   const work = new GatewayRetainedWorkScope();
   const slots = new Map<string, RuntimeSlot>();
   const pruneCursor: SandboxPruneCursor = {};
+  let workspaceChecks = new Set<EngineId>();
+  let workspaceInventoryComplete = false;
+  let workspaceSelection = "";
+  let workspaceCheck: Promise<void> | undefined;
+  let workspaceController = new AbortController();
+  let updateCanary = false;
+  const resetWorkspaceChecks = () => {
+    workspaceController.abort();
+    workspaceController = new AbortController();
+    workspaceChecks = new Set();
+    workspaceInventoryComplete = false;
+    workspaceSelection = "";
+  };
   let housekeeping: Promise<void> | undefined;
   let housekeepingRequested = false;
   let lastHousekeepingAtMs = -Infinity;
@@ -80,11 +101,17 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     }
   };
   const owner = {
-    retainGateway() {
+    retainGateway(validation: boolean) {
+      if (!work.hasGateways) {
+        resetWorkspaceChecks();
+      }
+      updateCanary ||= validation;
       const gateway = work.retainGateway();
       const beginClose = () => {
         gateway.beginClose();
         if (work.isClosing) {
+          resetWorkspaceChecks();
+          updateCanary = false;
           stopHousekeepingTimer();
           recurringHousekeeping = undefined;
         }
@@ -102,6 +129,85 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         return Promise.reject(new Error("Sandbox registry admission is closed"));
       }
       return work.scope.track(run);
+    },
+    async prepareWorkspaces(
+      engines: EngineId[],
+      assertCurrent: () => void,
+      signal?: AbortSignal,
+      maintenance = false,
+    ): Promise<boolean> {
+      assertCurrent();
+      if (updateCanary) {
+        if (maintenance) {
+          return false;
+        }
+        throw new Error("Sandbox workspaces are unavailable during update validation");
+      }
+      const selection = JSON.stringify([
+        process.env.DOCKER_HOST,
+        process.env.DOCKER_CONTEXT,
+        process.env.DOCKER_CONFIG,
+        process.env.DOCKER_TLS_VERIFY,
+        process.env.DOCKER_CERT_PATH,
+        process.env.CONTAINER_HOST,
+        process.env.CONTAINER_CONNECTION,
+        process.env.CONTAINER_SSHKEY,
+        process.env.CONTAINERS_CONF,
+        process.env.CONTAINERS_STORAGE_CONF,
+        process.env.XDG_RUNTIME_DIR,
+      ]);
+      if (workspaceSelection !== selection) {
+        resetWorkspaceChecks();
+        workspaceSelection = selection;
+      }
+      while (
+        !workspaceInventoryComplete ||
+        engines.some((engine) => !workspaceChecks.has(engine))
+      ) {
+        if (!workspaceCheck) {
+          const controller = workspaceController;
+          const gatewayOwned = work.hasGateways;
+          const checkSignal =
+            signal && !gatewayOwned
+              ? AbortSignal.any([controller.signal, signal])
+              : controller.signal;
+          const assertCheckCurrent = () => {
+            checkSignal.throwIfAborted();
+            admission.assertCurrent();
+            if (!gatewayOwned) {
+              assertCurrent();
+            }
+          };
+          const check = async () => {
+            const { pendingReleaseTrial } =
+              await import("../../infra/update-release-trial-migration.js");
+            const trial = await pendingReleaseTrial(checkSignal);
+            if (trial) {
+              await racePromiseWithAbortSignal(trial.committed, checkSignal);
+            }
+            assertCheckCurrent();
+            const { retireLegacySharedSandboxes } =
+              await import("./shared-workspace-retirement.js");
+            await retireLegacySharedSandboxes(engines, assertCheckCurrent, checkSignal);
+            assertCheckCurrent();
+            for (const engine of engines) {
+              workspaceChecks.add(engine);
+            }
+            workspaceInventoryComplete = true;
+          };
+          const broker = getSpawnBroker();
+          workspaceCheck = (
+            gatewayOwned
+              ? runInDetachedAsyncContext(() => runWithSpawnBroker(broker, () => owner.run(check)))
+              : owner.run(check)
+          ).finally(() => {
+            workspaceCheck = undefined;
+          });
+        }
+        await racePromiseWithAbortSignal(workspaceCheck, signal);
+        assertCurrent();
+      }
+      return true;
     },
     async acquire(target: RuntimeUseTarget): Promise<Disposable> {
       if (work.isClosing) {
@@ -122,6 +228,10 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           slot.reservations--;
           if (active) {
             slot.active--;
+          }
+          if (!slot.reservations) {
+            slot.idle?.resolve();
+            slot.idle = undefined;
           }
         }
         forgetUnused(selected);
@@ -147,11 +257,24 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     prune(
       target: RuntimeUseTarget,
       run: (assertCurrent: () => void) => Promise<void>,
+      waitForIdle = false,
+      signal?: AbortSignal,
     ): Promise<void> {
+      signal?.throwIfAborted();
       const selected = selectSlots(target);
       if (selected.some(({ slot }) => slot.reservations > 0 || slot.pruning !== undefined)) {
+        const pending = waitForIdle
+          ? selected.flatMap(({ slot }) => [
+              ...(slot.reservations > 0 ? [(slot.idle ??= createDeferredCore()).promise] : []),
+              ...(slot.pruning ? [slot.pruning] : []),
+            ])
+          : [];
         forgetUnused(selected);
-        return Promise.resolve();
+        return pending.length
+          ? racePromiseWithAbortSignal(Promise.all(pending), signal).then(() =>
+              owner.prune(target, run, waitForIdle, signal),
+            )
+          : Promise.resolve();
       }
       const pending = createDeferredCore();
       for (const { slot } of selected) {
@@ -216,6 +339,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     },
   };
   const unregister = registerOpenClawStatePathAsyncResource(admission, async () => {
+    resetWorkspaceChecks();
     stopHousekeepingTimer();
     await work.beginDrainAll();
     if (work.hasGateways) {
@@ -248,16 +372,27 @@ export function withSandboxRegistrySettlement<T>(
   return lifetime(context).run(run);
 }
 
-export function prepareSandboxRegistryClose() {
+export function prepareSandboxRegistryClose(updateCanary = false) {
   const context = captureOpenClawStateWorkerContext();
   const owner = lifetime(context);
-  const gateway = owner.retainGateway();
+  const gateway = owner.retainGateway(updateCanary);
   owner.startHousekeeping(
     async (cursor) =>
       (await import("./prune.js")).runSandboxPrune(() => context.admission.assertCurrent(), cursor),
     (error) => log.error(`Sandbox recovery failed: ${String(error)}`),
   );
   return gateway;
+}
+
+export function prepareSandboxWorkspaceAdmission(
+  engines: EngineId[],
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+  maintenance = false,
+): Promise<boolean> {
+  const context = captureOpenClawStateWorkerContext();
+  context.admission.assertCurrent();
+  return lifetime(context).prepareWorkspaces(engines, assertCurrent, signal, maintenance);
 }
 
 export async function acquireSandboxRuntimeUse(
@@ -279,11 +414,15 @@ export function withSandboxRuntimePrune(
   entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">,
   run: (assertPruneCurrent: () => void) => Promise<void>,
   context = captureOpenClawStateWorkerContext(),
+  waitForIdle = false,
+  signal?: AbortSignal,
 ): Promise<void> {
   context.admission.assertCurrent();
   return lifetime(context).prune(
     { scopeKey: entry.sessionKey, workspaceDir: entry.workspaceDir },
     run,
+    waitForIdle,
+    signal,
   );
 }
 

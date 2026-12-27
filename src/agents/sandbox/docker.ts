@@ -133,7 +133,7 @@ export async function ensureSandboxContainer<T>(
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
   const engine = params.engine;
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
+  const slug = slugifySessionKey(params.scopeKey);
   const prefix =
     engine.id === "podman"
       ? resolvePodmanSandboxContainerPrefix(params.cfg.docker.containerPrefix)

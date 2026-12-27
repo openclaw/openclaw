@@ -11,6 +11,8 @@ import { registerSandboxBackend } from "./backend.js";
 import * as custody from "./context-custody.test-support.js";
 
 const registry = vi.hoisted(() => ({
+  readRegistry: async () => ({ entries: [] }),
+  readBrowserRegistry: async () => ({ entries: [] }),
   readRegisteredSandboxRuntimeIds: vi.fn<() => Promise<string[]>>(),
   updateRegistry: vi.fn(),
 }));
@@ -21,6 +23,11 @@ vi.mock("./docker-backend.js", async (importOriginal) => ({
   createPodmanSandboxBackend: builtinFactories.podman,
 }));
 vi.mock("./registry.js", () => registry);
+vi.mock("./container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./container-engine.js")>()),
+  execContainer: (await import("./container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
 vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],
 }));

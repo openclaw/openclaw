@@ -67,9 +67,16 @@ export function reserveSandboxRegistryInDatabase(
   const existing = rows.map((row) => rowToContainerEntry(row)).find((entry) => entry !== null);
   if (existing) {
     assertSandboxRegistryReservationCurrent(existing, candidate);
-    if (!existing.runtimeState || !existing.workspaceDir) {
+    const confirmWorkspace =
+      !existing.configHash &&
+      candidate.configHash &&
+      (!existing.workspaceDir || existing.workspaceDir === candidate.workspaceDir);
+    if (!existing.runtimeState || !existing.workspaceDir || confirmWorkspace) {
       existing.runtimeState ??= "pending";
       existing.workspaceDir ??= candidate.workspaceDir;
+      if (confirmWorkspace) {
+        existing.configHash = candidate.configHash;
+      }
       insertSandboxRegistryRowInDatabase(db, containerEntryToRow(existing));
     }
     return existing;

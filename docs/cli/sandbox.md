@@ -29,20 +29,22 @@ Remove sandboxes so that they are built again with your current config the next 
 
 ```bash
 openclaw sandbox recreate --all
+openclaw sandbox recreate --runtime openclaw-sbx-shared
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "agent:main:main"
 openclaw sandbox recreate --browser --all      # only browser containers
 ```
 
-Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
+Stop the Gateway first. Pass exactly one of `--all`, `--runtime`, `--session`, or `--agent`.
 
-| Flag              | Effect                                                    |
-| ----------------- | --------------------------------------------------------- |
-| `--all`           | Recreate every sandbox.                                   |
-| `--session <key>` | Recreate one, by the exact key that `sandbox list` shows. |
-| `--agent <id>`    | Recreate all sandboxes of one agent.                      |
-| `--browser`       | Only browser containers.                                  |
-| `--force`         | Skip the confirmation.                                    |
+| Flag               | Effect                                                                |
+| ------------------ | --------------------------------------------------------------------- |
+| `--all`            | Recreate every sandbox.                                               |
+| `--runtime <name>` | Recreate one runtime by its `containerName` in `sandbox list --json`. |
+| `--session <key>`  | Recreate one, by the exact key that `sandbox list` shows.             |
+| `--agent <id>`     | Recreate all sandboxes of one agent.                                  |
+| `--browser`        | Only browser containers.                                              |
+| `--force`          | Skip the confirmation.                                                |
 
 <Warning>
 For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The

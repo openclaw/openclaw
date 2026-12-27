@@ -7,7 +7,7 @@ import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
 import { normalizeSecretInputString } from "../../config/types.secrets.js";
-import { resolveAgentConfig } from "../agent-scope-config.js";
+import { listAgentIds, resolveAgentConfig } from "../agent-scope-config.js";
 import {
   resolveSandboxBackendId,
   resolveSandboxDockerEnv,
@@ -266,6 +266,29 @@ export function resolveSandboxRuntimeSettings(
 
 export function isLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]): boolean {
   return backend === "docker" || backend === "podman";
+}
+
+export function configuredSandboxContainerEngines(cfg?: OpenClawConfig, requested?: string) {
+  const engines = new Set<"docker" | "podman">();
+  const add = (backend?: string) => {
+    if (backend === "docker" || backend === "podman") {
+      engines.add(backend);
+    }
+  };
+  add(requested);
+  const defaults = cfg?.agents?.defaults?.sandbox;
+  for (const agentId of cfg ? listAgentIds(cfg) : []) {
+    const sandbox = cfg && resolveAgentConfig(cfg, agentId)?.sandbox;
+    if (resolveSandboxSelection(defaults, sandbox).mode !== "off") {
+      add(
+        resolveSandboxBackendId({
+          agentBackend: sandbox?.backend,
+          globalBackend: defaults?.backend,
+        }),
+      );
+    }
+  }
+  return [...engines];
 }
 
 type SandboxWorkspaceMountConfig = Pick<

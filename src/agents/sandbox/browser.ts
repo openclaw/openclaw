@@ -203,7 +203,7 @@ export async function ensureSandboxBrowser(
     );
   }
 
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
+  const slug = slugifySessionKey(params.scopeKey);
   const containerName = buildSandboxContainerName(params.cfg.browser.containerPrefix, slug);
 
   let provisioning = true;
