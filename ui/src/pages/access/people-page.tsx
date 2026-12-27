@@ -101,6 +101,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let disposed = false;
   let pendingLookups = 0;
   let pendingShown = 0;
+  let pendingFailure = 0;
   let checksDevices = false;
   let page: HTMLElement | undefined;
   const [pendingFailed, setPendingFailed] = createSignal(false);
@@ -116,11 +117,14 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       if (!disposed && lookup > pendingShown) {
         pendingShown = lookup;
         setPendingDevice(device);
-        setPendingFailed(false);
+        if (lookup > pendingFailure) {
+          setPendingFailed(false);
+        }
       }
     } catch {
       // A failed check says nothing about the request, so what is shown stays until one succeeds.
       if (!disposed && lookup > pendingShown) {
+        pendingFailure = Math.max(pendingFailure, lookup);
         setPendingFailed(true);
       }
     }
@@ -235,7 +239,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
 
   // The Gateway tells only owners when people or requests change.
   useVisiblePoll(MEMBER_REFRESH_MS, () => void refreshMembership(), {
-    enabled: () => latest(state)?.inventory?.role === "member",
+    enabled: () => latest(viewer) === "member",
   });
 
   useVisiblePoll(PENDING_RETRY_MS, () => void checkPendingDevice(), {
@@ -575,14 +579,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           </Show>
         )}
       </Show>
-      <Show
-        when={!latest(state)?.inventory && viewer() && !props.params?.member && pendingDevice()}
-      >
+      <Show when={viewer() && !props.params?.member && pendingDevice()}>
         {(device) => (
           <DeviceRequest
             device={device()}
             member={viewer() === "member"}
-            disabled={false}
+            inventory={latest(state)?.inventory}
             review={host().reviewDevice}
             refresh={() => void refreshMembership()}
             home={() => page}
@@ -602,8 +604,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           >
             <MembershipPanel
               inventory={inventory()}
-              pendingDevice={pendingDevice()}
-              home={() => page}
               params={props.params}
               host={host()}
               motion={motion}

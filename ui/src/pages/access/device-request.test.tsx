@@ -30,6 +30,7 @@ async function setup(
   let pending = first;
   let stalled = stalledFromStart;
   let failing = false;
+  const arrived = Promise.withResolvers<void>();
   const link = { linked: true, clawId: "claw-1" };
   harness.request.mockImplementation(async (method: string) => {
     if (method === "openclawId.status") {
@@ -52,7 +53,7 @@ async function setup(
     }
     expect(method).toBe("openclawId.membership");
     if (stalled) {
-      await new Promise<never>(() => {});
+      await arrived.promise;
     }
     return {
       ...link,
@@ -94,6 +95,10 @@ async function setup(
     },
     stallInventory: () => {
       stalled = true;
+    },
+    arriveInventory: () => {
+      stalled = false;
+      arrived.resolve();
     },
     reads: () =>
       harness.request.mock.calls.filter(([method]) => method === "openclawId.enrollment.pending")
@@ -296,5 +301,30 @@ it("stops looking again after a failed check while the page is hidden", async ()
   const reads = view.reads();
   await view.settle(60_000);
   expect(view.reads()).toBe(reads);
+  visibility.mockRestore();
+});
+
+it("keeps one code check when the first inventory arrives while it opens", async () => {
+  const view = await setup("owner", waiting("owner"), 0, 0, true);
+  const opened = Promise.withResolvers<void>();
+  view.reviewDevice.mockReturnValue(opened.promise);
+  button(view.container, "Review request")!.click();
+  flush();
+  view.arriveInventory();
+  await view.settle();
+  button(view.container, "Review request")!.click();
+  await view.settle();
+  expect(view.reviewDevice).toHaveBeenCalledOnce();
+  opened.resolve();
+  await view.settle();
+});
+
+it("keeps looking for a member whose first inventory never arrives", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const view = await setup("member", waiting("member", "acct-river"), 0, 0, true);
+  expect(view.container.textContent).toContain(title);
+  view.set(null);
+  await view.settle(21_000);
+  expect(view.container.textContent).not.toContain(title);
   visibility.mockRestore();
 });

@@ -25,8 +25,7 @@ export function DeviceRequest(props: {
   device: PendingDevice;
   /** Whether the person looking is a member, who only ever sees their own devices. */
   member: boolean;
-  inventory?: Membership;
-  disabled: boolean;
+  inventory?: Membership | null;
   review: (operationId: string) => Promise<void>;
   refresh: () => void;
   /** Takes the keyboard focus when the request is gone once its code check closes. */
@@ -82,7 +81,6 @@ export function DeviceRequest(props: {
             <button
               type="button"
               class="btn btn--sm primary"
-              disabled={props.disabled}
               aria-disabled={opening() ? "true" : undefined}
               onClick={() => void review()}
             >
