@@ -775,8 +775,11 @@ const overlapIdleSummary = async (key: string) => {
   }));
   const signal = AbortSignal.timeout(120_000);
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
-  promptCacheKeepWarmState.candidates.set(`main\0${key}`, { ...candidate, dueAtMs: 0 });
+  const due = { ...candidate, dueAtMs: 0 };
+  promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
   const idle = runPromptCacheKeepWarm(signal);
+  // The Gateway's own pass must not take the same chat.
+  due.dueAtMs = Infinity;
   await until(() => expect(held).toHaveLength(1));
   await send(key, "Asked during the idle summary", 300_000);
   await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
