@@ -800,6 +800,37 @@ describe("Barnacle maintainer handoffs", () => {
     ].join("\n");
   }
 
+  it("keeps the verified release behind later unpaired label removals", async () => {
+    const seed = handOff(snapshot(), DECISION, firstProof);
+    seed.pr.labels = ["stale"];
+    const marker = seed.comments.at(-1);
+    marker.created_at = marker.updated_at = RECENT;
+    marker.body = authorVerdict(RECENT, ` handback=${proofKind} handoff_reviewed_at=${firstProof}`)
+      .replace("verdict:needs-changes", "verdict:needs-human")
+      .replace("state:needs-changes", "state:blocked")
+      .replace(
+        " -->\n<!-- clawsweeper-review-state:",
+        " hold=blocked findings=1 -->\n<!-- clawsweeper-review-state:",
+      );
+    seed.timeline.push(statusEvent(DECISION, RECENT, "unlabeled"));
+    const h = harness(seed);
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    for (const [index, label] of [WAITING, DECISION].entries()) {
+      h.state.timeline.push(
+        statusEvent(label, new Date(NOW + index * DAY).toISOString()),
+        statusEvent(label, new Date(NOW + (index + 0.5) * DAY).toISOString(), "unlabeled"),
+      );
+      assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    }
+    assert.equal((await scan(due)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(due + 7 * DAY)).action, "close");
+  });
+
   it("reads an incoming proof decision alongside an outgoing ready assignment", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     h.state.timeline.unshift(

@@ -665,14 +665,34 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   if (!removed) {
     return {};
   }
-  const event = snapshot.timeline.findLast(
-    (entry) =>
-      entry.event === "unlabeled" &&
-      statuses.includes(entry.label?.name?.toLowerCase()) &&
-      time(entry.created_at) === removed,
-  );
-  const status = event?.label.name.toLowerCase();
-  const applied = labelTime(snapshot, [status], "labeled");
+  const events = snapshot.timeline
+    .filter(
+      (entry) =>
+        statuses.includes(entry.label?.name?.toLowerCase()) && time(entry.created_at) <= removed,
+    )
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at));
+  const applied = new Map();
+  const intervals = [];
+  for (const event of events) {
+    const status = event.label.name.toLowerCase();
+    if (event.event === "labeled") {
+      applied.set(status, time(event.created_at));
+    } else if (event.event === "unlabeled") {
+      intervals.push({ event, status, applied: applied.get(status) });
+      applied.delete(status);
+    }
+  }
+  for (const interval of intervals.toReversed()) {
+    const outcome = removedInterval(snapshot, interval, witnesses, marker);
+    if (outcome.released || outcome.protection) {
+      return outcome;
+    }
+  }
+  return {};
+}
+
+function removedInterval(snapshot, { event, status, applied }, witnesses, marker) {
+  const removed = time(event.created_at);
   if (!applied || applied >= removed) {
     return UNKNOWN_HANDOFF;
   }
