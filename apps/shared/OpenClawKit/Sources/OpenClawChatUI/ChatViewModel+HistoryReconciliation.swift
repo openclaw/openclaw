@@ -1168,6 +1168,21 @@ extension OpenClawChatViewModel {
            let index = self.sessions.firstIndex(where: { $0.key == key })
         {
             if let reasoningLevel { self.sessions[index].reasoningLevel = reasoningLevel }
+            #if os(iOS)
+            if self.isLoading, !self.hasCurrentSessionMetadata, !self.isUpdatingSessionSettings,
+               let row = payload.sessionRow,
+               self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),
+               (row.updatedAt ?? 0) >= (self.sessions[index].updatedAt ?? 0),
+               row.model != self.sessions[index].model || row.modelProvider != self.sessions[index].modelProvider
+            {
+                self.updateCurrentSessionModel(
+                    modelID: row.model,
+                    modelProvider: row.modelProvider,
+                    sessionKey: key,
+                    agentID: row.agentId,
+                    syncSelection: false)
+            }
+            #endif
             return
         }
         // An older chat can sit outside the capped roster; its history row still carries the title and project.

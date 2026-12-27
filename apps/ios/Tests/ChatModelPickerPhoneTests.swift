@@ -132,10 +132,14 @@ struct ChatModelPickerPhoneTests {
         #expect(model.composerInlineModelLabel == "Nova")
     }
 
-    @Test func `an older chat keeps its model outside the first page`() async {
+    @Test(arguments: [false, true])
+    func `an older chat keeps its model outside the first page`(_ hasCachedRow: Bool) async {
         let transport = OpeningTransport(olderChat: true)
         let model = OpenClawChatViewModel(sessionKey: "agent:main:older", transport: transport)
         defer { model.detachTransport() }
+        if hasCachedRow {
+            model.sessions = [.init(key: model.sessionKey, modelProvider: "fixture", model: "atlas")]
+        }
         transport.release.open()
         transport.publish.open()
         model.load()
@@ -145,6 +149,8 @@ struct ChatModelPickerPhoneTests {
         #expect(model.activeSessionEntry()?.model == "nova")
         #expect(model.composerInlineModelLabel == "Nova")
         #expect(model.composerModelAvailabilityMessage == nil)
+        model.input = "Hello"
+        #expect(model.canSend)
     }
 
     @Test func `a replacement retires the original opening read`() async throws {
