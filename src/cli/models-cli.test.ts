@@ -185,6 +185,32 @@ describe("models cli", () => {
   });
 
   it.each([
+    ["paste-token", ""],
+    ["paste-token", "   "],
+    ["paste-api-key", ""],
+    ["paste-api-key", "   "],
+  ] as const)(
+    "rejects blank %s --profile-id %j during option parsing",
+    async (subcommand, profileId) => {
+      const program = new Command()
+        .enablePositionalOptions()
+        .exitOverride()
+        .configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      registerModelsCli(program);
+      await expect(
+        program.parseAsync(
+          ["models", "auth", subcommand, "--provider", "openai", "--profile-id", profileId],
+          { from: "user" },
+        ),
+      ).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--profile-id must not be blank",
+      });
+      expect(mocks.modelsAuthLoginCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     [
       "models --agent poe set anthropic/claude-sonnet-4-6",
       "Remove --agent",
