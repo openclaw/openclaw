@@ -85,6 +85,40 @@ describe("session catalog entry snapshots", () => {
     });
   });
 
+  it.each([true, false])(
+    "rechecks an unbound read after scope refresh (still visible: %s)",
+    async (stillVisible) => {
+      let current = true;
+      const page = { hostId: "gateway", threadId: "shared", items: [] };
+      const read = vi.fn(async () => {
+        current = false;
+        return page;
+      });
+      const refreshUnboundRead = vi.fn(async () => {
+        expect(current).toBe(false);
+        current = stillVisible;
+      });
+      const result = await readAuthorizedSessionCatalog({
+        request: { catalogId: "external", hostId: page.hostId, threadId: page.threadId },
+        provider: catalogProvider("external", { read }),
+        agentId: "main",
+        allowProcessHomeFallback: false,
+        client: null,
+        context: { getRuntimeConfig: () => ({}) },
+        isCurrent: () => current,
+        refreshUnboundRead,
+      });
+
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(refreshUnboundRead).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(
+        stillVisible
+          ? { ok: true, page }
+          : { ok: false, error: expect.objectContaining({ code: "FORBIDDEN" }) },
+      );
+    },
+  );
+
   it.each([
     [" BLUE ", "blue"],
     ["invalid", undefined],

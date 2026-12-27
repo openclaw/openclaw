@@ -363,6 +363,7 @@ function resolvePreparedAssistantMediaPolicy(
               entry,
               isCreator: prepareSessionCreatorProfile(profileId),
               scopes: auth.operatorScopes,
+              policy: auth.operatorRolePolicy,
               channelRead: params.channelRead,
             })
           )

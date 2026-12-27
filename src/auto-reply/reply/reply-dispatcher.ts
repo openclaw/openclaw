@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import type { HumanDelayConfig } from "../../config/types.js";
 import {
   isDeliveryRecoveryOwnedRetry,
@@ -83,6 +84,7 @@ type ReplyDispatchDeliveryOutcomeTracker = {
   resolve: (outcome: ReplyDispatchDeliveryOutcome) => void;
   tracked: boolean;
   pending: boolean;
+  needsFailureNotice?: boolean;
   deliveredPayload?: ReplyPayload;
   attemptedPayload?: ReplyPayload;
 };
@@ -131,6 +133,7 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
   promise: Promise<ReplyDispatchDeliveryOutcome>;
   isTracked: () => boolean;
   hasPendingDelivery: () => boolean;
+  needsFailureNotice: () => boolean;
   getDeliveredPayload: () => ReplyPayload | undefined;
   getAttemptedPayload: () => ReplyPayload | undefined;
 } {
@@ -147,6 +150,7 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
     promise: tracker.promise,
     isTracked: () => tracker.tracked,
     hasPendingDelivery: () => tracker.pending,
+    needsFailureNotice: () => tracker.needsFailureNotice === true,
     getDeliveredPayload: () => tracker.deliveredPayload,
     getAttemptedPayload: () => tracker.attemptedPayload,
   };
@@ -319,12 +323,15 @@ export function createReplyDispatcher(
     settlement: Promise<ReplyDispatchDeliveryOutcome>;
     deferred?: boolean;
     pendingDelivery?: boolean;
+    needsFailureNotice?: () => boolean;
     payload?: ReplyPayload;
   }> => {
     const payload = input.kind === "prepared" ? input.plan.payload : input.payload;
     let deliveryInput: ReplyDispatchOperation | null = input;
     let deliveryStarted = false;
     let pendingDelivery = false;
+    let needsFailureNotice = false;
+    let deliveredInFull = false;
     const metadata = getReplyPayloadMetadata(payload);
     const custody = metadata?.pendingFinalDeliveryCompletion;
     const settleCustody =
@@ -342,9 +349,19 @@ export function createReplyDispatcher(
           !retryableNoSend &&
           resolveDeliveryNotSentRetryability(error) !== false);
       hasPendingDelivery ||= pendingDelivery;
-      const outcome = deliveryStarted
-        ? resolveReplyDispatchErrorOutcome(error)
-        : "failed-before-deliver";
+      const rejectedBlock =
+        info.kind === "block" && resolveDeliveryNotSentRetryability(error) === false;
+      const outcome =
+        deliveryStarted && !rejectedBlock
+          ? resolveReplyDispatchErrorOutcome(error)
+          : "failed-before-deliver";
+      needsFailureNotice =
+        info.kind === "final" &&
+        outcome === "failed-deliver" &&
+        !options.handlesFinalDeliveryFailure &&
+        !deliveredInFull &&
+        !(isRecord(error) && error.deliveredInFull === true) &&
+        (isChannelPartialDeliveryError(error) || !queueHeld);
       if (retryableNoSend) {
         retryableNoSendError ??= toErrorObject(error, "reply delivery failed before dispatch");
       }
@@ -417,6 +434,7 @@ export function createReplyDispatcher(
         get pendingDelivery() {
           return pendingDelivery;
         },
+        needsFailureNotice: () => needsFailureNotice,
         settlement: (async (): Promise<ReplyDispatchDeliveryOutcome> => {
           try {
             const finalized = finalization ? await finalization : undefined;
@@ -426,6 +444,7 @@ export function createReplyDispatcher(
                 : result;
             const outcome = resolveReplyDispatchDeliveryOutcome(settledResult);
             pendingDelivery = isReplyDispatchDeliveryPending(settledResult);
+            deliveredInFull = outcome === "delivered" && !pendingDelivery;
             hasPendingDelivery ||= pendingDelivery;
             await settleCustody?.(
               pendingDelivery || outcome === "failed-deliver"
@@ -454,6 +473,7 @@ export function createReplyDispatcher(
             : undefined,
         settlement: Promise.resolve(outcome),
         pendingDelivery,
+        needsFailureNotice: () => needsFailureNotice,
       };
     }
   };
@@ -542,6 +562,7 @@ export function createReplyDispatcher(
         } finally {
           if (deliveryOutcomeTracker) {
             deliveryOutcomeTracker.pending = attempt?.pendingDelivery === true;
+            deliveryOutcomeTracker.needsFailureNotice = attempt?.needsFailureNotice?.();
             deliveryOutcomeTracker.attemptedPayload = attempt?.payload;
             deliveryOutcomeTracker.deliveredPayload =
               deliveryOutcome === "delivered" ? attempt?.payload : undefined;

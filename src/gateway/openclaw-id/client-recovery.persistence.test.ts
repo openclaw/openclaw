@@ -336,7 +336,7 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
 }
 
 for (const restart of [false, true]) {
-  it(`rejects a second device approval invalidated by a membership advance ${restart ? "after restart" : "on the next poll"}`, async ({
+  it(`approves a second waiting device with its original code ${restart ? "after a restart" : "while the first commits"}`, async ({
     state,
   }) => {
     state.applyEnv();
@@ -398,30 +398,25 @@ for (const restart of [false, true]) {
     const first = enrollment.pending()!;
     const second = enrollment.pending("member")!;
     expect(second.operationId).toBe(items[1]!.operationId);
-    expect(await enrollment.approve(first.operationId, first.code, () => {})).toEqual({
-      ok: true,
-    });
-    expect((await readStoredClaw())?.client_trust?.subjects[1]).toMatchObject({
-      devices: [],
-      pending: null,
-    });
+    const approveFirst = enrollment.approve(first.operationId, first.code, () => {});
     if (restart) {
+      expect(await approveFirst).toEqual({ ok: true });
       await closeOpenClawStateDatabaseAsync();
       enrollment = createEnrollment(await f.open());
+      await enrollment.serve(signal);
+      expect(enrollment.pending("member")).toEqual(second);
     }
-    await enrollment.serve(signal);
-    expect(postResult).toHaveBeenCalledExactlyOnceWith(
-      "claw",
-      "holder",
-      "second",
-      { ok: false },
-      signal,
-    );
-    expect(enrollment.pending("member")).toBeNull();
-    items[1] = { ...items[1]!, requestId: "retry", operationId: undefined };
-    await enrollment.serve(signal);
-    expect(enrollment.pending("member")!.operationId).toBe(items[1].operationId);
-    expect(items[1].operationId).not.toBe(second.operationId);
+    const approveSecond = enrollment.approve(second.operationId, second.code, () => {}, signal, {
+      kind: "member",
+      accountId: "member",
+      peerKey: peer(73),
+    });
+    expect(await Promise.all([approveFirst, approveSecond])).toEqual([{ ok: true }, { ok: true }]);
+    expect((await readStoredClaw())?.client_trust?.subjects).toMatchObject([
+      { devices: [{ operationId: first.operationId }], pending: null },
+      { devices: [{ operationId: second.operationId }], pending: null },
+    ]);
+    expect(postResult).not.toHaveBeenCalled();
   });
 }
 
@@ -3541,7 +3536,7 @@ it("refuses a member device past the grant limit without changing durable author
   state,
 }) => {
   state.applyEnv();
-  const { connection, asMember, recovery, request, open } = await setup();
+  const { connection, asMember, recovery, request, open, source } = await setup();
   asMember();
   expect(await recovery.register("member")).toBe(true);
   for (let i = 0; i < MAX_MEMBER_PEER_KEYS; i++) {
@@ -3554,6 +3549,25 @@ it("refuses a member device past the grant limit without changing durable author
     expect(
       await recovery.prepare(connection, signer.keys, { method, peerKey: peer(73) }),
     ).toBeNull();
+    const why = async (accountId: string | null, peerKey = peer(73), keys = signer.keys) => {
+      using _ = vi.spyOn(source, "authenticatedAccount").mockReturnValue(accountId);
+      const decided = await recovery.decide(connection, keys, { method, peerKey });
+      return "refusal" in decided ? decided.refusal : "requested";
+    };
+    const member = before!.client_trust!.subjects[1]!;
+    const { peerKey, keys } = member.devices[0]!;
+    expect(await why("member")).toBe("device_limit");
+    expect(await why("member", peerKey)).toBe("already_set_up");
+    expect(await why("member", peer(73), keys)).toBe("already_set_up");
+    // A blocked account gets the same answer whether or not someone else holds these keys.
+    const owned = before!.client_trust!.subjects[0]!.registration.recoveryKey!;
+    expect(await why("member", peer(73), { ...signer.keys, mlDsa87: owned })).toBe("device_limit");
+    // Another account learns nothing about the device that holds this key.
+    expect(await why("owner", peerKey)).toBe("not_available");
+    expect(await why("stranger", peerKey)).toBe("not_available");
+    expect(await why("stranger")).toBe("not_available");
+    // Nothing is known about the account until the first publication is confirmed.
+    expect(await why(null)).toBeNull();
   }
   expect(await readStoredClaw()).toEqual(before);
   await closeOpenClawStateDatabaseAsync();

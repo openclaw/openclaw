@@ -1,4 +1,3 @@
-import { resolveRemovedGoogleAdaptiveThinkingLevel } from "@openclaw/ai/internal/google-model-family";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { parseModelRef } from "../../../agents/model-selection-normalize.js";
@@ -9,6 +8,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveStoredModelOverrideCore } from "../../../sessions/stored-model-overrides.js";
 import {
   createGoogleAdaptiveRouteResolver,
+  resolveRemovedGoogleAdaptiveThinkingLevel,
   type GoogleAdaptiveRouteResolver,
 } from "./google-adaptive-route.js";
 

@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import type { GatewayClient } from "./client.js";
@@ -155,7 +156,13 @@ export function createGoalAuthorityProvider(
         writeToolCall(response, "sessions_yield", {});
       } else if (scenario.parentCalls === 4) {
         expect(text).toContain(scenario.childResult);
-        expect(text).toContain("Active goal:");
+        // Check the original objective and the active Goal independently of prompt headings.
+        expect(text).toContain(scenario.prompt);
+        const goal = loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal;
+        expect(goal).toMatchObject({
+          status: "active",
+          objective: scenario.prompt,
+        });
         // Hold actual provider I/O only after the committed child return admitted
         // requester completion. Revocation must cancel this retained operator.
         response.once("close", () => {
@@ -263,7 +270,7 @@ export function createGoalAuthorityEvidence(caseId: "role ceiling" | "confidenti
     "effect.events",
     "audience.restored",
     "effect.authorized",
-    "strict.no-transcript-mutation",
+    "strict.only-access-loss-notice",
   ]);
   const numbers = [
     "parentCalls",

@@ -133,6 +133,33 @@ describe("memory_search index versions", () => {
     expect(fixture.provider.embedBatchCalls).toBe(embedded);
   });
 
+  it("returns existing notes while an added folder is still being indexed", async () => {
+    const added = path.join(fixture.paths.workspace, "added");
+    await fs.mkdir(added);
+    await fs.writeFile(path.join(added, "entry.md"), "Alpha note in the added folder.");
+    await (await publishIndex(uncachedConfig())).close();
+    const release = createDeferred<void>();
+    fixture.provider.beforeEmbedBatch = () => release.promise;
+    try {
+      const cfg = fixture.createConfig({
+        provider: "openai",
+        vectorEnabled: false,
+        fallback: "none",
+        cacheEnabled: false,
+        extraPaths: [added],
+      });
+      expect(await search(cfg)).toMatchObject({
+        results: [indexHit],
+        stale: true,
+        warning: expect.stringContaining("index scope changed"),
+      });
+    } finally {
+      release.resolve();
+      fixture.provider.beforeEmbedBatch = null;
+      await closeAllMemorySearchManagers();
+    }
+  });
+
   it("discloses search rebuilding an older empty index after a file gains content", async () => {
     const file = path.join(fixture.paths.memory, "2026-01-12.md");
     await fs.writeFile(file, "");

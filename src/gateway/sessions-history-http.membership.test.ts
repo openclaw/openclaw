@@ -120,7 +120,8 @@ afterAll(async () => {
   }
 });
 
-async function tunnelHistory(peerKey: string, sessionKey: string, sse: boolean) {
+async function tunnelHistory(peerKey: string, sessionKey: string, sse: boolean, label: string) {
+  let stage = "headers";
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = get(
       {
@@ -132,10 +133,15 @@ async function tunnelHistory(peerKey: string, sessionKey: string, sse: boolean) 
           ...(sse ? { accept: "text/event-stream" } : {}),
         },
       },
-      resolve,
+      (incoming) => {
+        stage = "body";
+        resolve(incoming);
+      },
     );
     request.on("error", reject);
-    request.setTimeout(10_000, () => request.destroy(new Error("History response timed out")));
+    request.setTimeout(10_000, () =>
+      request.destroy(new Error(`History response timed out (${label}, ${stage})`)),
+    );
   });
   let body = "";
   try {
@@ -201,7 +207,9 @@ it.each([false, true])(
       message: { role: "user", content: text },
     });
     const readable = { status: 200, body: { messages: [{ role: "user", content: text }] } };
-    expect(await tunnelHistory(owner.peerKey, scope.sessionKey, sse)).toMatchObject(readable);
+    expect(await tunnelHistory(owner.peerKey, scope.sessionKey, sse, "owner")).toMatchObject(
+      readable,
+    );
     const local = await fetch(`${url}/sessions/${encodeURIComponent(scope.sessionKey)}/history`, {
       headers: {
         "x-forwarded-for": "192.0.2.10",
@@ -211,15 +219,21 @@ it.each([false, true])(
     });
     expect(local.status).toBe(200);
     expect(await local.json()).toMatchObject(readable.body);
-    expect(await tunnelHistory(member.peerKey, scope.sessionKey, sse)).toMatchObject({
+    expect(
+      await tunnelHistory(member.peerKey, scope.sessionKey, sse, "member-before-membership"),
+    ).toMatchObject({
       status: 404,
       body: { error: { type: "not_found" } },
     });
     await addSessionMember(scope, { identityId: memberId, addedBy: foreignId });
-    expect(await tunnelHistory(member.peerKey, scope.sessionKey, sse)).toMatchObject({
+    expect(
+      await tunnelHistory(member.peerKey, scope.sessionKey, sse, "member-after-membership"),
+    ).toMatchObject({
       status: 404,
     });
     setMemberAccess("view");
-    expect(await tunnelHistory(member.peerKey, scope.sessionKey, sse)).toMatchObject(readable);
+    expect(await tunnelHistory(member.peerKey, scope.sessionKey, sse, "member-view")).toMatchObject(
+      readable,
+    );
   },
 );

@@ -10,6 +10,7 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import {
   createChannelCapability,
+  reefDeclineApproval,
   resolveChannelConfigValue,
   resolveChannelPairingAuthSignature,
   type ChannelConfigEdit,
@@ -219,7 +220,7 @@ export function ChannelsPage() {
     canManagePairing = !identityChanged || connected ? pairingAccess : false;
     canAdmin = !identityChanged || connected ? adminAccess : false;
     pluginPresentation.details.sync();
-    if (snapshot.phase === "connected" && snapshot.client && pairingAccess) {
+    if (connected && snapshot.client && pairingAccess) {
       pairingPoll.start();
     } else {
       pairingPoll.stop();
@@ -279,6 +280,7 @@ export function ChannelsPage() {
     const snapshot = context.gateway.snapshot;
     if (
       active &&
+      context.sidebarAttention.reefReviews === undefined &&
       snapshot.phase === "connected" &&
       hasOperatorPairingAccess(snapshot.hello?.auth ?? null)
     ) {
@@ -586,10 +588,11 @@ export function ChannelsPage() {
     };
     try {
       if (prompt.kind === "dismiss") {
-        const dismissed = await channelCapability.dismissPairing(target);
+        const approval = reefDeclineApproval(channelCapability.state, prompt.request);
+        const dismissed = await channelCapability.dismissPairing(target, approval);
         if (dismissed && operations.prompt === prompt) {
           updateOperations({ prompt: null });
-          setPairingNotice(t("channels.pairing.dismissedNotice"));
+          setPairingNotice(approval ? null : t("channels.pairing.dismissedNotice"));
         }
         return;
       }
@@ -605,7 +608,9 @@ export function ChannelsPage() {
       });
       if (result && operations.prompt === prompt) {
         updateOperations({ prompt: null });
-        setPairingNotice(formatPairingApprovalNotice(result, linked));
+        setPairingNotice(
+          target.channel === "reef" ? null : formatPairingApprovalNotice(result, linked),
+        );
       }
     } catch (error) {
       if (!active || operations.prompt?.request !== prompt.request) {
@@ -726,7 +731,15 @@ export function ChannelsPage() {
     let location = context.router.getState().location;
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
-        setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        if (
+          state.location.hash.startsWith("#channelsPage.") ||
+          state.location.hash.startsWith("#reefInvite=")
+        ) {
+          setSelectedChannel(null);
+          setPairingFilter(null, null);
+        } else {
+          setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        }
         if (state.location.hash !== location.hash || state.location.search !== location.search) {
           pluginPresentation.details.sync();
         }

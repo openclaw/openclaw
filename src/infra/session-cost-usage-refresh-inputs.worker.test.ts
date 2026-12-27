@@ -273,7 +273,9 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         });
         expect(third[0]?.sizeBytes).not.toBe(first[0]?.sizeBytes);
 
-        // 3b. Even with a persisted checkpoint matching generation and maxSeq, a changed mtime recomputes instead of caching stale bytes.
+        // 3b. With a persisted checkpoint, readSqliteStats skips pageSummary recounting and
+        //     returns header freshness facts (mtimeMs/maxSeq/generation/rewriteUpdatedAtMs) while
+        //     carrying checkpoint size/eventCount estimates for ordering and budgets.
         let activeCheckpoint:
           | {
               eventCount: number;
@@ -331,19 +333,26 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         );
         rangeCalls.length = 0;
         const withStaleCheckpoint = await checkpointCollection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([]);
+        expect(withStaleCheckpoint[0]).toMatchObject({
+          eventCount: 301,
+          maxSeq: 300,
+          sizeBytes: first[0]!.sizeBytes,
+          lastMutationAtMs: 2_500,
+          generation: initialGeneration,
+          cold: false,
+        });
+        activeCheckpoint = undefined;
+        rangeCalls.length = 0;
+        const uncheckpointedAfterRewrite = await checkpointCollection.access.readSqliteStats([
+          marker,
+        ]);
         expect(rangeCalls).toEqual([
           { afterSeq: -1, maxSeq: 300 },
           { afterSeq: 127, maxSeq: 300 },
           { afterSeq: 255, maxSeq: 300 },
         ]);
-        expect(withStaleCheckpoint[0]?.sizeBytes).toBe(expectedBytes());
-        activeCheckpoint = undefined;
-        rangeCalls.length = 0;
-        const cachedAfterCheckpointRecompute = await checkpointCollection.access.readSqliteStats([
-          marker,
-        ]);
-        expect(rangeCalls).toEqual([]);
-        expect(cachedAfterCheckpointRecompute[0]?.sizeBytes).toBe(expectedBytes());
+        expect(uncheckpointedAfterRewrite[0]?.sizeBytes).toBe(expectedBytes());
 
         // 4. Rewriting/bumping generation invalidates cached prefix and recomputes from scratch.
         runOpenClawAgentWriteTransaction(
@@ -410,8 +419,9 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           lastMutationAtMs: 4_000,
         });
 
-        // 6. When a persisted checkpoint lags behind the in-worker cache, the fresher cached prefix wins;
-        //    an in-place rewrite that bumps rewriteUpdatedAtMs invalidates both and forces a full scan.
+        // 6. With a persisted checkpoint, both appends and rewrites skip pageSummary recounting
+        //    and report fresh header maxSeq/mtimeMs/rewriteUpdatedAtMs so the rollup scanner
+        //    decides append vs full replay and computes exact counts from the rows it reads.
         const laggingCheckpoint = {
           eventCount: 11,
           maxSeq: 10,
@@ -459,12 +469,14 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         );
         rangeCalls.length = 0;
         const [appended] = await appendCollection.access.readSqliteStats([marker]);
-        expect(rangeCalls).toEqual([{ afterSeq: 4_000_128, maxSeq: 4_000_129 }]);
+        expect(rangeCalls).toEqual([]);
         expect(appended).toMatchObject({
-          eventCount: 141,
+          eventCount: 11,
           maxSeq: 4_000_129,
-          sizeBytes: expectedBytes(),
+          sizeBytes: fourth[0]!.sizeBytes,
           lastMutationAtMs: 5_000,
+          generation: "gen-rewrite-1",
+          rewriteUpdatedAtMs: 3_000,
         });
 
         runOpenClawAgentWriteTransaction(
@@ -492,15 +504,13 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         );
         rangeCalls.length = 0;
         const [rewrittenAndAppended] = await appendCollection.access.readSqliteStats([marker]);
-        expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 4_000_130 },
-          { afterSeq: 4_000_116, maxSeq: 4_000_130 },
-        ]);
+        expect(rangeCalls).toEqual([]);
         expect(rewrittenAndAppended).toMatchObject({
-          eventCount: 142,
+          eventCount: 11,
           maxSeq: 4_000_130,
-          sizeBytes: expectedBytes(),
+          sizeBytes: fourth[0]!.sizeBytes,
           lastMutationAtMs: 6_000,
+          generation: "gen-rewrite-1",
           rewriteUpdatedAtMs: 6_000,
         });
       } finally {

@@ -29,7 +29,10 @@ export function createAgentDatabaseHandleCloser(cache: {
   failures: ReadonlyMap<string, unknown>;
   idleTimers: WeakMap<OpenClawAgentDatabase["db"], Disposable>;
 }) {
-  return function closeCachedOpenClawAgentDatabase(database: OpenClawAgentDatabase) {
+  return function closeCachedOpenClawAgentDatabase(
+    database: OpenClawAgentDatabase,
+    options?: { skipCheckpoint?: boolean },
+  ) {
     const timing = database.closeTiming ?? { startedAt: performance.now() };
     delete database.closeTiming;
     const lease = cache.leases.get(database.path);
@@ -46,7 +49,9 @@ export function createAgentDatabaseHandleCloser(cache: {
       }
       disposeNodeSqliteDependents(anchor);
       const checkpointAt = performance.now();
-      database.walMaintenance.close({ checkpointMode: "TRUNCATE" });
+      if (!options?.skipCheckpoint) {
+        database.walMaintenance.close({ checkpointMode: "TRUNCATE" });
+      }
       timing.checkpointMs = performance.now() - checkpointAt;
       const healthy =
         !cache.failures.has(database.path) &&

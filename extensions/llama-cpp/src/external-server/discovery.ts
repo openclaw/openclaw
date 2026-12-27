@@ -115,7 +115,19 @@ export async function discoverLlamaServer(params: {
         mapped.config.name = entry.name;
       }
       if (entry.inference) {
-        mapped.config.inference = entry.inference;
+        if (!entry.inference.chat) {
+          mapped.config.inference = entry.inference;
+          mapped.config.input = mapped.config.input.filter((modality) => modality !== "audio");
+          if (mapped.config.input.length === 0) {
+            mapped.config.input = ["text"];
+          }
+        } else {
+          mapped.config.inference =
+            mapped.config.inference?.audioInput === false &&
+            entry.inference.audioInput === undefined
+              ? { ...entry.inference, audioInput: false }
+              : entry.inference;
+        }
       }
       return [mapped];
     }),

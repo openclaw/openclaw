@@ -1,15 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { canReadSessionAccess } from "../config/sessions/session-access.js";
 import {
   getSessionActorStorageBinding,
   runWithSessionActorStorage,
 } from "../config/sessions/session-actor-storage-binding.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
+import type { CreatedChatTargetAdoption } from "./chat-send-session-adoption.js";
 import {
   authorizeGatewaySessionCreation,
   operatorSessionCap,
@@ -48,6 +51,7 @@ import {
   authorizeSessionAgentRun,
   authorizeSessionMutationTargetPolicy,
   hiddenSessionNotFound,
+  isSessionOwnRequester,
   sharingIdentity,
   resolveIncognitoSessionSharingTarget,
   type SessionSharingTarget,
@@ -109,6 +113,7 @@ export function resolveSessionMutationAuthorization(
   resident?: SessionRowProjection,
 ): {
   authorization?: SessionMutationAuthorization;
+  adoptCreatedChatTarget?: CreatedChatTargetAdoption;
   error: ErrorShape | null;
 } {
   const requestPreparation = prepareSessionMutationAuthorizationRequest(request);
@@ -501,6 +506,7 @@ export function resolveSessionMutationAuthorization(
     supplied?: typeof committingFacts,
     currentTalkTarget?: PreparedTalkSessionTarget,
     bindSessionIdentity = true,
+    adoptCreatedTarget?: Parameters<CreatedChatTargetAdoption>[0],
   ): void => {
     const prepared = committingFacts ?? supplied;
     if (!prepared && !consuming.sharing && params.preparedTargets) {
@@ -518,6 +524,7 @@ export function resolveSessionMutationAuthorization(
           { target: read.target, members: read.members.map((member) => member.identityId) },
           currentTalkTarget,
           bindSessionIdentity,
+          adoptCreatedTarget,
         );
       });
     }
@@ -564,6 +571,55 @@ export function resolveSessionMutationAuthorization(
                 throw targetChanged(targetRef.sessionKey);
               })();
     params.assertPrincipalTargetCurrent?.(current);
+    if (
+      adoptCreatedTarget &&
+      current &&
+      expected?.absentTarget &&
+      expected === chatTarget &&
+      !expected.created &&
+      expected.resolved === null &&
+      current.agentId === expected.absentTarget.agentId &&
+      current.canonicalKey === expected.absentTarget.canonicalKey &&
+      current.storePath === expected.absentTarget.storePath
+    ) {
+      const senderActor = resolveGatewayOperatorRoleActor(params.client);
+      const sender = sharingIdentity(params.client, senderActor);
+      const creatorId = sessionCreatorProfileId(current.entry.createdActor);
+      if (
+        !(sender
+          ? prepareSessionCreatorProfile(
+              sender.id,
+              params.client?.preparedSessionProfile?.aliases ?? new Set(),
+            )(current.entry.createdActor)
+          : isSessionOwnRequester({ cfg: currentCfg, client: params.client }, current) &&
+            (creatorId === undefined || creatorId === GATEWAY_OWNER_PROFILE_ID))
+      ) {
+        throw targetChanged(targetRef.sessionKey);
+      }
+      adoptCreatedTarget(current.entry);
+      const adopted: AuthorizedSessionMutationTarget = {
+        ...expected,
+        resolved: {
+          agentId: current.agentId,
+          canonicalKey: current.canonicalKey,
+          storeKey: current.storeKey,
+          storePath: current.storePath,
+          readSource: current.readSource,
+        },
+        sessionId: current.entry.sessionId?.trim() || null,
+        lifecycleRevision: current.entry.lifecycleRevision,
+      };
+      assertTargetCurrent(
+        targetRef,
+        adopted,
+        currentCfg,
+        ensuredSessionId,
+        supplied,
+        currentTalkTarget,
+      );
+      Object.assign(expected, adopted);
+      return;
+    }
     const ensuredTarget =
       talkSessionTarget && authorizesAgentRun && expected?.sessionId === null && ensuredSessionId
         ? {
@@ -869,5 +925,26 @@ export function resolveSessionMutationAuthorization(
     },
     () => consuming.sharing!,
   );
-  return { error: null, authorization };
+  const adoptCreatedChatTarget: CreatedChatTargetAdoption | undefined = chatTarget
+    ? (assertAdoptedEntry) => {
+        const currentCfg = params.context.getRuntimeConfig();
+        withSelectedStorage(() =>
+          assertTargetCurrent(
+            chatTarget,
+            chatTarget,
+            currentCfg,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            assertAdoptedEntry,
+          ),
+        );
+      }
+    : undefined;
+  return {
+    error: null,
+    authorization,
+    ...(adoptCreatedChatTarget ? { adoptCreatedChatTarget } : {}),
+  };
 }

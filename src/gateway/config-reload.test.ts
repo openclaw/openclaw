@@ -4,7 +4,6 @@ import nodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   applyConfigEnvVars,
@@ -52,6 +51,10 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  closeAgentAndStateDatabasesForTest,
+  useAgentDatabaseDirectories,
+} from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -103,7 +106,7 @@ import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js
 import { createTerminalLaunchPolicy } from "./terminal/launch.js";
 import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 type HarnessOptions = Parameters<typeof createReloaderHarness>[1];
 async function createReadyWriteReloader(...args: Parameters<typeof createWriteReloaderHarness>) {
   const harness = createWriteReloaderHarness(...args);
@@ -565,29 +568,58 @@ describe("buildGatewayReloadPlan", () => {
       "targets changed named accounts",
       ["accounts.alpha.enabled", "accounts.beta.commands"],
       ["alpha", "beta"],
+      [],
     ],
-    ["promotes accounts.default changes", ["accounts.default.commands"], []],
+    ["promotes accounts.default changes", ["accounts.default.commands"], [], []],
+    [
+      "keeps removed accounts alongside other scoped targets",
+      ["accounts.alpha.enabled", "accounts.removed"],
+      ["alpha", "removed"],
+      ["removed"],
+    ],
     [
       "lets an unlisted account replace earlier scoped targets",
-      ["accounts.alpha.enabled", "accounts.removed.enabled"],
+      ["accounts.alpha.enabled", "accounts.unknown"],
+      [],
       [],
     ],
     [
       "lets a mixed global change replace scoped targets",
       ["accounts.alpha.enabled", "botToken"],
       [],
+      [],
     ],
-  ] satisfies [string, string[], string[]][])("%s", (_label, suffixes, accounts) => {
-    const paths = suffixes.map((suffix) => `channels.mattermost.${suffix}`);
-    const plan = buildGatewayReloadPlan(paths, { candidateConfig: mattermostAccountConfig });
-    expect(plan.restartChannels).toEqual(
-      new Set<ChannelKind>(accounts.length ? [] : ["mattermost"]),
-    );
-    expect(plan.restartChannelAccounts).toEqual(
-      new Map<ChannelKind, Set<string>>(accounts.length ? [["mattermost", new Set(accounts)]] : []),
-    );
-    expect(isNoopGatewayReloadPlan(plan)).toBe(false);
-  });
+  ] satisfies [string, string[], string[], string[]][])(
+    "%s",
+    (_label, suffixes, accounts, removed) => {
+      const paths = suffixes.map((suffix) => `channels.mattermost.${suffix}`);
+      const plan = buildGatewayReloadPlan(paths, {
+        previousConfig: removed.length
+          ? {
+              channels: {
+                mattermost: {
+                  accounts: {
+                    ...mattermostAccountConfig.channels?.mattermost?.accounts,
+                    alpha: { enabled: false },
+                    ...Object.fromEntries(removed.map((id) => [id, {}])),
+                  },
+                },
+              },
+            }
+          : undefined,
+        candidateConfig: mattermostAccountConfig,
+      });
+      expect(plan.restartChannels).toEqual(
+        new Set<ChannelKind>(accounts.length ? [] : ["mattermost"]),
+      );
+      expect(plan.restartChannelAccounts).toEqual(
+        new Map<ChannelKind, Set<string>>(
+          accounts.length ? [["mattermost", new Set(accounts)]] : [],
+        ),
+      );
+      expect(isNoopGatewayReloadPlan(plan)).toBe(false);
+    },
+  );
 
   it.each([
     ["inspects unresolved account secrets", "available", false, true],
@@ -714,6 +746,7 @@ describe("startGatewayConfigReloader include files", () => {
       expect(onHotReload).toHaveBeenCalledOnce();
     } finally {
       await reloader.stop();
+      await closeAgentAndStateDatabasesForTest();
       await rm(rootDir, { force: true, recursive: true });
     }
   });

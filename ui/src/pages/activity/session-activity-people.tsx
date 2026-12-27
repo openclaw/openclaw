@@ -114,6 +114,7 @@ function PersonRow(props: {
 
 export function PeopleControl(props: {
   view: PeopleView;
+  triggerRef?: (element: HTMLButtonElement) => void;
   onPersonChange: (personId: string | null) => void;
   people: readonly ActivityPerson[];
   totalSessions: number | undefined;
@@ -131,6 +132,7 @@ export function PeopleControl(props: {
       <button
         ref={(node) => {
           anchor = node;
+          props.triggerRef?.(node);
         }}
         id="activity-feed-people-trigger"
         type="button"

@@ -1,9 +1,11 @@
 import { appendFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { expect } from "vitest";
+import { getRuntimeConfig } from "../../config/io.js";
 import { dispatchGatewayMethod } from "../../plugin-sdk/gateway-method-runtime.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import type { PluginHttpRouteRegistration } from "../../plugins/registry.js";
+import { resolveGatewayAuthForConfig } from "../auth-resolve.js";
 import { authorizeControlUiPluginCookieRequest } from "../http-auth-plugin-cookie.js";
 import type { createGatewayPluginRequestHandler } from "./plugins-http.js";
 
@@ -55,6 +57,7 @@ export function createCookieSessionReadDispatch(params: {
       } as IncomingMessage;
       const authorized = authorizeControlUiPluginCookieRequest(req, {
         requestPath: SECURE_HOOK_PATH,
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
         authGeneration: "http-generation",
       });
       expect(authorized).not.toBeNull();
@@ -71,6 +74,7 @@ export function createCookieSessionReadDispatch(params: {
       (req, res) => {
         const authorized = authorizeControlUiPluginCookieRequest(req, {
           requestPath: SECURE_HOOK_PATH,
+          auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
           authGeneration: "http-generation",
         });
         expect(authorized).not.toBeNull();

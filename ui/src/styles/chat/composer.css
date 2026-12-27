@@ -403,6 +403,13 @@
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-library-add[data-selected="true"] {
   opacity: 1;
 }
+.agent-chat__capability-menu-panel .agent-chat__capability-menu-item--learned {
+  opacity: 1;
+
+  .agent-chat__capability-menu-switch {
+    opacity: 0.5;
+  }
+}
 .agent-chat__capability-menu-library-add .agent-chat__capability-menu-note {
   display: -webkit-box;
   overflow: hidden;

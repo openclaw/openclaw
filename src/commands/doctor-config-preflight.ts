@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
+import { createConfigIO } from "../config/io.js";
 import {
   inheritLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -259,6 +260,12 @@ async function runDoctorConfigPreflightOperation(
     invalidConfigNote: options.invalidConfigNote,
     activeRepair: activeConfigRepair !== null,
   });
+  const configIo = createConfigIO({ configPath: snapshot.path });
+  const notice =
+    options.invocationPurpose === "doctor" && (await configIo.readConfigShrinkNotice(snapshot));
+  if (notice) {
+    note(notice, "Config");
+  }
   let baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
   let automaticConfigRepair = await planAdmittedConfigRepair(snapshot, activeConfigRepair);
   if (options.doctorOnlyStateMigrations === true && stateDirMigrations) {

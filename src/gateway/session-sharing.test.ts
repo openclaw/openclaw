@@ -1,11 +1,17 @@
-import { afterEach, describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../config/sessions/session-sharing-store.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -15,12 +21,14 @@ import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
+import { sessionReadHandlers } from "./server-methods/sessions-read.js";
 import { seedSharedProfileSession } from "./server-methods/sessions-sharing-state.test-support.js";
-import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
 import { authorizeSessionSharingTarget } from "./session-sharing-policy.js";
+import { prepareSessionSharing } from "./session-sharing-read.js";
 import {
   allowedSessionVisibilities,
   authorizeIncognitoSessionTarget,
@@ -139,6 +147,56 @@ describe("session sharing policy", () => {
       );
     },
   );
+
+  it("only lets people with chat access advance a pending restart resume", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const owner = roleClient("write", "restart-wait-owner");
+      const outsider = roleClient("write", "restart-wait-outsider");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const sessionKey = "agent:main:restart-wait";
+      const ownerId = owner.authenticatedUserProfile?.profileId;
+      assert(ownerId, "expected verified owner");
+      await seedSharedProfileSession(sessionKey, "restart-wait", ownerId);
+      await upsertSessionEntryCore({ agentId: "main", sessionKey }, { visibility: "draft" });
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const send = { sessionKey, message: "Hello", idempotencyKey: "restart-wait" };
+      const authorize = (requestClient: GatewayClient, requestParams: unknown = send) =>
+        captureMutationAuthorization({
+          client: requestClient,
+          method: "chat.send",
+          requestParams,
+          context,
+        });
+      const refusal = (await authorize(outsider)).error;
+      expect(refusal).not.toBeNull();
+      const recovery = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
+      );
+      const unavailable = new GatewayOperatorAccessUnavailableError();
+      const prioritize = vi.fn();
+      const settled = new Promise<void>(() => {});
+      const resume = Object.assign(
+        vi.fn(() => Promise.reject(unavailable)),
+        { settled },
+      );
+      recovery.registerInputRecovery("main", {
+        sessions: new Map([[sessionKey, Promise.resolve()]]),
+        completion: new Promise(() => {}),
+        prioritize,
+        deferred: new Map([[sessionKey, resume]]),
+      });
+      context.agentDatabaseStartup = recovery;
+      expect((await authorize(outsider)).error).toEqual(refusal);
+      expect.soft(prioritize).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect((await authorize(owner, { sessionKey })).error).toBeNull();
+      await expect(authorize(owner)).rejects.toBe(unavailable);
+      expect(resume).toHaveBeenCalledOnce();
+    });
+  });
 
   it.each(["view", "invited"] as const)(
     "keeps %s membership reads while limiting narrow writes to the caller's own rows",
@@ -468,6 +526,54 @@ describe("session sharing policy", () => {
       ).toBe(false);
     });
   });
+
+  it.each([createSessionListEntryFilter, createSessionDirectEntryFilter])(
+    "keeps plugin-owned reads behind the explicit session ACL",
+    (createFilter) => {
+      const filter = createFilter({
+        cfg: rolePolicyConfig(),
+        client: client({}),
+        pluginOwnerId: "fixture",
+      });
+      const key = "agent:main:telegram:group:-123456";
+      const entry = { pluginOwnerId: "fixture" };
+
+      expect(filter?.(key, entry)).toBe(true);
+      expect(filter?.(key, { ...entry, access: { mode: "unrestricted" } })).toBe(true);
+      expect(filter?.(key, { ...entry, access: { mode: "creator" } })).toBe(false);
+      expect(filter?.(key, { ...entry, access: { mode: "source" } })).toBe(false);
+    },
+  );
+
+  it.each(["telegram:direct:123456", "telegram:default:direct:123456"])(
+    "keeps linked Telegram DM access read-only for %s",
+    (route) =>
+      withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+        const cfg = rolePolicyConfig();
+        const linked = roleClient("none", "linked-dm-reader");
+        const key = `agent:main:${route}`;
+        const direct = target();
+        direct.canonicalKey = direct.storeKey = key;
+        direct.storeKeys = [key];
+        direct.entry = {
+          sessionId: "linked-dm",
+          updatedAt: 1,
+          createdVia: "channel",
+          visibility: "shared",
+          delivery: {
+            kind: "external",
+            route: { channel: "telegram", accountId: "default", target: { to: "telegram:123456" } },
+            context: {},
+            origin: { provider: "telegram", chatType: "direct" },
+          },
+        };
+        const sharing = prepareSessionSharing({ cfg, client: linked }, undefined, () => true);
+
+        expect(sharing.canReadDirectTarget(direct)).toBe(true);
+        expect(sharing.capForTarget(direct)).toBe("none");
+        expect(sharing.accessForTarget(direct).canMutate).toBe(false);
+      }),
+  );
 
   it("keeps draft and incognito carve-outs even for roles permitting foreign-session writes", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -968,6 +1074,132 @@ describe("session sharing policy", () => {
     expect(error).toBeNull();
   });
 });
+
+it.each([false, true])(
+  "keeps exact read visibility and explicit audience consistent through dispatch (resident: %s)",
+  async (resident) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const creator = roleClient("none", `read-creator-${resident}`);
+      const selected = roleClient("view", `read-selected-${resident}`);
+      const excluded = roleClient("view", `read-excluded-${resident}`);
+      const invited = roleClient("invited", `read-invited-${resident}`);
+      const uninvited = roleClient("invited", `read-uninvited-${resident}`);
+      const closed = roleClient("none", `read-closed-${resident}`);
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const id = (participant: GatewayClient) => participant.authenticatedUserProfile!.profileId;
+      const scope = { agentId: "main", sessionKey: "agent:main:read-audience" };
+      await upsertSessionEntryCore(scope, {
+        sessionId: "read-audience",
+        updatedAt: 1,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: id(creator) },
+        access: {
+          mode: "audience",
+          profileIds: [id(selected), id(invited), id(uninvited), id(closed)],
+        },
+      });
+      for (const member of [invited, excluded]) {
+        addSessionMember(scope, { identityId: id(member), addedBy: id(creator) });
+      }
+      const content = "Synthetic confidential read-audience message";
+      await appendTranscriptMessage(
+        { ...scope, sessionId: "read-audience" },
+        {
+          message: { role: "user", content, timestamp: 1 },
+        },
+      );
+      const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+      try {
+        await projection.ensureMaterialized();
+        const context = bindSessionRowProjection(
+          createDirectChatContext({ getRuntimeConfig: () => cfg }),
+          () => (resident ? projection : undefined),
+        );
+        // Reads require a projection at the handler even when pre-dispatch used worker facts.
+        const readContext = resident
+          ? context
+          : bindSessionRowProjection(
+              createDirectChatContext({ getRuntimeConfig: () => cfg }),
+              () => projection,
+            );
+        const methodRegistry = createRequestGatewayMethodRegistry();
+        for (const [participant, visible, admitted] of [
+          [creator, true, true],
+          [selected, true, true],
+          [excluded, false, true],
+          [invited, true, true],
+          [uninvited, false, false],
+          [closed, false, false],
+        ] as const) {
+          for (const [method, requestParams] of [
+            ["sessions.get", { key: scope.sessionKey }],
+            ["sessions.preview", { keys: [scope.sessionKey] }],
+          ] as const) {
+            const result = await authorizeGatewayRequestPreDispatch({
+              client: participant,
+              method,
+              requestParams,
+              context,
+              methodRegistry,
+            });
+            try {
+              if (!admitted) {
+                expect(result.error, method).toMatchObject({ code: "INVALID_REQUEST" });
+                continue;
+              }
+              expect(result.error, method).toBeNull();
+              // A view-capped caller reaches the read handler, which must independently
+              // enforce the explicit audience before and after the transcript read.
+              const respond = vi.fn<RespondFn>();
+              const handler = sessionReadHandlers[method];
+              if (!handler) {
+                throw new Error(`Missing ${method} handler`);
+              }
+              await handler({
+                req: { type: "req", id: "read-audience", method },
+                params: requestParams,
+                client: participant,
+                context: readContext,
+                respond,
+                sessionMutationAuthorization: result.sessionMutationAuthorization,
+                isWebchatConnect: () => false,
+              });
+              expect(respond, method).toHaveBeenCalledOnce();
+              expect(respond.mock.calls[0]?.[0], method).toBe(true);
+              expect(respond.mock.calls[0]?.[1], method).toMatchObject(
+                method === "sessions.get"
+                  ? {
+                      messages: visible ? [expect.objectContaining({ role: "user", content })] : [],
+                    }
+                  : {
+                      previews: [
+                        visible
+                          ? {
+                              key: scope.sessionKey,
+                              status: "ok",
+                              items: [{ role: "user", text: content }],
+                            }
+                          : { key: scope.sessionKey, status: "missing", items: [] },
+                      ],
+                    },
+              );
+              if (!visible) {
+                expect(JSON.stringify(respond.mock.calls), method).not.toContain(content);
+              }
+            } finally {
+              result.sessionMutationAuthorization?.release?.();
+              result.sessionAccessAuthority?.release();
+            }
+          }
+        }
+      } finally {
+        projection?.dispose();
+      }
+    });
+  },
+);
 
 it("separates confidential audience admission from roleless participation and explicit ceilings", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

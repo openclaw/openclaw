@@ -31,12 +31,12 @@ function config(grant = true): OpenClawConfig {
   return {
     gateway: {
       roles: {
-        default: "none",
+        default: "linked",
         definitions: {
-          none: {
+          linked: {
             agents: [agentId],
             scopes: ["operator.read", "operator.write"],
-            sessions: { others: "none" },
+            sessions: { others: "invited" },
           },
         },
       },
@@ -90,13 +90,13 @@ function target(key: string, row: SessionEntry) {
 async function fixture(cfg = config(), user = profileId) {
   const controller = new AbortController();
   const client = sharingPolicyClient({ user });
-  client.preparedSessionProfile = { profileId: user, aliases: new Set([user]), role: "none" };
+  client.preparedSessionProfile = { profileId: user, aliases: new Set([user]), role: "linked" };
   Object.assign(client, { connectionSignal: controller.signal, invalidated: false });
   await prepareTelegramSessionReads({ client, cfg, getConfig: () => cfg, groups: [] });
-  expect(operatorSessionCap(client, cfg)).toBe("none");
+  expect(operatorSessionCap(client, cfg)).toBe("invited");
   const sharing = prepareSessionSharing(
     { cfg, client },
-    { aliases: new Set([user]), sessionCap: "none", isMember: () => false },
+    { aliases: new Set([user]), sessionCap: "invited", isMember: () => false },
   );
   return { cfg, client, controller, sharing };
 }
@@ -119,7 +119,7 @@ it("accepts a legacy direct grant without activating source ACL for new sessions
   expect(resolveSessionCreationVisibility(cfg, "agent:main:telegram:group:-123")).toEqual({});
 });
 it.each([undefined, 42])(
-  "allows linked DM through binding and sharing with others none (thread %s)",
+  "allows linked DM through binding and sharing with invited role (thread %s)",
   async (thread) => {
     const f = await fixture();
     const key = thread === undefined ? base : `${base}:thread:${peer}:${thread}`;
@@ -130,6 +130,15 @@ it.each([undefined, 42])(
     f.controller.abort();
   },
 );
+it("does not let a linked identity bypass the role agent ceiling", async () => {
+  const cfg = config();
+  cfg.gateway!.roles!.definitions!.linked!.agents = ["other"];
+  const f = await fixture(cfg);
+  expect(readTelegramSessionMembership(f.client, f.cfg, base, entry())).toBe(true);
+  expect(f.sharing.canReadTarget(target(base, entry()))).toBe(false);
+  expect(f.sharing.canReadDirectTarget(target(base, entry()))).toBe(false);
+  f.controller.abort();
+});
 it("denies a different profile and peer", async () => {
   const stranger = await fixture(config(), "stranger");
   expect(stranger.sharing.canReadTarget(target(base, entry()))).toBe(false);

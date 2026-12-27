@@ -36,15 +36,14 @@ Do not start a second CLI node on a Mac that runs the app.
 
 - **Foreground process:** run `openclaw connect <join-url> --session-host`. The join URL is single-use; later, use `openclaw node run --session-host`. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
 
-The node downloads the worker build from its Gateway. It does not install packages or run lifecycle scripts. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
+A paired node can host a chat as soon as it connects. It runs its own installed OpenClaw, and the Gateway never sends it a build. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
 
 ### Node and Gateway versions
 
-| Device status                          | Action                                                                            |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| **Update required** in the picker      | Run `openclaw update` and `openclaw node restart` on the node, then reconnect it. |
-| **worker missing** on the Devices page | Start an explicit new session; it installs the current worker bundle.             |
-| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.      |
+| Device status                          | Action                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Update required** in the picker      | [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), or select **Update** if the picker offers it. |
+| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.                                                        |
 
 Update the node and Gateway to the same release where you can. Older combinations keep working without some newer features.
 
@@ -54,7 +53,7 @@ In Control UI New Session, a write-scoped operator chooses a paired device or **
 
 A device is selectable when it is connected, paired, and hosting sessions. Other devices show **Unavailable**; focus or tap the row for the reason.
 
-**Auto** picks an eligible device, trying up to three before work starts. OpenClaw and Codex use the lowest device ID; runtimes that use worker slots prefer the least-loaded host. If none is eligible, the error says why. API callers pass an exact `deviceId` or `autoDevice: true`.
+**Auto** picks an eligible device. If none is eligible, the error says why. API callers pass an exact `deviceId` or `autoDevice: true`.
 
 The selected model's **harness** must also support the device. For OpenAI models on the Codex harness, install the official Codex plugin on the node, not only the Gateway:
 
@@ -90,13 +89,15 @@ Every local exec command can read `toolData`, so never put secrets in it.
 
 ### Capacity and idle workers
 
-Worker slots apply only to runtimes that launch a worker process on the node, not to OpenClaw or Codex sessions. `nodeHost.workerRuns.capacity` defaults to one slot per CPU core. Launches beyond capacity wait up to 10 seconds for a slot. If the node advertises no slots after a failed refresh and does not recover, restart the node host.
+Worker slots apply only to runtimes that launch a worker process on the node, not to OpenClaw or Codex sessions. `nodeHost.workerRuns.capacity` defaults to one slot per CPU core. Launches beyond capacity wait up to 10 seconds for a slot.
 
 After a turn, a node can keep up to two idle workers for up to two minutes so follow-ups start faster. Each uses several hundred MiB of memory. Chat **Stop** cancels active work but does not release an idle worker; use placement Stop or reclaim for that.
 
 ### Offline devices
 
 When a host disconnects, its sessions stay assigned to it. Control UI shows **Device offline**, and `sessions.list` and `sessions.describe` show `runner: { kind: "device", status: "offline" }`. Retry the turn after the device returns.
+
+If the device disconnects while its workspace is still being copied, the chat shows **Waiting for the device to reconnect**. The copy starts again when the device returns, and then your message runs. To cancel the message instead, choose **Stop**. In a new chat, setup still finishes when the device returns, and you can then send a message as usual. In a chat whose device session was stopped earlier, choose **Restart session…** once the device is back. A Gateway restart while the chat waits also cancels the message; choose **Restart session…** once the device is back. If the device was cloning a repository instead of receiving a copy, setup does not repeat. Choose **Restart session…** once it is back.
 
 <Warning>
 **Continue on Gateway…** is destructive. It continues from the last Gateway-synced workspace without replaying the interrupted turn, so unsynced device files and in-flight work may be lost.

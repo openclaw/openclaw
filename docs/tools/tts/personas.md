@@ -9,10 +9,9 @@ read_when:
 
 ## Personas
 
-A **persona** is a stable spoken identity that can be applied consistently
-across providers. It can prefer one provider, define provider-neutral prompt
-intent, and carry provider-specific bindings for voices, models, prompt
-templates, seeds, and voice settings.
+A **persona** is one spoken identity that you can use with several providers. It
+names a preferred provider and holds the voice, model, and other settings for each
+one.
 
 ### Minimal persona
 
@@ -101,29 +100,22 @@ For each provider attempt, OpenClaw merges configs in this order:
 
 ### Custom persona shaping
 
-Provider-neutral `personas.<id>.prompt.*` config is retired. Doctor removes
-those fields and points to the speech-provider API. Put built-in provider
-settings under `personas.<id>.providers.<provider>` (for example Google
-`personaPrompt` or OpenAI `instructions`). For custom shaping, implement a
-speech provider plugin with `prepareSynthesis(ctx)` and return adjusted text,
-provider config, or overrides before `synthesize()` runs. This keeps expressive
-prompt construction in provider code where request semantics are known.
+Put provider settings under `personas.<id>.providers.<provider>`, for example Google
+`personaPrompt` or OpenAI `instructions`. `personas.<id>.prompt.*` is retired;
+`openclaw doctor --fix` removes it.
+
+For custom shaping, write a speech provider plugin with `prepareSynthesis(ctx)`. It can
+change the text, provider config, or overrides before `synthesize()` runs.
 
 ### Fallback policy
 
 `fallbackPolicy` controls behavior when a persona has **no binding** for the
 attempted provider:
 
-| Policy              | Behavior                                                                                                                                         |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `preserve-persona`  | **Default.** Provider-neutral prompt fields stay available; the provider may use them or ignore them.                                            |
-| `provider-defaults` | Persona is omitted from prompt preparation for that attempt; the provider uses its neutral defaults while fallback to other providers continues. |
-| `fail`              | Skip that provider attempt with `reasonCode: "not_configured"` and `personaBinding: "missing"`. Fallback providers are still tried.              |
+| Policy              | Behavior                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| `preserve-persona`  | **Default.** The provider still receives the persona, and may use or ignore it.                        |
+| `provider-defaults` | The provider speaks with its own defaults, without the persona.                                        |
+| `fail`              | Skip that provider (`reasonCode: "not_configured"`, `personaBinding: "missing"`) and try the next one. |
 
-The whole TTS request only fails when **every** attempted provider is skipped
-or fails.
-
-Talk session provider selection is session-scoped. A Talk client should choose
-provider ids, model ids, voice ids, and locales from `talk.catalog` and pass
-them through the Talk session or handoff request. Opening a voice session should
-not mutate `tts` or global Talk provider defaults.
+The request fails only when **every** provider is skipped or fails.

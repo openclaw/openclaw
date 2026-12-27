@@ -98,7 +98,7 @@ function canReadApprovalSession(params: ApprovalSessionAccessParams): boolean {
       : visibilityFilter(
           target.storeKey,
           target.entry,
-          Boolean(sharing.identity && facts?.membership.has(sharing.identity.id)),
+          readSessionMemberFacts(sharing.identity?.id, facts).present,
         ) !== false),
   );
 }

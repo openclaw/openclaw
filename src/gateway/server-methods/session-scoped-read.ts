@@ -116,17 +116,16 @@ export async function retainSessionScopedRead(
     const facts = sharing?.readCurrent(cfg);
     const visible = prepareSessionSharing({ client: options.client, cfg }).entryFilter;
     const isMember = readSessionMemberFacts(profileId, facts).present;
+    const startableMain = Boolean(
+      readOptions.allowStartableMain &&
+      !read.entry &&
+      isStartableMainSession({ cfg, client: options.client, sessionKey, agentId }),
+    );
     if (
       (narrow && !operatorProfileId) ||
       (narrow &&
         !operatorScopeSatisfied("operator.sessions.read", options.client?.connect.scopes ?? [])) ||
-      (readOptions.requireMaterialized &&
-        !read.entry?.sessionId &&
-        !(
-          readOptions.allowStartableMain &&
-          !read.entry &&
-          isStartableMainSession({ cfg, client: options.client, sessionKey, agentId })
-        )) ||
+      (readOptions.requireMaterialized && !read.entry?.sessionId && !startableMain) ||
       (read.entry && visible?.(read.legacyKey ?? read.canonicalKey, read.entry, isMember) === false)
     ) {
       throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
@@ -136,6 +135,7 @@ export async function retainSessionScopedRead(
       assertCurrent,
       release,
       prepared: read,
+      startableMain,
       isInvitedWorkspaceTarget: (target: {
         agentId: string;
         canonicalKey: string;

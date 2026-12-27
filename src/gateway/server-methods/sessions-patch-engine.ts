@@ -302,7 +302,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 ]);
                 const archiveTransitions = new Map<number, ArchiveTransition>();
                 const afterLifecycleCommit: Array<() => void> = [];
-                const audienceBefore = new Map<string, SessionEntry>();
+                const audienceBefore = new Map<
+                  string,
+                  { before: SessionEntry; storePath: string }
+                >();
                 const originalGuards = group.map(({ index }) =>
                   expectDefined(originalCommitGuards[index], "original patch guard"),
                 );
@@ -632,7 +635,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       });
                       if (replacement.replacement) {
                         if (beforeAccessPatch && replacement.replacement.accessMutation) {
-                          audienceBefore.set(primaryKey, beforeAccessPatch);
+                          // Stop reopens the exact database. A configured session store can be a
+                          // logical path, including the legacy sessions.json alias.
+                          audienceBefore.set(primaryKey, {
+                            before: beforeAccessPatch,
+                            storePath: target.initialTarget.readSource?.path ?? target.storePath,
+                          });
                         }
                         bindArchiveUndoToReplacement(
                           archiveReceipts,
@@ -673,9 +681,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onLifecycleCommitted: () => {
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                  },
                   onCommittedEntries: (entries: ReadonlyMap<string, SessionEntry>) => {
-                    for (const [sessionKey, before] of audienceBefore) {
+                    for (const [sessionKey, { before, storePath }] of audienceBefore) {
                       const after = entries.get(sessionKey);
                       if (
                         !after ||
@@ -694,7 +705,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           session: {
                             ...chatRef({
                               agentId: first.targetAgentId,
-                              storePath: first.storePath,
+                              storePath,
                               sessionKey,
                             }),
                             sessionId: before.sessionId,
@@ -768,6 +779,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   if (outcome.ok && outcome.applied) {
                     modelSelection.refreshSessionPatchQueuedSelection({
                       cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
                       entry: outcome.entry,
                       directClient,
                       patch: target.fullPatch,
@@ -852,6 +864,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   return {
     ok: true as const,
     archivedSessionsCommitted,
+    operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],
     preparedByIndex,

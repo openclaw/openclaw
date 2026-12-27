@@ -285,11 +285,12 @@ describe("ClawHub fixture server", () => {
     const whatsappPath = `/api/v1/packages/${encodeURIComponent("@openclaw/whatsapp")}`;
     const detail = await fetchJson(baseUrl, whatsappPath);
     const versionPath = `${whatsappPath}/versions/${detail.package.tags.alpha}`;
+    const downloadPath = `${versionPath}/artifact/download?installSource=openclaw-cli`;
     const completeRequestPaths = [
       whatsappPath,
       `${versionPath}/artifact`,
       `${versionPath}/security`,
-      `${versionPath}/artifact/download`,
+      downloadPath,
       `${whatsappPath}/detail`,
     ];
     expect(detail.package).toMatchObject({
@@ -311,7 +312,7 @@ describe("ClawHub fixture server", () => {
         clawhubTrustCheckedAt: expect.any(String),
       },
     });
-    const download = await fetch(`${baseUrl}${versionPath}/artifact/download`);
+    const download = await fetch(`${baseUrl}${downloadPath}`);
     expect(download.headers.get("x-clawhub-artifact-sha256")).toBe(sha256);
     expect(Buffer.from(await download.arrayBuffer())).toEqual(archive);
     expect((await fetch(`${baseUrl}${whatsappPath}/detail`)).status).toBe(404);

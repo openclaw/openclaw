@@ -164,6 +164,7 @@ export async function handleChannelAvatarHttpRequest(
           requestAuth.preparedSessionProfile?.aliases,
         ),
         scopes: requestAuth.operatorScopes,
+        policy: requestAuth.operatorRolePolicy,
         channelRead,
       }),
     );

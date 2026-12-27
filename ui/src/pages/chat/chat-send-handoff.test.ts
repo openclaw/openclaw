@@ -187,7 +187,7 @@ it.each([
     requestHandlers: { "chat.send": () => acknowledgement.promise },
   });
   const sending = handleSendChat(host, undefined, { followUpMode: queueMode });
-  await vi.waitFor(() => chat.expectRpc(host.request, "chat.send"));
+  await vi.waitFor(() => chat.expectRpc(host.request, "chat.send", expect.anything(), false));
   expect(host.chatStream).toBe("Already visible response text");
   acknowledgement.resolve({ runId: "accepted-input", status });
   await sending;

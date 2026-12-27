@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
@@ -12,6 +13,7 @@ import { resolveSqliteSessionKey } from "../config/sessions/session-accessor.sql
 import { withSessionSourceValidation } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import {
@@ -29,6 +31,7 @@ import {
 } from "./operator-role-enforcement.js";
 import {
   authorizeCurrentOperatorRoleScopes,
+  authorizeGatewaySessionCreation,
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicy,
@@ -150,7 +153,13 @@ export function canReceiveSessionEvent(params: {
 
 type ChannelReadEntry = Pick<
   SessionEntry,
-  "createdActor" | "createdVia" | "delivery" | "visibility" | "incognito" | "access"
+  | "createdActor"
+  | "createdVia"
+  | "delivery"
+  | "visibility"
+  | "incognito"
+  | "access"
+  | "pluginOwnerId"
 >;
 
 /** Apply the channel extension only after the ordinary profile filter denies the row. */
@@ -160,10 +169,14 @@ export function canReadChannelSession(params: {
   entry: ChannelReadEntry;
   isCreator: ReturnType<typeof prepareSessionCreatorProfile>;
   scopes: readonly string[];
+  policy: ReturnType<typeof resolveOperatorRolePolicy>;
   channelRead: (key: string, entry: ChannelReadEntry) => boolean;
 }): boolean {
-  const { cfg, key, entry, isCreator, scopes, channelRead } = params;
+  const { cfg, key, entry, isCreator, scopes, channelRead, policy } = params;
+  const agentId = parseAgentSessionKey(key)?.agentId;
   return Boolean(
+    agentId &&
+    (!policy || policy.agents === "*" || policy.agents.includes(agentId)) &&
     entry.visibility !== "draft" &&
     entry.incognito !== true &&
     !isIncognitoSessionKey(key) &&
@@ -222,16 +235,20 @@ export function prepareSessionSharing(
       if (filter?.(key, entry, member) !== false) {
         return true;
       }
+      const agentId = key && parseAgentSessionKey(key)?.agentId;
       return Boolean(
         key &&
+        agentId &&
         params.cfg &&
         !authorizeCurrentOperatorRoleScopes(params.client, params.cfg) &&
+        !authorizeGatewaySessionCreation({ cfg: params.cfg, client: params.client, agentId }) &&
         canReadChannelSession({
           cfg: params.cfg,
           key,
           entry,
           isCreator,
           scopes: params.client?.connect.scopes ?? [],
+          policy: prepared?.policy ?? resolveOperatorRolePolicy(params.client, params.cfg),
           channelRead: (sessionKey, row) =>
             channelRead?.(sessionKey, row) ??
             prepared?.channelRead?.(sessionKey, row) ??
@@ -244,12 +261,10 @@ export function prepareSessionSharing(
   const directEntryFilter = guardChannel(originalDirectEntryFilter);
   const channelParticipant = (target: SessionSharingTarget) =>
     sessionCap === "none" &&
-    // Legacy group evidence is read-only. Participation requires native ingress.
-    !(
-      target.entry.delivery?.kind === "external" &&
-      target.entry.delivery.origin.chatType === "group" &&
-      target.entry.delivery.origin.nativeChannelId === undefined
-    ) &&
+    // Only native group membership can confer bounded participation.
+    target.entry.delivery?.kind === "external" &&
+    target.entry.delivery.origin.chatType === "group" &&
+    target.entry.delivery.origin.nativeChannelId !== undefined &&
     (target.entry.visibility ?? "shared") === "shared" &&
     originalDirectEntryFilter?.(target.canonicalKey, target.entry) === false &&
     directEntryFilter?.(target.canonicalKey, target.entry) === true &&
@@ -268,7 +283,11 @@ export function prepareSessionSharing(
     return resolveSessionMemberAccess({
       policy: channel
         ? {
-            sessions: { ...policy?.sessions, others: "invited", maxInvitedAccess: "send" },
+            sessions: {
+              ...policy?.sessions,
+              others: "invited",
+              maxInvitedAccess: policy?.sessions.maxInvitedAccess ?? "send",
+            },
             scopes: policy?.scopes ?? [],
           }
         : policy || (sessionCap ? { sessions: { others: sessionCap }, scopes: [] } : undefined),
@@ -812,6 +831,7 @@ export function resolveSessionListBoundary(
 export function createSessionListEntryFilter(
   params: Pick<SessionSharingRoleParams, "cfg" | "client"> & {
     membership?: ReadonlySet<string>;
+    pluginOwnerId?: string;
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
   prepared?: { sessionCap: ReturnType<typeof operatorSessionCap> },
@@ -836,7 +856,16 @@ export function createSessionListEntryFilter(
       canReadSessionAccess(params.cfg, key, entry, () => false);
   }
   if (boundary === "none") {
-    return () => false;
+    const pluginOwnerId = normalizeOptionalString(params.pluginOwnerId);
+    if (!pluginOwnerId) {
+      return () => false;
+    }
+    return (sessionKey, entry) =>
+      normalizeOptionalString(entry.pluginOwnerId) === pluginOwnerId &&
+      entry.createdActor?.type !== "human" &&
+      entry.incognito !== true &&
+      !isIncognitoSessionKey(sessionKey) &&
+      canReadSessionAccess(params.cfg, sessionKey, entry, () => false);
   }
   return createProfileSessionEntryFilter(
     { ...boundary, cfg: params.cfg, membership: params.membership },
@@ -848,9 +877,13 @@ export function createSessionListEntryFilter(
 export function createSessionDirectEntryFilter(
   ...args: Parameters<typeof createSessionListEntryFilter>
 ): ReturnType<typeof createSessionListEntryFilter> {
-  const [params] = args;
-  const filter = createSessionListEntryFilter(...args);
+  const [params, isCreator, prepared] = args;
+  const boundary =
+    prepared ?? (params.cfg && { sessionCap: operatorSessionCap(params.client, params.cfg) });
+  const filter = createSessionListEntryFilter(params, isCreator, boundary);
+  // A captured caller policy can restrict reads even without named roles in config.
   if (
+    boundary?.sessionCap !== undefined ||
     params.cfg?.gateway?.roles ||
     (params.client?.authenticatedGitHubIdentitySync &&
       !sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client))) ||

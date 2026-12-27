@@ -207,7 +207,8 @@ async function resolveChannelMessageIngressForOwner(
   const adapter = createIdentityAdapter(params.identity);
   const subject = createIdentitySubject(params.identity, params.subject);
   const routeFacts = [...routeFactsFromDescriptors(params.route), ...(params.routeFacts ?? [])];
-  const storeAllowFrom = await readChannelIngressStoreAllowFrom({ ...params, channelId });
+  const storeRead = readChannelIngressStoreAllowFrom({ ...params, channelId });
+  const storeAllowFrom = await storeRead.catch(() => []);
   const rawAllowFrom = normalizeStringEntries(params.allowFrom ?? []);
   const rawStoreAllowFrom = normalizeStringEntries(storeAllowFrom);
   const rawGroupAllowFrom = normalizeStringEntries(params.groupAllowFrom ?? []);
@@ -313,6 +314,9 @@ async function resolveChannelMessageIngressForOwner(
     },
   });
   const ingress = decideChannelIngress(state, policy);
+  if (ingress.decision === "pairing") {
+    await storeRead;
+  }
   const matchedEntry = params.accessGroupMatchedAllowFromEntry ?? params.subject.stableId;
   const matchedAccessGroupEntry = matchedEntry == null ? null : String(matchedEntry);
   const effectiveAllowFrom = appendAccessGroupMatchedEntry({

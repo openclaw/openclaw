@@ -212,6 +212,7 @@ export function createSessionShareNodeCommands(
     {
       command: catalog ? SESSION_SHARE_CATALOG_LIST_COMMAND : SESSION_SHARE_LIST_COMMAND,
       hasActiveWork: () => false,
+      readsLocalAgentSessions: true,
       cap: "openclaw-sessions",
       dangerous: false,
       isAvailable: ({ config }) => sessionShareSelection(config) !== undefined,
@@ -381,6 +382,7 @@ export function createSessionShareNodeCommands(
     {
       command: catalog ? SESSION_SHARE_CATALOG_READ_COMMAND : SESSION_SHARE_READ_COMMAND,
       hasActiveWork: () => false,
+      readsLocalAgentSessions: true,
       cap: "openclaw-sessions",
       dangerous: false,
       isAvailable: ({ config }) => sessionShareSelection(config) !== undefined,

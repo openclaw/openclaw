@@ -34,33 +34,73 @@ struct OpenClawIDRemovalRenderTests {
                 width: 720,
                 dark: false)
         }
+        let claw = "studio.example.test"
+        for (name, issue) in Self.issues(claw: claw) {
+            try OnboardingRenderTests.capture(
+                Form {
+                    Section("OpenClaw ID") { OpenClawIDIssueRow(issue: issue, disabled: false, perform: { _ in }) }
+                }.formStyle(.grouped),
+                name: "upgrade-settings-\(name)",
+                label: "Real SwiftUI · fixture data · not live",
+                output: output,
+                width: 720,
+                dark: false)
+            // Tools are offered over a working dashboard, never in place of it.
+            if issue.action == .resumeTools { continue }
+            try await Self.snapshot(
+                DashboardFailurePage.html(
+                    title: issue.title, message: issue.message, detail: issue.details.joined(separator: " ").nonEmpty,
+                    url: nil, primaryButton: DashboardFailurePage.buttons(for: issue),
+                    reloadLabel: issue.label(.tryAgain),
+                    offersSettings: issue.secondaryAction == nil, isNextStep: issue.isNextStep),
+                name: "upgrade-dashboard-\(name)",
+                output: output)
+        }
         for (name, origin, member) in [
             ("1-dashboard-removed-here", MacOpenClawIDRemoval.Origin.here, false),
             ("2-dashboard-removed-elsewhere", .elsewhere, false),
             ("5-dashboard-member-removed", .elsewhere, true),
         ] {
-            let configuration = WKWebViewConfiguration()
-            configuration.websiteDataStore = .nonPersistent()
-            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration)
-            webView.appearance = NSAppearance(named: .aqua)
-            let loaded = LoadedPage()
-            webView.navigationDelegate = loaded
-            let window = NSWindow(contentRect: webView.frame, styleMask: [], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = webView
-            defer {
-                webView.stopLoading()
-                webView.navigationDelegate = nil
-                window.contentView = nil
-                window.close()
-            }
-            let removal = MacOpenClawIDRemoval(hostname: "studio.example.test", origin: origin, member: member)
-            try await loaded.load(DashboardFailurePage.html(removal: removal), into: webView)
-            let image = try await webView.takeSnapshot(configuration: nil)
-            let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
-            try #require(bitmap.representation(using: .png, properties: [:]))
-                .write(to: output.appendingPathComponent("\(name).png"))
+            let removal = MacOpenClawIDRemoval(hostname: claw, origin: origin, member: member)
+            try await Self.snapshot(DashboardFailurePage.html(removal: removal), name: name, output: output)
         }
+    }
+
+    private static func issues(claw: String) -> [(String, MacOpenClawIDConnectionIssue)] {
+        [
+            ("upgraded-owner", .upgraded(claw: claw, member: false, ranTools: true, requestEnded: false)),
+            ("upgraded-expired", .upgraded(claw: claw, member: false, ranTools: false, requestEnded: true)),
+            ("upgraded-member", .upgraded(claw: claw, member: true, ranTools: false, requestEnded: false)),
+            ("unlinked", .unlinked(claw: claw)),
+            ("unverified", .unverified(claw: claw)),
+            ("waiting", .waitingForOwner(claw: claw)),
+            ("unconfirmed", .accessUnconfirmed(claw: claw)),
+            ("tools", .toolsOff(claw: claw)),
+            ("update", .updateRequired(claw: claw, retired: true)),
+        ]
+    }
+
+    private static func snapshot(_ html: String, name: String, output: URL) async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration)
+        webView.appearance = NSAppearance(named: .aqua)
+        let loaded = LoadedPage()
+        webView.navigationDelegate = loaded
+        let window = NSWindow(contentRect: webView.frame, styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        defer {
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            window.contentView = nil
+            window.close()
+        }
+        try await loaded.load(html, into: webView)
+        let image = try await webView.takeSnapshot(configuration: nil)
+        let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try #require(bitmap.representation(using: .png, properties: [:]))
+            .write(to: output.appendingPathComponent("\(name).png"))
     }
 }
 

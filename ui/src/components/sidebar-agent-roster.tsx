@@ -27,7 +27,6 @@ import { Menu, type MenuEntry } from "./solid/menu.tsx";
 import {
   SessionGlyph,
   TeamSessionSlots,
-  sessionRunVisibility,
   type TeamSessionSlotsProps,
 } from "./solid/session-presentation.tsx";
 import "../styles/sidebar-agent-roster.css";
@@ -58,6 +57,7 @@ function cachedRosterCards(host: RosterHost) {
 export function SidebarAgentRoster(props: {
   host: RosterHost;
   active: boolean;
+  roster: RosterHost["sessionData"]["rosterSnapshot"];
   sections: SidebarVisibleSections["sections"];
 }) {
   const context = useApplication();
@@ -66,7 +66,7 @@ export function SidebarAgentRoster(props: {
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const agents = projectOwner(context.agents, (owner) => owner);
   const isDeleting = (id: string) => agents.read().isDeleting(id);
-  const snapshot = createParkedProjection(() => host().sessionData.rosterSnapshot, presented);
+  const snapshot = createParkedProjection(() => props.roster, presented);
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
     if (cached()) {
@@ -306,7 +306,6 @@ export function SidebarAgentRoster(props: {
                               circular
                               content={<AgentIdentityAvatar agent={card()} />}
                               running={card().activeNow}
-                              runVisibility={sessionRunVisibility}
                             />
                           </span>
                           <span class="sidebar-pinned-agent__name">{card().name}</span>
@@ -441,7 +440,6 @@ export function SidebarAgentRoster(props: {
                     circular
                     content={<AgentIdentityAvatar agent={card()} />}
                     running={card().activeNow}
-                    runVisibility={sessionRunVisibility}
                   />
                 }
               >

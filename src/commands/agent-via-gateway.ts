@@ -58,6 +58,7 @@ import { resolveAgentGatewayIdentity } from "./agent-gateway-identity.js";
 import {
   createYieldFollower,
   formatGatewayAgentJsonEnvelope,
+  printAgentReplyPayloads,
   printGatewayAgentReply,
   readAcceptedRunContext,
   type GatewayAgentResponse,
@@ -707,7 +708,10 @@ async function agentViaGatewayCommand(
   }
   markAgentRunExitCode(response.status);
   if (follower.following) {
-    follower.finish(runContext.accepted?.sessionKey);
+    const payloads = follower.finish(runContext.accepted?.sessionKey);
+    if (payloads?.length) {
+      await printAgentReplyPayloads(payloads, runtime);
+    }
   } else {
     await printGatewayAgentReply(response, { json: opts.json }, runtime);
   }

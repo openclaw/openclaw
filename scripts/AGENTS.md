@@ -2,7 +2,7 @@
 
 ## Ownership Map
 
-- Tests: `run-vitest.mjs`; follow [testing skill](../.agents/skills/openclaw-testing/SKILL.md) + [test-authoring skill](../.agents/skills/test-audit/SKILL.md).
+- Tests: `run-vitest.mjs`; follow [OpenClaw testing](../.agents/skills/openclaw-testing/SKILL.md).
 - Package scripts and CI use `run-oxlint.mjs` and `run-tsgo.mjs`. `check-changed.mjs` runs checks. Only `changed-lanes.mjs` classifies paths.
 - Knip for commands and dynamic children: [Before You PR](../CONTRIBUTING.md#before-you-pr). Pair generators and verification with `*:gen` / `*:check` scripts.
 - Before changing `pr` / `pr-lib`, read the relevant contracts: [preparation and gate bindings](../contributing/reference/scripts/pr-preparation.md), [supervision, locks and dependencies](../contributing/reference/scripts/pr-tooling.md) and [GitHub/Octopool transport](../contributing/reference/scripts/github-transport.md).

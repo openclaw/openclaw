@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createKnowledgeService } from "./service.js";
-import { apiFor } from "./test-support.js";
+import { apiFor, stopAtTestEnd } from "./test-support.js";
 
 export async function memoryFixture(
   tempDirs: { make(prefix: string): string },
@@ -45,6 +45,7 @@ export async function memoryFixture(
         },
         registerService(s: any) {
           services.push(s);
+          stopAtTestEnd(s);
         },
         on(name: string, handler: any) {
           hooks[name] = handler;

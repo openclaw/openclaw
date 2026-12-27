@@ -23,6 +23,7 @@ suite.define(() => {
       page,
       {
         featureMethods: [...defaultControlUiFeatureMethods, CONTROL_UI_INTERACTIONS_METHOD],
+        methodDelays: { "chat.send": 250 },
         operatorScopes: ["operator.read", "operator.write"],
         sessions: [
           {
@@ -70,13 +71,14 @@ suite.define(() => {
       await activeComposer.waitFor({ state: "visible", timeout: 10_000 });
       await activeComposer.fill(canaryMessage);
       await activeComposer.press("Enter");
-      await page.waitForFunction(
-        (text) => (document.body.textContent ?? "").includes(text),
-        canaryMessage,
-        {
-          timeout: 10_000,
-        },
-      );
+      await Promise.all([
+        page
+          .locator(".chat-group.user .chat-bubble", { hasText: canaryMessage })
+          .waitFor({ state: "visible", timeout: 10_000 }),
+        page
+          .getByRole("button", { name: "Stop", exact: true })
+          .waitFor({ state: "visible", timeout: 10_000 }),
+      ]);
       await page.evaluate(
         () =>
           new Promise<void>((resolve) => {

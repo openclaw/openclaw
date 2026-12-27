@@ -1,7 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
-import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  throwAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import {
@@ -22,6 +25,7 @@ import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { capturePendingConversationTurnReply } from "./conversation-turn-capture.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import type { PluginBindingTranscriptOwner } from "./dispatch-from-config.events.js";
 import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defaults.js";
@@ -451,13 +455,22 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
-    throwAgentRunRestartAbortReason(state.getDispatchAbortSignal()?.reason);
+    const reason = state.getDispatchAbortSignal()?.reason;
+    if (operation) {
+      throwAgentRunRestartAbortReason(reason);
+    } else {
+      throwIfDispatchInterrupted(reason);
+    }
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
-    if (agentRunOutcome) {
+    if (
+      agentRunOutcome ||
+      (isAgentRunResetAbortReason(reason) &&
+        state.turnLedger.resolveTerminalDelivery() === "missing")
+    ) {
       recordAgentRunTerminalOutcome(
         result,
         combineAgentRunTerminalOutcomes(

@@ -176,6 +176,19 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_worker_started_total: 128,
   openclaw_worker_tasks_completed_total: 128,
   openclaw_worktree_preparation_seconds: 128,
+  openclaw_audit_buffered_run_starts: 1,
+  openclaw_audit_oldest_buffered_start_seconds: 1,
+  openclaw_audit_pending_run_terminals: 1,
+  openclaw_audit_writer_in_flight_rows: 1,
+  openclaw_audit_writer_maintenance_errors_total: 1,
+  openclaw_audit_writer_oldest_pending_seconds: 1,
+  openclaw_audit_writer_pending_requests: 1,
+  openclaw_audit_writer_pending_rows: 1,
+  openclaw_audit_writer_retries_total: 1,
+  openclaw_audit_writer_retrying: 1,
+  openclaw_audit_writer_rows_total: 8,
+  openclaw_audit_writer_unknown_outcomes_total: 1,
+  openclaw_audit_writers: 1,
 } as const;
 
 export type PrometheusMetricName = keyof typeof PROMETHEUS_FAMILY_LIMITS;

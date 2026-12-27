@@ -412,22 +412,32 @@ describe("sidebar snapshot lifecycle", () => {
   it.each(["pointer", "Enter", " ", "pointer after a missed Space keyup"])(
     "hands off after idle readiness and the %s activation",
     async (input) => {
-      const idle = vi.fn<(callback: IdleRequestCallback) => number>().mockReturnValue(1);
+      const test = await warmFixture();
+      let nextIdleId = 0;
+      const idle = vi
+        .fn<(callback: IdleRequestCallback, options?: IdleRequestOptions) => number>()
+        .mockImplementation(() => ++nextIdleId);
       vi.stubGlobal("requestIdleCallback", idle);
       const cancelIdle = vi.fn();
       vi.stubGlobal("cancelIdleCallback", cancelIdle);
-      const test = await warmFixture();
       test.foreground.foregroundReady = false;
       test.publish();
       void test.settle();
       test.snapshotOwner.synchronize();
+      test.snapshotOwner.capture();
+      await vi.advanceTimersByTimeAsync(500);
       expect(test.host.sidebarSnapshot).toEqual(model);
-      expect(idle).not.toHaveBeenCalled();
+      expect(idle).toHaveBeenCalledOnce();
+      expect(idle.mock.calls[0]![1]).toEqual({ timeout: 1000 });
+      idle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      expect(test.capture).not.toHaveBeenCalled();
       test.foreground.foregroundReady = true;
       document.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed"));
       await Promise.resolve();
       expect(test.host.sidebarSnapshot).toEqual(model);
-      expect(idle).toHaveBeenCalledOnce();
+      expect(idle).toHaveBeenCalledTimes(2);
+      expect(idle.mock.calls[1]![1]).toEqual({ timeout: 1800 });
       const button = document.createElement("button");
       test.host.hostElement.append(button);
       document.body.append(test.host.hostElement);
@@ -440,7 +450,7 @@ describe("sidebar snapshot lifecycle", () => {
           ? new PointerEvent(`pointer${phase}`, { bubbles: true, pointerId: 7, isPrimary: true })
           : new KeyboardEvent(`key${phase}`, { bubbles: true, key: input });
       button.dispatchEvent(event("down"));
-      idle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
+      idle.mock.calls[1]![0]({ didTimeout: false, timeRemaining: () => 10 });
       expect(test.host.sidebarSnapshot).toEqual(model);
       button.dispatchEvent(event("up"));
       await Promise.resolve();
@@ -451,7 +461,7 @@ describe("sidebar snapshot lifecycle", () => {
       expect(clicked).toHaveReturnedWith(model);
       await vi.advanceTimersByTimeAsync(0);
       expect(test.host.sidebarSnapshot).toBeNull();
-      expect(cancelIdle).toHaveBeenCalledWith(1);
+      expect(cancelIdle).toHaveBeenCalledWith(2);
     },
   );
 

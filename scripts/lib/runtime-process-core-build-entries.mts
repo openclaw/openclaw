@@ -69,6 +69,7 @@ const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
 
 const privateChunkRuntimeProcessEntrypoints = [
   runtimeProcessEntrypoints.stateLeaseHeartbeat,
+  runtimeProcessEntrypoints.sqliteReadOnly,
   runtimeProcessEntrypoints.spawnBroker,
   {
     ...pluginRuntimeProcessManifest.codexCatalogPage,
@@ -84,6 +85,7 @@ const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   ...Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
     "runtimeEntrypoint" in entry ? [runtimeProcessEntrypoints[entry.runtimeEntrypoint]] : [],
   ),
+  runtimeProcessEntrypoints.pluginBrowserCompiler,
   runtimeProcessEntrypoints.pluginGenerationPreparation,
   runtimeProcessEntrypoints.sqliteSourceRevision,
   ...privateChunkRuntimeProcessEntrypoints,
@@ -97,7 +99,6 @@ const sharedWorkerHostBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.sharedWorkerHost,
   runtimeProcessEntrypoints.stateRead,
   runtimeProcessEntrypoints.sessionTranscript,
-  runtimeProcessEntrypoints.sqliteReadOnly,
 ]);
 
 const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([

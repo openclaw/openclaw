@@ -38,15 +38,11 @@ import {
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-function canonicalTranscriptBytes(sessionKey: string) {
+function canonicalTranscriptRows(sessionKey: string) {
   const entry = loadSessionEntry({ agentId: "main", sessionKey });
   assert(entry, "The created session must have a canonical row");
   // Preserve stored event JSON verbatim, including whitespace and row metadata.
-  const rows = readTranscriptStorageRows(
-    openOpenClawAgentDatabase({ agentId: "main" }),
-    entry.sessionId,
-  );
-  return Buffer.from(JSON.stringify(rows), "utf8");
+  return readTranscriptStorageRows(openOpenClawAgentDatabase({ agentId: "main" }), entry.sessionId);
 }
 
 // Fixed provider decisions; real identified operators, tools, authority and persisted effects.
@@ -359,9 +355,9 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
                 limit: 100,
               })
             : undefined;
-          const beforeTranscriptBytes =
+          const beforeRows =
             scenario.revoke && audienceClients
-              ? canonicalTranscriptBytes(scenario.sessionKey)
+              ? canonicalTranscriptRows(scenario.sessionKey)
               : undefined;
           let revokedEventBoundary = events.length;
           if (scenario.revoke) {
@@ -426,7 +422,7 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal,
           ).toMatchObject(
             scenario.revoke
-              ? { status: "paused", continuationTurns: 0 }
+              ? { status: "active", continuationTurns: 0 }
               : { status: "complete", continuationTurns: 1 },
           );
           if (!scenario.revoke) {
@@ -436,9 +432,9 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
             "chat.history",
             { sessionKey: scenario.sessionKey, limit: 100 },
           );
-          const afterTranscriptBytes =
+          const afterRows =
             scenario.revoke && audienceClients
-              ? canonicalTranscriptBytes(scenario.sessionKey)
+              ? canonicalTranscriptRows(scenario.sessionKey)
               : undefined;
           const finals = events.filter(
             (event) =>
@@ -451,6 +447,20 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
             history.messages.filter((message) => assistantText(message) === scenario.finalText),
           ).toHaveLength(scenario.revoke ? 0 : 1);
           if (scenario.revoke) {
+            // Stop cancels the run without advancing or completing the active Goal.
+            expect(beforeRevocation.parent).toBe(4);
+            expect(scenario.parentCalls).toBe(beforeRevocation.parent);
+            assert(beforeHistory, "Revocation requires a history snapshot");
+            const notice = `Stopped 1 run started by ${scenario.name}: their access to this session changed.`;
+            const appended = history.messages.slice(beforeHistory.messages.length);
+            expect(appended).toHaveLength(1);
+            expect(assistantText(appended[0])).toBe(notice);
+            expect(asOptionalRecord(appended[0])?.content).toEqual([
+              { type: "text", text: notice },
+            ]);
+            expect(transcriptContent(history.messages.slice(0, -1))).toEqual(
+              transcriptContent(beforeHistory.messages),
+            );
             // The administrator may still inspect the canonical history; only the
             // revoked requester's publication stream is required to be silent.
             // Role changes refresh projected avatar URLs, not durable message identity/content.
@@ -461,7 +471,11 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
               afterSHA256: digest(transcriptContent(history.messages)),
               beforeCount: beforeHistory?.messages.length,
               afterCount: history.messages.length,
-              expected: "unchanged after retained provider released",
+              expected: "only the access-loss notice may be appended",
+            });
+            trace({
+              kind: "strict.only-access-loss-notice",
+              observedAddedMessages: appended.length,
             });
             // Preserve revoked event checks before the separately authorized publication.
             expect(
@@ -477,12 +491,23 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
               }),
             ).toEqual([]);
             if (audienceClients) {
-              assert(
-                beforeTranscriptBytes && afterTranscriptBytes,
-                "Canonical snapshots are required",
+              assert(beforeRows && afterRows, "Canonical snapshots are required");
+              expect(afterRows).toHaveLength(beforeRows.length + 1);
+              const addedRow = afterRows.at(-1);
+              assert(addedRow, "The access-loss notice must persist");
+              const addedEvent = asOptionalRecord(JSON.parse(addedRow.eventJson));
+              expect(assistantText(addedEvent?.message)).toBe(notice);
+              expect(asOptionalRecord(addedEvent?.message)?.content).toEqual([
+                { type: "text", text: notice },
+              ]);
+              const beforeTranscriptBytes = Buffer.from(JSON.stringify(beforeRows), "utf8");
+              const afterTranscriptBytes = Buffer.from(
+                JSON.stringify(afterRows.slice(0, -1)),
+                "utf8",
               );
               trace({
                 kind: "effect.canonical-transcript",
+                observedAddedMessages: afterRows.length - beforeRows.length,
                 scenario: scenario.name,
                 beforeSHA256: digest(beforeTranscriptBytes),
                 afterSHA256: digest(afterTranscriptBytes),
@@ -589,17 +614,6 @@ for (const mode of ["role ceiling", "confidential audience"] as const) {
               ).length,
               observedEventFinals: finals.length,
             });
-          }
-          if (scenario.revoke) {
-            trace({
-              kind: "strict.no-transcript-mutation",
-              expected: 0,
-              observedAddedMessages:
-                history.messages.length - (beforeHistory?.messages.length ?? 0),
-            });
-            expect(transcriptContent(history.messages)).toEqual(
-              transcriptContent(beforeHistory?.messages),
-            );
           }
           expect(errors).toEqual([]);
           if (!scenario.revoke && audienceClients) {

@@ -37,7 +37,7 @@ export function forwardChatWheelToTranscript(
     if (
       /^(auto|scroll)$/.test(style.overflowY) &&
       ((target.scrollHeight > target.clientHeight &&
-        (!target.closest(".chat-footer__context") || contextCanScroll)) ||
+        (!target.matches(".chat-footer__context") || contextCanScroll)) ||
         style.overscrollBehaviorY === "contain" ||
         style.overscrollBehaviorY === "none")
     ) {

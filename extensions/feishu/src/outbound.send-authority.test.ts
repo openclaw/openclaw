@@ -167,6 +167,133 @@ afterAll(() => {
 });
 
 describe("Feishu delivery authority through the registered adapter and Lark transport", () => {
+  function respondToTopic(
+    fixture: TransportFixture,
+    chatId: string = TARGET,
+    onLookup?: () => void,
+  ) {
+    fixture.respond(async (request, response) => {
+      if (request.method !== "GET" || request.path !== MESSAGE_PATH) {
+        return false;
+      }
+      onLookup?.();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ chat_id: chatId, thread_id: topicReply.threadId, message_id: "om_root" }],
+          },
+        }),
+      );
+      return true;
+    });
+  }
+
+  const topicReply = {
+    to: TARGET,
+    threadId: "omt_topic",
+    replyToId: "om_recent",
+    replyToIdSource: "implicit",
+    replyToMode: "first",
+  } as const;
+
+  it.each(["text", "media", "payload card"] as const)(
+    "uses an implicit first reply for %s without an unused topic lookup",
+    async (route) => {
+      await withFeishuTransport(async (fixture) => {
+        mockAttachmentLoading();
+        const ctx = { ...topicReply, cfg: fixture.cfg, text: route === "media" ? "" : "A reply." };
+        if (route === "media") {
+          await sendMedia(ctx);
+        } else if (route === "payload card") {
+          await sendRoute(route, ctx);
+        } else {
+          await preferredTextSend()(ctx);
+        }
+        expect(requestPaths(fixture)).toEqual([
+          AUTH_PATH,
+          ...(route === "media" ? [FILE_PATH] : []),
+          `${MESSAGE_PATH}/om_recent/reply`,
+        ]);
+      });
+    },
+  );
+
+  it.each(["first", "batched"] as const)(
+    "resolves a topic only after the %s reply and reuses it for later chunks",
+    async (replyToMode) => {
+      await withFeishuTransport(async (fixture) => {
+        respondToTopic(fixture);
+        await preferredTextSend()({
+          ...topicReply,
+          cfg:
+            replyToMode === "first"
+              ? fixture.cfg
+              : {
+                  ...fixture.cfg,
+                  channels: { feishu: { ...fixture.cfg.channels?.feishu, renderMode: "card" } },
+                },
+          replyToMode,
+          text: "line\n".repeat(1_750),
+        });
+        const [first, lookup, ...rest] = messageRequests(fixture);
+        expect(first).toMatchObject({ method: "POST", path: `${MESSAGE_PATH}/om_recent/reply` });
+        expect(lookup).toMatchObject({ method: "GET", path: MESSAGE_PATH });
+        expect(rest.length).toBeGreaterThanOrEqual(2);
+        for (const part of rest) {
+          expect(part).toMatchObject({ method: "POST", path: `${MESSAGE_PATH}/om_root/reply` });
+          expect(JSON.parse(part.body)).toMatchObject({
+            reply_in_thread: true,
+            msg_type: replyToMode === "first" ? "post" : "interactive",
+          });
+        }
+      });
+    },
+  );
+
+  it.each(["caption", "payload", "plain payload", "retired sender"] as const)(
+    "keeps the accepted receipt on a later topic lookup failure (%s)",
+    async (route) => {
+      await withFeishuTransport(async (fixture) => {
+        const sender = createSender();
+        mockAttachmentLoading();
+        const onDeliveryResult = vi.fn();
+        const retired = route === "retired sender";
+        respondToTopic(fixture, retired ? TARGET : "oc_other", retired ? sender.retire : undefined);
+        const ctx = { ...topicReply, ...sender, cfg: fixture.cfg, onDeliveryResult };
+        const mediaUrl = "https://media.example/note.txt";
+        const text = route === "payload" ? CARD : "Caption";
+        const operation =
+          route === "payload" || route === "plain payload"
+            ? required(feishuPlugin.outbound?.sendPayload)({
+                ...ctx,
+                text,
+                payload: { text, mediaUrl },
+              })
+            : sendMedia({ ...ctx, text });
+        const error = await operation.catch(caught);
+        expect(onDeliveryResult.mock.calls.map(([result]) => result.messageId)).toEqual([
+          "om_accepted",
+        ]);
+        expect(error).toMatchObject({
+          deliveryResult: {
+            visibleReplySent: true,
+            messageIds: ["om_accepted"],
+            receipt: { parts: [{ platformMessageId: "om_accepted" }] },
+          },
+        });
+        expect(requestPaths(fixture)).toEqual([
+          AUTH_PATH,
+          ...(route === "payload" ? [FILE_PATH] : []),
+          `${MESSAGE_PATH}/om_recent/reply`,
+          MESSAGE_PATH,
+        ]);
+        expect(messageRequests(fixture).at(-1)?.method).toBe("GET");
+      });
+    },
+  );
+
   it.each(["direct", "reply", "card", "media"] as const)(
     "recovers an accepted %s message after socket loss without posting twice",
     async (route) => {
@@ -541,6 +668,101 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
     },
   );
 
+  function queuedDelivery(fixture: TransportFixture, stateDir: string, scenario: string) {
+    const deliveryIntentId = `feishu-authority-${scenario}`;
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
+    );
+    resetGlobalHookRunner();
+
+    const options = {
+      cfg: fixture.cfg,
+      channel: "feishu",
+      to: TARGET,
+      accountId: "default",
+      durability: "required",
+      deliveryIntentId,
+      completionRetention: {
+        idPrefix: "feishu-authority-",
+        maxAgeMs: 60_000,
+        maxEntries: 10,
+      },
+      maxRetries: 2,
+    } as const;
+    const drain = () =>
+      drainPendingDeliveries({
+        drainKey: "feishu:default",
+        logLabel: "Feishu delivery recovery",
+        cfg: fixture.cfg,
+        stateDir,
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        selectEntry: (entry) => ({ match: entry.channel === "feishu", bypassBackoff: true }),
+      });
+    return { options, drain, read: () => readFeishuQueueState(stateDir, deliveryIntentId) };
+  }
+
+  it.each(["before sending", "after a reply"] as const)(
+    "recovers a failed topic lookup %s without replaying accepted parts",
+    async (scenario) => {
+      await withStateDirEnv("openclaw-feishu-authority-", async ({ stateDir }) => {
+        await withFeishuTransport(async (fixture) => {
+          const partial = scenario === "after a reply";
+          const { options, drain, read } = queuedDelivery(
+            fixture,
+            stateDir,
+            partial ? "topic-partial" : "topic",
+          );
+          fixture.respond(async (request, response) => {
+            if (request.method !== "GET" || request.path !== MESSAGE_PATH) {
+              return false;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ code: 1, msg: "topic temporarily unavailable" }));
+            return true;
+          });
+          const result = await sendDurableMessageBatch({
+            ...options,
+            threadId: topicReply.threadId,
+            reply: partial
+              ? { source: "implicit", replyToId: topicReply.replyToId, mode: "first" }
+              : undefined,
+            payloads: [{ text: partial ? "line\n".repeat(700) : "A scheduled reply." }],
+          });
+          const requests = () =>
+            messageRequests(fixture).map((request) => `${request.method} ${request.path}`);
+          const before = [
+            ...(partial ? [`POST ${MESSAGE_PATH}/om_recent/reply`] : []),
+            `GET ${MESSAGE_PATH}`,
+          ];
+          expect(requests()).toEqual(before);
+          if (partial) {
+            expect(result).toMatchObject({
+              status: "partial_failed",
+              sentBeforeError: true,
+              receipt: { platformMessageIds: ["om_accepted"] },
+            });
+          } else {
+            expect(result.status).toBe("failed");
+          }
+          expect(await read()).toMatchObject({
+            status: "pending",
+            recovery_state: partial ? "unknown_after_send" : null,
+          });
+
+          respondToTopic(fixture);
+          await drain();
+          await drain();
+          expect(requests()).toEqual(
+            partial
+              ? before
+              : [...before, `GET ${MESSAGE_PATH}`, `POST ${MESSAGE_PATH}/om_root/reply`],
+          );
+          expect((await read())?.status).toBe(partial ? "failed" : "completed");
+        });
+      });
+    },
+  );
+
   it.each([
     { scenario: "upload", result: "failed", queued: "failed", messages: 0 },
     { scenario: "accepted", result: "sent", queued: "completed", messages: 1 },
@@ -552,11 +774,7 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
       await withStateDirEnv("openclaw-feishu-authority-", async ({ stateDir }) => {
         await withFeishuTransport(async (fixture) => {
           const sender = createSender();
-          const deliveryIntentId = `feishu-authority-${scenario}`;
-          setActivePluginRegistry(
-            createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
-          );
-          resetGlobalHookRunner();
+          const { options, drain, read } = queuedDelivery(fixture, stateDir, scenario);
           const notePath = path.join(stateDir, "note.txt");
           if (scenario === "upload") {
             await writeFile(notePath, "attachment");
@@ -577,18 +795,7 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
             return false;
           });
           const result = await sendDurableMessageBatch({
-            cfg: fixture.cfg,
-            channel: "feishu",
-            to: TARGET,
-            accountId: "default",
-            durability: "required",
-            deliveryIntentId,
-            completionRetention: {
-              idPrefix: "feishu-authority-",
-              maxAgeMs: 60_000,
-              maxEntries: 10,
-            },
-            maxRetries: 2,
+            ...options,
             assertDirectAdapterHandoff: sender.assertDirectAdapterHandoff,
             ...(scenario === "partial" ? { onDeliveryResult: () => sender.retire() } : {}),
             mediaAccess: {
@@ -613,24 +820,15 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
           if (scenario === "partial") {
             expect(result).toHaveProperty("sentBeforeError", true);
           }
-          expect(readFeishuQueueState(stateDir, deliveryIntentId)).toMatchObject({
+          expect(await read()).toMatchObject({
             status: queued,
             ...(queued === "pending" ? { recovery_state: "unknown_after_send" } : {}),
           });
           const beforeRecovery = messageRequests(fixture);
           expect(beforeRecovery).toHaveLength(messages);
-          await drainPendingDeliveries({
-            drainKey: "feishu:default",
-            logLabel: "Feishu sender retirement recovery",
-            cfg: fixture.cfg,
-            stateDir,
-            log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-            selectEntry: (entry) => ({ match: entry.channel === "feishu", bypassBackoff: true }),
-          });
+          await drain();
           expect(messageRequests(fixture)).toEqual(beforeRecovery);
-          expect(readFeishuQueueState(stateDir, deliveryIntentId)?.status).toBe(
-            queued === "completed" ? "completed" : "failed",
-          );
+          expect((await read())?.status).toBe(queued === "completed" ? "completed" : "failed");
         });
       });
     },

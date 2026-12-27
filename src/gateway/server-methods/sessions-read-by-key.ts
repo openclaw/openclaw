@@ -345,6 +345,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             client,
             cfg: policyConfig,
             membership: record?.membership,
+            pluginOwnerId: client?.internal?.pluginRuntimeOwnerId,
           })
         : undefined;
       if (!record?.entry.sessionId) {
@@ -429,6 +430,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             client,
             cfg: policyConfig,
             membership: current?.membership,
+            pluginOwnerId: client?.internal?.pluginRuntimeOwnerId,
           })
         : undefined;
       if (

@@ -76,88 +76,51 @@ Full configuration: [Gateway configuration](/gateway/configuration)
 | `channels.feishu.tools.bitable`                               | Enable Bitable/Base tools                                                                                                               | `true`                               |
 | `channels.feishu.accounts.<id>.tools.bitable`                 | Per-account Bitable/Base tool gate                                                                                                      | inherited                            |
 
-In webhook mode, both `channels.feishu.webhookPath` and
-`channels.feishu.accounts.<id>.webhookPath` must be normalized HTTP request paths
-beginning with `/`, such as `/feishu/events`. An optional query string is
-supported and must match exactly. Full URLs, relative paths, URL fragments, dot
-segments, and unencoded spaces or Unicode are rejected. If an existing
-configuration contains a path that is not normalized, run `openclaw doctor --fix` to
-repair it before starting the gateway.
+`webhookPath`, at the top level or per account, must be a normalized path beginning
+with `/`, such as `/feishu/events`. A query string is allowed and must match exactly.
+Full URLs, fragments, dot segments, and unencoded spaces or Unicode are rejected.
+Run `openclaw doctor --fix` to repair a rejected path.
 
 ## Gateway webhook route
 
-Webhook mode uses the Gateway HTTP listener (`gateway.port`, normally `18789`)
-at `webhookPath`, normally `/feishu/events`. Configure the public Feishu callback
-URL or reverse proxy to reach that Gateway port and path. The route verifies
-Feishu signatures and does not require Gateway bearer authentication. Accounts
-can share a path when their encrypt keys are distinct; ambiguous signatures on
-the Gateway port are rejected instead of selecting an arbitrary account. Old
-accounts that share a path and encrypt key remain distinguishable on their
-separate explicit legacy listeners. Give those accounts distinct encrypt keys or
-webhook paths before moving their callbacks to the shared Gateway port.
+Webhook mode uses the Gateway HTTP port (`gateway.port`, normally `18789`) at
+`webhookPath`. Point the Feishu callback URL or your reverse proxy there. The route
+verifies Feishu signatures and does not need Gateway bearer authentication.
 
-Accounts sharing a Gateway path share its unauthenticated request-rate and
-in-flight body-read budgets because signature verification needs the complete
-body. Use distinct `webhookPath` pathnames for separate budgets. Trusted legacy
-endpoints retain independent in-flight capacity even when their paths match.
+Accounts that share a path must have different encrypt keys. They also share one
+request-rate limit; use different paths for separate limits.
 
-New installations open no separate webhook port. On an existing installation,
-Doctor pins `legacyWebhook: { port: 3000, host: "127.0.0.1" }` once for enabled
-webhook accounts that relied on the implicit endpoint. The Gateway owns this
-explicit listener and forwards requests to the same plugin route and signature
-verifier. Set `legacyWebhook: { port: 3100, host: "127.0.0.1" }` to select another endpoint.
-An omitted object `host` binds to `127.0.0.1`; explicit hosts, including wildcard
-addresses, are preserved. Account entries inherit the root setting, and
-`accounts.<id>.legacyWebhook: false` disables forwarding for that account.
-Feishu requires OpenClaw 2026.9.8 or newer. The Gateway owns every webhook
-listener, and a shared legacy socket stays open while another account still uses
-that endpoint.
-On account shutdown, authenticated responses may finish for up to five seconds,
-matching the previous listener's close grace period. Unfinished responses close
-at that deadline; other accounts keep their routes and listeners.
-During that grace period, correctly signed callbacks for the stopping account
-receive a retryable `503` unless a live successor already accepts their signature.
+These paths cannot receive Feishu callbacks on the Gateway port:
 
-The plugin's Doctor migration moves `webhookPort` and `webhookHost`
-into `legacyWebhook: { port, host }`, preserving the effective old defaults when
-only one key was set. The normal config backup protects the original
-settings. Existing `legacyWebhook` settings, including `false`, win.
-The one-shot pin preserves an existing install that omitted both old settings;
-it requires evidence of prior operation and is not applied to a fresh install.
+- `/health`, `/healthz`, `/ready`, `/readyz`, `/startup`, and `/startupz`
+- anything under `/api/channels`
 
-When updating from a 2026.9.6 host with these old keys, first update OpenClaw core
-to 2026.9.8 or newer, which includes the plugin-update migration repair.
-Then explicitly update any pinned Feishu package to your chosen release. The core
-updater preserves explicit plugin version pins. The updated installer applies
-Feishu's migration before activating the replacement package; the published
-2026.9.6 installer rejects the new schema before it can run that repair. A refused
-plugin-only update leaves the previous installation and settings intact.
+If you use one of them, change `webhookPath` to `/feishu/events` or another free path.
 
-The deprecated TypeScript `webhookPort` and `webhookHost` input fields remain
-source-compatible until the next Plugin SDK major. Runtime config uses
-`legacyWebhook`; run `openclaw doctor --fix` to migrate the old keys.
+### Separate webhook port
 
-To use only the Gateway port, update the Feishu callback URL or reverse-proxy
-upstream to the Gateway port and `webhookPath`, verify delivery, then remove the
-`legacyWebhook` pin. Keep `meta.migrations.webhookListeners`, which Doctor saves
-with the pin, so later runs do not recreate it. See [webhook migrations](/gateway/doctor/config-migrations#channel-webhook-listeners)
-for included and read-only config sources. Use `accounts.<id>.legacyWebhook: false` to override an inherited
-root listener. Startup and Doctor print the destination and removal instruction.
-Doctor presents healthy endpoint guidance as information and path conflicts as
-warnings; disabled accounts and WebSocket accounts receive no webhook notes.
-OpenClaw cannot update callback URLs stored in the Feishu console.
+New installations open no separate webhook port. For existing webhook accounts that
+used the old default endpoint, Doctor sets
+`legacyWebhook: { port: 3000, host: "127.0.0.1" }`, which keeps that endpoint working.
 
-The exact Gateway check paths (`/health`, `/healthz`, `/ready`, `/readyz`,
-`/startup`, and `/startupz`, including query strings) cannot receive Feishu
-callbacks on the Gateway port. Without an explicit legacy listener, webhook startup
-refuses these paths and names the replacement. The legacy listener continues
-serving the old path when enabled. Change `webhookPath` to `/feishu/events` (or
-another unreserved path), update the Feishu callback URL or reverse-proxy path,
-and verify delivery on the Gateway before removing the `legacyWebhook` pin.
-Paths nested below a check path are not reserved by this rule.
+- Set `legacyWebhook: { port: 3100, host: "127.0.0.1" }` to choose another endpoint. `host` defaults to `127.0.0.1`.
+- Accounts inherit the top-level setting. Set `accounts.<id>.legacyWebhook: false` to disable it for one account.
+- `openclaw doctor --fix` moves the old `webhookPort` and `webhookHost` keys into `legacyWebhook`. The TypeScript input types keep both deprecated fields until the next Plugin SDK major.
 
-Paths under `/api/channels` require Gateway authentication and cannot receive
-ordinary Feishu callbacks on the Gateway port. This also applies to encoded
-forms of that prefix. Startup and Doctor give the same path-change instructions;
-legacy listeners keep those callbacks working until the path and external
-callback or proxy are migrated.
+To move to the Gateway port:
+
+1. Give accounts that share a path distinct encrypt keys or paths.
+2. Update the callback URL in the Feishu console, or your reverse proxy, to the Gateway port and `webhookPath`.
+3. Verify delivery.
+4. Remove `legacyWebhook`. Keep `meta.migrations.webhookListeners` so Doctor does not add it again.
+
+See [webhook migrations](/gateway/doctor/config-migrations#channel-webhook-listeners)
+for included and read-only config sources.
+
+### Update from OpenClaw 2026.9.6
+
+If your config still has `webhookPort` or `webhookHost`, update OpenClaw to 2026.9.8
+or newer first, then the Feishu plugin. The
+2026.9.6 installer refuses the new plugin and leaves your installation and settings
+unchanged. OpenClaw updates do not change a pinned plugin version; update a pinned
+Feishu package explicitly.

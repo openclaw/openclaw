@@ -128,19 +128,21 @@ async function authorizeSessionCatalogThread(
   }
   const { agentId } = resolvedAgent;
   const allowHomeFallback = allowProcessHomeFallback(context.logGateway);
-  const sourceVisibility = await resolveSessionCatalogThreadVisibility({
-    access,
-    allowProcessHomeFallback: allowHomeFallback,
-    audience: provider.audience,
-    client,
-    context,
-    fallbackAgentId: agentId,
-    hostId: request.hostId,
-    list: (listRequest) => listSessionCatalogProvider(provider, { ...listRequest, agentId }),
-    listNodes: createSessionCatalogRequestNodeSnapshot(),
-    ...(request.sourceHomeId ? { sourceHomeId: request.sourceHomeId } : {}),
-    threadId: request.threadId,
-  });
+  const readVisibility = () =>
+    resolveSessionCatalogThreadVisibility({
+      access,
+      allowProcessHomeFallback: allowHomeFallback,
+      audience: provider.audience,
+      client,
+      context,
+      fallbackAgentId: agentId,
+      hostId: request.hostId,
+      list: (listRequest) => listSessionCatalogProvider(provider, { ...listRequest, agentId }),
+      listNodes: createSessionCatalogRequestNodeSnapshot(),
+      ...(request.sourceHomeId ? { sourceHomeId: request.sourceHomeId } : {}),
+      threadId: request.threadId,
+    });
+  const sourceVisibility = await readVisibility();
   if (sourceVisibility) {
     const captured = {
       ...sourceVisibility,
@@ -186,9 +188,39 @@ async function authorizeSessionCatalogThread(
         context,
         fallbackAgentId: agentId,
       });
+    const refreshUnboundRead = async () => {
+      if (
+        access !== "read" ||
+        !unboundSnapshot ||
+        isCurrent() ||
+        !isAuthorityCurrent() ||
+        requireSessionRowProjection(context) !== projection
+      ) {
+        return;
+      }
+      // A revision change invalidates the old lookup, not necessarily this thread.
+      // Repeat only the locator lookup. Never replay the provider's transcript read.
+      const sharing = projection.sharingRevision;
+      const selection = projection.state.revision;
+      const refreshed = await readVisibility();
+      if (
+        !refreshed ||
+        refreshed.source ||
+        refreshed.visibility.kind !== "unrestricted" ||
+        refreshed.visibility.isAdmin ||
+        !isAuthorityCurrent() ||
+        projection.sharingRevision !== sharing ||
+        projection.state.revision !== selection
+      ) {
+        return;
+      }
+      unboundSnapshot.sharingRevision = sharing;
+      unboundSnapshot.selectionRevision = selection;
+    };
     return {
       agentId,
       allowProcessHomeFallback: allowHomeFallback,
+      refreshUnboundRead,
       sourceVisibility,
       isCurrent,
       isAuthorityCurrent,
@@ -262,6 +294,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
             }
           },
         });
+        await authorization.refreshUnboundRead();
         if (!authorization.isCurrent()) {
           respondError(
             options.respond,

@@ -77,6 +77,7 @@ import {
 import {
   createManagedImageAttachmentError,
   getSanitizedManagedImageAttachmentError,
+  ManagedMediaTooLargeError,
 } from "./managed-image-attachments.errors.js";
 import {
   formatLimitMiB,
@@ -205,8 +206,9 @@ function assertManagedMediaByteLimit(
   maxBytes: number,
 ): void {
   if (size > maxBytes) {
-    throw createManagedImageAttachmentError(
+    throw new ManagedMediaTooLargeError(
       `Managed ${kind} attachment ${JSON.stringify(label)} exceeds the ${formatLimitMiB(maxBytes)} byte limit`,
+      kind,
     );
   }
 }

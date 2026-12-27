@@ -669,6 +669,11 @@ export async function activateSubagentRegistry(
   activeGatewayContextResolver = resolveGatewayContext()?.resolveGatewayContext;
   bindGatewayContextResolver(subagentRuns, activeGatewayContextResolver);
   await subagentRestorer.activate();
+  for (const entry of subagentRuns.values()) {
+    if (entry.requesterSettleWake) {
+      subagentLifecycleController.markRequesterSettleWakeRestored(entry);
+    }
+  }
   if (subagentRuns.size > 0) {
     subagentSweeper.start();
     scheduleSubagentRegistrySweep({ delayMs: 0 });

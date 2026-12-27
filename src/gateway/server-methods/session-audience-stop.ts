@@ -19,6 +19,7 @@ import {
 } from "../../state/user-profile-list.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export type CommittedAudienceChange = {
@@ -170,4 +171,49 @@ export async function requestStopForCommittedSessionAudience(
     );
     await Promise.allSettled(pending);
   }
+}
+
+/** Compare the two committed audiences over source-bound metadata only. */
+export async function stopForCommittedSourcePolicy(
+  context: GatewayRequestContext,
+  previousConfig: OpenClawConfig,
+  cfg: OpenClawConfig,
+) {
+  const projection = requireSessionRowProjection(context);
+  if (projection.needsSelectionPreparation({ metadataOnly: true })) {
+    await projection.prepareSelection({ metadataOnly: true });
+  }
+  if (
+    projection !== requireSessionRowProjection(context) ||
+    projection.needsSelectionPreparation({ metadataOnly: true })
+  ) {
+    throw new Error("Session projection changed during source policy reconciliation.");
+  }
+  const pending: Promise<void>[] = [];
+  for (const row of projection.selectEntries({ sortBy: null }, true)) {
+    const entry = row.storedEntry ?? row.entry;
+    if (entry.access?.mode !== "source" || !entry.sessionId) {
+      continue;
+    }
+    const change: CommittedAudienceChange = {
+      context,
+      cfg,
+      previousConfig,
+      session: {
+        ...chatRef({
+          agentId: row.agentId,
+          sessionKey: row.key,
+          storePath: row.storeTarget.storePath,
+        }),
+        sessionId: entry.sessionId,
+        lifecycleRevision: entry.lifecycleRevision,
+      },
+      before: entry,
+      after: entry,
+    };
+    if (hasNamedAudienceReduction(change)) {
+      pending.push(requestStopForCommittedSessionAudience(change));
+    }
+  }
+  await Promise.all(pending);
 }

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { prepareSessionSharing } from "./session-sharing-read.js";
+import { canReadChannelSession, prepareSessionSharing } from "./session-sharing-read.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 it("adds verified group reads without widening private ACLs or narrowing existing role grants", () => {
@@ -31,6 +31,32 @@ it("adds verified group reads without widening private ACLs or narrowing existin
     sessionCap: "none" as const,
     isMember: () => false,
   };
+  const channelEvidence = {
+    cfg: {},
+    key,
+    entry,
+    isCreator: () => false,
+    scopes: ["operator.read"],
+    channelRead: () => true,
+  };
+  expect(
+    canReadChannelSession({
+      ...channelEvidence,
+      policy: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
+    }),
+  ).toBe(true);
+  expect(
+    canReadChannelSession({
+      ...channelEvidence,
+      policy: { agents: ["other"], scopes: ["operator.read"], sessions: { others: "none" } },
+    }),
+  ).toBe(false);
+  expect(
+    canReadChannelSession({
+      ...channelEvidence,
+      policy: { agents: ["main"], scopes: ["operator.read"], sessions: { others: "invited" } },
+    }),
+  ).toBe(true);
   expect(prepareSessionSharing({ cfg: {}, client }, prepared).canReadTarget(target)).toBe(false);
   expect(
     prepareSessionSharing(
@@ -49,6 +75,30 @@ it("adds verified group reads without widening private ACLs or narrowing existin
       target,
     ),
   ).toBe(true);
+  const channelRead = () => true;
+  const policy = {
+    agents: ["other"],
+    scopes: ["operator.read", "operator.write"],
+    sessions: { others: "none" as const },
+  };
+  const outsideAgentScope = prepareSessionSharing(
+    { cfg: {}, client },
+    { ...prepared, policy, channelRead },
+  );
+  expect(outsideAgentScope.canReadTarget(target)).toBe(false);
+  expect(outsideAgentScope.canReadDirectTarget(target)).toBe(false);
+  expect(outsideAgentScope.accessForTarget(target).canMutate).toBe(false);
+  const insideAgentScope = prepareSessionSharing(
+    { cfg: {}, client },
+    { ...prepared, policy: { ...policy, agents: ["main"] }, channelRead },
+  );
+  expect(insideAgentScope.canReadTarget(target)).toBe(true);
+  expect(insideAgentScope.canReadDirectTarget(target)).toBe(true);
+  const roleless = prepareSessionSharing(
+    { cfg: {}, client },
+    { ...prepared, sessionCap: undefined, channelRead: () => false },
+  );
+  expect(roleless.canReadDirectTarget(target)).toBe(true);
   const privateTarget = { ...target, entry: { ...entry, access: { mode: "creator" as const } } };
   expect(
     prepareSessionSharing(

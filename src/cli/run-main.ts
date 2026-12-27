@@ -81,7 +81,7 @@ import {
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
   requireInteractiveTty,
-  TUI_REQUIRES_TTY,
+  formatTuiRequiresTty,
 } from "./run-main-policy.js";
 import {
   bootstrapCliProxyBeforeDispatch,
@@ -1067,7 +1067,7 @@ async function runCliWithPreparedOutputMode(
     await installConsoleCapture();
 
     if (bareSessionInvocation) {
-      if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
+      if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
       const { runTuiCliAction } = await import("./tui-cli.js");

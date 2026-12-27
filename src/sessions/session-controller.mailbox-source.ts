@@ -9,9 +9,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import {
   type ReplyMessageInjectionTarget,
   type SessionControllerInput,
+  type SessionControllerMailbox,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
+  holdsSessionControllerTurnOrder,
   inputCancellation,
   replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
@@ -21,6 +23,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { unindexProtocolInput } from "./session-controller.storage.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
@@ -62,12 +65,48 @@ export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
   );
 }
 
+export function hasEarlierTurnInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      earlier.phase !== "consumed" &&
+      holdsSessionControllerTurnOrder(earlier),
+  );
+}
+
 export function settleSessionControllerSourceInjectionOrder(
   input: SessionControllerInput,
   consumed: boolean,
 ): void {
   input.injectionAttempted = true;
   input.injectionOrder.settle(consumed);
+}
+
+const publishedTurns = new WeakSet<SessionControllerInput>();
+
+export function publishSessionControllerTurn(
+  input: SessionControllerInput,
+  reason: "mailbox" | "agent.input.queued" = "mailbox",
+): void {
+  if (
+    input.sourceAdapter?.projectSessionActive === false ||
+    publishedTurns.has(input) ||
+    input.retirementRequested ||
+    input.abortSignal.aborted
+  ) {
+    return;
+  }
+  publishedTurns.add(input);
+  const publish = (reasonToPublish: string) =>
+    emitSessionLifecycleEvent({
+      sessionKey: input.mailbox.key,
+      agentId: input.target?.agentId,
+      reason: reasonToPublish,
+      scope: "runtime",
+    });
+  const settled = () => publish("mailbox");
+  void input.settlement.promise.then(settled, settled);
+  publish(reason);
 }
 
 export function notifySessionControllerInputSteering(input: SessionControllerInput): void {
@@ -119,7 +158,7 @@ export function beginSessionControllerSourceInjection(
     input.custody.cancellationRetired ||
     input.abortSignal.aborted
   ) {
-    return { admit: async () => false, accepted() {}, finish() {} };
+    return { admit: async () => false, submitted() {}, accepted() {}, finish() {} };
   }
   const phase = input.phase;
   const olderReservations = input.mailbox.entries
@@ -127,7 +166,7 @@ export function beginSessionControllerSourceInjection(
       (entry) =>
         entry.sequence < input.sequence && entry.phase !== "consumed" && entry.claim === undefined,
     )
-    .map((entry) => entry.injectionOrder.settled);
+    .map((entry) => entry.injectionOrder.submitted);
   const predecessor =
     input.policy.mode === "interrupt" || olderReservations.length === 0
       ? Promise.resolve(true)
@@ -248,6 +287,11 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
+    submitted() {
+      if (started && !finished && input.injection === pending) {
+        input.injectionOrder.submit();
+      }
+    },
     accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
@@ -332,6 +376,14 @@ export function markSessionControllerInputRetiring(input: SessionControllerInput
   }
 }
 
+export function wakeSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
+  if (mailbox.stalled) {
+    mailbox.stalled = false;
+    mailbox.dispatchEnabled = true;
+  }
+  mailbox.wake();
+}
+
 export function retireSessionControllerInput(input: SessionControllerInput): void {
   if (input.phase === "consumed") {
     return;
@@ -391,6 +443,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     const index = input.mailbox.entries.indexOf(input);
     if (index >= 0) {
       input.mailbox.entries.splice(index, 1);
+      unindexProtocolInput(input);
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
     if (error !== undefined) {
@@ -402,7 +455,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     } else {
       input.settlement.resolve();
     }
-    input.mailbox.wake();
+    wakeSessionControllerMailbox(input.mailbox);
   };
   void input.settlement.promise.catch(() => {});
   try {

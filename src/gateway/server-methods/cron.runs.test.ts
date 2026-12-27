@@ -224,6 +224,20 @@ async function withCronHistory(
 }
 
 describe("cron.runs session visibility", () => {
+  it("rejects unrepresentable agent filters instead of returning main runs", async () => {
+    await withCronHistory(async ({ jobId, query }) => {
+      for (const selector of [{ scope: "all" }, { id: jobId }]) {
+        expectError(
+          await query({ ...selector, agentId: "客服" }),
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("agentId"),
+          }),
+        );
+      }
+    });
+  });
+
   it("requires a live owner binding for unkeyed deleted-job summaries", () =>
     withCronHistory(
       async ({ query, cron, jobId, owner, viewer }) => {

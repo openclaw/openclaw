@@ -51,6 +51,30 @@ function denyTool(message: string): CliBackendToolPermissionResult {
   return { behavior: "deny", message };
 }
 
+export function buildCliToolHookContext(context: PreparedCliRunContext) {
+  const run = context.params;
+  const requester = buildHarnessHostRequester(run);
+  return {
+    ...(run.agentId ? { agentId: run.agentId } : {}),
+    ...(run.config ? { config: run.config } : {}),
+    cwd: context.cwd ?? context.workspaceDir,
+    workspaceDir: context.workspaceDir,
+    ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
+    sessionId: run.sessionId,
+    runId: run.runId,
+    ...(run.trigger ? { trigger: run.trigger } : {}),
+    ...(run.approvalReviewerDeviceId
+      ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
+      : {}),
+    ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
+    ...(Object.keys(requester).length > 0 ? { requester } : {}),
+    turnSourceChannel: run.messageChannel ?? run.messageProvider,
+    turnSourceTo: run.chatId ?? run.currentChannelId,
+    turnSourceAccountId: run.agentAccountId,
+    turnSourceThreadId: run.currentThreadTs,
+  };
+}
+
 function createPluginToolPermissionHandler(params: {
   context: PreparedCliRunContext;
   abortSignal: AbortSignal;
@@ -112,32 +136,13 @@ function createPluginToolPermissionHandler(params: {
       }
     }
 
-    const requester = buildHarnessHostRequester(run);
     const hookResult = await runBeforeToolCallHookForRun(
       {
         toolName: canonicalToolName,
         params: policyInput,
         ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
         signal,
-        ctx: {
-          ...(run.agentId ? { agentId: run.agentId } : {}),
-          ...(run.config ? { config: run.config } : {}),
-          cwd: params.context.cwd ?? params.context.workspaceDir,
-          workspaceDir: params.context.workspaceDir,
-          ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
-          sessionId: run.sessionId,
-          runId: run.runId,
-          ...(run.trigger ? { trigger: run.trigger } : {}),
-          ...(run.approvalReviewerDeviceId
-            ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
-            : {}),
-          ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
-          ...(Object.keys(requester).length > 0 ? { requester } : {}),
-          turnSourceChannel: run.messageChannel ?? run.messageProvider,
-          turnSourceTo: run.chatId ?? run.currentChannelId,
-          turnSourceAccountId: run.agentAccountId,
-          turnSourceThreadId: run.currentThreadTs,
-        },
+        ctx: buildCliToolHookContext(params.context),
       },
       run.admittedRunContext?.operationalRunInstance,
     );

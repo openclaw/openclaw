@@ -8,7 +8,6 @@ const KEY_SPLIT_RE = /[\s,;]+/g;
 
 const PROVIDER_PREFIX_OVERRIDES: Record<string, string> = {
   google: "GEMINI",
-  "google-vertex": "GEMINI",
 };
 
 type CollectProviderApiKeysOptions = {
@@ -37,7 +36,7 @@ export function collectProviderApiKeys(
     ...Object.entries(env)
       .filter(([name]) => name.startsWith(`${base}_API_KEY_`))
       .map(([, value]) => value),
-    ...(normalized === "google" || normalized === "google-vertex" ? [env.GOOGLE_API_KEY] : []),
+    ...(normalized === "google" ? [env.GOOGLE_API_KEY] : []),
     ...manifestEnvVars.map((envVar) => env[envVar]),
   ]);
 }

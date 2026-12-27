@@ -42,7 +42,7 @@ unavailable.
     });
     ```
 
-    Uses core `tts` configuration and provider selection. Returns PCM audio buffer + sample rate. `textToSpeechStream` is also available for streaming synthesis.
+    Uses core `tts` configuration and provider selection. Returns a PCM audio buffer and sample rate. `textToSpeechStream` is also available for streaming synthesis.
 
     `buildSystemPromptHintAsync(config, agentId?, options?)` returns the TTS prompt hint as `Promise<string | undefined>`. Older hosts may lack it; require an upgrade when it is absent. See the [async prompt preparation recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 
@@ -116,10 +116,8 @@ unavailable.
 
     For a long-lived audio receiver, load `createAudioInputBudgetReader` from
     `openclaw/plugin-sdk/media-understanding-runtime` during setup and pass the
-    runtime config reader. Call the returned function synchronously for each new
-    stream and keep its result for that stream; a config reload applies to the
-    next stream. Transcription applies current provider limits per chunk, so a
-    tighter limit can exclude a chunk that was already buffered.
+    runtime config reader. Call the returned function synchronously for each new stream and keep
+    its result for that stream; a config reload applies to the next stream.
 
     Returns `{ text: undefined }` when no output is produced (e.g. skipped input).
 
@@ -177,17 +175,15 @@ unavailable.
     });
     ```
 
-    Callers may pass a synchronous `assertCurrent` callback with `signal`.
-    Guarded HTTP requests check it before each request and redirect. A search
-    provider that uses another transport must call the execution context's
-    `assertCurrent` before each external side effect. Providers must not replace
-    the callback or treat its absence as permission.
+    Callers may pass a synchronous `assertCurrent` callback with `signal`. A
+    search provider that does not use guarded HTTP requests must call the execution
+    context's `assertCurrent` before each external side effect. Providers must not
+    replace the callback or treat its absence as permission.
 
     Host callers can also pass `modelSelection: { provider, model, authProfileId? }`.
-    It selects a model and grants no authority. A model-backed search provider for
-    the same provider uses that model and profile; other search providers keep
-    their configured selection. An explicit matching credential prevents fallback
-    to another search provider.
+    A model-backed search provider for the same provider uses that model and
+    profile; other search providers keep their configured selection. An explicit
+    matching credential prevents fallback to another search provider.
 
   </Accordion>
   <Accordion title="api.runtime.media">

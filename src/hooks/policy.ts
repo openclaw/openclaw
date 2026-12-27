@@ -22,6 +22,10 @@ const HOOK_SOURCE_PRECEDENCE: Record<HookSource, number> = {
   "openclaw-workspace": 40,
 };
 
+export function shouldRejectHardlinkedHookFiles(source: HookSource): boolean {
+  return source !== "openclaw-bundled";
+}
+
 export function resolveHookConfig(
   config: OpenClawConfig | undefined,
   hookKey: string,

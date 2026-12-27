@@ -9,11 +9,13 @@ import { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 
 afterEach(() => vi.useRealTimers());
 
-it("formats the retry time in the interface language, like the explanation above it", async () => {
+it("dates both retry labels in the interface language until local midnight", async () => {
   const initialLocale = i18n.getLocale();
   onTestFinished(() => i18n.setLocale(initialLocale));
   await i18n.setLocale("de");
-  const resetAt = new Date(Date.now() + 86_400_000).setHours(14, 30, 0, 0);
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 58));
+  const resetAt = new Date(2027, 0, 1, 14, 30).getTime();
   const [armedRunId, setArmedRunId] = createSignal<string>();
   const view = mountSolid(() => (
     <ChatNotice
@@ -34,7 +36,7 @@ it("formats the retry time in the interface language, like the explanation above
         currentAgentId: "main",
         failureActionsRunId: "failed-run",
         onRetryRun: () => {},
-        retryTimer: { runId: armedRunId(), prepare: () => undefined, cancel: () => {} },
+        retryTimer: { runId: armedRunId(), prepare: () => () => {}, cancel: () => {} },
       }}
     />
   ));
@@ -43,15 +45,31 @@ it("formats the retry time in the interface language, like the explanation above
   await expect
     .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent)
     .toContain(time);
-  expect(
-    [...(card()?.querySelectorAll("button") ?? [])].map((button) => button.textContent?.trim()),
-  ).toContainEqual(expect.stringContaining(time));
+  const date = new Date(resetAt).toLocaleDateString("de", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const later = time + " (" + date + ")";
+  const buttonLabels = () =>
+    [...(card()?.querySelectorAll("button") ?? [])].map((button) => button.textContent?.trim());
+  expect(buttonLabels()).toContainEqual(expect.stringContaining(later));
   setArmedRunId("failed-run");
   flush();
-  expect(card()?.querySelector(".chat-run-failure__title")?.textContent).toContain(time);
+  const title = () => card()?.querySelector(".chat-run-failure__title")?.textContent;
+  expect(title()).toContain(later);
+  await vi.advanceTimersByTimeAsync(3_000);
+  flush();
+  expect(title()).toContain(time);
+  expect(title()).not.toContain(later);
+  setArmedRunId(undefined);
+  flush();
+  expect(buttonLabels()).toContainEqual(expect.stringContaining(time));
+  expect(buttonLabels()).not.toContainEqual(expect.stringContaining(later));
 });
 
-it("retires a local wait when its scope changes without losing manual retry or the explanation", async () => {
+it("keeps a wait through terminal publication and retires it when its scope changes", async () => {
   const now = Date.now();
   const [resetAt, setResetAt] = createSignal<number>();
   const retry = vi.fn();
@@ -62,10 +80,14 @@ it("retires a local wait when its scope changes without losing manual retry or t
   const [presented, setPresented] = createSignal(true);
   const [connection, setConnection] = createSignal(1);
   const [model, setModel] = createSignal("original");
+  const [runtime, setRuntime] = createSignal("claude-cli");
   const [switching, setSwitching] = createSignal(false);
+  const [status, setStatus] = createSignal<"failed" | "running" | "done">("done");
+  const [lastRunId, setLastRunId] = createSignal<string | undefined>("earlier-run");
   const sessionKey = "agent:main:retry";
   const state = makeChatPageHost({ requestHandlers: {}, sessionKey, currentSessionId: "session" });
   state.autoRetryRunId = "failed-run";
+  state.chatRunError = { runId: "failed-run", summary: "Quota exhausted" };
   state.sessionsResult = {
     ts: now,
     path: "sessions",
@@ -75,14 +97,21 @@ it("retires a local wait when its scope changes without losing manual retry or t
       {
         key: sessionKey,
         kind: "direct",
-        status: "failed",
-        lastRunId: "failed-run",
+        get status() {
+          return status();
+        },
+        get lastRunId() {
+          return lastRunId();
+        },
         updatedAt: now,
         get abortedLastRun() {
           return aborted();
         },
         get sessionModelRevision() {
           return model();
+        },
+        get agentRuntime() {
+          return { id: runtime(), source: "session" as const };
         },
       },
     ],
@@ -148,26 +177,36 @@ it("retires a local wait when its scope changes without losing manual retry or t
   flush();
   expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
   expect(retry).not.toHaveBeenCalled();
+  setStatus("failed");
+  setLastRunId("failed-run");
+  flush();
+  expect(
+    view.queryByRole("button", { name: "Cancel" }),
+    "publishing the same failed run must keep its automatic retry",
+  ).not.toBeNull();
+  state.chatRunError = null;
   setAborted(false);
   flush();
   view.getByRole("button", { name: "Cancel" }).click();
   flush();
   setSnapshot(1);
   flush();
-  expect(view.getByRole("button", { name: /^Try at / })).not.toBeNull();
+  expect(view.getByRole("button", { name: /^Try again at / })).not.toBeNull();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const changes: Array<readonly [() => void, () => void]> = [
+    [() => setStatus("running"), () => setStatus("failed")],
     [() => setAborted(true), () => setAborted(false)],
     [() => setDraft("edited"), () => setDraft("")],
     [() => setDraftRevision(1), () => setDraftRevision(2)],
     [() => setPresented(false), () => setPresented(true)],
     [() => setConnection(2), () => setConnection(1)],
     [() => setModel("replacement"), () => setModel("original")],
+    [() => setRuntime("openclaw"), () => setRuntime("claude-cli")],
     [() => setSwitching(true), () => setSwitching(false)],
   ];
   for (const [change, restore] of changes) {
     vi.setSystemTime(now);
-    view.getByRole("button", { name: /^Try at / }).click();
+    view.getByRole("button", { name: /^Try again at / }).click();
     flush();
     expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
     expect(
@@ -181,8 +220,34 @@ it("retires a local wait when its scope changes without losing manual retry or t
     await vi.advanceTimersByTimeAsync(120_000);
     expect(retry).not.toHaveBeenCalled();
   }
+  state.chatRunError = { runId: "failed-run", summary: "Quota exhausted" };
+  for (const completedRunId of [undefined, "failed-run", "newer-completed-run"]) {
+    vi.setSystemTime(now);
+    setLastRunId(completedRunId === undefined ? undefined : "failed-run");
+    setStatus("failed");
+    setResetAt(now + 121_000);
+    flush();
+    view.getByRole("button", { name: /^Try again at / }).click();
+    flush();
+    expect(view.queryByRole("button", { name: "Cancel" })).not.toBeNull();
+    setLastRunId(completedRunId);
+    setStatus("done");
+    flush();
+    expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
+    if (completedRunId !== "newer-completed-run") {
+      expect(view.queryByRole("button", { name: /^Try again at / })).toBeNull();
+    }
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(retry).not.toHaveBeenCalled();
+  }
   vi.setSystemTime(now);
-  view.getByRole("button", { name: /^Try at / }).click();
+  state.chatRunError = null;
+  setLastRunId("failed-run");
+  setStatus("failed");
+  setResetAt(now + 120_000);
+  flush();
+  vi.setSystemTime(now);
+  view.getByRole("button", { name: /^Try again at / }).click();
   flush();
   view.getByRole("button", { name: "Cancel" }).click();
   flush();
@@ -192,7 +257,7 @@ it("retires a local wait when its scope changes without losing manual retry or t
   const longReset = now + 30 * 24 * 60 * 60 * 1_000;
   setResetAt(longReset);
   flush();
-  view.getByRole("button", { name: /^Try at / }).click();
+  view.getByRole("button", { name: /^Try again at / }).click();
   flush();
   await vi.advanceTimersByTimeAsync(2_147_483_647);
   expect(retry).not.toHaveBeenCalled();
@@ -203,7 +268,7 @@ it("retires a local wait when its scope changes without losing manual retry or t
   vi.setSystemTime(now);
   setResetAt(now + 120_000);
   flush();
-  view.getByRole("button", { name: /^Try at / }).click();
+  view.getByRole("button", { name: /^Try again at / }).click();
   flush();
   setSnapshot(2);
   flush();

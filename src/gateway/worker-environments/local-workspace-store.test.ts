@@ -5,7 +5,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
-import { zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import {
@@ -541,7 +540,7 @@ it("releases the state reader with captured manifest facts before filesystem dis
     { current: true, live: true },
   );
   assert(result);
-  expect(deserialize(zstdDecompressSync(result.snapshot))).toEqual([
+  expect(deserialize(result.snapshot)).toEqual([
     {
       row: expect.objectContaining({
         revision: 0,

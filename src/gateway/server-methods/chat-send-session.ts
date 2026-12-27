@@ -54,6 +54,7 @@ import {
 import { readIncognitoActivePath } from "./chat-send-active-leaf.js";
 import { chatSendIncarnationChangedError } from "./chat-send-admission-errors.js";
 import { prepareChatSendSessionEntry } from "./chat-send-creation.js";
+import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { chatSendPreparationConfig } from "./chat-send-preparation-config.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
@@ -64,6 +65,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 async function loadChatSendSessionContext(params: {
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
+  diagnostics?: ChatSendDiagnostics;
 }) {
   const { request, context } = params;
   const { p, explicitOrigin, normalizedAttachments } = request;
@@ -95,9 +97,11 @@ async function loadChatSendSessionContext(params: {
       cfg: runtimeConfig,
       sessionKey: sessionLoadKey,
       owner: context.agentDatabaseStartup,
+      rejectWhileAccessUnavailable: true,
     });
   }
   const sessionLoadStartedAtMs = performance.now();
+  const loadSessionDetail = params.diagnostics?.scope("detail.admission.load_session");
   const sessionLoadResult = await measureDiagnosticsTimelineSpan(
     "gateway.chat_send.load_session",
     () =>
@@ -123,7 +127,7 @@ async function loadChatSendSessionContext(params: {
         hasExplicitOrigin: explicitOrigin !== undefined,
       },
     },
-  );
+  ).finally(() => loadSessionDetail?.finish());
   assertConfigCurrent();
   const preparationFor = (config: OpenClawConfig) =>
     chatSendPreparationConfig(
@@ -182,6 +186,7 @@ export async function prepareChatSendSession(params: {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
   assertCurrent?: () => void;
+  diagnostics?: ChatSendDiagnostics;
 }) {
   const loaded = await loadChatSendSessionContext(params);
   if (!loaded.ok) {
