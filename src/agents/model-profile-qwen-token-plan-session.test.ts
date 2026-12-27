@@ -529,11 +529,17 @@ function qwenTemplateCopy(payload: unknown, enabled: boolean) {
   assert(payload && typeof payload === "object" && "chat_template_kwargs" in payload);
   const template = payload.chat_template_kwargs;
   assert(template && typeof template === "object");
+  const validated: Record<string, unknown> = { ...template };
+  // When the provider drops an effort on an off turn, its switch stays off too.
+  if (!enabled && "reasoning_effort" in validated) {
+    delete validated.reasoning_effort;
+    validated.enable_thinking = false;
+  }
   return {
     ...payload,
     chat_template_kwargs: {
-      ...template,
-      enable_thinking: "enable_thinking" in template ? template.enable_thinking : enabled,
+      ...validated,
+      enable_thinking: "enable_thinking" in validated ? validated.enable_thinking : enabled,
       preserve_thinking: true,
     },
   };
@@ -661,6 +667,40 @@ it.each([
   },
 );
 
+it.each(["glm-5.2", "glm-5.3"])(
+  "leaves %s template effort admission to the provider on copied clears",
+  async (id) => {
+    for (const supportedReasoningEfforts of [[], ["low"]]) {
+      const model = makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: "zai",
+        api: "openai-completions",
+        baseUrl: "https://example.invalid/v1",
+        reasoning: true,
+        compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts },
+      });
+      const params = { extra_body: clearEffort, ...templateLow };
+      const stream = configuredTransport(model, "high", params);
+      const { send } = captureCompletion(model, "high");
+      const original = await send(stream);
+      expect(original).toMatchObject({ ...clearEffort, ...templateLow });
+      for (const deep of [false, true]) {
+        const copied = await send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return deep ? Promise.resolve(structuredClone(input)) : { ...input };
+        });
+        expect(copied).toMatchObject({ ...clearEffort, ...templateOn });
+        if (supportedReasoningEfforts.length) {
+          expect(copied).toMatchObject(templateLow);
+        } else {
+          expect(copied).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+        }
+      }
+      expect(await send(stream)).toEqual(original);
+    }
+  },
+);
+
 it.each(["qwen", "qwen-token-plan"])(
   "leaves the %s template switch to the provider when a hook edits its effort",
   async (providerId) => {
@@ -684,7 +724,9 @@ it.each(["qwen", "qwen-token-plan"])(
       expect(sent).toMatchObject({ ...clearEffort, ...templateOff });
       expect(sent).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
     }
-    expect(await send(stream, (input) => structuredClone(input))).toMatchObject(body);
+    const retained = await send(stream, (input) => structuredClone(input));
+    expect(retained).toMatchObject({ ...clearEffort, ...templateOff });
+    expect(retained).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
     expect(await send(stream)).toMatchObject(body);
   },
 );
@@ -1272,7 +1314,8 @@ it.each([
     }
     if (effort === null) {
       const copy =
-        "chat_template_kwargs" in extraBody && extraBody.chat_template_kwargs
+        providerId === "qwen" &&
+        (("chat_template_kwargs" in extraBody && extraBody.chat_template_kwargs) || templateParams)
           ? qwenTemplateCopy(body, reasoning !== "off")
           : body;
       await completion.checkCopiedClear(stream, copy);
@@ -1489,7 +1532,7 @@ it.each([
     }
     if (expected.reasoning_effort === null) {
       const copy =
-        "chat_template_kwargs" in body && body.chat_template_kwargs
+        ("chat_template_kwargs" in body && body.chat_template_kwargs) || templateParams
           ? qwenTemplateCopy(payload, reasoning !== "off")
           : payload;
       await completion.checkCopiedClear(stream, copy);

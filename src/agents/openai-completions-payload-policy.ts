@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  applyValidatedPayload,
   copiedPayloadOverrides,
   retainReasoningOptions,
   streamWithPayloadPatch,
@@ -64,7 +63,6 @@ function prepareCopiedClear(
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
   template: Record<string, unknown> | undefined,
-  switches: WeakMap<object, unknown> | undefined,
   thinking: WeakMap<object, object> | undefined,
 ) {
   const configured = asOptionalRecord(body.chat_template_kwargs) ?? template;
@@ -81,7 +79,7 @@ function prepareCopiedClear(
   const keptThinking = isDeepStrictEqual(returnedThinking, body.thinking)
     ? returnedThinking
     : undefined;
-  const restore = (original: Record<string, unknown>, checked: Record<string, unknown>) => {
+  const restore = (checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
     // A template-only provider removes the top-level switch. Restoring
     // it would send two potentially conflicting controls on a copy.
@@ -104,25 +102,21 @@ function prepareCopiedClear(
         validated?.enable_thinking === undefined;
       retainReasoningOptions(checked, reasoning, disabled);
     }
-    if (input && configured && validated) {
-      const hasSwitch = Object.hasOwn(configured, "enable_thinking");
-      const enabled = switches?.get(original);
-      // Only restore the pair the hook kept. Restoring a switch alone
-      // after an effort edit can turn thinking back on at a default tier.
-      if (
-        input.enable_thinking !== enabled ||
-        input.reasoning_effort !== configured.reasoning_effort
-      ) {
-        return;
-      }
-      const output = { ...validated };
-      if (enabled !== undefined && Object.hasOwn(configured, "reasoning_effort")) {
-        output.reasoning_effort = configured.reasoning_effort;
-      }
-      if (hasSwitch) {
-        output.enable_thinking = enabled;
-      }
-      checked.chat_template_kwargs = applyValidatedPayload({ ...input }, output);
+    // The provider owns effort admission and its paired switch. Restoring a
+    // rejected effort bypasses account limits. Restoring its switch alone
+    // can turn thinking back on at the provider's default tier.
+    if (
+      input &&
+      configured &&
+      validated &&
+      Object.hasOwn(configured, "enable_thinking") &&
+      Object.hasOwn(validated, "enable_thinking") &&
+      input.enable_thinking === configured.enable_thinking &&
+      configured.reasoning_effort === undefined &&
+      input.reasoning_effort === undefined &&
+      validated.reasoning_effort === undefined
+    ) {
+      checked.chat_template_kwargs = { ...validated, enable_thinking: input.enable_thinking };
     }
   };
 
@@ -164,7 +158,7 @@ function prepareCopiedClear(
       }
       merged.chat_template_kwargs = edited;
     }
-    return () => restore(original, merged);
+    return () => restore(merged);
   };
 }
 
@@ -182,8 +176,6 @@ function createCopiedClearPolicy(
   >();
   const copies = new WeakMap<object, ReturnType<typeof prepareCopiedClear>>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
-  const switches =
-    template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
   return {
     // Both merges must use the same request-local controls. Cloning again
     // on a replacement would undo edits the hook made before copying.
@@ -225,20 +217,14 @@ function createCopiedClearPolicy(
             }
             // Record the retained clear before the extra body is reapplied to a copy.
             if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
-              copies.set(copy, prepareCopiedClear(copy, body, template, switches, thinking));
+              copies.set(copy, prepareCopiedClear(copy, body, template, thinking));
             } else {
               copies.delete(copy);
             }
           }
           return result;
         },
-        (input) => {
-          const current = asOptionalRecord(input);
-          if (!current) {
-            return;
-          }
-          switches?.set(current, asOptionalRecord(current.chat_template_kwargs)?.enable_thinking);
-        },
+        undefined,
         true,
       ),
     },

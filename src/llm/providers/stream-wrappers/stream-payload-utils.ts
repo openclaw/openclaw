@@ -92,11 +92,11 @@ export function keepsConfiguredThinking(
 
 // Commit validation without moving restored fields to the end of a cached
 // prompt or changing the identity of the object returned by the hook.
-export function applyValidatedPayload(
+function applyValidatedPayload(
   target: Record<string, unknown>,
   validated: Record<string, unknown>,
-  before: Record<string, unknown> = target,
-): Record<string, unknown> {
+  before: Record<string, unknown>,
+): void {
   for (const key of Object.keys(before)) {
     if (!Object.hasOwn(validated, key)) {
       delete target[key];
@@ -108,7 +108,6 @@ export function applyValidatedPayload(
       target[key] = value;
     }
   }
-  return target;
 }
 
 export function streamWithPayloadPatch(
