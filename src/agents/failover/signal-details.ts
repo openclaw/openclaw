@@ -151,13 +151,22 @@ export function readDirectErrorDetails(error: unknown, purpose: "classification"
     return undefined;
   }
   const read = purpose === "classification" ? sdkField : ownValue;
+  const param = read(record, "param");
+  const { response, bodyValue } = providerErrorParts(record);
+  const bodies =
+    purpose === "timing" ? [bodyValue] : [read(record, "errorBody"), read(record, "body")];
+  // A thrown SDK error can expose just the wrapper status. Use the same
+  // response as timing, but only admit its bounded attempt diagnostic.
+  if (purpose === "classification" && response && bodies.every((body): boolean => body == null)) {
+    bodies.push(
+      projectedAttemptBody(
+        typeof bodyValue === "string" ? safeParseJsonRecord(bodyValue) : bodyValue,
+      ),
+    );
+  }
   return extractDetails(read, [
-    read(record, "param"),
-    // Use the same response body for an attempt list and for a direct
-    // wait. Classification still examines the SDK's separate diagnostics.
-    ...(purpose === "timing"
-      ? [providerErrorParts(record).bodyValue]
-      : [read(record, "errorBody"), read(record, "body")]),
+    param,
+    ...bodies,
     read(record, "detail"),
     read(record, "error"),
     Array.isArray(ownValue(record, "attempts")) ? projectedAttemptBody(record) : undefined,

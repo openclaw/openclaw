@@ -201,11 +201,12 @@ function readRetryDiagnostic(text: string) {
     /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*/i,
     "",
   );
-  if (body !== message && /^(?:event:|data:|:)/.test(body)) {
+  if (body !== message && /^(?:event:|data:|id:|retry:|:)/.test(body)) {
     // As in the Interactions stream, consecutive data lines form one
-    // event. Never join separate events or consume unrelated event types.
+    // event. Ignore stream IDs and reconnect metadata. A blank line or a
+    // different event type must still stop us from combining diagnostics.
     const lines = body.split(/\r\n|\r|\n/);
-    if (lines.some((line) => !/^(?:data:|:|event:[ \t]*error[ \t]*$)/.test(line))) {
+    if (lines.some((line) => !/^(?:data:|id:|retry:|:|event:[ \t]*error[ \t]*$)/.test(line))) {
       return undefined;
     }
     body = lines
@@ -388,8 +389,12 @@ export function apiErrorInfo(
     // attempt can still set a quota or wait beside its nested details.
     retryRoot ??= finalAttempt;
     selectedAttempts = records;
+    // A proxy may serialize the final diagnostic. Keep its type and code
+    // with the message, just as for an object in the same position.
     payload =
-      typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
+      typeof details === "string"
+        ? (safeParseJsonRecord(details) ?? { message: details })
+        : (asOptionalRecord(details) ?? {});
     if (purpose === "rejection") {
       statuses.push(...rejectionStatuses(finalAttempt));
       // A proxy can put the status directly in its last message. Reading the

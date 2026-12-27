@@ -1,6 +1,7 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { resolveFailoverReasonFromError } from "../failover-error.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { makeAssistantMessageFixture as message } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -51,6 +52,8 @@ describe("buildAssistantFailoverSignal provider timing", () => {
     { type: "insufficient_balance", code: "rate_limit_error" },
     { code: "insufficient_balance", type: "rate_limit_error" },
     { error: { type: "insufficient_balance" } },
+    { details: JSON.stringify({ error: { type: "insufficient_balance" } }) },
+    { details: JSON.stringify({ type: "insufficient_balance" }) },
     {
       details: JSON.stringify({
         attempts: [
@@ -66,6 +69,25 @@ describe("buildAssistantFailoverSignal provider timing", () => {
       new Headers(),
     );
     expect(classify(message(projectProviderError(error)), { providerOwner: null })).toBe("billing");
+  });
+
+  it.each(["body", "data"])("uses the same final failure from response.%s on both paths", (key) => {
+    for (const encoded of [false, true]) {
+      const body = {
+        attempts: [
+          { status: 503, message: "Service unavailable" },
+          { status: 429, message: "Insufficient account balance", type: "insufficient_balance" },
+        ],
+      };
+      const error = Object.assign(new Error("Service unavailable"), {
+        status: 503,
+        response: { [key]: encoded ? JSON.stringify(body) : body },
+      });
+      expect(resolveFailoverReasonFromError(error)).toBe("billing");
+      expect(classify(message(projectProviderError(error)), { providerOwner: null })).toBe(
+        "billing",
+      );
+    }
   });
 
   it.each([
