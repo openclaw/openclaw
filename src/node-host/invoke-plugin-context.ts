@@ -4,7 +4,6 @@ import type {
   OpenClawPluginNodeWorkspaceLease,
 } from "../plugins/types.node-host.js";
 
-/** Retain invocation-bound workspace capabilities until command handling settles. */
 export async function withNodeHostPluginInvocation<T>(
   {
     context,

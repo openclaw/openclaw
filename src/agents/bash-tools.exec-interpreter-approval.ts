@@ -1,4 +1,3 @@
-/** Interpreter program facts that Gateway exec approval turns into asks. Never refusals. */
 import {
   describeInterpreterInlineEval,
   type InterpreterInlineEvalHit,
@@ -12,7 +11,6 @@ import type { ExecAsk, ExecSecurity } from "../infra/exec-approvals-core.js";
 import { prepareSystemRunMutableFileBinding } from "../infra/system-run-approval-binding.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
 
-/** Strict inline-eval mode asks for every inline interpreter payload. */
 export function inlineEvalFact(
   params: ProcessGatewayAllowlistParams,
   analysis: ExecAllowlistAnalysis,
@@ -27,10 +25,6 @@ export function inlineEvalFact(
   return hit;
 }
 
-/**
- * An opaque program is an allowlist miss only where the policy asks a reviewer or a person,
- * and only when approval can bind the command. Otherwise the current policy decides.
- */
 export async function opaqueProgramAsk(
   params: ProcessGatewayAllowlistParams,
   analysis: ExecAllowlistAnalysis,

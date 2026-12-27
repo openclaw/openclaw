@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Runs iOS simulator tests with CI's xcodebuild flags and prints a short result summary.
-// Usage: pnpm ios:test [Suite | Target[/Suite[/test]] ...]; no selectors runs the OpenClaw scheme.
-// IOS_SIM picks a simulator by name or UDID; otherwise a booted iPhone, then the first available.
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -80,7 +77,6 @@ function xcresult(bundle: string, section: "summary" | "tests") {
 
 function failBeforeTests(log: string, status: number | null): never {
   const lines = readFileSync(log, "utf8").split("\n");
-  // Compiler diagnostics start unindented; their indented excerpts repeat the message.
   const errors = [...new Set(lines.filter((line) => /^\S.*\berror: /.test(line)))].slice(0, 20);
   console.error((errors.length > 0 ? errors : lines.slice(-40)).join("\n"));
   fail(`xcodebuild exited ${status} before running tests; the full log path is printed above.`);
@@ -100,8 +96,6 @@ console.log(
 );
 capture("xcrun", ["simctl", "bootstatus", simulator.udid, "-b"]);
 
-// Keep xcodebuild output in a file: simulator log forwarding can stall timed tests
-// when nobody drains the pipe (see scripts/lib/swift-toolchain.sh).
 const logFd = openSync(log, "w");
 const xcodebuild = spawnSync(
   "xcodebuild",
@@ -120,7 +114,6 @@ const xcodebuild = spawnSync(
     bundle,
     "-parallel-testing-enabled",
     "NO",
-    // Xcode 27's simulator diagnostics collection can stall for minutes after tests pass.
     "-collect-test-diagnostics",
     "never",
     ...selectors.map((selector) => `-only-testing:${selector}`),
@@ -138,7 +131,6 @@ if (xcodebuild.status !== 0 && summary.passedTests + summary.failedTests === 0) 
   failBeforeTests(log, xcodebuild.status);
 }
 for (const failure of summary.testFailures ?? []) {
-  // Swift Testing expands captured values, which can be whole files; the xcresult keeps them.
   const lines = String(failure.failureText).split("\n");
   const shown = lines.slice(0, 6).join("\n  ") + (lines.length > 6 ? "\n  …" : "");
   console.log(`✘ ${failure.targetName}/${failure.testIdentifierString}\n  ${shown}`);

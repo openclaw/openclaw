@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { SkillLibraryFileSchema } from "./skill-library.js";
+import { SkillLibraryFileSchema } from "./skill-library-schemas.js";
 
 export const SkillLibraryWorkshopSchema = closedObject({
   action: Type.Enum(

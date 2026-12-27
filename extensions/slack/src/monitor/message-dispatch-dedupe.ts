@@ -1,18 +1,9 @@
-// Slack dispatch dedupe: a PERMANENT logical-identity layer above the durable
-// ingress queue, not a leftover to delete on drain adoption. Slack emits BOTH
-// a `message` and an `app_mention` Events API event (distinct event_ids) for
-// one mention post, so the queue's event_id tombstones cannot dedupe the twin.
-// Only the logical (team, channel, ts) key catches it. Claims commit at turn
-// adoption and release on gated/failed dispatch so the surviving twin can
-// still run the same gate without ever producing a second visible reply.
 import {
   createChannelReplayGuard,
   runClaimableDedupeClaimLoop,
   type ChannelReplayClaimHandle,
 } from "openclaw/plugin-sdk/persistent-dedupe";
 
-// 24h/20k mirrors the retired persistent inbound-delivery state so the twin
-// window also survives restarts while claimed rows sit in drain retry backoff.
 const SLACK_MESSAGE_DISPATCH_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
 const SLACK_MESSAGE_DISPATCH_DEDUPE_MEMORY_MAX_ENTRIES = 20_000;
 const SLACK_MESSAGE_DISPATCH_DEDUPE_STATE_MAX_ENTRIES = 20_000;
@@ -66,7 +57,6 @@ export type SlackMessageDispatchReplayGuard = ReturnType<
   typeof createSlackMessageDispatchReplayGuard
 >;
 
-/** Claim one logical message key; an in-flight sibling claim settles to duplicate. */
 export async function claimSlackMessageDispatchReplay(params: {
   guard: SlackMessageDispatchReplayGuard;
   key: string;
@@ -81,8 +71,6 @@ export async function claimSlackMessageDispatchReplay(params: {
       return next;
     },
     (error) => {
-      // Admission was released for the wait. Re-enter through the retry owner
-      // to regain ordering and the adoption watchdog before claiming again.
       throw new SlackMessageDispatchRetryError(error);
     },
   );

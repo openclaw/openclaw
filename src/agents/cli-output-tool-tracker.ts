@@ -22,7 +22,7 @@ type PendingToolUse = {
    * Complete input carried on `content_block_start`. Some CLI backends send the
    * whole tool input there and never emit `input_json_delta` chunks, so without
    * this the start event reports empty args and the later complete copy is
-   * dropped by the `startedIds` dedup in `emitToolStartOnce`.
+   * dropped by the `startedTools` dedup in `emitToolStartOnce`.
    */
   blockInput?: Record<string, unknown>;
   /**
@@ -36,8 +36,7 @@ type PendingToolUse = {
 export type ToolUseTracker = {
   pendingByIndex: Map<number, PendingToolUse>;
   inputProgressById: Map<string, LiveEditDiffProgressState>;
-  nameById: Map<string, string>;
-  startedIds: Set<string>;
+  startedTools: Map<string, { name: string; nativeAssistantId?: string }>;
   resultDeliveredIds: Set<string>;
   pendingInputChars: number;
 };
@@ -68,17 +67,21 @@ const MAX_PENDING_TOOL_BLOCKS = 256;
 // increment below is gated on staying under this cap, which is what makes
 // `pendingInputChars <= MAX_PENDING_TOOL_INPUT_CHARS` an exact invariant rather
 // than one the entry overhead can quietly exceed; identifier retention is
-// count-bounded instead, uniformly with `nameById` and `startedIds`.
+// count-bounded instead, uniformly with `startedTools`.
 const MAX_PENDING_TOOL_INPUT_CHARS = 8 * 1024 * 1024;
 
-function evictOldestUntilBounded(entries: Set<string> | Map<string, string>, max: number): void {
-  while (entries.size > max) {
+export function boundCliStreamIds<K, V>(entries: Set<K> | Map<K, V>): boolean {
+  if (entries.size <= MAX_TRACKED_TOOL_IDS) {
+    return false;
+  }
+  while (entries.size > MAX_TRACKED_TOOL_IDS) {
     const oldest = entries.keys().next();
     if (oldest.done) {
-      return;
+      break;
     }
     entries.delete(oldest.value);
   }
+  return true;
 }
 
 /**
@@ -134,7 +137,10 @@ export function beginPendingToolUse(
     if (tracker.pendingByIndex.size <= MAX_PENDING_TOOL_BLOCKS) {
       break;
     }
-    releasePendingToolUse(tracker, oldestIndex);
+    const evicted = releasePendingToolUse(tracker, oldestIndex);
+    if (evicted) {
+      tracker.inputProgressById.delete(evicted.toolCallId);
+    }
   }
   if (init.blockInput) {
     // Charged only after the block-count eviction above has refunded whatever
@@ -187,8 +193,7 @@ export function createToolUseTracker(): ToolUseTracker {
   return {
     pendingByIndex: new Map(),
     inputProgressById: new Map(),
-    nameById: new Map(),
-    startedIds: new Set(),
+    startedTools: new Map(),
     resultDeliveredIds: new Set(),
     pendingInputChars: 0,
   };
@@ -201,16 +206,18 @@ export function emitToolStartOnce(
   kind: CliToolUseStartDelta["kind"],
   args: Record<string, unknown>,
   onToolUseStart?: (delta: CliToolUseStartDelta) => void,
+  nativeAssistantId?: string,
 ): void {
   tracker.inputProgressById.delete(toolCallId);
-  // Streaming and final assistant records may both describe the same tool call.
-  if (tracker.startedIds.has(toolCallId)) {
+  const started = tracker.startedTools.get(toolCallId);
+  if (started) {
+    if (nativeAssistantId) {
+      started.nativeAssistantId = nativeAssistantId;
+    }
     return;
   }
-  tracker.startedIds.add(toolCallId);
-  evictOldestUntilBounded(tracker.startedIds, MAX_TRACKED_TOOL_IDS);
-  tracker.nameById.set(toolCallId, name);
-  evictOldestUntilBounded(tracker.nameById, MAX_TRACKED_TOOL_IDS);
+  tracker.startedTools.set(toolCallId, { name, nativeAssistantId });
+  boundCliStreamIds(tracker.startedTools);
   onToolUseStart?.({ toolCallId, name, kind, args });
 }
 
@@ -220,16 +227,30 @@ export function emitToolResultOnce(
   isError: boolean,
   result: unknown,
   onToolResult?: (delta: CliToolResultDelta) => void,
+  resultRecord?: {
+    name?: string;
+    nativeResultId?: string;
+    webSearchResults?: CliToolResultDelta["webSearchResults"];
+  },
 ): void {
-  // Tool results can arrive as assistant result blocks or echoed user tool_result blocks.
   if (tracker.resultDeliveredIds.has(toolCallId)) {
     return;
   }
   tracker.resultDeliveredIds.add(toolCallId);
-  evictOldestUntilBounded(tracker.resultDeliveredIds, MAX_TRACKED_TOOL_IDS);
+  boundCliStreamIds(tracker.resultDeliveredIds);
+  const started = tracker.startedTools.get(toolCallId);
   onToolResult?.({
     toolCallId,
-    name: tracker.nameById.get(toolCallId) ?? "",
+    name: resultRecord?.name || started?.name || "",
+    ...(resultRecord?.nativeResultId
+      ? {
+          nativeCheckpoint: {
+            resultId: resultRecord.nativeResultId,
+            assistantId: started?.nativeAssistantId,
+          },
+        }
+      : {}),
+    ...(resultRecord?.webSearchResults ? { webSearchResults: resultRecord.webSearchResults } : {}),
     isError,
     result,
   });

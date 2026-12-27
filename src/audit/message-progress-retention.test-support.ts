@@ -78,7 +78,6 @@ export function assertMessageProgressOverflowRetention(database: OpenClawStateDa
   observation.subscribe(observe);
   try {
     expect(append("overflow")?.sequence).toBe(200_011);
-    // Insert, bounded expiry delete, overflow delete, and returned-row read.
     const overflowStatements = statements.length;
     expect(retained()).toEqual([198_976, 1_036, 200_011]);
     statements.length = 0;

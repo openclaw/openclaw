@@ -1,15 +1,3 @@
-/**
- * Prepare legacy facts coverage before a canonical team-shape-stress Gateway opens.
- * Use --gateway-preload with a task-local module that imports this function and
- * calls it with { campaignRoot: absoluteOutputDirectory, temporaryRoot: originalTMPDIR }.
- * Capture originalTMPDIR in that module before launching the campaign: the harness
- * gives its child an arm-local TMPDIR, which can have unsafe external-volume ancestors.
- * Both revisions receive the same preparation. This only deletes derived facts from
- * the harness's fresh synthetic main-agent database, after Doctor has exited and
- * before Gateway imports. It does not alter the canonical stress workload.
- * Foreground append reservation samples are bounded to 100,000 numeric records;
- * filter by the result's measurementStartedAt/duration, and report dropped samples.
- */
 import { channel } from "node:diagnostics_channel";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";

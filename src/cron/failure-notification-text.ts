@@ -1,15 +1,61 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
+const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
+const EXECUTION_DEADLINE_DETAIL = "The automation ran out of time.";
 
-/**
- * Operator-facing recovery guidance keyed by the stuck-session recovery
- * classification (e.g. `blocked_tool_call`). Precise values come from diagnostics;
- * `semantic_stall` and `execution_deadline` are the watchdog decision fallbacks when
- * no classification was supplied. Unknown classifications use the generic fallback.
- */
+const CLASSIFIED_FAILURE_DETAIL: Record<
+  FailoverReason,
+  readonly [cause: string, ...guidance: string[]] | undefined
+> = {
+  auth: ["OpenClaw couldn’t sign in to the model provider."],
+  auth_permanent: [
+    "OpenClaw didn’t have the access this automation needed.",
+    GENERIC_FAILURE_DETAIL,
+  ],
+  format: ["OpenClaw couldn’t get a usable reply.", GENERIC_FAILURE_DETAIL],
+  rate_limit: ["A rate limit interrupted the model request."],
+  overloaded: ["The model wasn’t available to finish this run.", CHECK_WHERE_RUN_STOPPED],
+  billing: [
+    "The model provider reported a billing problem.",
+    "Ask the provider account owner to check billing.",
+  ],
+  server_error: ["A service error interrupted the automation.", CHECK_WHERE_RUN_STOPPED],
+  route_unavailable: [
+    "The configured connection couldn’t serve this model.",
+    "Choose another model in Automations.",
+  ],
+  timeout: ["The run was interrupted before it finished."],
+  tls_certificate: [
+    "OpenClaw couldn’t verify the model provider’s security certificate.",
+    GENERIC_FAILURE_DETAIL,
+  ],
+  context_overflow: [
+    "The input was too large for the model.",
+    "In Automations, choose a model that supports larger inputs.",
+  ],
+  model_not_found: [
+    "OpenClaw couldn’t use this automation’s model.",
+    "In Automations, check this automation’s model and choose an available one.",
+  ],
+  session_expired: [
+    "OpenClaw couldn’t continue the session this automation uses.",
+    GENERIC_FAILURE_DETAIL,
+  ],
+  empty_response: ["OpenClaw didn’t get a reply from this run.", GENERIC_FAILURE_DETAIL],
+  no_error_details: ["The run failed without reporting a cause.", GENERIC_FAILURE_DETAIL],
+  unclassified: undefined,
+  unknown: undefined,
+};
+
+const CONVERSATION_MODEL_GUIDANCE: Partial<Record<FailoverReason, string>> = {
+  route_unavailable: "In the conversation this automation uses, choose another model.",
+  context_overflow:
+    "In the conversation this automation uses, choose a model that supports larger inputs.",
+  model_not_found: "In the conversation this automation uses, choose an available model.",
+};
+
 const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
   blocked_tool_call: [
     "The agent was blocked waiting on a tool call that made no progress.",
@@ -45,54 +91,58 @@ const SCRIPT_FAILURE_COPY = {
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
 
-/** Renders only classified reasons or closed producer-authored failure facts. */
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
-  jobId = "<jobId>",
-): string[] {
+  options: {
+    latestRun?: boolean;
+    modelTarget?: "automation" | "conversation";
+    nextRunShown?: boolean;
+    legacySetupTimeout?: boolean;
+  } = {},
+): readonly string[] {
+  const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
   if (
-    errorReason === "auth_permanent" &&
-    failureNotificationDetail?.kind === "inference-account-retired"
+    errorReason === "timeout" &&
+    failureNotificationDetail?.kind === "command-timeout" &&
+    failureNotificationDetail.mode === "wall-clock"
   ) {
-    return [
-      "Cause: the account this automation runs on was removed, signed out or replaced.",
-      `Sign in again if needed, then rebind this automation with \`openclaw automations edit ${jobId} --model <provider/model>@<profileId>\`. To use a configured key instead, omit \`@<profileId>\`.`,
-    ];
+    return [EXECUTION_DEADLINE_DETAIL];
   }
-  if (errorReason === "billing" || errorReason === "server_error") {
-    return [
-      `Cause: ${errorReason}`,
-      errorReason === "billing"
-        ? "Ask the provider account owner to resolve the billing error, or choose another provider for this automation, then run it again."
-        : "The AI service is having trouble. Wait a moment and run the automation again, or choose another provider.",
-    ];
-  }
-  if (errorReason) {
-    if (errorReason === "route_unavailable") {
-      return [
-        `Cause: ${errorReason}`,
-        "The provider cannot serve this model right now. Choose another model for this automation or ask the provider operator to restore the route, then run it again.",
-      ];
+  if (schedulerDeadline || errorReason) {
+    const confirmedDeadline =
+      schedulerDeadline ||
+      (errorReason === "timeout" &&
+        failureNotificationDetail?.kind === "agent-stall" &&
+        failureNotificationDetail.classification === "execution_deadline");
+    const detail = confirmedDeadline
+      ? ([EXECUTION_DEADLINE_DETAIL, CHECK_WHERE_RUN_STOPPED] as const)
+      : errorReason && CLASSIFIED_FAILURE_DETAIL[errorReason];
+    if (!detail) {
+      return [GENERIC_FAILURE_DETAIL];
     }
-    return errorReason === "model_not_found"
-      ? [
-          `Cause: ${errorReason}`,
-          "Run `openclaw doctor --fix` to repair provider-declared retired model references.",
-          "Choose a supported model for this automation or remove its model override to use the agent default. If the agent default is unavailable, update it too.",
-        ]
-      : [`Cause: ${errorReason}`];
+    const [cause, ...guidance] = detail;
+    if (
+      !confirmedDeadline &&
+      ((errorReason === "rate_limit" && !options.nextRunShown) ||
+        (errorReason === "timeout" && !options.legacySetupTimeout))
+    ) {
+      guidance.push(CHECK_WHERE_RUN_STOPPED);
+    }
+    // Only modern model causes participate in the streak qualifier. Keep the
+    // older structured command, script and stall detail paths as written.
+    const latestRun = options.latestRun && (confirmedDeadline || !failureNotificationDetail);
+    const conversationGuidance =
+      errorReason && !failureNotificationDetail && options.modelTarget === "conversation"
+        ? CONVERSATION_MODEL_GUIDANCE[errorReason]
+        : undefined;
+    return [
+      latestRun ? `Latest run: ${cause}` : cause,
+      ...(conversationGuidance ? [conversationGuidance] : guidance),
+    ];
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
-  }
-  if (failureNotificationDetail.kind === "inference-account-unrecorded") {
-    // The refusal names the stored account; keep it in automation history, not in chat.
-    return [operatorRefusalText("automation-account-unrecorded", "run this automation")];
-  }
-  if (failureNotificationDetail.kind === "inference-account-retired") {
-    // Failed runs pause with their own notice; an aborted run keeps the detail for its alert.
-    return ["Cause: the account this automation runs on was removed, signed out or replaced."];
   }
   if (failureNotificationDetail.kind === "human-owner-unavailable") {
     return failureNotificationDetail.catalogUnavailable

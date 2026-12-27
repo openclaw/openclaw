@@ -1,4 +1,5 @@
 import { buildAssistantMediaUrl } from "../../app/assistant-media.ts";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { readControlUiJsonResponse } from "../../app/control-ui-auth.ts";
 import {
   postNativeBrowserMessage,
@@ -34,7 +35,6 @@ interface BrowserPanelDownloadHost {
   setState(key: "errorText" | "noticeText", value: string | null): void;
 }
 
-/** Saves the displayed document; address-bar edits never select the download. */
 export function createBrowserPanelDownload(panel: BrowserPanelDownloadHost, notify: () => void) {
   let pendingRequest: AbortController | null = null;
   function currentUrl(): string | null {
@@ -105,13 +105,11 @@ export function createBrowserPanelDownload(panel: BrowserPanelDownloadHost, noti
           if (!current()) {
             return;
           }
-          // External asset fetches violate the dashboard CSP. The Browser owns the
-          // transfer; reuse the authenticated same-origin media boundary for delivery.
           const headers = new Headers();
           if (panel.host.authToken) {
             headers.set("Authorization", `Bearer ${panel.host.authToken}`);
           }
-          const response = await fetch(
+          const response = await fetchControlUiResource(
             buildAssistantMediaUrl(file.path, panel.host.resourceBasePath),
             {
               headers,

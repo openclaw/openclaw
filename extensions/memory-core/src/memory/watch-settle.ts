@@ -67,7 +67,6 @@ export async function settleMemoryWatchEventPaths(
       signal?.throwIfAborted();
       const snapshot = await snapshotPath(pending.file);
       signal?.throwIfAborted();
-      // A newer event owns its snapshot while this generation waits on I/O.
       if (!snapshotsMatch(pending.snapshot, snapshot)) {
         retain(key, { file: pending.file, snapshot });
       }

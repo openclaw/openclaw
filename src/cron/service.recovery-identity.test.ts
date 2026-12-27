@@ -26,7 +26,6 @@ function pendingPayload() {
 
 function rejectSchedulerWrite(jobId: string) {
   const db = openOpenClawStateDatabase().db;
-  // Leave the run active so a recorded legacy result can exercise startup recovery.
   db.exec(`
     CREATE TRIGGER reject_identity_scheduler_write
     BEFORE UPDATE ON cron_jobs
@@ -124,7 +123,6 @@ it.each(["predecessor", "pending", "late"] as const)(
       run = undefined;
       await expect(waitForActiveCronTaskRuns(0)).resolves.toEqual({ drained: true, active: 0 });
       expect((await readJob()).state.runningAtMs).toBe(firstStartedAt);
-      // Released schedulers could persist history before their separate job write.
       await finishCronRun(recoveryState, {
         taskRunId: createCronRunHandle({
           state: recoveryState,
@@ -147,8 +145,6 @@ it.each(["predecessor", "pending", "late"] as const)(
         triggerEval: { fired: true, stateChanged: true, state: { owner: "evaluation-2" } },
       });
       runOpenClawStateWriteTransaction(({ db }) => {
-        // Worker-generated history IDs cannot be controlled by a host UUID spy.
-        // Make the predecessor win timestamp ties so only exact receipt recovery is correct.
         const rank = db.prepare(
           "UPDATE task_runs SET task_id = ? WHERE runtime = 'cron' AND source_id = ? AND terminal_summary = ?",
         );

@@ -20,7 +20,6 @@ const sessionKey = (index: number) =>
 const sessionLink = (index: number) =>
   `.sidebar-recent-session[data-session-key="${sessionKey(index)}"] .sidebar-recent-session__link`;
 
-/** Locate a hittable point without Locator.click's animation-stability wait. */
 async function clickAtCurrentPosition(page: Page, selector: string) {
   const point = await page.locator(selector).evaluate(async (element) => {
     element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
@@ -56,7 +55,6 @@ type Outcome = {
   absent?: boolean;
 };
 
-/** Browser timestamps measure delivery and application readiness, never abandoned-work CPU. */
 function observeRapidNavigation(options: {
   count: number;
   intervalMs: number;
@@ -142,7 +140,6 @@ function observeRapidNavigation(options: {
     const minimum = outcome.minimum;
     if (minimum) {
       const rows = document.querySelectorAll(outcome.selector);
-      // Windowed lists declare the loaded page size on their mounted rows.
       if (
         rows.length < minimum &&
         ![...rows].some((row) => Number(row.getAttribute("aria-setsize")) >= minimum)
@@ -203,7 +200,6 @@ function observeRapidNavigation(options: {
       }
       correctSeen ||= correct;
       correctFrames = correct ? correctFrames + 1 : 0;
-      // Two consecutive frames with the final state; this is readiness, not paint timing.
       if (correctFrames === 2) {
         settledAt = performance.now();
       } else if (!correct) {
@@ -221,7 +217,6 @@ function observeRapidNavigation(options: {
     ) {
       const now = performance.now();
       const delay = now - event.timeStamp;
-      // Capture the state before the final input can return it to the starting value.
       if (options.intermediate) {
         observeIntermediate();
       }
@@ -229,14 +224,12 @@ function observeRapidNavigation(options: {
         if (event.target.id === "openclaw-boot-composer") {
           bootInputSamples++;
         }
-        // A typing action ends at its last native edit, not its first character.
         delivered[armed] = now;
         requestsAtInput[armed] = mock.requests.length;
       } else if (delivered[armed] === undefined) {
         delivered[armed] = now;
         requestsAtInput[armed] = mock.requests.length;
       }
-      // Some engines use another clock epoch. This is event-to-handler delay, not INP.
       if (event.timeStamp > 0 && delay >= 0 && delay <= 60_000) {
         handlerDelay[armed] = delay;
       }
@@ -370,7 +363,6 @@ function observeRapidNavigation(options: {
         const completed = resources.filter(
           (entry) => entry.startTime >= started && extension.test(new URL(entry.name).pathname),
         );
-        // ResourceTiming contains completed requests only; an in-flight request is not zero work.
         evidence[`${label}RequestsCompleted`] = completed.length;
         evidence[`${label}RequestsCompletedAfterFinalInput`] = completed.filter(
           (entry) => entry.startTime + entry.duration > last,
@@ -409,11 +401,9 @@ async function runSequence(
       if (programmatic) {
         await observation.evaluate((probe) => probe.markProgrammaticInput());
       }
-      // Await driver delivery only. Never wait for this destination's content or route readiness.
       await action(index);
     }
     await page.waitForFunction((probe) => probe.ready(), observation, { timeout: 30_000 });
-    // Observe late superseded work separately from the first correct-frame timestamp.
     await page.waitForTimeout(options.tailMs ?? 250);
     const evidence = await observation.evaluate((probe) => probe.finish());
     assert.equal(evidence.inputSamples, options.count, "Every requested input must be delivered");
@@ -471,8 +461,6 @@ function sessionScenario(count: 5 | 20, intervalMs: number, direct = false): Eng
     prepare: async (page) => {
       await prepareSessions(page);
       if (direct && count === 20) {
-        // Initial row measurement may restore the old scroll anchor; prepare the final
-        // virtual window before measuring a direct click, including the mobile scroll owner.
         await page.waitForFunction((selector) => {
           let node: Element | null = document.querySelector(".sidebar-shell__body");
           for (; node; node = node.parentElement) {
@@ -504,7 +492,6 @@ function sessionScenario(count: 5 | 20, intervalMs: number, direct = false): Eng
         },
         async (index) => {
           if (mobile && index > 0) {
-            // A real mobile session click closes the drawer; reopening is part of the workload.
             await clickAtCurrentPosition(page, `${pane} .mobile-header__navigation`);
           }
           await clickAtCurrentPosition(page, sessionLink(direct ? count : index + 1));
@@ -737,7 +724,6 @@ export function createEngineRapidNavigationScenarios(): EngineScenario[] {
       ...sessionFixture(),
       prepare: async (page) => {
         await prepareSessions(page);
-        // Native reader intent retires queued end-follow before the preparatory jump.
         await page.locator(`${pane} .chat-thread`).press("Home");
         await page.locator(`${pane} .chat-thread`).evaluate((element) => {
           element.scrollTo({ top: 0, behavior: "instant" });
@@ -788,7 +774,6 @@ export function createEngineRapidNavigationScenarios(): EngineScenario[] {
         await page.keyboard.press("ControlOrMeta+k");
         await page.locator(".cmd-palette__input").fill("Interaction");
         await page.locator('.cmd-palette__item[aria-selected="true"]').waitFor();
-        // The selected row can render before the input receives its keyboard target.
         await page.waitForFunction(() =>
           document.querySelector(".cmd-palette__input")?.getAttribute("aria-activedescendant"),
         );
@@ -886,7 +871,6 @@ export function createEngineRapidNavigationScenarios(): EngineScenario[] {
           },
           async (index) => {
             if (index === 0) {
-              // Keyboard activation and Escape share one native delivery probe.
               await page.locator(`${pane} [data-chat-model-select]`).press("Enter");
             } else {
               await page.keyboard.press("Escape");
@@ -918,7 +902,6 @@ export function createEngineRapidNavigationScenarios(): EngineScenario[] {
               absent: true,
             },
             intermediate: {
-              // Escape can cancel the committed open before the translating drawer's first paint.
               kind: "opened",
               selector: '.shell--nav-drawer-open .nav-drawer[aria-modal="true"]',
             },

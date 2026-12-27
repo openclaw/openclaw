@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Official installer E2E harness for Docker.
-#
-# Installs OpenClaw through the public one-liner, verifies the resolved npm
-# version, then exercises onboard + local embedded agent tool turns for the
-# configured model providers. Keep this script package-install based: it should
-# validate the installed npm artifact, not repo sources.
+
+
+
+
+
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +48,7 @@ read_boolean_env() {
 }
 
 INSTALL_URL="${OPENCLAW_INSTALL_URL:-https://openclaw.bot/install.sh}"
-MODELS_MODE="${OPENCLAW_E2E_MODELS:-both}" # both|openai|anthropic
+MODELS_MODE="${OPENCLAW_E2E_MODELS:-both}"
 INSTALL_TAG="${OPENCLAW_INSTALL_TAG:-latest}"
 E2E_PREVIOUS_VERSION="${OPENCLAW_INSTALL_E2E_PREVIOUS:-}"
 SKIP_PREVIOUS="${OPENCLAW_INSTALL_E2E_SKIP_PREVIOUS:-0}"
@@ -94,8 +94,8 @@ phase_mark_passed() {
   echo "==> Phase passed: $name ($(($(date +%s) - PHASE_MARK_STARTED_AT))s)"
 }
 
-# This image runs as a non-root user, so seed a user-local npm prefix before we
-# preinstall an older global version to exercise the upgrade path.
+
+
 export NPM_CONFIG_PREFIX="${NPM_CONFIG_PREFIX:-$HOME/.npm-global}"
 mkdir -p "$NPM_CONFIG_PREFIX"
 export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
@@ -149,7 +149,7 @@ preinstall_previous_version() {
 
 run_official_installer() (
   local installer
-  # time_phase disables errexit, so setup and download failures must return explicitly.
+
   installer="$(mktemp)" || return
   trap 'rm -f "$installer"' EXIT
 
@@ -195,7 +195,7 @@ set_profile_model() {
 }
 
 write_png_lr_rg() {
-  # Fixed 96x64 RGB fixture: red left half, green right half.
+
   printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAZ0lEQVR42u3QMQ0AAAjAsPk3DRJ4OZpUQZt6pUGQIEGCBAkSJAhBggQJEiRIkCAECRIkSJAgQYIEKRAkSJAgQYIECUKQIEGCBAkSJAhBggQJEiRIkCAUCBIkSJAgQYIEIUiQIEGCDgvaFelaCWjD3QAAAABJRU5ErkJggg==' | base64 -d >"$1"
 }
 
@@ -204,8 +204,8 @@ run_agent_turn() {
   local session_id="$2"
   local prompt="$3"
   local out_json="$4"
-  # The profile Gateway is already running and owns this state directory. Route
-  # agent turns through it so the smoke matches the supported ownership model.
+
+
   set +e
   timeout --kill-after=15s "${AGENT_TURN_TIMEOUT_SECONDS}s" \
     openclaw --profile "$profile" agent \
@@ -663,7 +663,7 @@ run_profile() {
   local profile="$1"
   local port="$2"
   local workspace="$3"
-  local agent_model_provider="$4" # "openai"|"anthropic"
+  local agent_model_provider="$4"
   CURRENT_AGENT_MODEL_PROVIDER="$agent_model_provider"
 
   phase_mark_start "Onboard ($profile)"
@@ -692,9 +692,9 @@ run_profile() {
   test -f "$workspace/IDENTITY.md"
   test -f "$workspace/USER.md"
   test -f "$workspace/SOUL.md"
-  # The remaining checks are deterministic tool smokes, not the interactive
-  # first-run identity ritual. Drop BOOTSTRAP.md so provider prompts stay focused
-  # on the fixture task and do not spend turns following onboarding copy.
+
+
+
   rm -f "$workspace/BOOTSTRAP.md"
   phase_mark_passed "Verify workspace identity files ($profile)"
 
@@ -791,9 +791,9 @@ run_profile() {
   TURN3_SESSION_ID="${SESSION_ID_PREFIX}-exec-hostname"
   TURN3B_SESSION_ID="${SESSION_ID_PREFIX}-write-hostname"
   TURN4_SESSION_ID="${SESSION_ID_PREFIX}-image-write"
-  # The read tool is verified below by reading the generated copy. Keep the
-  # initial parallel batch focused so slow hosted providers do not burn one
-  # redundant agent turn during release package acceptance.
+
+
+
   if [[ "$AGENT_TURNS_PARALLEL" == "1" ]]; then
     local turn_pids=()
     run_agent_turn_bg "write proof copy" "$profile" "$TURN2_SESSION_ID" "$prompt2" "$TURN2_JSON"
@@ -891,7 +891,7 @@ run_profile() {
   phase_mark_passed "Agent turns ($profile)"
 
   phase_mark_start "Verify tool usage via session transcript ($profile)"
-  # Give the gateway a moment to flush transcripts.
+
   sleep 1
   assert_session_used_tools "$profile" "$TURN2_SESSION_ID" write
   assert_session_used_tools "$profile" "$TURN2B_SESSION_ID" read

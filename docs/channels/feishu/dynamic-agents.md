@@ -7,7 +7,7 @@ title: "Feishu dynamic agents"
 sidebarTitle: "Dynamic agents"
 ---
 
-Per-user agent isolation: give every Feishu DM sender their own workspace, bootstrap files, and conversation history.
+<a id="notes" />
 
 ## Per-user agent isolation (Dynamic Agent Creation)
 
@@ -18,13 +18,11 @@ Enable `dynamicAgentCreation` to automatically create **isolated agent instances
 - Private conversation history
 - Isolated skills and state
 
-This is essential for public bots where you want each user to have their own private AI assistant experience.
+Use it for public bots where each user needs a private assistant.
 
-<Note>
-Dynamic bindings include the normalized Feishu `accountId`, so default and named accounts route each sender to the correct dynamic agent.
-
-If a named account created an unscoped dynamic agent on an older release, that legacy agent still counts toward `maxAgents`. Confirm that it is not used by the default account before removing it, or temporarily increase `maxAgents`; OpenClaw cannot safely infer which account owns ambiguous legacy state.
-</Note>
+<Warning>
+This separates conversations, not hostile tenants. All agents share one process and host.
+</Warning>
 
 ### Quick setup
 
@@ -54,11 +52,13 @@ If a named account created an unscoped dynamic agent on an older release, that l
 
 When a new user sends their first DM:
 
-1. The channel generates a unique `agentId`: `feishu-{user_open_id}` for the default account, or a bounded account-prefixed identity digest for a named account
-2. Creates a new workspace at `workspaceTemplate` path
-3. Registers the agent and creates a binding for this user
-4. The workspace helper creates missing bootstrap files (`AGENTS.md`, `SOUL.md`, `USER.md`, etc.) on first access
-5. Routes all future messages from this user to their dedicated agent
+1. OpenClaw creates an agent with a workspace at `workspaceTemplate` and bootstrap files such as `AGENTS.md`, `SOUL.md`, and `USER.md`.
+2. It writes the agent and a binding for this user and Feishu account to the config.
+3. All later messages from this user go to that agent.
+
+No agent is created when `channels.feishu.configWrites` is `false` or the `maxAgents` limit is reached.
+
+Existing manual bindings keep working. You do not need to add bindings for dynamic agents.
 
 ### Configuration options
 
@@ -85,12 +85,6 @@ Template variables:
 | `"per-channel-peer"`         | Each (channel + user) combination gets a separate session           | Public multi-user bots needing stronger isolation                  |
 | `"per-account-channel-peer"` | Each (account + channel + user) combination gets a separate session | Multi-account bots needing account-level session isolation         |
 
-**Tradeoff**: Using `"main"` enables automatic bootstrap file loading (`USER.md`, `SOUL.md`, `MEMORY.md`), but means all DMs across all channels share the same session key pattern. For public multi-user bots where isolation matters more than bootstrap auto-loading, consider `"per-channel-peer"` and manage bootstrap files manually.
-
-<Note>
-Use `"per-account-channel-peer"` when named Feishu accounts should keep separate sessions for the same sender. Dynamic bindings preserve the account scope.
-</Note>
-
 ### Typical multi-user deployment
 
 ```json5
@@ -105,17 +99,12 @@ Use `"per-account-channel-peer"` when named Feishu accounts should keep separate
       requireMention: true,
       dynamicAgentCreation: {
         enabled: true,
-        workspaceTemplate: "~/.openclaw/workspace-{agentId}",
-        agentDirTemplate: "~/.openclaw/agents/{agentId}/agent",
       },
     },
   },
   session: {
-    // Choose dmScope based on your isolation needs:
-    // "main" for bootstrap auto-loading, "per-channel-peer" for stronger isolation
-    dmScope: "main",
+    dmScope: "main", // or "per-channel-peer" for stronger isolation
   },
-  bindings: [], // Empty - dynamic agents auto-bind
 }
 ```
 
@@ -134,12 +123,3 @@ List all created workspaces:
 ```bash
 ls -la ~/.openclaw/workspace-*
 ```
-
-### Notes
-
-- **Workspace isolation**: Each user gets their own workspace directory and agent instance. Users cannot see each other's conversation history or files within the normal messaging flow.
-- **Security boundary**: This is a messaging-context isolation mechanism, not a hostile co-tenant security boundary. The agent process and host environment are shared.
-- **Config writes must stay enabled**: Dynamic agent creation writes agents and bindings into the config; it is skipped when `channels.feishu.configWrites` is `false` (default: enabled).
-- **`bindings` should be empty**: Dynamic agents auto-register their own bindings
-- **Upgrade path**: Existing manual bindings continue to work alongside dynamic agents
-- **`session.dmScope` is global**: This affects all channels, not just Feishu

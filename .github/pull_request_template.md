@@ -26,14 +26,17 @@ For fork branch edits, follow CONTRIBUTING.md.
 
 <!--
 Describe the concrete user, product, or operational problem.
-In 1–3 plain sentences, say who is affected, what happens today, and why it
-matters to them. For a bug, name the trigger if known. For a feature or internal
-work, describe the need in the actual workflow without inventing harm.
-Could a reader understand the problem without knowing your proposed fix?
+For a reported problem, start in the person's own words:
+what were they trying to do, what did they notice, and how did it affect them?
+Only describe thoughts or feelings they shared. Save technical explanations
+and measurements for the sections below.
 
-Good: "Background checks can use up a new user's model allowance before they've
-asked the assistant to monitor anything."
-Bad: "Turn off periodic checks on fresh installs."
+Good: "I scrolled back to catch up on the chat, but it kept jumping. I lost
+my place and couldn't follow the conversation."
+Symptom alone: "Messages briefly disappear when scrolling back."
+
+For features, preventive changes, or internal work, name the task or risk
+that prompted the change without inventing an incident.
 -->
 
 ## User Impact
@@ -47,8 +50,9 @@ work, describe the workflow outcome and say when there is no user-visible change
 ## Why This Change Was Made
 
 <!--
-Name the approach and why it fits this workflow. Explain a tradeoff if it
-matters; leave file lists in the diff rather than restating the problem or outcome.
+Why address the problem this way? Explain the decision the diff can't show.
+For example, why remove the instructions from an error but keep the check that
+refused the call? Mention an alternative only if it helps explain that choice.
 -->
 
 ## Evidence

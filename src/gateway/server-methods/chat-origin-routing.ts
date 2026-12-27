@@ -110,7 +110,6 @@ export function resolveChatSendOriginatingRoute(params: {
       explicitDeliverRoute: params.deliver === true,
     };
   }
-  // Internal WebChat bindings use the canonical session key, never a stored external route.
   const internalRoute: ChatSendOriginatingRoute = {
     originatingChannel: INTERNAL_MESSAGE_CHANNEL,
     originatingTo: params.sessionKey,
@@ -165,8 +164,6 @@ export function resolveChatSendOriginatingRoute(params: {
     params.hasConnectedClient &&
     (isFromGatewayCliClient || !hasClientMetadata);
 
-  // Webchat never inherits external delivery. Main-session inheritance is CLI-only
-  // unless an old caller omitted client metadata entirely.
   const canInheritDeliverableRoute = Boolean(
     !isFromWebchatClient &&
     sessionChannelHint &&

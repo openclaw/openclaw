@@ -37,6 +37,7 @@ import type {
 } from "../../lib/openclaw-id/types.ts";
 import { openClawIdUiError, type OpenClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { handleCopyButton } from "../copy-button-state.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
@@ -50,20 +51,14 @@ import { RecoveryKitPanel } from "./recovery-kit-panel.tsx";
 import { createSetupMotion } from "./setup-motion.ts";
 import { profileNotice, SetupProfileNotice, type ProfileNotice } from "./setup-profile-notice.tsx";
 
-function StepTooltip(props: { error: OpenClawIdUiError; failed: boolean }) {
+function StepTooltip(props: { error: OpenClawIdUiError }) {
   return (
     <Tooltip class="openclaw-id-steps__tooltip" placement="top-end" openOnClick>
-      <button
-        type="button"
-        class="openclaw-id-steps__info"
-        aria-label={props.failed ? t("openclawId.technicalDetails") : props.error.message}
-      >
-        <Icon name={props.failed ? "circleAlert" : "info"} />
+      <button type="button" class="openclaw-id-steps__info" aria-label={props.error.message}>
+        <Icon name="info" />
       </button>
       <span slot="content" class="openclaw-id-steps__tip">
-        <Show when={!props.failed}>
-          <span>{props.error.message}</span>
-        </Show>
+        <span>{props.error.message}</span>
         <Show when={props.error.detail}>
           <code tabindex={props.error.detail.length > 160 ? 0 : undefined}>
             {props.error.detail}
@@ -82,9 +77,8 @@ type Step =
   | { kind: "kit"; preparation: OpenClawIdLinkPreparation; details: RecoveryKitDetails }
   | { kind: "linking"; hostname: string }
   | { kind: "done"; hostname: string; publication: OpenClawIdPublication | null }
-  | { kind: "failed"; hostname: string; message: OpenClawIdUiError };
+  | { kind: "failed"; hostname: string };
 
-// The step when it is of `kind`, otherwise false (for <Match when>).
 function stepOfKind<K extends Step["kind"]>(
   step: Step,
   kind: K,
@@ -96,14 +90,12 @@ function stepOfKind<K extends Step["kind"]>(
   return step as Extract<Step, { kind: K }>;
 }
 
-// Whether the claw's outbound relay connection is up (openclawId.status tunnel).
 async function readRelayOnline(client: GatewayBrowserClient): Promise<boolean> {
   const result = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
   const tunnel = result.status.tunnel;
   return result.status.state === "on" && tunnel?.state === "running" && tunnel.relayOnline === true;
 }
 
-// Publication codes distinguish temporary outages from setup and security refusals.
 function publicationError(publication: OpenClawIdPublication | null): OpenClawIdUiError {
   if (publication?.state === "failed") {
     const mapped = openClawIdUiError(publication, "setup");
@@ -124,10 +116,8 @@ function publicationError(publication: OpenClawIdPublication | null): OpenClawId
   };
 }
 
-/** The address Discovery offers for a claw name (openclawId.authority check_name). */
 type NameCheck = { name: string; accountTag: string; hostname: string; available: boolean };
 
-/** Emphasize the address without changing the catalog's surrounding copy. */
 function AddressMessage(props: { message: string; hostname: string }) {
   const address = () => `https://${props.hostname}`;
   return (
@@ -144,24 +134,8 @@ function AddressMessage(props: { message: string; hostname: string }) {
   );
 }
 
-// The name offered until the owner types one.
 const DEFAULT_CLAW_NAME = "claw";
 
-/**
- * "Make reachable" (spec section 4; onboarding mockup steps 5-8): the owner
- * names the claw (Discovery assigns "<name>-<account tag>.<loader domain>" for
- * the link code's account); gets the recovery kit
- * and Continue unlocks only after a save action or the confirmation; then four
- * linking steps run in view: signing with the owner key, pinning it on the
- * claw, registration (possession proof and address reservation) and the relay
- * connection. Only signed statements reach the Gateway. Resolves true once linked.
- * When the Control UI is signed in to OpenClaw ID, the link code comes from the
- * account; otherwise (or if that fails) the owner pastes one. With `linkProfile` (an admin
- * on a personal sign-in), the commit also links that account to the admin's profile; if the
- * Gateway does not, a note under the steps says so, offers Link your profile when a fresh
- * sign-in can fix it, and the claw stays linked. The relay step keeps checking the claw's
- * relay connection while the dialog stays open.
- */
 export function showMakeReachableDialog(params: {
   client: GatewayBrowserClient;
   loaderDomain: string;
@@ -169,7 +143,6 @@ export function showMakeReachableDialog(params: {
   linkProfile?: boolean;
 }): Promise<boolean> {
   const ceremony = createOpenClawIdCeremony();
-  // Closes when the feature turns off; the kit's secrets are dropped however it closes.
   const lifetime = { signal: openClawIdFeatureSignal(), value: false };
   return withPromiseModalHost<boolean>(lifetime, (modal) => {
     modal.render(() => {
@@ -192,7 +165,6 @@ export function showMakeReachableDialog(params: {
         enrollmentCode: enrollmentCode().trim(),
         name: name().trim().toLowerCase(),
       });
-      // Asks the Gateway (and through it Discovery) whether the name is free.
       const checkName = async (code = enrollmentCode()) => {
         setCheck(null);
         setNameError(null);
@@ -211,29 +183,22 @@ export function showMakeReachableDialog(params: {
           setNameError(openClawIdUiError(error, "setup"));
         }
       };
-      // Fills the link code from the signed-in account, then checks the default name.
       const fillCodeFromAccount = async (signedIn: OpenClawIdSignedIn) => {
         try {
           const code = await requestOpenClawIdLinkCode(params.client, signedIn);
           setEnrollmentCode(code);
-          // Solid writes settle later; check the acquired code, not the stale signal.
           await checkName(code);
         } catch (error) {
           setCodeFromAccount(false);
           setCodeError(openClawIdUiError(error, "linkCode"));
         }
       };
-      // The account is fixed for this dialog; prefill once it has rendered.
       const signedIn = params.signedIn;
       onSettled(() => {
         if (signedIn) {
           void fillCodeFromAccount(signedIn);
         }
       });
-      // Records the address the owner root will sign; Discovery assigns it at registration.
-      // One preparation runs at a time, and only the name step accepts its answer, so a
-      // late answer never returns the dialog to a step that would make another kit.
-      // A plain flag, so a second click in the same tick sees the first one.
       let prepareRunning = false;
       const prepare = async () => {
         if (prepareRunning || modal.settled) {
@@ -282,7 +247,6 @@ export function showMakeReachableDialog(params: {
       );
       const reportStep = (id: LinkStep, state: LinkStepState) =>
         setLinkStates((current) => ({ ...current, [id]: state }));
-      // The four honest linking steps (lib/openclaw-id/link-steps.ts).
       const link = async (preparation: OpenClawIdLinkPreparation) => {
         if (modal.settled) {
           return;
@@ -294,11 +258,9 @@ export function showMakeReachableDialog(params: {
           const publication = await runLinkSteps(
             {
               sign: async () => {
-                // Stored before commit, so a lost answer cannot lose the admitted key.
                 const device = await ensureOwnerDeviceSigner(preparation.claw_id);
                 lifetime.signal?.throwIfAborted();
                 signed = await ceremony.sign(preparation, device, t("openclawId.thisBrowser"));
-                // The owner key is no longer needed once the statements are signed.
                 ceremony.discard();
               },
               commit: async () => {
@@ -340,11 +302,10 @@ export function showMakeReachableDialog(params: {
           );
         } catch (error) {
           ceremony.discard();
-          setStep({
-            kind: "failed",
-            hostname: preparation.hostname,
-            message: openClawIdUiError(error, "setup"),
-          });
+          if (!modal.settled) {
+            setStep({ kind: "failed", hostname: preparation.hostname });
+            showToast({ severity: "error", message: openClawIdUiError(error, "setup").message });
+          }
         }
       };
       const progress = () => {
@@ -363,9 +324,6 @@ export function showMakeReachableDialog(params: {
         ) {
           return publicationError(current.publication);
         }
-        if (current.kind === "failed" && state.state === "failed") {
-          return current.message;
-        }
         return "message" in state ? { message: state.message, detail: "" } : null;
       };
       const needsAttention = () =>
@@ -375,7 +333,6 @@ export function showMakeReachableDialog(params: {
         if (step().kind === "linking" || modal.settled) {
           return;
         }
-        // Every user exit confirms before dropping the once-shown kit.
         if (step().kind === "kit") {
           const result = showConfirmDialog({
             title: t("common.cancel"),
@@ -390,7 +347,6 @@ export function showMakeReachableDialog(params: {
               return;
             }
           } catch {
-            // The retained outcome slot shows the error without discarding the kit.
             return;
           }
         }
@@ -575,7 +531,6 @@ export function showMakeReachableDialog(params: {
                           accountEmail={params.signedIn?.email}
                           saved={saved()}
                           onSaved={setSaved}
-                          statusRef={motion.slot}
                         />
                         <Loading on={closeAttempt()}>
                           <Errored
@@ -606,31 +561,21 @@ export function showMakeReachableDialog(params: {
                   {(current) => (
                     <>
                       <div role="status" aria-live="polite">
-                        <p
-                          class={[
-                            "openclaw-id-linking__title",
-                            { "is-error": current().kind === "failed" },
-                          ]}
-                        >
-                          <Show
-                            when={stepOfKind(current(), "failed")}
-                            fallback={
-                              <Show
-                                when={current().kind === "done"}
-                                fallback={t("openclawId.linkingTitle", {
-                                  name: clawNameFromHostname(current().hostname),
-                                })}
-                              >
-                                <AddressMessage
-                                  message={t("openclawId.doneBody", { host: current().hostname })}
-                                  hostname={current().hostname}
-                                />
-                              </Show>
-                            }
-                          >
-                            {(failed) => failed().message.message}
-                          </Show>
-                        </p>
+                        <Show when={current().kind !== "failed"}>
+                          <p class="openclaw-id-linking__title">
+                            <Show
+                              when={current().kind === "done"}
+                              fallback={t("openclawId.linkingTitle", {
+                                name: clawNameFromHostname(current().hostname),
+                              })}
+                            >
+                              <AddressMessage
+                                message={t("openclawId.doneBody", { host: current().hostname })}
+                                hostname={current().hostname}
+                              />
+                            </Show>
+                          </p>
+                        </Show>
                         <ol class="openclaw-id-steps">
                           <For each={LINK_STEPS}>
                             {(id) => {
@@ -638,9 +583,7 @@ export function showMakeReachableDialog(params: {
                               const error = createMemo(() => stepError(id));
                               const tooltip = () => {
                                 const value = error();
-                                return value && (state() === "warning" || value.detail)
-                                  ? value
-                                  : null;
+                                return state() === "warning" ? value : null;
                               };
                               return (
                                 <li class="openclaw-id-steps__item" data-state={state()}>
@@ -674,12 +617,7 @@ export function showMakeReachableDialog(params: {
                                         />
                                       }
                                     >
-                                      {(value) => (
-                                        <StepTooltip
-                                          error={value()}
-                                          failed={state() === "failed"}
-                                        />
-                                      )}
+                                      {(value) => <StepTooltip error={value()} />}
                                     </Show>
                                   </span>
                                 </li>

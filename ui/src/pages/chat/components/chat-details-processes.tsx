@@ -19,6 +19,7 @@ import { createKeyedListMotion } from "../../../lib/reactive/keyed-list-motion.t
 import type { ProcessesPanelData } from "../processes-panel-data.ts";
 import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopSection } from "./chat-details-desktop-section.tsx";
+import { RestoreProcessDetailsFocus } from "./chat-details-process-return.tsx";
 import "./chat-details-processes.css";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
@@ -28,7 +29,6 @@ registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
 type Props = {
-  /** Read the native host's projection; it owns observation, refresh and stop authority. */
   processes: () => ProcessesPanelData | undefined;
   presented: boolean;
   expanded: boolean;
@@ -44,6 +44,7 @@ function ProcessRow(props: {
   onOpen: () => void;
   elementRef: (instanceId: string) => (element: HTMLDivElement) => void;
 }) {
+  let button: HTMLButtonElement | undefined;
   const stop = createMemo(() => props.presentation.createStop(() => props.row));
   const nameOverflow = useScrollState(true, false, { revision: () => props.row.name });
   const status = () =>
@@ -59,9 +60,17 @@ function ProcessRow(props: {
       data-stopping={stop().stopping() ? "" : undefined}
       data-actionable={props.row.canStop ? "" : undefined}
     >
+      <RestoreProcessDetailsFocus
+        presented={props.presented}
+        instanceId={props.row.instanceId}
+        button={() => button}
+      />
       <button
         class="chat-details-processes__open"
         type="button"
+        ref={(element) => {
+          button = element;
+        }}
         aria-label={description()}
         disabled={!props.presented}
         onClick={() => props.onOpen()}
@@ -102,7 +111,6 @@ function ProcessRow(props: {
   );
 }
 
-/** Desktop list using the same process snapshot and operations as the full panel. */
 export function ChatDetailsProcesses(props: Props) {
   const presentation = createProcessesPresentation(() => props.processes(), true);
   const snapshot = () => props.processes()?.snapshot;
@@ -225,7 +233,6 @@ export function ChatDetailsProcesses(props: Props) {
       </Loading>
     </Errored>
   );
-  // The disclosure's layout owner must survive pending and errored body reads.
   return (
     <Show when={props.onOpen}>
       <Show when={receipt()} keyed>

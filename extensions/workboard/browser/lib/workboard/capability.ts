@@ -12,10 +12,10 @@ import type { WorkboardUiState } from "./types.ts";
 export type WorkboardCapability = {
   readonly state: WorkboardUiState;
   readonly boardsReady: boolean;
-  notify: () => void;
+  notify: (deletedBoardId?: string) => void;
   setBoardsReady: (ready: boolean) => void;
   clearCatalog: () => void;
-  subscribe: (listener: () => void) => () => void;
+  subscribe: (listener: (deletedBoardId?: string) => void) => () => void;
   dispose: () => void;
 };
 
@@ -29,11 +29,11 @@ export function createWorkboardCapability(): WorkboardCapability {
     get boardsReady() {
       return boardsReady;
     },
-    notify() {
+    notify(deletedBoardId) {
       if (disposed) {
         return;
       }
-      notifyWorkboard(capability);
+      notifyWorkboard(capability, deletedBoardId);
     },
     setBoardsReady(ready) {
       boardsReady = ready;

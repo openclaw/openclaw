@@ -30,7 +30,6 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
   let previousMachineIdentity: Parameters<typeof setEnvironmentData>[1];
   beforeAll(() => {
     previousMachineIdentity = getEnvironmentData(PROCESS_MACHINE_IDENTITY_KEY);
-    // Native workers inherit the same synthetic machine fact as the maintenance owner.
     setEnvironmentData(PROCESS_MACHINE_IDENTITY_KEY, {
       platform: process.platform,
       value: "a".repeat(64),
@@ -177,7 +176,6 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
         [
           JSON.stringify({
             owner: {
-              // A reused live PID must not preserve an owner from the identified machine's old boot.
               pid: process.pid,
               startedAt: getFileLockProcessStartTime(process.pid),
               host,
@@ -192,13 +190,11 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
             mode: "foreground",
             supervisor: null,
           }),
-          // A fresh heartbeat isolates process-identity classification from timed takeover.
           Date.now(),
         ],
       );
       await h.run(async () => {
         const before = await h.rows();
-        // Doctor's automatic admission reads through the PostgreSQL worker and reclassifies locally.
         const admission = acquireGatewayLock({
           env: {
             OPENCLAW_STATE_DIR: h.root,
@@ -220,7 +216,6 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
         expect(decodeGatewayOwnerLease(inspected.lease ?? undefined)?.state).toBe(row.state);
         expect(await h.rows()).toEqual(before);
         expect(inspected.holders.join("\n")).toContain("PostgreSQL Gateway owner lease");
-        // A fresh unverified owner still needs independent confirmation.
         await expect(recoverGatewayLock({ confirmation: inspected.confirmation })).resolves.toEqual(
           {
             recovered: true,
@@ -464,20 +459,23 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
       const h = await fixture();
       await h.run(async () => {
         const inspected = await inspectGatewayLockRecovery();
-        // These recovery calls use pg's promise overloads, not its callback overloads.
         const methods = pg.Client.prototype as unknown as {
           query: (...args: unknown[]) => Promise<pg.QueryResult>;
           end: (...args: unknown[]) => Promise<void>;
         };
         const query = methods.query,
           end = methods.end;
+        const writers = new WeakSet<pg.Client>();
         let committed = false;
         const queries = vi.spyOn(methods, "query").mockImplementation(function (
           this: pg.Client,
           ...args
         ) {
           const result = Reflect.apply(query, this, args) as unknown as Promise<pg.QueryResult>;
-          if (args[0] !== "COMMIT") {
+          if (typeof args[0] === "string" && args[0].startsWith("DELETE FROM ")) {
+            writers.add(this);
+          }
+          if (args[0] !== "COMMIT" || !writers.has(this)) {
             return result;
           }
           return result.then((value) => {
@@ -493,7 +491,7 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
           ...args
         ) {
           const result = Reflect.apply(end, this, args) as unknown as Promise<void>;
-          return committed && lost === "close"
+          return committed && lost === "close" && writers.has(this)
             ? result.then(() => {
                 throw new Error("synthetic close acknowledgement lost");
               })

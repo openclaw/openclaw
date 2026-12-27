@@ -22,7 +22,6 @@ const manifest = { id: pluginId, configSchema: { type: "object" } };
 const readVersion = async (dir: string) =>
   JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8")).version;
 
-// The real command runner still owns timeout, termination and child settlement.
 const npmChildSource = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
@@ -177,7 +176,6 @@ if (process.argv[2] === 'doctor' && process.argv.includes('--lint')) {
 }
 event('complete');\n`,
       );
-      // Only plugin work is timed here; admission and Doctor keep their ordinary budgets.
       const setupLifecycle = new UpdateFinalizationLifecycle(false, undefined, () => {});
       // oxlint-disable-next-line typescript/unbound-method -- Capture before spying; every call supplies the lifecycle instance via .call.
       const budget = UpdateFinalizationLifecycle.prototype.budget;

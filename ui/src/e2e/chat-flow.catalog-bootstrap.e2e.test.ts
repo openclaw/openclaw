@@ -62,7 +62,6 @@ const suite = createControlUiE2eSuite({
       );
       const portClaim = await acquireGatewayE2ePortBlock();
       if (signal.aborted) {
-        // Gateway startup has not taken ownership of the claim yet.
         await portClaim.release();
         signal.throwIfAborted();
       }
@@ -113,7 +112,6 @@ const suite = createControlUiE2eSuite({
         },
       });
       realGateway = await gatewayStartup;
-      // Post-ready cron hydration invalidates catalogs separately from sidecar startup.
       await withinTest(cronBindingsLoaded.promise, signal);
       signal.throwIfAborted();
     },
@@ -335,7 +333,6 @@ suite.define(() => {
           await expect.poll(() => account.textContent()).toContain("Account B");
         }
         initial.deliver();
-        // Cross one browser render before releasing B so the stale snapshot can cancel it.
         await page.evaluate(
           () =>
             new Promise<void>((resolve) => {
@@ -352,7 +349,6 @@ suite.define(() => {
         catalogReloadStarted = true;
         recordCatalogFacts();
         await page.reload();
-        // Saved controls can appear before reload finishes its authoritative startup read.
         await expect
           .poll(() =>
             page

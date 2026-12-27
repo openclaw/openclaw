@@ -72,7 +72,6 @@ export function loseFirstCronMutationReply(
         isRecord(result) &&
         ("outcome" in result || "accepted" in result || "launches" in result || "skipped" in result)
       ) {
-        // Lose the successful reply after the real worker committed; never fabricate a rollback.
         dropped = true;
         stopped = target.worker.terminate();
         return true;
@@ -98,7 +97,6 @@ export function loseFirstCronMutationReply(
   };
 }
 
-/** Observe persisted state after a real cron write has committed. */
 export function observeCronJobCommits(
   jobId: string,
   observer: (state: CronJobState) => void,

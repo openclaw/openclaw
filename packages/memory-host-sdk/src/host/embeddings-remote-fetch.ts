@@ -12,7 +12,6 @@ import type { SsrFPolicy } from "./openclaw-runtime-network.js";
 import { postJson } from "./post-json.js";
 import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 
-/** POST an embedding request and return validated vectors in request order. */
 export async function fetchRemoteEmbeddingVectors(params: {
   url: string;
   headers: Record<string, string>;

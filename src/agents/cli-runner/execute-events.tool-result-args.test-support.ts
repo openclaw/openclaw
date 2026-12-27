@@ -30,7 +30,7 @@ export function buildToolTracking(): CliToolTracking {
     handleCliToolResult: vi.fn(),
     dropRetainedToolArgs: vi.fn(),
     resolveCliLoopbackTerminalOutcome: vi.fn(() => undefined),
-    resolveCliLoopbackBrowserTab: vi.fn(() => undefined),
+    resolveCliLoopbackCall: vi.fn(() => undefined),
     beginGatewayCapture: vi.fn(),
   } as unknown as CliToolTracking;
 }

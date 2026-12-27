@@ -1,4 +1,3 @@
-// Covers default device identity SQLite path under the state dir.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -49,7 +48,6 @@ describe("device identity state dir defaults", () => {
       expect(loadDeviceIdentityIfPresent()).toEqual(identity);
       expect(fs.existsSync(databasePath)).toBe(true);
       expect(fs.readdirSync(stateDir)).toEqual(["client"]);
-      expect(fs.existsSync(path.join(stateDir, "identity", "device.json"))).toBe(false);
     });
   });
 

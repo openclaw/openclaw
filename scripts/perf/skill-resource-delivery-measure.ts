@@ -15,7 +15,6 @@ import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.t
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
-// Metadata-shaped synthetic trees, never copies of operator instructions or scripts.
 const supportSizes = [
   476, 6889, 7091, 5755, 1478, 9660, 1397, 355748, 1124, 154968, 586, 1660, 11034, 424670, 36472,
   4611, 55257, 28019, 27557, 6781, 22066, 14026, 34157, 11008, 14144, 1204, 1140, 2092, 714,

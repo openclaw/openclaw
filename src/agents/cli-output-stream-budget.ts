@@ -15,25 +15,11 @@
 // charged here exactly as any other line is, so a flood of discarded child
 // records remains bounded by the character or discarded-JSON frame odometer.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type {
-  CliBackendConfig,
-  CliBackendParseJsonlEvent,
-  CliBackendParseJsonlLifecycleEvent,
-  CliBackendParsedJsonlEvent,
-} from "../plugins/cli-backend.types.js";
-import type {
-  CliCompactionDelta,
-  CliToolResultDelta,
-  CliToolUseStartDelta,
-} from "./cli-output-contracts.js";
+import type { CliBackendConfig } from "../plugins/cli-backend.types.js";
+import type { CliToolResultDelta, CliToolUseStartDelta } from "./cli-output-contracts.js";
 import { normalizeClaudeCliStreamJsonRecord } from "./cli-output-echoed-binary.js";
 import { dispatchClaudeCliStreamingToolEvent } from "./cli-output-events.js";
 import {
-  parseCliBackendLifecycleLine,
-  projectCliBackendLifecycleEvent,
-} from "./cli-output-lifecycle.js";
-import {
-  decodeCliRecords,
   isClaudeSubagentRecord,
   isClaudeToolUseBlockType,
   readClaudeAttributedSubagentProgressId,
@@ -125,19 +111,6 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
   };
 }
 
-/** Routes the terminal `result` event of a decoded batch, and nothing else. */
-export function createTerminalResultEventDispatcher(
-  handle: (event: CliBackendParsedJsonlEvent) => void,
-): (parsed: CliBackendParsedJsonlEvent | readonly CliBackendParsedJsonlEvent[]) => void {
-  return (parsed) => {
-    for (const event of Array.isArray(parsed) ? parsed : [parsed]) {
-      if (event.kind === "result") {
-        handle(event);
-      }
-    }
-  };
-}
-
 /**
  * Reply-shape facts of parent records past a spent budget. No text is assembled
  * any more, but which already-assembled text the terminal result keeps still
@@ -178,27 +151,11 @@ function observePostBudgetReplyBoundaries(
   boundaries.onText(record);
 }
 
-/**
- * Handles each post-budget line. Assembly has stopped, but the process is still
- * running: tool starts, tool results, attributed subagent progress and native
- * compaction phases are the only facts the gateway's stall detector reads, so
- * they must keep flowing or a healthy run is recovered as a blocked one. Only
- * the terminal result is assembled; every other record is projected to its
- * consumer and dropped, so retention stays flat. Decoding each line costs a
- * parse the budget no longer wants to pay, but no cheaper filter can recognize
- * a progress record without risking the silent liveness loss this exists to
- * prevent.
- */
 export function createClaudePostBudgetWatcher(params: {
   backend: CliBackendConfig;
   providerId: string;
-  parseJsonlEvent?: CliBackendParseJsonlEvent;
-  parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
-  onCompaction?: (delta: CliCompactionDelta) => void;
+  captureWebSearch?: boolean;
   hasTerminalResult: () => boolean;
-  onResultEvents: (
-    parsed: CliBackendParsedJsonlEvent | readonly CliBackendParsedJsonlEvent[],
-  ) => void;
   onResultRecord: (record: Record<string, unknown>) => void;
   onNonTerminalRecord?: (record: Record<string, unknown>) => void;
   tracker: ReturnType<typeof createToolUseTracker>;
@@ -206,7 +163,7 @@ export function createClaudePostBudgetWatcher(params: {
   onToolResult?: (delta: CliToolResultDelta) => void;
   onAttributedSubagentProgress?: (parentToolUseId: string) => void;
   boundaries?: ClaudePostBudgetReplyBoundaries;
-}): (line: string) => void {
+}): (record: Record<string, unknown>) => void {
   const boundaries = params.boundaries;
   const projectProgress = (record: Record<string, unknown>) => {
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(record);
@@ -227,6 +184,7 @@ export function createClaudePostBudgetWatcher(params: {
           }
         : params.onToolUseStart;
     dispatchClaudeCliStreamingToolEvent({
+      captureWebSearch: params.captureWebSearch,
       backend: params.backend,
       providerId: params.providerId,
       parsed: record,
@@ -235,64 +193,15 @@ export function createClaudePostBudgetWatcher(params: {
       onToolResult: params.onToolResult,
     });
   };
-  return (line: string) => {
-    if (!line) {
-      return;
+  return (record) => {
+    normalizeClaudeCliStreamJsonRecord(record);
+    const terminal = record.type === "result" && record.openclaw_interim_result !== true;
+    if (!terminal) {
+      params.onNonTerminalRecord?.(record);
     }
-    // A compaction is silent but busy, so its phases decide whether the
-    // no-output watchdog grants outstanding-work grace or kills a healthy turn.
-    // The lifecycle parser is consulted first and claims the line outright, the
-    // same order and the same projector the pre-budget path uses: the records a
-    // lifecycle parser recognizes are not semantic subagent progress records, so
-    // nothing the stall detector reads is lost by claiming them here. A parser
-    // failure is dropped rather than latched — past a spent budget this watcher
-    // exists to keep a finished run recoverable, and nothing more is assembled.
-    const lifecycle = parseCliBackendLifecycleLine({
-      line,
-      backendId: params.providerId,
-      backend: params.backend,
-      parse: params.parseJsonlLifecycleEvent,
-    });
-    if (lifecycle) {
-      if (!("errorText" in lifecycle)) {
-        for (const event of lifecycle.events) {
-          params.onCompaction?.(projectCliBackendLifecycleEvent(event));
-        }
-      }
-      return;
-    }
-    if (params.parseJsonlEvent) {
-      let parsed: ReturnType<CliBackendParseJsonlEvent>;
-      try {
-        parsed = params.parseJsonlEvent(line, {
-          backendId: params.providerId,
-          backend: params.backend,
-        });
-      } catch {
-        return;
-      }
-      if (parsed != null) {
-        if (!params.hasTerminalResult()) {
-          params.onResultEvents(parsed);
-        }
-        return;
-      }
-    }
-    for (const record of decodeCliRecords(line)) {
-      // The pre-budget path normalizes Claude's echoed binary payloads in place
-      // before anything retains or dispatches the record. This path re-decodes
-      // the line, so it gets a fresh un-normalized record and has to do the same
-      // — including for the record that spent the budget, which arrives here as
-      // a line rather than as the already-normalized object.
-      normalizeClaudeCliStreamJsonRecord(record);
-      const terminal = record.type === "result" && record.openclaw_interim_result !== true;
-      if (!terminal) {
-        params.onNonTerminalRecord?.(record);
-      }
-      projectProgress(record);
-      if (!params.hasTerminalResult() && terminal) {
-        params.onResultRecord(record);
-      }
+    projectProgress(record);
+    if (!params.hasTerminalResult() && terminal) {
+      params.onResultRecord(record);
     }
   };
 }

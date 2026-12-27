@@ -13,7 +13,6 @@ export function enqueueSwarmRun(
 
 let observing = false;
 
-/** Observe native effects; cleanup retains their original graph and owner identities. */
 export function observeSwarmSchedulerWork() {
   if (observing) {
     throw new Error("Previous swarm scheduler fixture cleanup is incomplete");
@@ -71,11 +70,9 @@ export function observeSwarmSchedulerWork() {
         return;
       }
       try {
-        // Native close joins admitted launches, detached removals, and physical callback tails.
         for (const owner of owners) {
           await close(owner);
         }
-        // Only this fixture's restored slots and never-activated reservations remain.
         for (const runId of runIds) {
           const reservation = hold(runId);
           if (reservation) {

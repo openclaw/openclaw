@@ -1,9 +1,18 @@
+import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse";
+import { resolveRecommendedStarterModel } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import {
+  OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_API_KEY,
+  isHostedOllamaCloud,
 } from "./defaults.js";
+import { readProviderBaseUrl } from "./provider-base-url.js";
+
+const OLLAMA_CLOUD_DEFAULT_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`;
 
 export function createOllamaCloudAuthMethod() {
   return createProviderApiKeyAuthMethod({
@@ -20,7 +29,32 @@ export function createOllamaCloudAuthMethod() {
         ? "Ollama Cloud requires a hosted API key from https://ollama.com/settings/keys; " +
           "ollama-local is only for local Ollama hosts."
         : undefined,
-    defaultModel: `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`,
+    defaultModel: OLLAMA_CLOUD_DEFAULT_MODEL_REF,
+    // Pick the first model OpenClaw's hosted catalog recommends that this key can use, so a
+    // retirement needs a catalog update rather than a release.
+    resolveDefaultModel: async ({ apiKey, config, signal }) => {
+      const baseUrl = readProviderBaseUrl(
+        findNormalizedProviderValue(config.models?.providers, OLLAMA_CLOUD_PROVIDER_ID),
+      );
+      if (baseUrl && !isHostedOllamaCloud(baseUrl)) {
+        // A compatible server's key never goes to ollama.com. Without configured models, keep the
+        // default earlier releases chose there; the server may still serve it.
+        const modelId =
+          readConfiguredProviderCatalogEntries({ config, providerId: OLLAMA_CLOUD_PROVIDER_ID })[0]
+            ?.id ?? OLLAMA_CLOUD_RETIRED_MODELS[0].id;
+        return `${OLLAMA_CLOUD_PROVIDER_ID}/${modelId}`;
+      }
+      return (
+        (await resolveRecommendedStarterModel({
+          providerId: OLLAMA_CLOUD_PROVIDER_ID,
+          config,
+          endpoint: `${OLLAMA_CLOUD_BASE_URL}/v1/models`,
+          apiKey,
+          auditContext: "ollama-cloud-onboarding-model-discovery",
+          ...(signal ? { signal } : {}),
+        })) ?? OLLAMA_CLOUD_DEFAULT_MODEL_REF
+      );
+    },
     noteTitle: "Ollama Cloud",
     noteMessage: "Manage API keys at https://ollama.com/settings/keys",
     wizard: {

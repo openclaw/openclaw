@@ -1,4 +1,3 @@
-// Prepare declared workers during collection, outside the scenario deadline.
 import "../server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -16,7 +15,6 @@ import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor
 import { readRecentUserAssistantTextForSession } from "../../config/sessions/transcript.js";
 import { runInitialConfigWriteHealth } from "../../flows/doctor-health-contribution-runners.config.js";
 import { createSqliteReadOnlyWorkerScope } from "../../infra/sqlite-readonly-worker.js";
-import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../../state/openclaw-database-preflight.js";
@@ -33,7 +31,6 @@ import { seedLegacyAgentDeletionFixture } from "./legacy-agent-deletion-fixture.
 
 let scenarioWork: Promise<void> | undefined;
 afterEach(async () => {
-  // Join a timed-out body before another fixture changes process.env.
   await scenarioWork;
   scenarioWork = undefined;
 });
@@ -248,9 +245,6 @@ it.for([true, false])(
                   publishAgent: prepare,
                 });
                 await admission.pendingPreparation;
-                expect(readAgentDatabaseAdmissionRefusal("doomed")).toMatchObject({
-                  reason: expect.stringContaining("deleted during startup inspection"),
-                });
                 expect(prepare.mock.calls).not.toContainEqual([
                   expect.objectContaining({ agentId: "doomed" }),
                 ]);

@@ -25,8 +25,6 @@ import { createSessionMcpStoreClaims } from "./agent-bundle-mcp-store-owner.js";
 import type { SessionMcpConfigReload, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 
-// Gateway shutdown preparation and CLI command imports load this before turns.
-// The process-owned sweep must not retain its first requesting turn.
 const runInMcpManagerContext = AsyncLocalStorage.snapshot();
 const CAPACITY_CLEANUP_WAIT_MS = 5_000;
 
@@ -45,7 +43,6 @@ type SessionMcpRuntimeManagerStore = SessionMcpCatalogStore & {
   runtimesBySessionId: Map<string, SessionMcpRuntime>;
   sessionIdBySessionKey: Map<string, string>;
   deferredRetirementSessionIds: Set<string>;
-  // Reset/delete retirement survives late creation or reuse by the stopping run.
   requiredRetirementSessionIds: Set<string>;
   connectionMetaByRuntimeKey: Map<string, { connectionHash: string; resolvedAt: number }>;
   runtimeWorkChains: Map<string, Promise<unknown>>;
@@ -89,18 +86,11 @@ export function createSessionMcpRuntimeManagerLifecycle(
   const store: SessionMcpRuntimeManagerStore = {
     ...catalogs.store,
     storeClaims: createSessionMcpStoreClaims(SESSION_MCP_MAX_LIVE_RUNTIMES),
-    // Keys are bare sessionId for static runtimes, or requester composite JSON keys.
     runtimesBySessionId,
     sessionIdBySessionKey: new Map<string, string>(),
     deferredRetirementSessionIds: new Set<string>(),
     requiredRetirementSessionIds: new Set<string>(),
-    // Manager-side only: connection hash + resolve time. Never stores raw url/headers.
     connectionMetaByRuntimeKey: new Map(),
-    /**
-     * Per-runtimeKey serialization for acquisition and dispose.
-     * Sections never overlap for one key, so a slow resolve cannot clobber a newer install.
-     * Entries are removed when their chain drains.
-     */
     runtimeWorkChains: new Map(),
     pendingDisposals: new Map(),
     createRuntime: createSessionMcpRuntime,
@@ -149,8 +139,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
       if (!idle || remainingMs <= 0) {
         throw capacityRefusal();
       }
-      // Unpublish before yielding; successors reconnect under their own key queue.
-      // Admission bounds waiting; tracked disposal keeps its slot until physical closure.
       const settled = await raceWithTimeout(
         retireIdleRuntimes([{ runtimeKey: idle[0], runtime: idle[1] }]).then(() => true),
         remainingMs,
@@ -175,11 +163,8 @@ export function createSessionMcpRuntimeManagerLifecycle(
     }
     await runtime.joinCleanup();
     const owner = sessionMcpRuntimeOwners.get(runtime);
-    // Replacement transfers the slot before cleanup yields; only its current owner may release it.
     if (store.runtimesBySessionId.get(runtimeKey) === runtime && owner?.hasServers() !== true) {
       store.liveRuntimeSlots.delete(slot);
-      // A drained transport releases capacity, but a retained handle still owns
-      // its binding. Final handle release reaps it; sign-in capabilities stay owned.
       if (
         owner?.hasServers() === false &&
         (runtime.activeLeases ?? 0) === 0 &&
@@ -203,8 +188,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
     };
     receipt.agentId ??= runtimeAgentId(runtime);
     store.pendingDisposals.set(runtimeKey, receipt);
-    // Replacement and requester revocation can close a transport without a queued
-    // session disposal. Publish the physical close before it can yield or reenter.
     const closing = Promise.resolve().then(async () => {
       await runtime.dispose();
       if (!runtime.joinCleanup) {
@@ -221,7 +204,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
         store.runtimeSlots.delete(runtime);
       }
     } catch (error) {
-      // A later deletion must observe failed closure even after this caller settles.
       receipt.failure ??= { status: "rejected", reason: error };
       recordAgentCleanupFailure();
       throw error;
@@ -247,7 +229,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
             store.pendingDisposals.delete(runtimeKey);
           }
         }
-        // A pending close can outlive the last empty runtime or queued acquisition.
         pruneSessionBookkeeping();
       });
     for (const runtimeKey of runtimeKeys) {
@@ -339,7 +320,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
       () => undefined,
     );
     void settled.finally(() => {
-      // A full admission may install a requester after discarding its empty static partition.
       pruneSessionBookkeeping();
     });
     return run;
@@ -375,8 +355,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
     }
     await Promise.allSettled(
       expired.map(({ runtimeKey, runtime }) => {
-        // Reserve the evicted key through physical cleanup, even if admission
-        // stops waiting. Reacquisition must not overlap the original process.
         const closing = runExclusiveOnRuntimeKeys([runtimeKey], () =>
           disposeRuntime(runtimeKey, runtime),
         );
@@ -478,8 +456,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
           : [sessionId, ...runtimeKeysForSessionId(sessionId)],
       ),
     ];
-    // Capture before queuing: the previous owner may unpublish and settle before
-    // this caller enters the runtime-key chain, but its receipt still belongs here.
     const previousDisposals = new Set(
       runtimeKeys.flatMap((key) => [...(store.pendingDisposals.get(key)?.pending ?? [])]),
     );
@@ -528,7 +504,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
         if (failed?.failure) {
           throw failed.failure.reason;
         }
-        // A captured session id can be rebound while earlier acquisition finishes.
         if (
           runtimeKeys.some((key) => {
             const runtime = store.runtimesBySessionId.get(key);
@@ -551,7 +526,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
       ) {
         return;
       }
-      // Clear bookkeeping after admitted acquisitions finish, before successors run.
       store.storeClaims.forget(sessionId);
       if (sessionId === undefined) {
         clearIdleSweepTimer();
@@ -599,7 +573,6 @@ export function createSessionMcpRuntimeManagerLifecycle(
       }
     });
     if (sessionId === undefined) {
-      // New session keys also wait for a global teardown already in progress.
       store.disposalInFlight = disposal;
     }
     return disposal.finally(() => {

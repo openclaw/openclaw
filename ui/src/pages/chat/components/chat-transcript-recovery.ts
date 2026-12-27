@@ -1,7 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
-import { removePairingQrContent } from "../../../lib/chat/pairing-qr.ts";
+import { removePrivateChatDisplay } from "../../../lib/chat/private-command-display.ts";
 import {
   messageRecoveryKey,
   resolveCappedMessageId,
@@ -61,8 +61,6 @@ export function projectTranscriptRecovery(
     const pending = { status: "loading", revision } as const;
     setExpansionState(expandedAssistantMessages, key, pending);
     const completeLoad = (result: Awaited<ReturnType<typeof loader>>) => {
-      // A reset or source replacement can reuse both message id and revision.
-      // Only the exact pending entry may publish into this presentation.
       if (expandedAssistantMessages.get(key) !== pending) {
         return;
       }
@@ -83,12 +81,11 @@ export function projectTranscriptRecovery(
           )
         : undefined;
       if (message && source) {
-        // Retain the accepted display, independently of API read-through memoization.
         const { openclawResponsesInputReplay: _replay, ...display } = message;
         props.displayFacts?.forRow(messageId)?.write({
           recoveredMessage: {
             source: extractTextCached(source) ?? "",
-            message: removePairingQrContent(display),
+            message: removePrivateChatDisplay(display),
           },
         });
       }

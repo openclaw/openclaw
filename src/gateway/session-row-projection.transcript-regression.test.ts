@@ -70,7 +70,6 @@ it("serves describe during a 2,048-session drain without transcript reads in row
       expect(respond).toHaveBeenCalledExactlyOnceWith(true, {
         session: expect.objectContaining({ key: "agent:main:legacy-2047" }),
       });
-      // Keyed replies must precede the bulk drain and do only bounded materialization work.
       expect(respond.mock.results[0]?.value).toBeGreaterThan(0);
       expect(materialize.mock.calls.length - before).toBeLessThanOrEqual(
         MAX_SESSION_ROW_FACTS_KEYS + 1,

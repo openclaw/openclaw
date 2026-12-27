@@ -24,7 +24,6 @@ const remoteWatchers = new Map<string, RemoteSkillsWatch>();
 let registryUpdate = Promise.resolve();
 
 function updateRegistry(update: () => Promise<void>): Promise<void> {
-  // A failed mutation reaches its caller without preventing later teardown.
   registryUpdate = registryUpdate.then(update, update);
   return registryUpdate;
 }
@@ -67,7 +66,6 @@ export function ensureRemoteSkillsWatcher(params: {
     if (remoteWatchers.size >= MAX_REMOTE_WATCHERS) {
       await retireWatcher(remoteWatchers.keys().next().value!);
     }
-    // Retirement can yield across a runtime config publication that disables watching.
     if (drainSignal.aborted || getRuntimeConfigSnapshot()?.skills?.load?.watch === false) {
       return;
     }
@@ -78,15 +76,11 @@ export function ensureRemoteSkillsWatcher(params: {
       unavailable: !access.watchSkills,
     };
     remoteWatchers.set(watcherKey, state);
-    // Acquisition closes the unwatched cache interval before any consumer can reuse a snapshot.
     bumpSkillsSnapshotVersion({ workspaceDir, reason: "remote-node" });
     const watch = access.watchSkills;
     if (!watch) {
       return;
     }
-    // The remote subscription owns a node invocation. Retire it when drain begins,
-    // before shutdown waits for invocations to settle and eventually closes watchers.
-    // Until then its open invocation must not defer a restart or suspension.
     const signal = AbortSignal.any([state.controller.signal, drainSignal]);
     const isCurrent = () => remoteWatchers.get(watcherKey) === state && !signal.aborted;
     state.task = runInSkillsWatcherContext(async () => {
@@ -101,8 +95,6 @@ export function ensureRemoteSkillsWatcher(params: {
               if (event === "unavailable") {
                 state.unavailable = true;
               } else if (event === "available") {
-                // Recovery has already reconciled outage edits through change events.
-                // Coverage alone restores reuse without inventing a content revision.
                 state.unavailable = false;
                 return;
               }

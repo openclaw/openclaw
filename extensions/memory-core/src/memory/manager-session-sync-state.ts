@@ -10,7 +10,11 @@ import {
 import { isActiveMemoryRecallSession } from "../active-memory-recall-session.js";
 import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 
-export type MemorySessionStartupFileState = SessionFileState;
+const CRON_SESSION_KEY = /^agent:[^:]+:cron:/i;
+
+export type MemorySessionStartupFileState =
+  | SessionFileState
+  | Pick<SessionFileState, "absPath" | "path">;
 
 export function isMemorySessionIndexable(
   entry: Pick<
@@ -24,7 +28,6 @@ export function isMemorySessionIndexable(
   return !(
     entry.generatedByDreamingNarrative ||
     entry.generatedByCronRun ||
-    // Like cron and heartbeat runs: the recall sub-agent's prompt, not a conversation.
     isActiveMemoryRecallSession({
       sessionId: entry.sessionId,
       pluginOwnerId: entry.pluginOwnerId,
@@ -42,6 +45,29 @@ export function isMemorySessionIndexable(
   );
 }
 
+export function selectRetainedChatWindows(
+  entries: readonly SessionTranscriptCorpusEntry[],
+): SessionTranscriptCorpusEntry[] {
+  const liveSessionKeys = new Set(
+    entries.flatMap((entry) =>
+      entry.artifactKind === "active-session" && entry.sessionKey ? [entry.sessionKey] : [],
+    ),
+  );
+  return entries.flatMap((entry) => {
+    if (entry.artifactKind !== "retained-session") {
+      return [entry];
+    }
+    if (
+      !entry.sessionKey ||
+      !liveSessionKeys.has(entry.sessionKey) ||
+      CRON_SESSION_KEY.test(entry.sessionKey)
+    ) {
+      return [];
+    }
+    return [{ ...entry, sessionFile: `${entry.sessionFile}#${entry.sessionId}` }];
+  });
+}
+
 export function resolveMemorySessionStartupState(params: {
   files: MemorySessionStartupFileState[];
   existingRows?: MemorySourceFileStateRow[] | null;
@@ -52,14 +78,12 @@ export function resolveMemorySessionStartupState(params: {
   const dirtyFiles: string[] = [];
   for (const file of params.files) {
     const existing = indexedRows.get(file.path);
-    if (!existing || existing.hash === "") {
+    if (!existing || existing.hash === "" || !("size" in file)) {
       dirtyFiles.push(file.absPath);
       continue;
     }
     const indexedMtimeMs = Number(existing.mtime);
     const indexedSize = Number(existing.size);
-    // Activity and transcript revisions can move backward after
-    // restore/reset. The downstream content-hash gate suppresses unchanged rewrites.
     if (
       !Number.isFinite(indexedMtimeMs) ||
       !Number.isFinite(indexedSize) ||

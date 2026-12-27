@@ -253,7 +253,6 @@ it("resumes a backed-up pre-change archive migration after interruption without 
       .readdirSync(path.dirname(pathname))
       .filter((name) => name.startsWith("openclaw-cold-navigation-recovery-"));
     expect(backups).toHaveLength(2);
-    // Both compact navigation and exceptional inline rows retain archive ownership.
     {
       using database = new DatabaseSync(pathname);
       database

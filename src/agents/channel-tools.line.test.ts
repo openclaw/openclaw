@@ -1,4 +1,3 @@
-// Compose LINE's public plugin contract with the canonical runtime prompt.
 import { expect, it } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {

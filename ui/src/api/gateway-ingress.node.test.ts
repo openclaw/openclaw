@@ -2,6 +2,7 @@
 import { webcrypto } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
+import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { expectSignedPayloadFields } from "./gateway-signature.test-support.ts";
 
@@ -54,22 +55,18 @@ it("signs credential-free ingress connects and reconnects without reading or sto
   });
   expect(loadToken).not.toHaveBeenCalled();
   expect(nativeConnectAuth).not.toHaveBeenCalled();
-  first.ws.emitMessage({
-    type: "res",
-    id: first.connectFrame.id,
-    ok: true,
-    payload: {
+  first.ws.emitMessage(
+    gatewaySuccessFrame(first.connectFrame.id, {
       type: "hello-ok",
       protocol: 4,
       auth: {
         role: "operator",
-        // Even an unexpected token must not create reusable ingress credentials.
         deviceToken: "ignored-ingress-token",
         scopes: ["operator.admin"],
         recoveryScope: "grant-principal-recovery",
       },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   expect(client).toMatchObject({
     connected: true,

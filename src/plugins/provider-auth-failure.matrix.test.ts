@@ -1,6 +1,3 @@
-// Failure matrix: every provider sign-in kind and a later-turn failure, rendered on each surface.
-// Failures are built by shape (an Error named ProviderAuthFailure with a reason), the contract
-// plugins on older SDKs use, so this suite runs unchanged against hosts without the class.
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
@@ -131,7 +128,6 @@ describe("browser redirect", () => {
 });
 
 describe("every failure on every surface", () => {
-  // kind, reason, chat next step
   const rows = [
     ["device code", "device_code_expired", "/login acme"],
     ["device code", "device_code_denied", "/login acme"],

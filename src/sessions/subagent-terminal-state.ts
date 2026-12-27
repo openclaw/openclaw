@@ -27,7 +27,6 @@ type SubagentTerminalState = {
   watcherStorePaths?: Readonly<Record<string, string>>;
 };
 
-/** The registry commits this signal with its terminal row, under the same authority. */
 export function prepareSubagentTerminalState(
   params: SubagentTerminalState,
   now = Date.now(),
@@ -58,7 +57,6 @@ export function prepareSubagentTerminalState(
   };
 }
 
-/** ACP terminal projections use the signal owner without a native subagent run row. */
 export async function recordSubagentTerminalState(
   params: SubagentTerminalState,
   assertCurrent: () => void,

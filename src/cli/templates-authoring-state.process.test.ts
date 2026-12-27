@@ -134,7 +134,6 @@ describe("Template authoring process state", () => {
         JSON.stringify({ version: 1, payload: { kind: "restart", status: "ok", ts: 1 } }),
       );
       await writeProject(project);
-      // Offline admission uses temporary locks; provision their empty coordination parent before the data snapshot.
       await fs.mkdir(resolveGatewayLockDir(path.join(root, "state")), { recursive: true });
       const before = await snapshotTree(root);
 

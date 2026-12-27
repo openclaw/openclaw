@@ -1,4 +1,3 @@
-// Covers TCP port parsing boundaries.
 import { describe, expect, it } from "vitest";
 import { parseTcpPort, parseTcpPortFromArgs } from "./tcp-port.js";
 

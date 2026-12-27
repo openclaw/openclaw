@@ -1,8 +1,10 @@
+import { Console } from "node:console";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withConsoleLogsRoutedToStderrForJson } from "../cli/json-output-mode.js";
 import { OpenClawCommand } from "../cli/program/openclaw-command.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -10,6 +12,8 @@ import {
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
 import { collectPluginDoctorStateMigrationPlans } from "../infra/state-migrations.plugin-doctor.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { loggingState } from "../logging/state.js";
 import { createPluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createPluginCliLoadSession, loadPluginCliDescriptors } from "./cli-registry-loader.js";
@@ -22,9 +26,6 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-// Regression: the actual Matrix package, Doctor contract loader,
-// migration ledger, CLI admission/registration, and shipped Commander subclass.
-// No direct registerMatrixDoctorCommands call, model, Gateway, or network account.
 it("keeps explicit Matrix recovery reachable while a required migration is pending", async () => {
   const root = dirs.make("ur-200790-");
   const stateDir = path.join(root, "state");
@@ -48,7 +49,6 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
   fs.mkdirSync(storageRootDir, { recursive: true });
   const markerPath = path.join(storageRootDir, "crypto-idb-snapshot.json.owner.poisoned");
   fs.writeFileSync(markerPath, "unsafe\n");
-  // Persist a synthetic canonical snapshot with the shipped data format, not real keys.
   const snapshotJson = JSON.stringify([{ name: "crypto", version: 1, stores: [] }]);
   const snapshotStore = createPluginStateKeyedStore<Record<string, unknown>>("matrix", {
     namespace: "idb-snapshot",
@@ -70,7 +70,6 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
     persistedAt: "2026-11-01T00:00:00Z",
   });
 
-  // Control: the real Matrix CLI metadata is discoverable before the obligation.
   expect(
     (await loadPluginCliDescriptors({ cfg: config, primaryCommand: "matrix" })).map(
       ({ name }) => name,
@@ -95,11 +94,16 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
 
   const session = createPluginCliLoadSession();
   const program = new OpenClawCommand("openclaw").exitOverride();
-  // A built-in sibling makes Commander diagnose the absent root as unknown.
   program.command("doctor");
   program.configureOutput({ writeErr() {} });
-  const output = vi.spyOn(console, "log").mockImplementation(() => {});
+  const savedLoggingState = { ...loggingState };
+  vi.stubGlobal("console", new Console(process.stdout, process.stderr));
+  using stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  using stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   try {
+    loggingState.consolePatched = false;
+    loggingState.streamErrorHandlersInstalled = true;
+    enableConsoleCapture();
     await registerPluginCliCommandsFromValidatedConfig(program, undefined, undefined, {
       mode: "lazy",
       primary: "matrix",
@@ -108,11 +112,18 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
     session.close();
     const parse = (args: string[]) =>
       session.withCache(() => program.parseAsync(args, { from: "user" }));
-    const inspect = async () => {
-      await parse(["matrix", "doctor", "inspect", "--json"]);
-      return JSON.parse(String(output.mock.calls.at(-1)?.[0]));
+    const inspect = async (...flags: string[]) => {
+      stdout.mockClear();
+      stderr.mockClear();
+      const args = ["matrix", "doctor", "inspect", ...flags];
+      await withConsoleLogsRoutedToStderrForJson(["node", "openclaw", ...args], () => parse(args));
+      expect(stderr).not.toHaveBeenCalled();
+      return stdout.mock.calls.map(([chunk]) => chunk).join("");
     };
-    expect(await inspect()).toEqual({ blocked: [{ account: "default", rootDir: storageRootDir }] });
+    expect(await inspect()).toContain(`- default: ${storageRootDir}`);
+    expect(JSON.parse(await inspect("--json"))).toEqual({
+      blocked: [{ account: "default", rootDir: storageRootDir }],
+    });
     expect(fs.readFileSync(markerPath, "utf8")).toBe("unsafe\n");
     expect(readDeferredPluginMigrations({ env: process.env })).toEqual([pending]);
     await expect(parse(["matrix", "profile", "set", "--name", "synthetic"])).rejects.toMatchObject({
@@ -136,14 +147,15 @@ it("keeps explicit Matrix recovery reachable while a required migration is pendi
       "default",
       "--accept-snapshot-rollback",
     ]);
-    expect(output).toHaveBeenLastCalledWith(expect.stringContaining("openclaw update repair"));
-    expect(await inspect()).toEqual({ blocked: [] });
+    expect(String(stdout.mock.calls.at(-1)?.[0])).toContain("openclaw update repair");
+    expect(JSON.parse(await inspect("--json"))).toEqual({ blocked: [] });
     expect(fs.readFileSync(markerPath, "utf8")).toMatch(/^[a-f0-9]{32}\n$/);
     expect((await snapshotStore.lookup("current:snapshot:synthetic:0"))?.data).toBe(snapshotJson);
     expect(readDeferredPluginMigrations({ env: process.env })).toEqual([pending]);
     expect(program.commands.filter((command) => command.name() === "matrix")).toHaveLength(1);
   } finally {
     session.close();
-    output.mockRestore();
+    Object.assign(loggingState, savedLoggingState);
+    vi.unstubAllGlobals();
   }
 });

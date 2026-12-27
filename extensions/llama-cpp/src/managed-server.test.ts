@@ -26,6 +26,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
 } from "./defaults.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import * as llamaServerInstall from "./llama-server-install.js";
@@ -58,15 +59,51 @@ async function createReloadServer(
   port = 0,
   onReload?: (response: http.ServerResponse) => void,
 ) {
-  const state = { reloads: 0, status: 200 };
+  const state = {
+    reloads: 0,
+    unloads: 0,
+    status: 200,
+    loaded: true,
+    holdStop: false,
+    inspections: 0,
+    modelFile: "",
+    workerPort: 44000,
+  };
   const server = http.createServer((req, res) => {
     state.reloads += Number(req.url === "/models?reload=1");
+    state.unloads += Number(req.url === "/models/unload");
     res.statusCode = state.status;
     if (req.url === "/models?reload=1" && onReload) {
       onReload(res);
       return;
     }
-    res.end("{}");
+    if (req.url === "/models/unload" && res.statusCode === 200 && !state.holdStop) {
+      state.loaded = false;
+    }
+    if (req.url === "/models") {
+      state.inspections++;
+    }
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+            status: {
+              value: state.loaded ? "loaded" : "unloaded",
+              args: [
+                "llama-server",
+                "--model",
+                state.modelFile,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                String(state.workerPort),
+              ],
+            },
+          },
+        ],
+      }),
+    );
   });
   servers.push(server);
   const boundPort = await listen(server, port, host);
@@ -87,11 +124,12 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = (port: number, reconcileBaseUrl?: string) =>
+const prepareEmbedding = async (port: number, reconcileBaseUrl?: string, file?: string) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
-    embeddingModelPath: "/models/embedding.gguf",
+    embeddingModelPath: file ?? "/models/embedding.gguf",
+    embeddingSha256: file ? await llamaServerInstall.sha256File(file) : undefined,
     port,
     reconcileBaseUrl,
   });
@@ -165,8 +203,8 @@ it("selects the pinned darwin/x64 asset", () => {
     arch: "x64",
     backend: "cpu",
     archive: "tar.gz",
-    name: "llama-b10809-bin-macos-x64.tar.gz",
-    sha256: "13b34aa8a5d87341a21065a83f54a8167e1aaa6fe0d66065de01632a1ed64be6",
+    name: "llama-b12774-bin-macos-x64.tar.gz",
+    sha256: "0368e3dbdae70065a928c130aa235efc84090bb7817c3267998f00df4e6ed862",
   });
 });
 
@@ -365,6 +403,63 @@ it("retains a failed reload revision for the next reconciliation", async () => {
   expect(state.reloads).toBe(2);
 });
 
+it("retires shared embedding weights when their file is replaced", async () => {
+  const { presetPath } = await createPresetFixture("embedding-refill");
+  const { port, baseUrl, state } = await createReloadServer();
+  const file = path.join(path.dirname(presetPath), "embedding.gguf");
+  const prepare = async () => (await prepareEmbedding(port, baseUrl, file)).embeddingWeightsChanged;
+  await fs.writeFile(file, "GGUF-A");
+  const old = await prepare();
+  expect(await prepare()).toBe(old);
+  state.holdStop = true;
+  state.modelFile = file;
+  let completed = false;
+  const settled = Promise.all([
+    reconcileManagedLlamaServer({ baseUrl }, old),
+    reconcileManagedLlamaServer({ baseUrl }, old),
+  ]).then(() => {
+    completed = true;
+  });
+  await vi.waitFor(() => expect(state.inspections).toBeGreaterThan(0));
+  expect(completed).toBe(false);
+  const inspections = state.inspections;
+  state.modelFile = file + ".other";
+  state.workerPort++;
+  await vi.waitFor(() => expect(state.inspections).toBeGreaterThan(inspections));
+  expect(completed).toBe(false);
+  state.modelFile = file;
+  await settled;
+  expect(state.unloads).toBe(1);
+  state.holdStop = false;
+  state.loaded = true;
+  await fs.writeFile(file + ".new", "GGUF-B");
+  await fs.rename(file + ".new", file);
+  await vi.waitFor(() => expect(old?.aborted).toBe(true));
+  await expect(reconcileManagedLlamaServer({ baseUrl }, old)).rejects.toThrow();
+  const next = await prepare();
+  await reconcileManagedLlamaServer({ baseUrl }, next);
+  await reconcileManagedLlamaServer({ baseUrl }, await prepare());
+  expect(state.unloads).toBe(2);
+  await fs.rm(file);
+  await vi.waitFor(() => expect(next?.aborted).toBe(true));
+});
+
+it("skips a model unload when native inventory reports an empty slot", async () => {
+  const { presetPath } = await createPresetFixture("empty-embedding-slot");
+  const origin = await createReloadServer("127.0.0.1", 0, (res) =>
+    res.end(
+      JSON.stringify({
+        data: [{ id: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, status: { value: "unloaded" } }],
+      }),
+    ),
+  );
+  const file = path.join(path.dirname(presetPath), "embedding.gguf");
+  await fs.writeFile(file, "GGUF-original");
+  const { embeddingWeightsChanged } = await prepareEmbedding(origin.port, origin.baseUrl, file);
+  await reconcileManagedLlamaServer(origin, embeddingWeightsChanged);
+  expect(origin.state.unloads).toBe(0);
+});
+
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {
   await createPresetFixture("reload-shutdown-window");
   const requested = createDeferred<http.ServerResponse>();
@@ -384,7 +479,6 @@ it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ si
         throw new Error("Reload completed without requesting the preset");
       }),
     ]);
-    // Advance the real guard's deadline only after DNS and HTTP admission.
     await vi.advanceTimersByTimeAsync(2_600);
     response.end("{}");
     await reload;
@@ -448,21 +542,52 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {
+it.each(["hf:", "huggingface://"])(
+  "keeps a verified %s artifact available while refreshing its preset",
+  async (scheme) => {
+    await withHuggingFaceMetadataFixture(
+      { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
+      "file",
+      async ({ cacheDir, setMetadataAvailable, source }) => {
+        const presetPath = path.join(cacheDir, "models.ini");
+        const model = chatModel("custom-chat", source, 8192, 1024);
+        const provider = chatProvider(cacheDir, [model]);
+
+        await ensureManagedLlamaServerForChat({ provider, model });
+        setMetadataAvailable(false);
+        model.maxTokens = 2048;
+        await ensureManagedLlamaServerForChat({ provider, model });
+
+        expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
+      },
+      `${scheme}owner/repo/model.gguf`,
+    );
+  },
+);
+
+it("follows a Hugging Face file that changes while keeping the last verified digest", async () => {
   await withHuggingFaceMetadataFixture(
-    { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
+    { cacheDir: tempDirs.make("llama-cpp-hf-update-"), servers },
     "file",
-    async ({ cacheDir, setMetadataAvailable, source }) => {
-      const presetPath = path.join(cacheDir, "models.ini");
-      const model = chatModel("custom-chat", source, 8192, 1024);
-      const provider = chatProvider(cacheDir, [model]);
+    async ({ cacheDir, pathInfoBodies, setContents, setMetadataAvailable, source }) => {
+      const load = (refreshChanged = true) =>
+        ensureLlamaCppModel({ source, cacheDir, download: true, refreshChanged });
+      const file = await load();
 
-      await ensureManagedLlamaServerForChat({ provider, model });
+      await fs.rm(file);
       setMetadataAvailable(false);
-      model.maxTokens = 2048;
-      await ensureManagedLlamaServerForChat({ provider, model });
+      await expect(load()).rejects.toThrow("download failed");
+      await fs.writeFile(file, "GGUF");
+      await expect(load()).resolves.toBe(file);
 
-      expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
+      setMetadataAvailable(true);
+      setContents("GGUF-updated");
+      await fs.writeFile(file, "GGUF-updated");
+      const lookups = pathInfoBodies.length;
+      await expect(load(false)).rejects.toThrow("download failed");
+      expect(pathInfoBodies).toHaveLength(lookups);
+      await expect(Promise.all([load(), load()])).resolves.toEqual([file, file]);
+      expect(pathInfoBodies).toHaveLength(lookups + 1);
     },
     "hf:owner/repo/model.gguf",
   );
@@ -509,7 +634,6 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     const route = `/${endpoint}?`;
     const original = routes[route];
     for (const size of [1024 * 1024, 32 * 1024 * 1024]) {
-      // Serialize before inspection so fixture work cannot consume its deadline.
       const padding = "x".repeat(size);
       routes[route] = Buffer.from(endpoint === "metrics" ? padding : JSON.stringify({ padding }));
       const oversized = size > 1024 * 1024;
@@ -526,6 +650,28 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     routes[route] = original;
   }
 });
+
+it.each(["missing", "truncated"] as const)(
+  "explains how to repair a %s cached chat model without downloading",
+  async (state) => {
+    const cacheDir = tempDirs.make("llama-cpp-cache-repair-");
+    const destination = path.join(cacheDir, DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE);
+    if (state === "truncated") {
+      await fs.writeFile(destination, "GGUFpartial");
+    }
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const hash = vi.spyOn(llamaServerInstall, "sha256File");
+    await expect(loadCachedModel(DEFAULT_LLAMA_CPP_MODEL_URI, cacheDir)).rejects.toMatchObject({
+      message:
+        (state === "missing"
+          ? `Model is not cached at ${destination}.`
+          : `Model file is damaged or incomplete at ${destination}.`) +
+        " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(hash).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps a shared model load alive for the callers that did not abort", async () => {
   const cacheDir = tempDirs.make("llama-cpp-shared-abort-");
@@ -553,6 +699,8 @@ it("keeps a shared model load alive for the callers that did not abort", async (
   b.abort(new Error("B stopped"));
   expect(await joined).toMatchObject({ cause: b.signal.reason });
   hash.resolve("wrong-digest");
-  expect(await late).toMatchObject({ message: expect.stringContaining("Model is not cached") });
+  expect(await late).toMatchObject({
+    message: expect.stringContaining("Model file is damaged or incomplete"),
+  });
   expect(sha256).toHaveBeenCalledTimes(1);
 });

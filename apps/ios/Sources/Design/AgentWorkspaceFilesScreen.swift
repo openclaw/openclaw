@@ -2,6 +2,7 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
+import UIKit
 
 /// Read-only browser for the selected agent's workspace, backed by the
 /// `agents.workspace.list` / `agents.workspace.get` gateway RPCs.
@@ -90,18 +91,14 @@ struct AgentWorkspaceDirectoryList: View {
     @State private var loading = false
     @State private var loadingMore = false
     @State private var errorText: String?
+    @State private var hasLoaded = false
 
     var body: some View {
-        List {
-            if let errorText {
+        OpenClawPageList {
+            if let errorText, !self.entries.isEmpty {
+                // Rows already on screen stay; only the page that failed says so.
                 Section {
-                    Text(errorText)
-                        .font(OpenClawType.footnote)
-                        .foregroundStyle(OpenClawBrand.warn)
-                }
-            } else if self.entries.isEmpty, !self.loading {
-                Section {
-                    Text("This folder is empty.")
+                    Text(verbatim: errorText)
                         .font(OpenClawType.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -115,12 +112,15 @@ struct AgentWorkspaceDirectoryList: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .font(OpenClawType.body)
+        // Like the system's lists, a page with nothing to list says why in its middle.
         .overlay {
-            if self.loading, self.entries.isEmpty {
+            if self.loading || !self.hasLoaded, self.entries.isEmpty {
                 ProgressView()
+            } else if self.errorText != nil, self.entries.isEmpty {
+                self.unavailable
+            } else if self.hasLoaded, self.entries.isEmpty {
+                OpenClawUnavailableView(systemImage: "folder", title: String(localized: "This folder is empty"))
             }
         }
         .refreshable {
@@ -128,6 +128,23 @@ struct AgentWorkspaceDirectoryList: View {
         }
         .task(id: "\(self.agentId)|\(self.path)") {
             await self.reload()
+        }
+    }
+
+    @ViewBuilder private var unavailable: some View {
+        if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
+            OpenClawUnavailableView(
+                systemImage: "folder",
+                title: String(localized: "Couldn’t load this folder"),
+                primary: .init(
+                    title: String(localized: "Try Again"),
+                    accessibilityIdentifier: "Files.TryAgain",
+                    perform: { Task { await self.reload() } }))
+        } else {
+            GatewayUnavailableView(
+                systemImage: "folder",
+                purpose: String(localized: "Files shows your agent’s workspace."),
+                reload: { Task { await self.reload() } })
         }
     }
 
@@ -143,7 +160,9 @@ struct AgentWorkspaceDirectoryList: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
             } else {
-                AgentWorkspaceFilePreview(agentId: self.agentId, path: entry.path)
+                let identity = AgentWorkspaceFilePreview.Identity(agentID: self.agentId, path: entry.path)
+                AgentWorkspaceFilePreview(identity: identity)
+                    .id(identity)
                     .toolbar(.visible, for: .navigationBar)
             }
         } label: {
@@ -207,7 +226,10 @@ struct AgentWorkspaceDirectoryList: View {
     private func reload() async {
         self.loading = true
         self.errorText = nil
-        defer { self.loading = false }
+        defer {
+            self.loading = false
+            self.hasLoaded = true
+        }
         if let result = await self.fetchPage(offset: 0) {
             self.entries = result.entries
             self.totalEntries = result.totalentries
@@ -262,23 +284,65 @@ struct AgentWorkspaceDirectoryList: View {
                 timeoutSeconds: 12)
             return try JSONDecoder().decode(AgentsWorkspaceListResult.self, from: data)
         } catch {
-            self.errorText = "Could not load this folder."
+            self.errorText = String(localized: "Couldn’t load this folder")
             return nil
         }
     }
 }
 
+struct PreparedWorkspaceFile: Sendable {
+    enum Content: Sendable {
+        case text(String)
+        case image(UIImage, original: Data)
+        case unreadableImage(String, original: Data?)
+    }
+
+    let name: String
+    let content: Content
+
+    @concurrent
+    static func decode(_ data: Data) async throws -> Self {
+        try Task.checkCancellation()
+        let file = try JSONDecoder().decode(AgentsWorkspaceGetResult.self, from: data).file
+        guard (file.encoding.value as? String) == "base64", file.mimetype.hasPrefix("image/") else {
+            return Self(name: file.name, content: .text(file.content))
+        }
+
+        let original = Data(base64Encoded: file.content)
+        try Task.checkCancellation()
+        if let original, let image = UIImage(data: original) {
+            return Self(name: file.name, content: .image(image, original: original))
+        }
+        return Self(name: file.name, content: .unreadableImage(file.content, original: original))
+    }
+
+    func writeContents(to url: URL) throws {
+        switch self.content {
+        case let .text(text):
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        case let .image(_, original), let .unreadableImage(_, .some(original)):
+            try original.write(to: url, options: .atomic)
+        case .unreadableImage:
+            throw CocoaError(.fileWriteInapplicableStringEncoding)
+        }
+    }
+}
+
 struct AgentWorkspaceFilePreview: View {
+    struct Identity: Hashable {
+        let agentID: String
+        let path: String
+    }
+
     @Environment(NodeAppModel.self) var appModel
-    let agentId: String
-    let path: String
+    let identity: Identity
 
     private struct ShareItem: Identifiable {
         let id = UUID()
         let fileURL: URL
     }
 
-    @State private var file: AgentsWorkspaceFile?
+    @State private var file: PreparedWorkspaceFile?
     @State private var loading = false
     @State private var errorText: String?
     @State private var shareItem: ShareItem?
@@ -288,7 +352,7 @@ struct AgentWorkspaceFilePreview: View {
             OpenClawProBackground()
             self.content
         }
-        .navigationTitle(AgentWorkspaceFilesScreen.displayName(forPath: self.path))
+        .navigationTitle(AgentWorkspaceFilesScreen.displayName(forPath: self.identity.path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -304,7 +368,7 @@ struct AgentWorkspaceFilePreview: View {
         .sheet(item: self.$shareItem) { item in
             OpenClawChatFileShareSheet(fileURL: item.fileURL)
         }
-        .task(id: "\(self.agentId)|\(self.path)") {
+        .task {
             await self.load()
         }
     }
@@ -330,8 +394,9 @@ struct AgentWorkspaceFilePreview: View {
     }
 
     @ViewBuilder
-    private func preview(for file: AgentsWorkspaceFile) -> some View {
-        if self.isImage(file), let image = self.decodedImage(file) {
+    private func preview(for file: PreparedWorkspaceFile) -> some View {
+        switch file.content {
+        case let .image(image, _):
             ScrollView([.horizontal, .vertical]) {
                 Image(uiImage: image)
                     .resizable()
@@ -339,10 +404,10 @@ struct AgentWorkspaceFilePreview: View {
                     .frame(maxWidth: .infinity)
                     .padding(OpenClawProMetric.pagePadding)
             }
-        } else {
+        case let .text(text), let .unreadableImage(text, _):
             ScrollView([.horizontal, .vertical]) {
                 Text(ChatCodeHighlightCache.highlighted(
-                    code: file.content,
+                    code: text,
                     languageId: self.languageId))
                     .font(OpenClawType.monoSmall)
                     .textSelection(.enabled)
@@ -353,7 +418,7 @@ struct AgentWorkspaceFilePreview: View {
     }
 
     private var fileExtension: String {
-        (self.path as NSString).pathExtension.lowercased()
+        (self.identity.path as NSString).pathExtension.lowercased()
     }
 
     /// The highlighter's language ids line up with common file extensions;
@@ -362,29 +427,26 @@ struct AgentWorkspaceFilePreview: View {
         self.fileExtension.isEmpty ? nil : self.fileExtension
     }
 
-    private func isImage(_ file: AgentsWorkspaceFile) -> Bool {
-        (file.encoding.value as? String) == "base64" && file.mimetype.hasPrefix("image/")
-    }
-
-    private func decodedImage(_ file: AgentsWorkspaceFile) -> UIImage? {
-        guard let data = Data(base64Encoded: file.content) else { return nil }
-        return UIImage(data: data)
-    }
-
     @MainActor
     private func load() async {
+        guard !Task.isCancelled else { return }
         self.loading = true
         self.file = nil
         self.errorText = nil
-        defer { self.loading = false }
+        defer {
+            if !Task.isCancelled { self.loading = false }
+        }
         do {
-            let params = AgentsWorkspaceGetParams(agentid: self.agentId, path: self.path)
+            let params = AgentsWorkspaceGetParams(agentid: self.identity.agentID, path: self.identity.path)
             let data = try await self.appModel.operatorSession.request(
                 method: "agents.workspace.get",
                 paramsJSON: String(bytes: JSONEncoder().encode(params), encoding: .utf8)!,
                 timeoutSeconds: 20)
-            self.file = try JSONDecoder().decode(AgentsWorkspaceGetResult.self, from: data).file
+            let file = try await PreparedWorkspaceFile.decode(data)
+            try Task.checkCancellation()
+            self.file = file
         } catch {
+            guard !Task.isCancelled else { return }
             switch (error as? GatewayResponseError)?.details["type"]?.value as? String {
             case "workspace_file_too_large", "workspace_file_unsupported":
                 self.errorText = "This file cannot be previewed. It may be binary or too large."
@@ -415,15 +477,7 @@ struct AgentWorkspaceFilePreview: View {
         let fileURL = directory.appendingPathComponent(safeName, isDirectory: false)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            if self.isImage(file) {
-                guard let data = Data(base64Encoded: file.content) else {
-                    shareFailed()
-                    return
-                }
-                try data.write(to: fileURL, options: .atomic)
-            } else {
-                try file.content.write(to: fileURL, atomically: true, encoding: .utf8)
-            }
+            try file.writeContents(to: fileURL)
             self.shareItem = ShareItem(fileURL: fileURL)
         } catch {
             shareFailed()

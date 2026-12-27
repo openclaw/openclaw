@@ -106,7 +106,6 @@ it.each([true, false])(
     const first = await resolve();
     expect(await resolve()).toBe(first);
     expect(read).toHaveBeenCalledTimes(1);
-    // Reject changes at every retained level, including credential refs and order arrays.
     function assertImmutable(value: unknown) {
       if (value === null || typeof value !== "object") {
         return;
@@ -206,7 +205,6 @@ it.each(["agent", "shared-state"] as const)(
         throw new Error("rollback");
       }),
     ).toThrow("rollback");
-    // Rollback retires staged admission facts; the next read restores durable rows.
     const afterRollback = await resolve();
     expect(afterRollback).toEqual(first);
     expect(await resolve()).toBe(afterRollback);

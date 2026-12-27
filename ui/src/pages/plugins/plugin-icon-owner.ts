@@ -21,7 +21,11 @@ type PluginIconOwnerHost = {
   onUnavailable?: () => void;
 };
 
-export function pluginIconFetchContext(context: ApplicationContext): PluginIconFetchContext {
+export function pluginIconFetchContext(
+  context: Pick<ApplicationContext, "resourceBasePath"> & {
+    gateway: Pick<ApplicationContext["gateway"], "connection" | "snapshot">;
+  },
+): PluginIconFetchContext {
   return {
     resourceBasePath: context.resourceBasePath,
     gatewayUrl: context.gateway.connection.gatewayUrl,
@@ -53,8 +57,6 @@ export class PluginIconOwner {
       ...extraUrls,
     ]);
     this.reconcileKeys(eligible);
-    // Retain artwork while its bounded catalog result is current, including the
-    // empty render between a card and its detail. Only visible entries start reads.
     for (const entry of entries) {
       if (
         entry.catalog.imageUrl &&
@@ -101,7 +103,6 @@ export class PluginIconOwner {
         this.host.onLoadingChange?.();
       }
     }
-    // Catalog keeps failures until reset and publishes pruning after cancellation notifications.
     if (this.host.kind === "catalog") {
       if (urlsChanged) {
         this.publish(nextUrls);

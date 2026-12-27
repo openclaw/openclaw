@@ -101,3 +101,21 @@ it("notifies scoped catalog readers without sending the global plugin update", (
   });
   expect(pairing.frames()).toEqual([]);
 });
+
+it("sends Control UI catalog invalidations to session readers with only the revision", () => {
+  const visitor = clientWithScopes(["operator.sessions.write"]);
+  const pairing = clientWithScopes(["operator.pairing"]);
+  const staff = clientWithScopes(["operator.read"]);
+  const { broadcast } = createGatewayBroadcaster({
+    clients: new GatewayClientRegistry([visitor.client, pairing.client, staff.client]),
+  });
+  const revision = "a".repeat(64);
+  broadcast("plugins.controlUi.changed", { revision });
+  broadcast("plugins.controlUi.changed", { revision, plugins: ["private"] });
+  broadcast("plugins.controlUi.changed", { revision: "/private/path" });
+  expect(visitor.frames()).toEqual([
+    { type: "event", event: "plugins.controlUi.changed", seq: 1, payload: { revision } },
+  ]);
+  expect(pairing.frames()).toEqual([]);
+  expect(staff.frames()).toHaveLength(3);
+});

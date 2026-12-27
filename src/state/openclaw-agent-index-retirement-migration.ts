@@ -1,4 +1,3 @@
-/** Historical admission retains the exact indexes installed before v29. */
 export function withLegacyAgentIndexes(schema: string): string {
   return schema
     .replace(
@@ -17,7 +16,6 @@ CREATE TABLE IF NOT EXISTS board_tabs (`,
     );
 }
 
-/** Historical admission and rollback retain v28's navigation-check attributes too. */
 export function withLegacyAgentPostgresIndexes(schema: string): string {
   return `${schema}
     ALTER FUNCTION openclaw_transcript_navigation_check(text)

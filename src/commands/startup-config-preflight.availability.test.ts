@@ -21,7 +21,6 @@ import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plug
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { createConfigPreflightSnapshotReader } from "./config-preflight-snapshot.js";
 import { refreshStartupPluginQuarantine } from "./doctor-config-preflight-plugin-verification.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import { runStartupConfigPreflight } from "./startup-config-preflight.js";
@@ -98,7 +97,7 @@ it.each(["present", "missing"])(
         meta: migrationMeta,
       };
       const configPath = path.join(stateDir, "openclaw.json");
-      const configBytes = await writeJson(configPath, config);
+      await writeJson(configPath, config);
       await seedInstalledPluginIndex(records, { config });
       const recordsBefore = await readPersistedInstalledPluginIndexInstallRecordsAsync();
 
@@ -132,10 +131,14 @@ it.each(["present", "missing"])(
         expect(await fs.readlink(path.join(packageDirs.local, "node_modules", "openclaw"))).toBe(
           oldRoot,
         );
-        expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+        expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject({
+          ...config,
+          plugins: { allow: expect.arrayContaining(config.plugins.allow) },
+        });
       } finally {
         await ready.pluginCache?.[Symbol.asyncDispose]();
       }
+      const convergedConfigBytes = await fs.readFile(configPath, "utf8");
       const peerLink = path.join(packageDirs.managed, "node_modules", "openclaw");
       const firstLink = await fs.lstat(peerLink);
       notes.mockClear();
@@ -149,7 +152,7 @@ it.each(["present", "missing"])(
         expect(readStartupMigrationWarning()).toBeUndefined();
         expect(notes.mock.calls.flat().join("\n")).not.toContain("Repaired OpenClaw host link");
         expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(recordsBefore);
-        expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+        expect(await fs.readFile(configPath, "utf8")).toBe(convergedConfigBytes);
       } finally {
         await repeated.pluginCache?.[Symbol.asyncDispose]();
       }
@@ -234,16 +237,25 @@ it.each(["unavailable", "no-home", "EACCES"])(
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
       }
-      expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+      const persistedConfig = await fs.readFile(configPath, "utf8");
+      if (unavailable) {
+        expect(JSON.parse(persistedConfig)).toMatchObject({
+          ...config,
+          plugins: { ...config.plugins, allow: expect.arrayContaining([pluginId]) },
+        });
+      } else {
+        expect(persistedConfig).toBe(configBytes);
+      }
       expect(await fs.readFile(sourcePath, "utf8")).toBe(sourceBytes);
     }),
 );
 it.each([false, true])(
-  "loads plugin repair diagnostics only for invalid startup config (invalid: %s)",
+  "prepares only plugin config-repair contracts during first-build startup (invalid: %s)",
   (invalid) =>
     withStartupHome(async (home) => {
       const pluginDir = path.join(home, "plugins", pluginId);
-      const marker = path.join(home, "doctor-loaded");
+      const marker = path.join(home, "config-repair-loaded");
+      const runtimeMarker = path.join(home, "runtime-loaded");
       const configPath = path.join(home, ".openclaw", "openclaw.json");
       await fs.mkdir(pluginDir, { recursive: true });
       await writeJson(path.join(pluginDir, "openclaw.plugin.json"), {
@@ -251,7 +263,11 @@ it.each([false, true])(
         doctorContract: { configRepair: true },
         configSchema: { type: "object", additionalProperties: false },
       });
-      await fs.writeFile(path.join(pluginDir, "index.cjs"), "exports.register = () => {};\n");
+      await fs.writeFile(
+        path.join(pluginDir, "index.cjs"),
+        `require("node:fs").writeFileSync(${JSON.stringify(runtimeMarker)}, "loaded");
+exports.register = () => {};\n`,
+      );
       await fs.writeFile(
         path.join(pluginDir, "doctor-contract-api.cjs"),
         `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded");
@@ -271,28 +287,25 @@ exports.legacyConfigRules = [{
       };
       const configBytes = await writeJson(configPath, config);
       await seedInstalledPluginIndex({}, { config });
+      const installsBefore = await readPersistedInstalledPluginIndexInstallRecordsAsync();
 
       const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
 
       expect(ready.snapshot.valid).toBe(!invalid);
-      expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+      expect(await fs.readFile(marker, "utf8")).toBe("loaded");
+      await expect(fs.stat(runtimeMarker)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync()).toEqual(installsBefore);
       if (invalid) {
-        expect(await fs.readFile(marker, "utf8")).toBe("loaded");
+        expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
         expect(ready.snapshot.legacyIssues).toContainEqual({
           path: `plugins.entries.${pluginId}.config.retired`,
           message: "Remove the retired fixture setting.",
         });
       } else {
-        await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
-        await using snapshots = createConfigPreflightSnapshotReader();
-        await snapshots.read({
-          purpose: "doctor",
-          allowCurrentPluginMetadata: false,
-          includePluginMetadata: true,
-          skipPluginValidation: false,
-          observe: false,
+        expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject({
+          ...config,
+          plugins: { ...config.plugins, allow: expect.arrayContaining(config.plugins.allow) },
         });
-        expect(await fs.readFile(marker, "utf8")).toBe("loaded");
       }
     }),
 );

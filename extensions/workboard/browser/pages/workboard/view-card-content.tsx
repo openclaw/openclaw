@@ -15,6 +15,7 @@ import {
   formatUpdatedTime,
   LifecycleIcon,
   PriorityIcon,
+  workboardLinkedSessionTitle,
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { SessionStatus, type SessionStatusPresentation } from "./view-session-status.tsx";
@@ -29,6 +30,12 @@ function alertLabel(alert: CardAlert) {
     });
   }
   if (alert.kind === "dependency") {
+    if (alert.firstParentTitle && alert.count) {
+      const parent = formatUiExternalText(alert.firstParentTitle);
+      return alert.count === 1
+        ? t("workboard.waitingForParent", { parent })
+        : t("workboard.waitingForParentAndMore", { parent, count: String(alert.count - 1) });
+    }
     return t("workboard.dependenciesBlocked", {
       count: String(alert.count),
     });
@@ -161,7 +168,6 @@ const pendingLabelMeasurements = new Map<HTMLElement, () => (() => () => void) |
 let labelMeasurementFrame: number | undefined;
 function flushLabelMeasurements() {
   labelMeasurementFrame = undefined;
-  // Prepare all chips, then read every card before hiding chips on any card.
   const measurements = [...pendingLabelMeasurements.values()].flatMap((prepare) => {
     const measure = prepare();
     return measure ? [measure] : [];
@@ -181,7 +187,6 @@ function labelOverflowRef(
   let refresh: (() => void) | undefined;
   onCleanup(() => dispose());
   createEffect(
-    // Overflow copy also follows live locale and deferred catalog changes.
     () => [labels(), t("workboard.cardMoreLabels")],
     () => refresh?.(),
   );
@@ -388,9 +393,7 @@ export function CardSession(input: {
   const hasSession = createMemo(() => input.lifecycle.state !== "unlinked");
   const sessionName = createMemo(() =>
     hasSession()
-      ? (input.lifecycle.session?.displayName ??
-        input.lifecycle.session?.label ??
-        t("workboard.fieldSession"))
+      ? workboardLinkedSessionTitle(input.lifecycle.session)
       : cardAgentLabel(input.card, input.workboard.agentsList),
   );
   return (

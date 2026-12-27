@@ -62,7 +62,6 @@ export function subscribeSidebarBootRetirement(
   });
 }
 
-/** Bootstrap admits the account; the mounted sidebar reads before its first paint. */
 export function admitSidebarBootScope(
   gateway: { readonly connectionRevision?: number },
   record: Pick<BootRecord, "scope" | "recoveryScope" | "profileId">,

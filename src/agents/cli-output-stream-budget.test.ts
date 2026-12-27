@@ -199,6 +199,13 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
 
     parser.push(`${parentToolUseLine("toolu_bash_after_budget", "Bash")}\n`);
     parser.push(`${parentToolResultLine("toolu_bash_after_budget")}\n`);
+    const stale = {
+      type: "result",
+      origin: { kind: "task-notification", runId: "unrelated" },
+      result: "stale task",
+    };
+    parser.push(`${JSON.stringify(stale)}\n`);
+    expect(parser.hasTerminalResult()).toBe(false);
     parser.push(`${terminalResultLine("finished answer")}\n`);
     parser.finish();
 
@@ -648,10 +655,9 @@ describe("tool use tracker retention bounds", () => {
     expect(starts).toHaveLength(total);
     expect(results).toHaveLength(total);
     // Retention is not: the tracker holds a bounded window, not the whole turn.
-    expect(tracker.startedIds.size).toBeLessThanOrEqual(4096);
-    expect(tracker.nameById.size).toBeLessThanOrEqual(4096);
+    expect(tracker.startedTools.size).toBeLessThanOrEqual(4096);
     expect(tracker.resultDeliveredIds.size).toBeLessThanOrEqual(4096);
-    expect(tracker.startedIds.has(`toolu_repeat_${total - 1}`)).toBe(true);
+    expect(tracker.startedTools.has(`toolu_repeat_${total - 1}`)).toBe(true);
   });
 
   it("bounds buffered arguments of a tool call whose stop never arrives", () => {

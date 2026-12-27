@@ -43,7 +43,6 @@ it("records a mid-turn exchange as context after the active turn settles", async
       replyText: "Choose level for /think.",
     }),
   ).resolves.toMatchObject({ ok: false, reason: "deferred until the active turn settles" });
-  // The running turn's model-context fence stays untouched while it works.
   expect(await read()).toEqual([]);
 
   finish.resolve();
@@ -92,7 +91,6 @@ it("scopes the active-turn check to the store being written", async () => {
     await Promise.all(turns);
   });
 
-  // The other store's turn is admitted but not executing, so this write goes through now.
   await expect(
     recordDeliveredCommandExchange({
       agentId: "main",
@@ -145,7 +143,6 @@ it("records once its own store's turn settles while another store stays busy", a
   ).resolves.toMatchObject({ ok: false, reason: "deferred until the active turn settles" });
   ownTurn.finish.resolve();
   await ownTurn.turn;
-  // The other store's turn is still running; it must not hold this exchange back.
   await vi.waitFor(
     async () => expect(await readVisibleSessionTranscriptMessageEntries(own)).toHaveLength(2),
     { timeout: 15_000 },

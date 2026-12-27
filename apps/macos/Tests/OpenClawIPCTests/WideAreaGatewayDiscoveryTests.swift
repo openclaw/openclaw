@@ -71,6 +71,46 @@ struct WideAreaGatewayDiscoveryTests {
         #expect(beacon.cliPath == "/Users/steipete/openclaw/src/entry.ts")
     }
 
+    @Test func `keeps escaped quotes and backslashes inside txt values`() async {
+        let context = WideAreaGatewayDiscovery.DiscoveryContext(
+            tailscaleStatus: { #"{"Self":{"TailscaleIPs":["100.69.232.64"]},"Peer":{}}"# },
+            dig: { args, _ in
+                switch args.last ?? "" {
+                case "PTR":
+                    args.contains("@100.100.100.100") ? "lab._openclaw-gw._tcp.openclaw.internal.\n" : ""
+                case "SRV": "0 0 18789 lab.openclaw.internal."
+                // One dig TXT token combines quoted punctuation, a literal backslash, and decimal UTF-8 bytes.
+                case "TXT": #""displayName=Lab \"A\" \\nightly\226\128\153s" "gatewayPort=28443""#
+                default: ""
+                }
+            })
+        let beacons = await TestIsolation.withEnvValues(["OPENCLAW_WIDE_AREA_DOMAIN": "openclaw.internal"]) {
+            await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)
+        }
+        #expect(beacons.first?.displayName == #"Lab "A" \nightly’s"#)
+        #expect(beacons.first?.port == 18789)
+        #expect(beacons.first?.gatewayPort == 28443)
+    }
+
+    @Test func `preserves TXT value boundaries before decoding escapes`() async {
+        let context = WideAreaGatewayDiscovery.DiscoveryContext(
+            tailscaleStatus: { #"{"Self":{"TailscaleIPs":["100.69.232.64"]},"Peer":{}}"# },
+            dig: { args, _ in
+                switch args.last ?? "" {
+                case "PTR":
+                    args.contains("@100.100.100.100") ? "lab._openclaw-gw._tcp.openclaw.internal.\n" : ""
+                case "SRV": "0 0 18789 lab.openclaw.internal."
+                case "TXT": #""displayName=\204\129Lab\226\130!" "cliPath=  /tmp/open=claw\194\160  ""#
+                default: ""
+                }
+            })
+        let beacons = await TestIsolation.withEnvValues(["OPENCLAW_WIDE_AREA_DOMAIN": "openclaw.internal"]) {
+            await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)
+        }
+        #expect(beacons.first?.displayName == "\u{0301}Lab\u{FFFD}!")
+        #expect(beacons.first?.cliPath == "/tmp/open=claw\u{00A0}")
+    }
+
     @Test func `attacker peer cannot become nameserver`() async {
         let statusJson = """
         {

@@ -24,7 +24,6 @@ function bindPersistenceScope(
   };
 }
 
-/** Retain the bound runtime and manager through queued metadata transaction/commit grants. */
 export function bindExtensionMetadataActions(
   manager: Pick<SessionManager, "getSessionTarget">,
   runtime: ExtensionRuntime,
@@ -35,7 +34,6 @@ export function bindExtensionMetadataActions(
   runtime.setThinkingLevel = (level) => run(() => actions.setThinkingLevel(level));
 }
 
-/** Bind awaited writes to the same runtime and transcript target through worker commit. */
 export function bindExtensionPersistenceActions(
   manager: Pick<SessionManager, "getSessionTarget">,
   runtime: ExtensionRuntime,

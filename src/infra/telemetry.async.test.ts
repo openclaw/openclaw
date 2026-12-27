@@ -153,7 +153,6 @@ it.each(["do-not-track", "opt-out", "update-disabled", "CI"] as const)(
       claim.resolve("1;20688;31");
       await checking;
     }
-    // The valid update answer is retained; revocation suppresses only the later count POST.
     expect(await checking).toEqual({ version: "2026.8.24" });
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(
@@ -193,3 +192,55 @@ it.each(["do-not-track", "opt-out", "update-disabled"] as const)(
     }
   },
 );
+
+it("aborts the stalled request without canceling another caller or backing off", async () => {
+  const closing = new AbortController();
+  const entered = createDeferredCore();
+  fetchImpl.mockImplementationOnce(async (_input, init) => {
+    const signal = init?.signal;
+    entered.resolve();
+    return await new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener(
+        "abort",
+        () => reject(new DOMException("The operation was aborted.", "AbortError")),
+        { once: true },
+      );
+    });
+  });
+  const stalled = checkTelemetryUpdate(() => config, closing.signal);
+  await entered.promise;
+  const independent = checkTelemetryUpdate(() => config);
+  closing.abort();
+  await expect(stalled).resolves.toBeNull();
+  await expect(independent).resolves.toEqual({ version: "2026.8.24" });
+  await expect(checkTelemetryUpdate(() => config)).resolves.toEqual({ version: "2026.8.24" });
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
+});
+
+it("joins an accepted write and skips the count request when shutdown begins", async () => {
+  const closing = new AbortController();
+  const persist = pauseOperation<TelemetryState>("telemetry.persistSuccess");
+  fetchImpl.mockResolvedValueOnce(
+    Response.json(
+      { version: "2026.8.24" },
+      { headers: { "OpenClaw-Installation-Count": "1;20688" } },
+    ),
+  );
+  let settled = false;
+  const checking = checkTelemetryUpdate(() => config, closing.signal).finally(() => {
+    settled = true;
+  });
+  await persist.requested;
+  try {
+    closing.abort();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+  } finally {
+    persist.resolve({ latestVersion: "2026.8.24" });
+  }
+  await expect(checking).resolves.toEqual({ version: "2026.8.24" });
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  expect(
+    execute.mock.calls.some(([command]) => command.type === "telemetry.claimInstallationCount"),
+  ).toBe(false);
+});

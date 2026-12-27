@@ -28,11 +28,19 @@
  * count cap.
  */
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { copySentMediaDigests, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
+import {
+  currentMessagingToolText,
+  deliveredMessageTextKey,
+  getProgressPost,
+  type MessagingToolText,
+} from "../embedded-agent-helpers/messaging-dedupe.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../embedded-agent-messaging.types.js";
 import {
+  MAX_REDUCED_MESSAGING_ARG_CHARS,
   MAX_SETTLED_MESSAGING_EVIDENCE_CHARS,
   measureToolArgChars,
   reduceMessagingToolArgs,
@@ -41,7 +49,14 @@ import { CLI_MESSAGING_EVIDENCE_MAX_CALLS } from "./execute-messaging.js";
 
 /** The retained cost of a send or payload object, framing included. */
 function measureSend(send: MessagingToolSend): number {
-  return measureToolArgChars(send);
+  const evidence: MessagingToolText = send;
+  const digests = copySentMediaDigests(send)[sentMediaDigestsKey];
+  return measureToolArgChars({
+    ...send,
+    delivered: evidence[deliveredMessageTextKey],
+    post: getProgressPost(send),
+    digests: digests && [...digests],
+  });
 }
 
 /**
@@ -64,10 +79,21 @@ function withComparisonDigest(
   reduced: MessagingToolSend,
   original: MessagingToolSend,
 ): MessagingToolSend {
-  if (reduced.text !== undefined || original.text === undefined) {
+  if (getProgressPost(original)) {
+    delete reduced.text;
+    delete reduced.textComparisonDigest;
     return reduced;
   }
-  const normalized = original.text.trim();
+  const text = currentMessagingToolText(original);
+  if (text === undefined) {
+    return reduced;
+  }
+  delete reduced.textComparisonDigest;
+  if (reduced.text === text) {
+    return reduced;
+  }
+  delete reduced.text;
+  const normalized = text.trim();
   if (!normalized) {
     return reduced;
   }
@@ -80,7 +106,7 @@ export function createSettledMessagingEvidence() {
   const mediaUrls = new Map<string, number>();
   const textDigests = new Set<string>();
   const mediaUrlDigests = new Set<string>();
-  const targets = new Map<string, MessagingToolSend>();
+  const targets = new Map<string, { send: MessagingToolSend; chars: number }>();
   const sourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
   let retainedChars = 0;
 
@@ -143,7 +169,6 @@ export function createSettledMessagingEvidence() {
       appendUnique(texts, textDigests, additions),
     appendMediaUrls: (additions: readonly string[]): void =>
       appendUnique(mediaUrls, mediaUrlDigests, additions),
-    hasTarget: (evidenceKey: string): boolean => targets.has(evidenceKey),
     /**
      * Admits a confirmed send under its content digest. The key is derived from
      * the full send, so a repeat of an already-settled send is recognized here
@@ -160,12 +185,18 @@ export function createSettledMessagingEvidence() {
         const oldest = targets.keys().next();
         const evicted = oldest.done ? undefined : targets.get(oldest.value);
         if (!oldest.done) {
-          retainedChars -= evicted ? measureSend(evicted) : 0;
+          retainedChars -= evicted?.chars ?? 0;
           targets.delete(oldest.value);
         }
       }
-      if (charge(measureSend(target))) {
-        targets.set(evidenceKey, target);
+      const chars = measureSend(target);
+      if (charge(chars)) {
+        targets.set(evidenceKey, { send: target, chars });
+        return;
+      }
+      if (chars <= MAX_REDUCED_MESSAGING_ARG_CHARS) {
+        chargeReduced(chars);
+        targets.set(evidenceKey, { send: target, chars });
         return;
       }
       const reduction = reduceMessagingToolArgs(target);
@@ -174,8 +205,9 @@ export function createSettledMessagingEvidence() {
         { ...reduction.args, tool: target.tool, provider: target.provider },
         target,
       );
-      chargeReduced(measureSend(reduced));
-      targets.set(evidenceKey, reduced);
+      const reducedChars = measureSend(reduced);
+      chargeReduced(reducedChars);
+      targets.set(evidenceKey, { send: reduced, chars: reducedChars });
     },
     /**
      * Admits a source-reply mirror payload. Count-bounded only: see the module
@@ -198,6 +230,6 @@ export function createSettledMessagingEvidence() {
     sourceReplyPayloads: (): MessagingToolSourceReplyPayload[] => [...sourceReplyPayloads],
     texts: (): string[] => [...texts.keys()],
     mediaUrls: (): string[] => [...mediaUrls.keys()],
-    targets: (): MessagingToolSend[] => [...targets.values()],
+    targets: (): MessagingToolSend[] => Array.from(targets.values(), ({ send }) => send),
   };
 }

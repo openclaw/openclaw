@@ -10,13 +10,6 @@ const stageSandboxMediaRuntimeLoader = createLazyImportLoader(
   () => import("./stage-sandbox-media.js"),
 );
 
-/**
- * Stage remote (SCP) inbound media before downstream consumers read the media
- * facts into the local cache. Staged facts carry their workspace so later
- * staging sites preserve the single-stage contract. Both the dispatch plugin-claim path and get-reply's
- * media-understanding path rely on this rewrite to expose the local cache path
- * instead of the unreachable remote host path; returns whether staging ran.
- */
 export async function stageRemoteInboundMediaIfNeeded(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;

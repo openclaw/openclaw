@@ -3,21 +3,19 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { openRootFile, type RootFileOpenResult } from "../infra/boundary-file-read.js";
-import { FsSafeError, root as fsRoot } from "../infra/fs-safe.js";
+import { FsSafeError } from "../infra/fs-safe.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import {
+  createHostFileExclusive,
   prepareHostFileMutation,
   writeHostFile,
   type HostFileMutationPreparer,
 } from "./host-file-write.js";
-import {
-  type MemoryWriteProvenanceObserver,
-  withMemoryWriteProvenance,
-} from "./memory-write-provenance.js";
 import { toRelativeSandboxPath } from "./path-policy.js";
 import { isPathBoundaryEscapeError, markHostRootEscape } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
-import { resolveHostWorkspaceRoot, resolveHostRootAsync } from "./workspace-write-scope.js";
+import { mutateWorkspaceToolFile, prepareWorkspaceToolRoot } from "./workspace-file-ops.js";
+import { resolveHostRootAsync } from "./workspace-write-scope.js";
 
 const readFileDescriptor = promisify(callbackFs.readFile);
 const closeFileDescriptor = promisify(callbackFs.close);
@@ -25,20 +23,16 @@ const closeFileDescriptor = promisify(callbackFs.close);
 export type SandboxApplyPatchConfig = {
   root: string;
   bridge: SandboxFsBridge;
-  /** Prepared workspace admission mappings; legacy SDK bridges may omit them. */
   workspaceMounts?: readonly { containerRoot: string; hostRoot: string }[];
 };
 
 export type ApplyPatchFileOptions = {
   signal?: AbortSignal;
   cwd: string;
-  /** Containment boundary when relative paths resolve from a nested cwd. */
   root?: string;
   sandbox?: SandboxApplyPatchConfig;
-  /** Restrict patch paths to the workspace root (cwd). Host default: false; sandbox default: true. */
   workspaceOnly?: boolean;
   strictWorkspaceRoot?: boolean;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
   prepareHostFileMutation?: HostFileMutationPreparer;
 };
 
@@ -49,28 +43,33 @@ export type PatchFileOps = {
   writeFile: (filePath: string, content: string) => Promise<void>;
   createFileExclusive: (filePath: string, content: string) => Promise<PatchCreateOutcome>;
   remove: (filePath: string) => Promise<void>;
-  /** Omit when exclusive creation owns parent directories. */
   mkdirp?: (dir: string) => Promise<void>;
 };
+
+export function patchTargetExistsError(display: string, operation: "add" | "move") {
+  const hint =
+    operation === "add"
+      ? `Use "*** Update File: ${display}" to change it, or delete it earlier in the same patch.`
+      : "Delete it earlier in the same patch to replace it.";
+  return new Error(`Cannot create ${display}: the file already exists. ${hint}`);
+}
 
 export async function createPatchTarget(params: {
   target: { resolved: string; display: string };
   contents: string;
   ops: PatchFileOps;
-  hint: string;
+  operation: "add" | "move";
 }) {
   const outcome = await params.ops.createFileExclusive(params.target.resolved, params.contents);
   if (outcome === "exists") {
-    throw new Error(
-      `Cannot create ${params.target.display}: the file already exists. ${params.hint}`,
-    );
+    throw patchTargetExistsError(params.target.display, params.operation);
   }
 }
 
 export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promise<PatchFileOps> {
   if (options.sandbox) {
     const { root, bridge } = options.sandbox;
-    return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
+    return {
       readFile: async (filePath) => {
         const buf = await bridge.readFile({ filePath, cwd: root });
         options.signal?.throwIfAborted();
@@ -99,11 +98,11 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
         options.signal?.throwIfAborted();
         await bridge.remove({ filePath, cwd: root, force: false, signal: options.signal });
       },
-    });
+    };
   }
 
   if (options.workspaceOnly === false) {
-    return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
+    return {
       readFile: async (filePath) => {
         const buffer = await fs.readFile(filePath);
         options.signal?.throwIfAborted();
@@ -118,11 +117,10 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
             options.prepareHostFileMutation,
             options.signal,
           );
-          effect.assertCurrent();
-          await fs.writeFile(filePath, content, { encoding: "utf8", flag: "wx" });
+          await createHostFileExclusive(filePath, content, effect.assertCurrent);
           return "created";
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          if (error instanceof FsSafeError && error.code === "already-exists") {
             return "exists";
           }
           throw error;
@@ -144,40 +142,42 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
         effect.assertCurrent();
         await fs.mkdir(dir, { recursive: true });
       },
-    });
+    };
   }
 
   const containmentRoot = options.root ?? options.cwd;
-  const initialRoot = await fsRoot(containmentRoot, {
-    assertBeforeMutation: () => options.signal?.throwIfAborted(),
-  });
+  const initialRoot = await prepareWorkspaceToolRoot(containmentRoot);
   const roots = new Map([[path.resolve(containmentRoot), initialRoot]]);
-  const resolveTarget = async (filePath: string) => {
+  const mutate = async (
+    filePath: string,
+    effect: Parameters<typeof mutateWorkspaceToolFile>[1]["effect"],
+  ) => {
     const selectedRoot = await resolveHostRootAsync(
       containmentRoot,
       filePath,
       options.strictWorkspaceRoot,
     );
-    const relative = toRelativeSandboxPath(selectedRoot, filePath);
+    const relativePath = toRelativeSandboxPath(selectedRoot, filePath);
     let root = roots.get(selectedRoot);
     if (!root) {
-      root = await fsRoot(selectedRoot, {
-        assertBeforeMutation: () => options.signal?.throwIfAborted(),
-      });
+      root = await prepareWorkspaceToolRoot(selectedRoot);
       roots.set(selectedRoot, root);
     }
-    const assertBeforeMutation = () => {
-      options.signal?.throwIfAborted();
-      toRelativeSandboxPath(
-        resolveHostWorkspaceRoot(containmentRoot, filePath, options.strictWorkspaceRoot),
+    await mutateWorkspaceToolFile(
+      root,
+      {
+        workspace: containmentRoot,
         filePath,
-      );
-    };
-    return { root, relative, assertBeforeMutation };
+        relativePath,
+        strictWorkspaceRoot: options.strictWorkspaceRoot,
+        boundary: "sandbox",
+        effect,
+      },
+      options.prepareHostFileMutation,
+      options.signal,
+    );
   };
-  // Rebase only the admitted root spelling. Root owns parent-alias resolution;
-  // absolute paths keep a literal "~" component from becoming home expansion.
-  return withPatchMemoryWriteProvenance(options.memoryWriteProvenance, {
+  return {
     readFile: async (filePath) => {
       const selectedRoot = await resolveHostRootAsync(
         containmentRoot,
@@ -201,39 +201,11 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
       }
     },
     writeFile: async (filePath, content) => {
-      const { root, relative, assertBeforeMutation } = await resolveTarget(filePath);
-      await using effect = await prepareHostFileMutation(
-        options.prepareHostFileMutation,
-        options.signal,
-      );
-      assertBeforeMutation();
-      await root
-        .write(path.resolve(root.rootReal, relative), content, {
-          encoding: "utf8",
-          mutationSymlinks: "follow-parents-within-root",
-          assertBeforeMutation: () => {
-            effect.assertCurrent();
-            assertBeforeMutation();
-          },
-        })
-        .catch(rethrowHostMutationError);
+      await mutate(filePath, { type: "write", content }).catch(rethrowHostMutationError);
     },
     createFileExclusive: async (filePath, content) => {
       try {
-        const { root, relative, assertBeforeMutation } = await resolveTarget(filePath);
-        await using effect = await prepareHostFileMutation(
-          options.prepareHostFileMutation,
-          options.signal,
-        );
-        assertBeforeMutation();
-        await root.create(path.resolve(root.rootReal, relative), content, {
-          encoding: "utf8",
-          mutationSymlinks: "reject",
-          assertBeforeMutation: () => {
-            effect.assertCurrent();
-            assertBeforeMutation();
-          },
-        });
+        await mutate(filePath, { type: "create", content });
         return "created";
       } catch (error) {
         if (error instanceof FsSafeError && error.code === "already-exists") {
@@ -243,28 +215,12 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
       }
     },
     remove: async (filePath) => {
-      const { root, relative, assertBeforeMutation } = await resolveTarget(filePath);
-      await using effect = await prepareHostFileMutation(
-        options.prepareHostFileMutation,
-        options.signal,
-      );
-      assertBeforeMutation();
-      // remove requires a relative path; "./" preserves literal tilde names.
-      // Omitted mutationSymlinks lets it unlink the final symlink itself.
-      await root
-        .remove(`./${relative}`, {
-          assertBeforeMutation: () => {
-            effect.assertCurrent();
-            assertBeforeMutation();
-          },
-        })
-        .catch(rethrowHostMutationError);
+      await mutate(filePath, { type: "remove" }).catch(rethrowHostMutationError);
     },
-  });
+  };
 }
 
 function rethrowHostMutationError(error: unknown): never {
-  // Root also uses path-alias for non-boundary failures; only escapes get a remedy.
   if (
     error instanceof FsSafeError &&
     (error.code === "outside-workspace" ||
@@ -277,44 +233,6 @@ function rethrowHostMutationError(error: unknown): never {
     markHostRootEscape(error);
   }
   throw error;
-}
-
-class PatchCreateExistsSignal extends Error {}
-
-function withPatchMemoryWriteProvenance(
-  observer: MemoryWriteProvenanceObserver | undefined,
-  operations: PatchFileOps,
-): PatchFileOps {
-  const observedOperations = withMemoryWriteProvenance(operations, observer);
-  if (!observer) {
-    return observedOperations;
-  }
-  return {
-    ...observedOperations,
-    createFileExclusive: async (filePath, content) => {
-      if (!(await observer.classifies(filePath))) {
-        return operations.createFileExclusive(filePath, content);
-      }
-      try {
-        await observer.write({
-          absolutePath: filePath,
-          contentBefore: "",
-          contentAfter: content,
-          commit: async () => {
-            if ((await operations.createFileExclusive(filePath, content)) === "exists") {
-              throw new PatchCreateExistsSignal();
-            }
-          },
-        });
-        return "created";
-      } catch (error) {
-        if (error instanceof PatchCreateExistsSignal) {
-          return "exists";
-        }
-        throw error;
-      }
-    },
-  };
 }
 
 function assertBoundaryRead(
@@ -333,7 +251,6 @@ function assertBoundaryRead(
       ? opened.error.code
       : undefined;
   if (sourceCode === "ENOENT" || sourceCode === "ENOTDIR") {
-    // Preserve the producer's classification so provenance observers do not parse messages.
     error.code = sourceCode;
   }
   if (

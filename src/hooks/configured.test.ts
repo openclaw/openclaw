@@ -1,4 +1,3 @@
-// Configured hook tests cover the closed allowlist and open discovery decisions.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveInternalHookSelection } from "./configured.js";
 

@@ -3,7 +3,7 @@
 // as the CLI process lives. These pin the bounds on them — and the last test is
 // the control: it passes on the unbounded tree too, so the three above it are
 // measuring the newly bounded path rather than one that was already capped.
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { AgentEventRuntimePayload } from "../../infra/agent-events.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import {
@@ -12,7 +12,7 @@ import {
   MAX_UNFINISHED_TOOL_CALLS,
 } from "./execute-event-retention.js";
 import { createCliEventHandlers } from "./execute-events.js";
-import type { CliToolTracking } from "./execute-tool-tracking.js";
+import { buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -35,16 +35,6 @@ function buildContext(runId: string): PreparedCliRunContext {
     },
     { id: "claude-cli", config: backend, bundleMcp: false },
   );
-}
-
-function buildToolTracking(): CliToolTracking {
-  return {
-    handleCliToolUseStart: vi.fn(),
-    handleCliToolResult: vi.fn(() => undefined),
-    dropRetainedToolArgs: vi.fn(),
-    resolveCliLoopbackTerminalOutcome: vi.fn(() => undefined),
-    beginGatewayCapture: vi.fn(),
-  } as unknown as CliToolTracking;
 }
 
 function buildHandlers(runId: string) {

@@ -6,14 +6,12 @@ import { ProfileFailure, type DiagnosticProfileOutcome } from "./diagnostic-prof
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const WRITE_CHUNK_BYTES = 64 * 1024;
 
-/** Successful operator artifacts are retained until manually removed. */
 export async function reserveDiagnosticProfileFile(
   kind: "cpu" | "heap" | "heap-profile",
   assertActive: () => void,
 ) {
   const directory = path.join(resolveStateDir(), "diagnostics");
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  // Native heap snapshots do not use the bounded profile writer.
   if (kind !== "heap") {
     const space = await fs.statfs(directory);
     if (space.bavail * space.bsize < MAX_FILE_BYTES) {
@@ -44,7 +42,6 @@ export async function writeDiagnosticProfileParts(
     const write = file.handle.writeFile(chunk, "utf8");
     return settleWrite ? settleWrite(write) : write;
   };
-  // Bound encoding work between asynchronous writes rather than stringifying the full graph.
   for (const part of parts) {
     const bytes = Buffer.byteLength(part);
     sizeBytes += bytes;

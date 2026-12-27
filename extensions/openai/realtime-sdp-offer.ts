@@ -2,7 +2,7 @@ const MAX_SDP_LINES = 4_096;
 const MAX_SDP_LINE_BYTES = 4_096;
 const MAX_MEDIA_SECTIONS = 8;
 
-export function assertOpenAIRealtimeAudioOnlyOffer(sdp: string): void {
+export function assertOpenAIRealtimeMediaOffer(sdp: string, supportsVideo = false): void {
   const lines = sdp.split(/\r\n|\n|\r/u);
   if (lines.length > MAX_SDP_LINES) {
     throw new Error("OpenAI Realtime SDP offer has too many lines");
@@ -27,6 +27,8 @@ export function assertOpenAIRealtimeAudioOnlyOffer(sdp: string): void {
     const active = Number(match[2]) !== 0;
     if (media === "audio") {
       activeAudioSections += Number(active);
+    } else if (media === "video" && supportsVideo) {
+      continue;
     } else if (media !== "application" || active) {
       throw new Error(`OpenAI Realtime Gateway control does not support ${media} media`);
     }
@@ -34,4 +36,20 @@ export function assertOpenAIRealtimeAudioOnlyOffer(sdp: string): void {
   if (activeAudioSections === 0) {
     throw new Error("OpenAI Realtime Gateway control requires active audio media");
   }
+}
+
+function mediaDirection(section: string): string | undefined {
+  return /^a=(sendrecv|sendonly|recvonly|inactive)[ \t]*$/imu.exec(section)?.[1]?.toLowerCase();
+}
+
+export function offersCameraInput(sdp: string): boolean {
+  const [session, ...sections] = sdp.split(/^m=/mu);
+  const inherited = mediaDirection(session ?? "") ?? "sendrecv";
+  return sections.some((section) => {
+    if (!/^video[ \t]+[1-9]\d*(?:[ \t/]|$)/iu.test(section)) {
+      return false;
+    }
+    const direction = mediaDirection(section) ?? inherited;
+    return direction === "sendonly" || direction === "sendrecv";
+  });
 }

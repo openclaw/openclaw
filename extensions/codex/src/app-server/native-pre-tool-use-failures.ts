@@ -4,7 +4,6 @@ import {
 } from "./native-hook-relay.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 
-/** Holds failures until a projector or terminal diagnostic owns their delivery. */
 export function createCodexNativePreToolUseFailureBuffer(params: {
   agentId: string | undefined;
   sessionId: string;

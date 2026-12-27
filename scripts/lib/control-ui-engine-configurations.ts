@@ -61,7 +61,6 @@ function resolveConfiguration(name: string): EngineConfiguration {
   throw new Error(`Unsupported engine configuration: ${name}`);
 }
 
-/** Expand one-axis presets; names remain distinct for interleaved A/A controls. */
 export function resolveEngineConfigurations(selection: string): EngineConfiguration[] {
   const names = selection.split(",").flatMap((entry) => {
     const name = entry.trim();

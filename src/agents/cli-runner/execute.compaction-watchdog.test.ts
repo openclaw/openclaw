@@ -48,7 +48,6 @@ const execute = wrapPreparedCliRunWithTestAdmission(executePreparedCliRun);
 const owners: ReturnType<typeof createDiagnosticEmbeddedRunOwner>[] = [];
 const cleanups: (() => Promise<unknown>)[] = [];
 
-// Backend records enter the real parser-to-watchdog and parser-to-diagnostics paths.
 const parseJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
   if (!line.includes("compacting") && !line.includes("compact_result")) {
     return null;
@@ -62,12 +61,7 @@ const parseJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
     : null;
 };
 
-function contextFor(
-  runId: string,
-  noOutputMs = NO_OUTPUT_MS,
-  timeoutMs = 3_600_000,
-  jsonlDialect?: "claude-stream-json",
-) {
+function contextFor(runId: string, noOutputMs = NO_OUTPUT_MS, pastBudget = false) {
   const context = buildPreparedCliRunContext({
     runId,
     sessionId: runId,
@@ -75,11 +69,11 @@ function contextFor(
     agentId: "main",
     model: "fixture-model",
     config: { plugins: { enabled: false } },
-    timeoutMs,
+    timeoutMs: 3_600_000,
     backend: {
       command: process.execPath,
       sessionMode: "none",
-      ...(jsonlDialect ? { jsonlDialect } : {}),
+      ...(pastBudget ? { jsonlDialect: "claude-stream-json" as const } : {}),
       reliability: { watchdog: { fresh: { minMs: noOutputMs, maxMs: noOutputMs } } },
     },
   });
@@ -109,6 +103,7 @@ const snapshot = (context: ReturnType<typeof contextFor>) =>
 function startCompaction(
   context: ReturnType<typeof contextFor>,
   phase: "success" | "failed" | "stuck" | "tool" = "stuck",
+  pastBudget = false,
 ) {
   const started = createDeferred<number>();
   const advance = createDeferred();
@@ -117,6 +112,11 @@ function startCompaction(
   context.executionTarget = {
     kind: "plugin",
     async *execute(execution) {
+      if (pastBudget) {
+        const filler = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1 << 22) };
+        yield filler;
+        yield filler;
+      }
       yield START;
       if (phase === "tool") {
         yield TOOL;
@@ -162,35 +162,48 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it.each(["success", "failed"] as const)("releases compaction liveness after %s", async (phase) => {
-  const context = contextFor(`compaction-${phase}`, phase === "success" ? NO_OUTPUT_MS : 1_000);
-  const recover = phase === "success" ? diagnostics(context) : undefined;
-  const { run, started, advance, advanced, finish } = startCompaction(context, phase);
-  const startedAt = await started.promise;
-  if (phase === "failed") {
+it.each(["success", "failed", "success past budget"] as const)(
+  "releases compaction liveness after %s",
+  async (scenario) => {
+    const pastBudget = scenario === "success past budget";
+    const phase = scenario === "failed" ? "failed" : "success";
+    const context = contextFor(
+      `compaction-${scenario}`,
+      phase === "success" ? NO_OUTPUT_MS : 1_000,
+      pastBudget,
+    );
+    const recover = phase === "success" ? diagnostics(context) : undefined;
+    const { run, started, advance, advanced, finish, settled } = startCompaction(
+      context,
+      phase,
+      pastBudget,
+    );
+    const startedAt = await started.promise;
+    if (phase === "failed") {
+      advance.resolve();
+      await advanced.promise;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(run).rejects.toThrow("produced no output");
+      return;
+    }
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(settled).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    expect(snapshot(context)).toMatchObject({
+      activeBackendLivenessDeadlineAtMs: startedAt + WORK_GRACE_MS,
+      lastProgressAgeMs: 240_000,
+    });
     advance.resolve();
-    await advanced.promise;
-    await vi.advanceTimersByTimeAsync(2_000);
-    await expect(run).rejects.toThrow("produced no output");
-    return;
-  }
-  // Beyond the reported 180,444ms silence and the ordinary 180s watchdog.
-  await vi.advanceTimersByTimeAsync(240_000);
-  expect(recover).not.toHaveBeenCalled();
-  expect(snapshot(context)).toMatchObject({
-    activeBackendLivenessDeadlineAtMs: startedAt + WORK_GRACE_MS,
-    lastProgressAgeMs: 240_000,
-  });
-  advance.resolve();
-  const clearedAt = await advanced.promise;
-  expect(snapshot(context)).toMatchObject({
-    activeBackendLivenessDeadlineAtMs: clearedAt + NO_OUTPUT_MS,
-  });
-  finish.resolve();
-  await expect(run).resolves.toMatchObject({ text: RESULT.result });
-  await waitForDiagnosticEventsDrained();
-  expect(snapshot(context).activeBackendLivenessDeadlineAtMs).toBeUndefined();
-});
+    const clearedAt = await advanced.promise;
+    expect(snapshot(context)).toMatchObject({
+      activeBackendLivenessDeadlineAtMs: clearedAt + NO_OUTPUT_MS,
+    });
+    finish.resolve();
+    await expect(run).resolves.toMatchObject({ text: RESULT.result });
+    await waitForDiagnosticEventsDrained();
+    expect(snapshot(context).activeBackendLivenessDeadlineAtMs).toBeUndefined();
+  },
+);
 
 it("requests controller-owned recovery when compaction never ends", async () => {
   vi.useRealTimers();
@@ -291,84 +304,6 @@ it("bounds compaction silence from the last record while a parsed tool is active
     name: "FailoverError",
     cliTimeout: { mode: "no-output", compactionActive: true, activeToolCount: 1 },
   });
-});
-
-/**
- * Ordinary parent records that spend the cumulative raw-character budget. Two
- * of these cross the 8 MiB limit, so the second is the record that spends it and
- * everything after it takes the post-budget path. `type: "system"` keeps them
- * out of the partial-message exemption and out of binary normalization, so the
- * whole line is charged.
- */
-const BUDGET_FILLER = {
-  type: "system",
-  subtype: "status",
-  session_id: "budget-filler",
-  filler: "f".repeat(4 * 1024 * 1024 + 1_024),
-};
-
-it("grants compaction grace to a compaction that starts past a spent budget", async () => {
-  // A long Claude turn spends the parent budget and then compacts.
-  // Assembly is over, but the watchdog still has to see both phases: without the
-  // start it kills a healthy silent compaction at the ordinary no-output
-  // deadline, and without the end it holds a grace the turn no longer has.
-  const context = contextFor(
-    "compaction-post-budget",
-    NO_OUTPUT_MS,
-    3_600_000,
-    "claude-stream-json",
-  );
-  const recover = diagnostics(context);
-  const started = createDeferred<number>();
-  const release = createDeferred();
-  const ended = createDeferred<number>();
-  const finish = createDeferred();
-  context.executionTarget = {
-    kind: "plugin",
-    async *execute() {
-      yield BUDGET_FILLER;
-      yield BUDGET_FILLER;
-      yield START;
-      started.resolve(Date.now());
-      await release.promise;
-      yield { compact_result: "success" };
-      ended.resolve(Date.now());
-      await finish.promise;
-      yield RESULT;
-    },
-  };
-  const run = execute(context);
-  let settled = false;
-  const markSettled = () => {
-    settled = true;
-  };
-  // Also absorbs the control's rejection so the abort surfaces as this flag.
-  void run.then(markSettled, markSettled);
-  try {
-    const startedAt = await started.promise;
-    await vi.advanceTimersByTimeAsync(240_000);
-    // The behavioral fact first: with the start phase lost the ordinary 180s
-    // no-output deadline terminates this healthy turn.
-    expect(settled).toBe(false);
-    expect(recover).not.toHaveBeenCalled();
-    expect(getDiagnosticSessionActivitySnapshot(context.params)).toMatchObject({
-      activeBackendLivenessDeadlineAtMs: startedAt + WORK_GRACE_MS,
-      lastProgressAgeMs: 240_000,
-    });
-    release.resolve();
-    const clearedAt = await ended.promise;
-    // The stuck-flag direction: the end phase re-arms the ordinary watchdog.
-    expect(getDiagnosticSessionActivitySnapshot(context.params)).toMatchObject({
-      activeBackendLivenessDeadlineAtMs: clearedAt + NO_OUTPUT_MS,
-    });
-    finish.resolve();
-    // Text assembly never resumes, yet the finished turn is still recovered.
-    await expect(run).resolves.toMatchObject({ text: RESULT.result });
-  } finally {
-    release.resolve();
-    finish.resolve();
-    await Promise.allSettled([run]);
-  }
 });
 
 it("records streamed compaction on a supervised no-output timeout", async () => {

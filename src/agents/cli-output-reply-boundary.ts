@@ -126,6 +126,7 @@ export function createClaudeReplyBoundary() {
      * text is judged on its own, while delta snapshots stay cumulative.
      */
     rebase(offset: number): void {
+      textDropped = false;
       segmentStart = offset;
       currentMessageStart = offset;
       preserveFrom = offset;
@@ -139,8 +140,9 @@ export function createClaudeReplyBoundary() {
       assistantText: string;
       resultText: string;
       fallbackText: () => string;
-    }): string {
+    }) {
       const { assistantText, resultText } = params;
+      const streamedText = assistantText.slice(segmentStart).trim();
       const postBudget = joinPostBudgetReplyText({
         textDropped,
         assistantText,
@@ -149,19 +151,18 @@ export function createClaudeReplyBoundary() {
         resultText,
       });
       if (postBudget !== undefined) {
-        return postBudget.trim();
+        return { candidate: postBudget.trim(), keepStreamed: true, streamedText, segmentStart };
       }
-      // Empty terminal result can follow already-streamed text; keep that text.
-      const streamedText = assistantText.slice(segmentStart).trim();
       const preservedCandidate = assistantText.slice(preserveFrom).trim();
       const keepStreamed = preferStreamedClaudeTextOverResult({
         streamedText: preservedCandidate,
         finalMessageText: assistantText.slice(currentMessageStart).trim(),
-        resultText,
+        resultText: resultText.trim(),
       });
-      return (
+      const candidate = (
         keepStreamed ? preservedCandidate : resultText || streamedText || params.fallbackText()
       ).trim();
+      return { candidate, keepStreamed, streamedText, segmentStart };
     },
   };
 }

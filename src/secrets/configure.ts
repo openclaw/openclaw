@@ -1,4 +1,3 @@
-/** Interactive and noninteractive secrets configure workflow. */
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { log, confirm, select, text, type CANCEL_SYMBOL } from "@clack/prompts";
@@ -25,7 +24,7 @@ import {
 } from "../config/types.secrets.js";
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
@@ -244,12 +243,12 @@ function resolveSuggestedEnvSecretId(candidate: ConfigureCandidate): string | un
 
 function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: string): string {
   const knownAgentIds = new Set(listAgentIds(config));
-  if (!explicitAgentId) {
+  if (explicitAgentId === undefined) {
     return resolveDefaultAgentId(config);
   }
-  const normalized = normalizeAgentId(explicitAgentId);
-  if (knownAgentIds.has(normalized)) {
-    return normalized;
+  const normalized = normalizeAgentIdSelectorStrict(explicitAgentId);
+  if (normalized.ok && knownAgentIds.has(normalized.value)) {
+    return normalized.value;
   }
   const known = [...knownAgentIds].toSorted().join(", ");
   throw new Error(
@@ -257,19 +256,6 @@ function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: strin
   );
 }
 
-/**
- * Counts plaintext (non-SecretRef) credentials in the canonical shared
- * auth-profile store. `secrets configure` only edits the selected agent's
- * local store; shared profiles are not writable here. Surfacing the count
- * lets an operator know a shared plaintext migration is pending so they do
- * not mistake "no shared candidate" for "shared store is clean".
- *
- * Classification mirrors `secrets audit` (audit.ts): the raw shared row is
- * read without normalization so a stored `key` survives even when a sibling
- * `keyRef` is present (the normalized loader drops `key` in that case), and
- * an authored value that is itself a supported SecretRef shorthand
- * (`$ENV` / `${ENV}`) is treated as a reference, not plaintext.
- */
 function countSharedAuthProfilePlaintext(env: NodeJS.ProcessEnv): number {
   const shared = readPersistedSharedAuthProfileStoreRaw(env);
   if (!isRecord(shared) || !isRecord(shared.profiles)) {
@@ -642,7 +628,6 @@ async function configureProvidersInteractive(
   }
 }
 
-/** Runs interactive secrets configuration and returns changed config/auth-store state. */
 export async function runSecretsConfigureInteractive(
   params: {
     providersOnly?: boolean;
@@ -692,11 +677,6 @@ export async function runSecretsConfigureInteractive(
         store: authStore,
       },
     });
-    // `secrets configure` only edits the selected agent's local auth-profile
-    // store. Shared-store credentials are not writable here (routing a shared
-    // SecretRef through this plan would write to the per-agent database).
-    // Warn when the canonical shared store still carries plaintext so the
-    // operator knows a shared migration is pending rather than already clean.
     const sharedPlaintextCount = countSharedAuthProfilePlaintext(env);
     if (sharedPlaintextCount > 0) {
       log.warn(
@@ -726,8 +706,6 @@ export async function runSecretsConfigureInteractive(
         value: candidate,
         label: terminalText`${candidate.label}`,
         hint: [
-          // Auth profiles live in the agent's SQLite store; naming the retired
-          // JSON file here sent operators looking for a file that no longer exists.
           candidate.configFile === "auth-profile-store" ? "auth profile store" : "openclaw.json",
           candidate.isDerived === true ? "derived" : undefined,
         ]
@@ -897,4 +875,3 @@ export async function runSecretsConfigureInteractive(
 
   return { plan, preflight };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

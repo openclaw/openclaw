@@ -4,7 +4,6 @@ export type CodexAppServerParseFailure = {
   fragmentCount: number;
 };
 
-/** Parses the single JSON value in an app-server LF-delimited frame. */
 export function parseCodexAppServerMessage(
   line: string,
   reportError: (failure: CodexAppServerParseFailure) => void,
@@ -16,7 +15,6 @@ export function parseCodexAppServerMessage(
   try {
     return JSON.parse(frame);
   } catch {
-    // Parse errors can quote private frame content; only sizes belong in diagnostics.
     reportError({ byteCount: Buffer.byteLength(frame), charCount: frame.length, fragmentCount: 1 });
     return undefined;
   }
