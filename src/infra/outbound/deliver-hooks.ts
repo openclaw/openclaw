@@ -21,11 +21,11 @@ import {
 import {
   hasMessagePresentationBlocks,
   normalizeMessagePresentation,
-  renderMessagePresentationFallbackText,
   type MessagePresentation,
 } from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { rebuildFallbackText } from "./deliver-fallback-text.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import type { QueuedReplyPayloadSendingHook } from "./delivery-queue-storage.js";
@@ -262,7 +262,11 @@ export async function applyMessageSendingHook(params: {
           payload.presentationTextMode = params.payload.presentationTextMode;
         }
         if (staleFallback) {
-          payload.text = renderMessagePresentationFallbackText({ presentation });
+          payload.text = rebuildFallbackText({
+            text: params.payload.text,
+            before: params.payload.presentation,
+            after: presentation,
+          });
         }
       }
     }

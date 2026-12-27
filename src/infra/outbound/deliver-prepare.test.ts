@@ -9,6 +9,10 @@ import type { MessagePresentation } from "../../interactive/payload.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  buildStatusMessageParts,
+  statusModelRefs,
+} from "../../status/status-message.test-support.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import { prepareOutboundPayloadBatch } from "./deliver-prepare.js";
@@ -274,6 +278,63 @@ describe("message_sending presentation", () => {
         text: "from the hook",
         card: { title: "short", blocks: [] },
       });
+    });
+
+    it("keeps status details that the card leaves out when a hook renames the card", async () => {
+      const { text, presentation } = buildStatusMessageParts({
+        modelRefs: statusModelRefs({ provider: "openai", model: "gpt-test" }),
+        config: { agents: { defaults: { userTimezone: "UTC" } } },
+        agent: { model: "openai/gpt-test" },
+        channelFeatureLine: "Rich messages: on",
+      });
+      const reference = text.split("\n").find((line) => line.startsWith("Reference UTC:"));
+      assert(reference, "Expected a reference time in the status text");
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({
+          presentation: { ...event.presentation, title: "Renamed status" },
+        })) as never,
+        { text, presentation, presentationTextMode: "fallback" },
+      );
+      const lines = entry.payload.text!.split("\n");
+      expect(lines[0]).toBe("Renamed status");
+      expect(lines).toContain(reference);
+      expect(lines).toContain("Rich messages: on");
+      expect(entry.payload.text).not.toContain(presentation.title);
+      // Lines the card already covers are not repeated.
+      expect(entry.payload.text!.match(/openai\/gpt-test/g)).toHaveLength(1);
+      // A channel that can't show the card's table sends this text.
+      expect(await renderNatively(entry.payload)).toEqual({ text: entry.payload.text });
+    });
+
+    it.each([
+      ["keeps a line the card does not have", "Runner: ci-7", "Runner: ci-7"],
+      [
+        "cuts a replaced link out of a kept line",
+        "Runner ci-7, see https://tracker.example/issue/42.",
+        "Runner ci-7, see .",
+      ],
+      [
+        "keeps a longer link the card does not have",
+        "Log: https://tracker.example/issue/42/log",
+        "Log: https://tracker.example/issue/42/log",
+      ],
+      ["drops a line that only repeats the card", "- **Step 3**", undefined],
+    ])("%s", async (_name, line, kept) => {
+      const input = structuredClone(fallback);
+      input.text += `\n${line}`;
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({
+          presentation: JSON.parse(rewritten(JSON.stringify(event.presentation))),
+        })) as never,
+        input,
+      );
+      expect(entry.payload.text).toBe(
+        ["Build failed", "Step 3", "https://console.example/42", ...(kept ? [kept] : [])].join(
+          "\n\n",
+        ),
+      );
     });
 
     it("does not repeat rebuilt text next to a native card", async () => {
