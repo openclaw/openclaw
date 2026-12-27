@@ -432,8 +432,8 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       return;
     }
     this.sessionsDirty ||= !this.sources.has("memory");
-    if (this.sessionRetryAt === Infinity) {
-      this.sessionRetryAt = this.fullReindexRetryBackoff.retryAt;
+    if (this.sessionRetryAt === Infinity || this.fullReindexRetryBackoff.retryAt > 0) {
+      this.sessionRetryAt = Math.min(this.sessionRetryAt, this.fullReindexRetryBackoff.retryAt);
     }
     this.sessionRecoveryAt = Math.min(
       this.sessionRecoveryAt,

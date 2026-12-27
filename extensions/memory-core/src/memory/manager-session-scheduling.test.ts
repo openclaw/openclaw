@@ -189,15 +189,15 @@ describe("session index scheduling", () => {
   });
 
   it.each([
-    { name: "keeps the failure delay", queued: true, retryDelay: 60_000 },
-    { name: "keeps the recovery request", queued: false, retryDelay: 30_000 },
-  ])("$name when a recovery timer fires early", async ({ queued, retryDelay }) => {
+    { name: "keeps the failure delay", queued: true },
+    { name: "keeps the recovery request", queued: false },
+  ])("$name when a recovery timer fires early", async ({ queued }) => {
     if (queued) {
       await append("queued");
     }
     harness["sessionsDirty"] = true;
     const start = performance.now();
-    harness["sessionRetryAt"] = queued ? start + retryDelay : 0;
+    harness["sessionRetryAt"] = queued ? start + 60_000 : 0;
     harness["fullReindexRetryBackoff"].retryAt = start + 30_000;
     harness["requestIndexRecovery"]();
     await vi.advanceTimersByTimeAsync(29_999);
@@ -208,7 +208,7 @@ describe("session index scheduling", () => {
     await harness.waitForSessionSync();
     expect(harness.syncCalls).toEqual([]);
 
-    await advanceSessionTime(retryDelay - 30_000 + 1);
+    await advanceSessionTime(1);
     expect(harness.syncCalls).toHaveLength(1);
   });
 
@@ -223,6 +223,18 @@ describe("session index scheduling", () => {
 
     harness["requestIndexRecovery"]();
     await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+  });
+
+  it("lets a search retry when the rebuild backoff ends", async () => {
+    await append("delayed");
+    const start = performance.now();
+    harness["sessionRetryAt"] = start + 900_000;
+    harness["fullReindexRetryBackoff"].retryAt = start + 120_000;
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(119_999);
+    expect(harness.syncCalls).toEqual([]);
+    await advanceSessionTime(2);
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
