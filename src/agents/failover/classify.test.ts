@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { isCloudCodeAssistFormatError } from "./classify-core.js";
 import {
   classifyFailoverReason,
@@ -189,6 +190,22 @@ describe("failover classification", () => {
     const classification = classifyFailoverSignal(signal, noPlugin);
     expect(classification).toEqual({ kind: "reason", reason: "format" });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
+  it("retries a projected outage whose body also carries the generic type as plain text", () => {
+    const projected = projectProviderError({
+      status: 503,
+      message: `503 ${catalogMiss.message}`,
+      headers: new Headers({ "retry-after": "15" }),
+      error: catalogMiss,
+    });
+    const signal = buildAssistantFailoverSignal(
+      makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
+    );
+    expect(signal.details).toContain(catalogMiss.type);
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
   });
 
   it("keeps a validation code in a detail body terminal despite an outage code", () => {
