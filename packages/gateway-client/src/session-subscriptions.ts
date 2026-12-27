@@ -319,7 +319,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     } catch (error) {
       const renewal =
         includeApprovals &&
-        (!opening || entry.includeApprovals) &&
+        entry.includeApprovals &&
         entry.handles.size &&
         !waiter.initialHistory &&
         (narration || !entry.mode) &&
@@ -397,19 +397,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       entry.repair = retired;
       try {
         if (owners.length) {
-          const approvals = owners.filter((owner) => owner.includeApprovals);
-          entry.includeApprovals = approvals.length > 0;
-          const restore = this.#requestSubscribe(entry, { repair: retired });
-          const replay = restore.catch(() => undefined);
-          void Promise.allSettled(
-            approvals.map(async (owner) => {
-              const read = replay.then((r) =>
-                entry.handles.has(owner) ? r?.approvalReplay : undefined,
-              );
-              await owner.onApprovalRecovery?.(read);
-            }),
-          );
-          await Promise.all([retired, restore]);
+          entry.includeApprovals = owners.some((owner) => owner.includeApprovals);
+          await Promise.all([retired, this.#requestSubscribe(entry, { repair: retired })]);
         } else {
           await retired;
           if (entry.repair === retired) {
@@ -701,10 +690,21 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           : {}),
       };
     };
-    if (options.repair) {
-      return send();
-    }
     const request = entry.wireRequest ? entry.wireRequest.then(send, send) : send();
+    if (entry.admission === "uncertain" && entry.includeApprovals) {
+      const replay = request.then((result) => result.approvalReplay).catch(() => undefined);
+      void Promise.allSettled(
+        [...entry.handles].map(async (owner) => {
+          if (owner.includeApprovals && owner !== options.releasing) {
+            const read = replay.then((value) => (entry.handles.has(owner) ? value : undefined));
+            await owner.onApprovalRecovery?.(read);
+          }
+        }),
+      );
+    }
+    if (options.repair) {
+      return request;
+    }
     const tracked = request.finally(() => {
       if (entry.wireRequest === tracked) {
         entry.wireRequest = null;
