@@ -13,7 +13,10 @@ import {
   acquireOwner,
   createConfig,
 } from "../../src/agents/sandbox/context-custody.test-support.js";
-import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
+import {
+  resolveSandboxContext,
+  resolveSandboxContextBeforeStart,
+} from "../../src/agents/sandbox/context.js";
 import { attestInstalledSkills } from "../../src/agents/sandbox/installed-skills.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
@@ -84,8 +87,8 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       sessionKey: "agent:probe:protected",
       skillsSnapshot,
     };
-    async function openTurn() {
-      const sandbox = await resolveSandboxContext(sandboxParams);
+    async function openTurn(resolve = resolveSandboxContext) {
+      const sandbox = await resolve(sandboxParams);
       if (!sandbox) {
         throw new Error("MXC sandbox was not created");
       }
@@ -134,7 +137,8 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
     }
     const preserved = path.join(state.root, "previous-synchronized-skills");
     await fs.rename(path.join(sandbox.workspaceDir, "skills"), preserved);
-    const recovered = await openTurn();
+    // An embedded turn may start before its container. MXC still needs its actual policy here.
+    const recovered = await openTurn(resolveSandboxContextBeforeStart);
     try {
       await readMarker(recovered);
       expect(await fs.readFile(path.join(preserved, name, "marker.txt"), "utf8")).toBe(

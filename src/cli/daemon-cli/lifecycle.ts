@@ -2,6 +2,7 @@ import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
+import { assertNotMacAppLoginItem } from "../../daemon/launchd-runtime.js";
 import { stopStalledGatewayStartup } from "../../daemon/schtasks-process.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { resolveServiceEntrypointIndex } from "../../daemon/service-layout.js";
@@ -245,6 +246,7 @@ export async function tryAdoptManagedGatewayPackage(
 
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
+  await assertNotMacAppLoginItem(process.env);
   const service = resolveGatewayService();
   const preparedRunId = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
   if (typeof preparedRunId === "boolean") {

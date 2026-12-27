@@ -18,6 +18,7 @@ import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
 import { selectedInstalledSkills } from "./sandbox/installed-skills.js";
 import { prepareSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
 import { shellEscape } from "./sandbox/remote-shell-command.js";
+import { getSandboxStart } from "./sandbox/starting-context.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
 
@@ -212,6 +213,11 @@ export function preparePluginToolExecutionCapabilities(params: {
                 maxOutputBytes > SANDBOX_COMMAND_MAX_BUFFER_BYTES
               ) {
                 throw new Error("Sandbox command output limit is outside the supported range.");
+              }
+              const start = getSandboxStart(backend);
+              if (start) {
+                await start(combined);
+                assertCurrent();
               }
               const cleanup = prepareSandboxProcessCleanup(backend, {});
               const commandArgv = [...argv];
