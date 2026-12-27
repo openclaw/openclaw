@@ -553,6 +553,159 @@ describe("older-page prepend reuse", () => {
     expect(last?.kind === "group" && last.replyToMessage?.message).toBe(ask);
   });
 
+  it("keeps a model change whose confirming reply sits beyond the rebuilt seam", () => {
+    resetChatThreadState();
+    const prompt = (id: string, ts: number, runId: string) =>
+      message(id, "user", ts, id, { __openclaw: { id, runId } });
+    const reply = (id: string, ts: number, runId: string, model: string) =>
+      message(id, "assistant", ts, id, {
+        provider: "fixture",
+        model,
+        stopReason: "stop",
+        __openclaw: { id, runId },
+      });
+    const askA = prompt("ask-a", 1, "run-a");
+    const retained = [
+      reply("ans-a", 2, "run-a", "a"),
+      prompt("x", 3, "run-x"),
+      prompt("q1", 4, "run-q1"),
+      prompt("q2", 5, "run-q2"),
+      prompt("q3", 6, "run-q3"),
+      reply("ans-x", 7, "run-x", "b"),
+      reply("ans-q1", 8, "run-q1", "b"),
+      reply("ans-q2", 9, "run-q2", "b"),
+      reply("ans-q3", 10, "run-q3", "b"),
+    ];
+    const all = [askA, ...retained];
+    build("model-cross-seam", retained, {});
+    const actual = build("model-cross-seam", all, {});
+    const cold = build("model-cross-seam-full", all, {}, fresh());
+    expect(actual).toEqual(cold);
+    expect(actual.filter((item) => item.kind === "notice" && item.modelChange)).toHaveLength(1);
+    resetChatThreadState();
+  });
+
+  it("rebuilds when an older page binds a late reply run without its prompt", () => {
+    resetChatThreadState();
+    const prompt = (id: string, ts: number, runId: string) =>
+      message(id, "user", ts, id, { __openclaw: { id, seq: ts, runId } });
+    const reply = (id: string, ts: number, runId: string, model: string, extra: object = {}) =>
+      message(id, "assistant", ts, id, {
+        provider: "fixture",
+        model,
+        stopReason: "stop",
+        __openclaw: { id, seq: ts, runId },
+        ...extra,
+      });
+    const olderStep = reply("step-r", 1, "run-r", "a", { stopReason: "toolUse" });
+    const retained = [
+      reply("ans-0", 2, "run-0", "a"),
+      ...Array.from({ length: 4 }, (_, i) => [
+        prompt(`p-${i}`, 3 + 2 * i, `run-p-${i}`),
+        reply(`a-${i}`, 4 + 2 * i, `run-p-${i}`, "a"),
+      ]).flat(),
+      message("u-q", "user", 11, "Queued", {
+        __openclaw: { id: "u-q", seq: 11, idempotencyKey: "channel-user:v1:q" },
+      }),
+      reply("ans-r", 12, "run-r", "b"),
+    ];
+    const all = [olderStep, ...retained];
+    const before = build("model-unowned-cross-seam", retained, {});
+    expect(before.filter((item) => item.kind === "notice" && item.modelChange)).toHaveLength(1);
+    const actual = build("model-unowned-cross-seam", all, {});
+    const cold = build("model-unowned-cross-seam-full", all, {}, fresh());
+    expect(actual).toEqual(cold);
+    expect(actual.filter((item) => item.kind === "notice" && item.modelChange)).toHaveLength(0);
+    resetChatThreadState();
+  });
+
+  it("rebuilds when an older page binds a live-only handoff run without duplicating it", () => {
+    resetChatThreadState();
+    const prompt = (id: string, ts: number, runId: string) =>
+      message(id, "user", ts, id, { __openclaw: { id, seq: ts, runId } });
+    const reply = (id: string, ts: number, runId: string, model: string, extra: object = {}) =>
+      message(id, "assistant", ts, id, {
+        provider: "fixture",
+        model,
+        stopReason: "stop",
+        __openclaw: { id, seq: ts, runId },
+        ...extra,
+      });
+    const liveContextHandoff = {
+      runId: "run-r",
+      route: "fixture/b",
+      previousModel: "fixture/a",
+      omitted: 9,
+      sentAt: 12,
+    };
+    const retained = [
+      reply("ans-0", 2, "run-0", "a"),
+      ...Array.from({ length: 4 }, (_, i) => [
+        prompt(`p-${i}`, 3 + 2 * i, `run-p-${i}`),
+        reply(`a-${i}`, 4 + 2 * i, `run-p-${i}`, "a"),
+      ]).flat(),
+      message("u-q", "user", 11, "Queued", {
+        __openclaw: { id: "u-q", seq: 11, idempotencyKey: "channel-user:v1:q" },
+      }),
+    ];
+    const handoffNotices = (items: ReturnType<typeof build>) =>
+      items.filter((item) => item.kind === "notice" && item.modelChange);
+
+    const olderStep = reply("step-r", 1, "run-r", "b", { stopReason: "toolUse" });
+    const withOlderStep = [olderStep, ...retained];
+    build("live-handoff-prepend", retained, { liveContextHandoff });
+    const actualLive = build("live-handoff-prepend", withOlderStep, { liveContextHandoff });
+    const coldLive = build("live-handoff-cold", withOlderStep, { liveContextHandoff }, fresh());
+    expect(actualLive).toEqual(coldLive);
+    expect(handoffNotices(actualLive).map((item) => item.key)).toEqual([
+      "notice:context-handoff:run-r",
+    ]);
+
+    resetChatThreadState();
+    const olderSavedHandoff = reply("step-r-saved", 1, "run-r", "b", {
+      stopReason: "toolUse",
+      __openclaw: {
+        id: "step-r-saved",
+        seq: 1,
+        runId: "run-r",
+        contextHandoff: { previousModel: "fixture/a", omitted: 9 },
+      },
+    });
+    const withSavedOlder = [olderSavedHandoff, ...retained];
+    build("live-handoff-saved", retained, { liveContextHandoff });
+    const actualSaved = build("live-handoff-saved", withSavedOlder, { liveContextHandoff });
+    const coldSaved = build(
+      "live-handoff-saved-cold",
+      withSavedOlder,
+      { liveContextHandoff },
+      fresh(),
+    );
+    expect(actualSaved).toEqual(coldSaved);
+    expect(handoffNotices(actualSaved)).toHaveLength(1);
+    expect(handoffNotices(actualSaved)[0]?.key).not.toBe("notice:context-handoff:run-r");
+
+    resetChatThreadState();
+    const unrelatedOlder = reply("step-old", 1, "run-old", "a", { stopReason: "toolUse" });
+    const withUnrelated = [unrelatedOlder, ...retained];
+    build("live-handoff-unrelated", retained, { liveContextHandoff });
+    let actualUnrelated: ReturnType<typeof build> = [];
+    const sizes = seamBuilds(() => {
+      actualUnrelated = build("live-handoff-unrelated", withUnrelated, { liveContextHandoff });
+    });
+    const coldUnrelated = build(
+      "live-handoff-unrelated-cold",
+      withUnrelated,
+      { liveContextHandoff },
+      fresh(),
+    );
+    expect(sizes.every((size) => size < withUnrelated.length)).toBe(true);
+    expect(actualUnrelated).toEqual(coldUnrelated);
+    expect(handoffNotices(actualUnrelated).map((item) => item.key)).toEqual([
+      "notice:context-handoff:run-r",
+    ]);
+    resetChatThreadState();
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);

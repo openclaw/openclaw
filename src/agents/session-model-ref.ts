@@ -34,6 +34,32 @@ type SessionModelEntry =
       | "modelOverrideFallbackOriginModel"
     >;
 
+export function resolveSessionSubmittedModelRef(
+  entry: SessionEntry | undefined,
+): { provider: string; model: string } | undefined {
+  if (entry?.lastSubmittedModel) {
+    return entry.lastSubmittedModel;
+  }
+  const fallbackSelected = entry?.fallbackNotice?.selectedModel
+    ? parseModelRef(
+        entry.fallbackNotice.selectedModel,
+        entry.modelProvider ?? entry.providerOverride ?? DEFAULT_PROVIDER,
+        { allowPluginNormalization: false },
+      )
+    : undefined;
+  if (fallbackSelected) {
+    return fallbackSelected;
+  }
+  const originProvider = entry?.modelOverrideFallbackOriginProvider;
+  const originModel = entry?.modelOverrideFallbackOriginModel;
+  if (originProvider && originModel && hasSessionActiveAutoModelFallback(entry)) {
+    return { provider: originProvider, model: originModel };
+  }
+  return entry?.modelProvider && entry.model
+    ? { provider: entry.modelProvider, model: entry.model }
+    : undefined;
+}
+
 export function resolveSessionModelRef(
   cfg: OpenClawConfig,
   entry?: SessionModelEntry,

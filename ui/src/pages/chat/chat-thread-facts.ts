@@ -17,6 +17,8 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   indexedDividers: unknown[];
   probe?: unknown;
   modelBefore?: string;
+  modelBoundRuns?: ReadonlyMap<string, unknown>;
+  modelLastReplyByRun?: ReadonlyMap<string, unknown>;
   fallbackBefore?: string;
 };
 

@@ -1,5 +1,7 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
 import {
   readPluginNoticeData,
   readPluginNoticeView,
@@ -22,9 +24,16 @@ import {
 } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
-import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
-import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { assistantMessageIsInterrupted } from "./chat-assistant-reply.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
+import { optionalBoundaryIdentity, transcriptRunId } from "./chat-thread-run-identity.ts";
+import {
+  chatItemStartsUserTurn,
+  readProjectedContinuation,
+  safeNormalizeMessage,
+} from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
@@ -32,6 +41,177 @@ registerChatMessageMetadataEnglish();
 registerChatSessionEnglish();
 registerChatSystemNoticeEnglish();
 registerChatToolLabelsEnglish();
+
+type ModelChange = { from: string; to: string };
+export const normalizeModelRoute = (ref: string) =>
+  ref.replace(/^claude-cli\//, "anthropic/").replace(/^google-gemini-cli\//, "google/");
+
+export type ModelNoticeTurn = {
+  readonly unowned?: false;
+  runId?: string;
+  change?: ModelChange;
+  explained?: Set<string>;
+  firstRoute?: string;
+};
+
+export type ModelNoticeSlot =
+  | ModelNoticeTurn
+  | {
+      readonly unowned: true;
+      firstRoute?: string;
+    };
+
+export function indexReplyModelNotices(
+  items: Extract<ChatItem, { kind: "message" }>[],
+  probe: unknown,
+) {
+  const byRun = new Map<string, ModelNoticeSlot>();
+  const byAnchor = new Map<string, ModelNoticeTurn>();
+  const byItem = new Map<string, ModelNoticeSlot>();
+  const turnOrigin = new Map<ModelNoticeTurn, unknown>();
+  const boundRuns = new Map<string, unknown>();
+  const lastReplyByRun = new Map<string, unknown>();
+  const recordBoundRun = (run: string, origin: unknown) => {
+    if (!boundRuns.has(run)) {
+      boundRuns.set(run, origin);
+    }
+  };
+  // null: independent turn (heartbeat, forward, cron); undefined: no input seen.
+  let turn: ModelNoticeTurn | null | undefined;
+  let lastModel: string | undefined;
+  let modelBefore: string | undefined;
+  for (const item of items) {
+    const { key, message } = item;
+    if (probe === message) {
+      modelBefore = lastModel;
+    }
+    const row = asRecord(message);
+    const meta = asRecord(row?.["__openclaw"]);
+    if (meta?.kind === "reset") {
+      turn = undefined;
+      lastModel = undefined;
+      byRun.clear();
+      continue;
+    }
+    if (!row || row.display === false || row.excludeFromContext === true) {
+      continue;
+    }
+    const startsTurn = chatItemStartsUserTurn(item);
+    if (row.role !== "user" && startsTurn) {
+      turn = null;
+    }
+    const continuation = readProjectedContinuation(message);
+    const runId = transcriptRunId(message);
+    if (
+      continuation ||
+      (row.role === "user" &&
+        startsTurn &&
+        meta?.lateMedia !== true &&
+        !isPendingSendMessage(message) &&
+        !persistedSteerTargetRunId(message))
+    ) {
+      // Channel and collected inputs are keyed by source; their reply has its own run ID.
+      const inputKey = continuation
+        ? undefined
+        : (normalizeOptionalString(meta?.idempotencyKey) ??
+          normalizeOptionalString(row.idempotencyKey));
+      turn = { runId: inputKey && !inputKey.endsWith(":user") ? undefined : runId };
+      turnOrigin.set(turn, message);
+      byAnchor.set(key, turn);
+      byItem.set(key, turn);
+      if (runId) {
+        byRun.set(runId, turn);
+        recordBoundRun(runId, message);
+      }
+    }
+    if (row.role !== "assistant") {
+      continue;
+    }
+    const fallback = readModelFallbackNotice(row);
+    const replyRun = fallback?.runId ?? runId;
+    if (replyRun) {
+      lastReplyByRun.set(replyRun, message);
+    }
+    // Use an adjacent input only in history that lacks an explicit run identity.
+    let slot: ModelNoticeSlot | undefined =
+      replyRun && byRun.has(replyRun)
+        ? byRun.get(replyRun)
+        : !replyRun || !turn?.runId
+          ? (turn ?? undefined)
+          : undefined;
+    if (replyRun && !byRun.has(replyRun)) {
+      slot ??= { unowned: true };
+      byRun.set(replyRun, slot);
+      recordBoundRun(replyRun, slot.unowned ? message : (turnOrigin.get(slot) ?? message));
+    }
+    const owner = slot && !slot.unowned ? slot : undefined;
+    if (slot) {
+      byItem.set(key, slot);
+    }
+    if (owner && fallback) {
+      (owner.explained ??= new Set()).add(normalizeModelRoute(fallback.toModel));
+    }
+    const provider = normalizeOptionalString(row.provider);
+    const model = normalizeOptionalString(row.model);
+    if (
+      !provider ||
+      !model ||
+      provider === "openclaw" ||
+      (meta?.importedFrom && row.api !== "cli") ||
+      assistantMessageIsInterrupted(message) ||
+      row.stopReason === "error"
+    ) {
+      continue;
+    }
+    const route = `${provider}/${model}`;
+    const routeKey = normalizeModelRoute(route);
+    const hadFirstRoute = Boolean(slot?.firstRoute);
+    if (slot && !hadFirstRoute) {
+      slot.firstRoute = routeKey;
+    }
+    if (turn !== undefined && !owner) {
+      continue;
+    }
+    if (owner && !hadFirstRoute && lastModel && normalizeModelRoute(lastModel) !== routeKey) {
+      owner.change = { from: lastModel, to: route };
+    }
+    lastModel = route;
+  }
+  const project = (item: Extract<ChatItem, { kind: "message" }>): ChatItem | undefined => {
+    const owner = byAnchor.get(item.key);
+    const modelChange = owner?.change;
+    if (!owner || !modelChange || owner.explained?.has(normalizeModelRoute(modelChange.to))) {
+      return undefined;
+    }
+    return {
+      kind: "notice",
+      key: `model-change:${item.key}`,
+      timestamp: safeNormalizeMessage(item.message)?.timestamp ?? 0,
+      icon: "brain",
+      label: t("chat.systemNotice.modelChanged", modelChange),
+      modelChange,
+      text: "",
+    };
+  };
+  const ownerOf = (item: Extract<ChatItem, { kind: "message" }>) => byItem.get(item.key);
+  const ownerForRun = (runId: string) => byRun.get(runId);
+  const handoffPreviousModel = (owner: ModelNoticeSlot | undefined, route: string) =>
+    owner &&
+    !owner.unowned &&
+    owner.change &&
+    normalizeModelRoute(owner.change.to) === normalizeModelRoute(route)
+      ? owner.change.from
+      : undefined;
+  return {
+    modelBefore,
+    boundRuns,
+    lastReplyByRun,
+    project,
+    ownerOf,
+    ownerForRun,
+    handoffPreviousModel,
+  };
+}
 
 export function projectChatSystemNotice(
   item: Extract<ChatItem, { kind: "message" }>,

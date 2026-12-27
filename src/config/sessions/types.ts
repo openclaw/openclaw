@@ -384,6 +384,7 @@ type SessionEntryCore = SessionEntryProvenance &
     responseUsage?: "on" | "off" | "tokens" | "full";
     providerOverride?: string;
     modelOverride?: string;
+    lastSubmittedModel?: { provider: string; model: string };
     agentRuntimeOverride?: string;
     agentRuntimeOverrideSource?: "user";
     modelOverrideSource?: "auto" | "user" | "default";

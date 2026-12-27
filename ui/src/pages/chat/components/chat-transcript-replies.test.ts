@@ -460,8 +460,9 @@ it("keeps one reply header when a context handoff is recorded after commentary s
   const props = threadProps("handoff", "agent:main:dashboard:handoff", messages, {
     showToolCalls: true,
   });
-  const { container, start, rerender } = threadView(props);
+  const { container, start, rerender, transcript } = threadView(props);
   await start();
+  await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
   expect(container.textContent).toContain("Context handoff");
   expectEntryText(container, "a3", "Checking the layout");
   expectEntryText(container, "a5", "Checking the controls");

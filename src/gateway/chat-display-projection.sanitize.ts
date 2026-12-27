@@ -496,6 +496,14 @@ export function sanitizeChatHistoryMessage(
       readRecord(entry.details)?.errorKind === "state_contention"
         ? { errorKind: "state_contention", diagnostic: STATE_CONTENTION_DIAGNOSTIC }
         : undefined;
+    const modelChange =
+      entry.role === "custom" && entry.customType === "session-model-change"
+        ? readRecord(entry.details)
+        : undefined;
+    const modelChangeDetails =
+      typeof modelChange?.from === "string" && typeof modelChange.to === "string"
+        ? { from: modelChange.from, to: modelChange.to }
+        : undefined;
     const projectName =
       entry.role === "custom" && entry.customType === "openclaw.project-move"
         ? readRecord(entry.details)?.projectName
@@ -518,6 +526,7 @@ export function sanitizeChatHistoryMessage(
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
+      modelChangeDetails ??
       taskDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {

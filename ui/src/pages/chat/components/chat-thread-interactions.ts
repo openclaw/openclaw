@@ -170,7 +170,6 @@ export type ChatThreadProps = Omit<
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
     contextHandoff?: ChatContextHandoff | null;
-    expectedModel?: string;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
