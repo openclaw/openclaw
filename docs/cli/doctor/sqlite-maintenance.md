@@ -77,10 +77,11 @@ directory and removes the database from the agent database registry. **The chats
 in it are no longer shown.** Other files in the folder stay where they are.
 
 Nothing is deleted, and an existing archive is never overwritten. With a
-PostgreSQL session engine the history stays in PostgreSQL; the archive holds only
-the local files, and archived history is not upgraded. The archive can
-contain authorization data; delete it if you do not need it. `archive.json` in
-each version records where the files came from. Do not copy the files back into
+PostgreSQL session engine the history stays in PostgreSQL and the archive holds the
+local files that identify it: keep the archive together with that database.
+Archived PostgreSQL history is not upgraded. The archive can
+contain authorization data; with the default SQLite engine, delete it if you do not
+need it. `archive.json` in each version records where the files came from. Do not copy the files back into
 the old folder: Doctor then reports the original ownership error.
 
 Doctor leaves the folder in place, and reports why, when a setting,

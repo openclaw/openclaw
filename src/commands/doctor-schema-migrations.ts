@@ -78,7 +78,30 @@ async function prepareUpdateAgentAdditiveSchemas(
   );
 }
 
-function refreshStaleAgentDatabaseRegistrations(env: NodeJS.ProcessEnv): void {
+function isCurrentAgentStore(agentId: string, pathname: string): boolean {
+  const database = openNodeSqliteDatabase(pathname, { readOnly: true });
+  try {
+    if (agentEngineInput()) {
+      const engine = openAgentEngineStore(database, agentId, pathname, "inspect");
+      if (engine !== database) {
+        try {
+          const meta = readExistingAgentSchemaMeta(engine);
+          return meta?.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION && meta.agentId === agentId;
+        } finally {
+          engine.close();
+        }
+      }
+    }
+    return (
+      database.prepare("PRAGMA user_version").get()?.user_version ===
+        OPENCLAW_AGENT_SCHEMA_VERSION && readExistingAgentSchemaMeta(database)?.agentId === agentId
+    );
+  } finally {
+    database.close();
+  }
+}
+
+function refreshStaleAgentDatabaseRegistrations(env: NodeJS.ProcessEnv, warnings: string[]): void {
   if (!getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
     return;
   }
@@ -89,20 +112,14 @@ function refreshStaleAgentDatabaseRegistrations(env: NodeJS.ProcessEnv): void {
     if (row.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION || !existsSync(row.path)) {
       continue;
     }
-    const database = openNodeSqliteDatabase(row.path, { readOnly: true });
-    let current: boolean;
     try {
-      current =
-        database.prepare("PRAGMA user_version").get()?.user_version ===
-          OPENCLAW_AGENT_SCHEMA_VERSION &&
-        readExistingAgentSchemaMeta(database)?.agentId === row.agentId;
-    } catch {
-      current = false;
-    } finally {
-      database.close();
-    }
-    if (current) {
-      registerOpenClawAgentDatabase({ agentId: row.agentId, path: row.path, env });
+      if (isCurrentAgentStore(row.agentId, row.path)) {
+        registerOpenClawAgentDatabase({ agentId: row.agentId, path: row.path, env });
+      }
+    } catch (error) {
+      warnings.push(
+        `Could not check registered agent database ${row.path}: ${formatErrorMessage(error)}`,
+      );
     }
   }
 }
@@ -114,7 +131,7 @@ export async function prepareDoctorDatabaseMigrations(
   const migrations = result.versionMigrations;
   if (!migrations?.length) {
     await prepareUpdateAgentAdditiveSchemas(params, result.changes);
-    refreshStaleAgentDatabaseRegistrations(params.env);
+    refreshStaleAgentDatabaseRegistrations(params.env, result.warnings);
     return result;
   }
   const capture = result.postgresGenerations
@@ -239,6 +256,6 @@ export async function prepareDoctorDatabaseMigrations(
     );
   }
   await prepareUpdateAgentAdditiveSchemas(params, result.changes);
-  refreshStaleAgentDatabaseRegistrations(params.env);
+  refreshStaleAgentDatabaseRegistrations(params.env, result.warnings);
   return result;
 }

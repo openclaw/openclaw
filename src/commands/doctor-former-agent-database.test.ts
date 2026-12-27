@@ -28,6 +28,7 @@ import {
   findFormerAgentDatabasePaths,
   hasFormerAgentDatabaseWork,
 } from "./doctor-former-agent-database.js";
+import { prepareDoctorDatabaseMigrations } from "./doctor-schema-migrations.js";
 
 const { mocks } = await import("../flows/doctor-health.test-support.js");
 
@@ -675,6 +676,42 @@ it("leaves an older former store that records another owner", async () => {
     expect(fs.existsSync(former)).toBe(true);
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "finishes when a stale registered database cannot be read",
+  async () => {
+    await withFormerStore(async ({ stateDir }) => {
+      const unreadable = databaseAt(stateDir, "locked");
+      fs.mkdirSync(path.dirname(unreadable), { recursive: true });
+      fs.writeFileSync(unreadable, "", { mode: 0o000 });
+      registerOpenClawAgentDatabase({
+        agentId: "locked",
+        path: unreadable,
+        schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION - 1,
+      });
+      await closeOpenClawAgentDatabasesAsync();
+      const maintenance = createOpenClawDatabaseMaintenanceScope({
+        schemaMaintenance: true,
+        assertOwnerCurrent: () => {},
+      });
+      try {
+        const result = await maintenance.run(() =>
+          prepareDoctorDatabaseMigrations({
+            env: { ...process.env },
+            check: undefined,
+            databasePaths: [],
+            agentDatabaseTargets: [],
+            pendingDatabasePaths: [],
+            verifiedSnapshots: [],
+          }),
+        );
+        expect(result.warnings.join("\n")).toContain(unreadable);
+      } finally {
+        await maintenance.close();
+      }
+    });
+  },
+);
 
 it("leaves the main agent folder", async () => {
   await withFormerStore(async ({ stateDir }) => {
