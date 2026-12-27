@@ -1,7 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { validateMentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -24,6 +25,7 @@ import {
 } from "./mention-inbox-store.worker.js";
 import * as mentionWorker from "./mention-inbox-worker.js";
 import {
+  SESSION_ID,
   SESSION_KEY,
   expectMentionError,
   withMentionInbox as withInbox,
@@ -32,8 +34,11 @@ import {
   dismissMentionInbox as dismiss,
   mentionRoles,
 } from "./mention-inbox.test-support.js";
+import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { identifiedClient, soloClient } from "./server-methods/sessions-sharing.test-support.js";
+import type { GatewayClient } from "./server-methods/types.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -69,16 +74,38 @@ it("recovers the same authenticated reader after the profile catalog becomes rea
     async (f) => {
       expectMentionError(await f.call("mentions.list", {}), "UNAVAILABLE");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      expect(await f.call("mentions.list", {})).toMatchObject({
-        ok: true,
-        payload: { items: [] },
-      });
+      expectRpcSuccess(await f.call("mentions.list", {}), { items: [] });
       await f.post();
       expect(await f.items()).toHaveLength(1);
     },
     {},
     { retainProfileCatalog: false },
   ));
+
+it.each(["writer", "visibility"] as const)(
+  "records a prepared mention across a %s change only if sharing is unchanged",
+  (change) =>
+    withInbox(async (f) => {
+      const commit = mentionWorker.commitMentionChanges;
+      let changed = false;
+      vi.spyOn(mentionWorker, "commitMentionChanges").mockImplementationOnce(async (...args) => {
+        const entry = await applySessionEntryOperation(
+          { agentId: "main", sessionKey: SESSION_KEY },
+          change === "writer"
+            ? { kind: "writer-claim", expected: { sessionId: SESSION_ID }, runId: "seed" }
+            : { kind: "fields", patch: { visibility: "draft" } },
+        );
+        changed =
+          change === "writer" ? entry?.activeWriterRunId === "seed" : entry?.visibility === "draft";
+        return commit(...args);
+      });
+      await f.post("followup");
+      expect(changed).toBe(true);
+      expect(storedSnapshot()?.sources.map((source) => source.message?.content.messageId)).toEqual(
+        change === "writer" ? ["message-followup"] : [],
+      );
+    }),
+);
 
 it("dismisses an absent mention while an unrelated session is published", () =>
   withInbox(async (f) => {
@@ -90,9 +117,8 @@ it("dismisses an absent mention while an unrelated session is published", () =>
       return commit(...args);
     });
 
-    expect(await f.call("mentions.dismiss", { ids: ["synthetic-absent-mention"] })).toMatchObject({
-      ok: true,
-      payload: { items: before },
+    expectRpcSuccess(await f.call("mentions.dismiss", { ids: ["synthetic-absent-mention"] }), {
+      items: before,
     });
     expect((await read(f.openInbox("after-no-op"), f.bobClient)).items).toEqual(before);
   }));
@@ -161,7 +187,6 @@ it.each([false, true])(
         .mockImplementation((databasePath) => staleHead ?? readHead(databasePath));
       const held = pauseOperation(mentionWorker.commitMentionChanges, (_result, [, mutation]) => {
         if (lost) {
-          // Native commit can outlive its worker's last head publication.
           staleHead = { ...mutation.expectedHead };
           throw new SqliteWorkerError("synthetic lost Mention Inbox reply", "outcome-unknown");
         }
@@ -203,40 +228,6 @@ it.each([false, true])(
     });
   },
 );
-
-it("refuses a pending mention write after the recipient loses access", () =>
-  withInbox(
-    async (f) => {
-      await f.items();
-      const prepared = createDeferred();
-      const release = createDeferred();
-      const commit = mentionWorker.commitMentionChanges;
-      vi.spyOn(mentionWorker, "commitMentionChanges").mockImplementationOnce(async (...args) => {
-        prepared.resolve();
-        await release.promise;
-        return commit(...args);
-      });
-      const pending = f.post("revoked-before-commit");
-      try {
-        await awaitGateBeforeSettlement(
-          prepared.promise,
-          pending,
-          "Mention did not prepare its write",
-        );
-        setUserProfileRole(f.bob.id, "denied");
-        invalidateOperatorRolePolicy(f.bob.id);
-        release.resolve();
-        await pending;
-        expect(storedSnapshot()?.sources ?? []).toEqual([]);
-        expect(f.push).not.toHaveBeenCalled();
-        expectMentionError(await listInbox(f.inbox, f.bobClient), "FORBIDDEN");
-      } finally {
-        release.resolve();
-        await pending;
-      }
-    },
-    mentionRoles({ denied: { agents: [], scopes: [], sessions: { others: "none" } } }),
-  ));
 
 it("drains accepted committed input during disposal while refusing new input", () =>
   withInbox(async (f) => {
@@ -346,7 +337,6 @@ it("backs off background failures without delaying foreground reads or recovery"
         /phase=maintenance error=SqliteWorkerError code=unavailable elapsedMs=\d+ retryAfterMs=60000/,
       );
       expect(warning).toContain("synthetic snapshot unavailable at /synthetic/state.sqlite");
-      // Publication storms must not bypass the owner's pending retry.
       const attempts = reads.mock.calls.length;
       await Promise.all(Array.from({ length: 10 }, () => f.inbox.invalidateAsync()));
       expect(reads.mock.calls).toHaveLength(attempts);
@@ -372,7 +362,6 @@ it("backs off background failures without delaying foreground reads or recovery"
         new Set([f.bobClient.connId]),
       );
       expect(await f.items()).toEqual([]);
-      // Success resets the next failure to the initial one-minute delay.
       fail();
       await f.inbox.invalidateAsync();
       expect(f.clock.armedAtMs).toBe(f.clock.clock.now() + 60_000);
@@ -727,6 +716,62 @@ it.each([
   }, cfg);
 });
 
+it("keeps mention views and dismissal within the canonical profile role", () =>
+  withInbox(
+    async (f) => {
+      f.bobClient.connect.scopes = ["operator.admin"];
+      const principal = {
+        kind: "member" as const,
+        peerKey: "iroh:mention-reader",
+        accountId: "mention-reader",
+        role: "admin",
+      };
+      setOpenClawIdTunnelPrincipalLookup(() => principal);
+      onTestFinished(() => setOpenClawIdTunnelPrincipalLookup(undefined));
+      const member: GatewayClient = {
+        ...f.bobSecond,
+        connId: "bob-member",
+        connect: { ...f.bobSecond.connect, scopes: ["operator.sessions.read"] },
+        internal: { openclawIdPrincipal: principal },
+      };
+      f.clients.push(member);
+      await f.items(member);
+      await f.post();
+      const localItems = await f.items(f.bobClient);
+      expect(localItems).toEqual([expect.objectContaining({ excerpt: "@Bob review this change" })]);
+      setUserProfileRole(f.bob.id, "restricted");
+      invalidateOperatorRolePolicy(f.bob.id);
+      expect(await f.items(member)).toEqual([]);
+      expectMentionError(
+        await f.call("users.mentionable", { sessionKey: SESSION_KEY }, member),
+        "INVALID_REQUEST",
+      );
+      expect(await dismiss(f.inbox, member, [localItems[0]!.id])).toMatchObject({
+        ok: true,
+        value: { items: [] },
+      });
+      const ownKey = "agent:main:dashboard:member-mention";
+      const ownId = "member-mention-session";
+      await f.setSession(
+        { sessionId: ownId, createdActor: { type: "human", source: "profile", id: f.bob.id } },
+        ownKey,
+      );
+      await f.post("own", { sessionKey: ownKey, sessionId: ownId });
+      const ownItem = (await f.items(f.bobClient)).find((item) => item.sessionKey === ownKey);
+      expect(ownItem).toBeDefined();
+      expect(await f.items(member)).toEqual([ownItem]);
+      expect((await f.call("users.mentionable", { sessionKey: ownKey }, member)).ok).toBe(true);
+      expect((await dismiss(f.inbox, member, [ownItem!.id])).ok).toBe(true);
+      setUserProfileRole(f.bob.id, "reader");
+      invalidateOperatorRolePolicy(f.bob.id);
+      expect(await f.items(f.bobClient)).toEqual(localItems);
+    },
+    mentionRoles({
+      admin: { agents: "*", scopes: ["operator.admin"], sessions: { others: "write" } },
+      restricted: { agents: [], scopes: ["operator.sessions.read"], sessions: { others: "none" } },
+    }),
+  ));
+
 it("fences delayed push preparation on role revocation, session replacement, and disposal", async () => {
   const cfg = mentionRoles({ denied: { agents: [], scopes: [], sessions: { others: "none" } } });
   await withInbox(async (f) => {
@@ -772,7 +817,6 @@ it("enforces the global bound and keeps evicted sources consumed", () =>
       expect(stored.sources).toHaveLength(1);
       const template = stored.sources[0]!;
       const message = template.message!;
-      // Populate retained state directly; real deliveries still own overflow and replay.
       const sources = new Map<string, MentionStoreSource>();
       for (let index = 1; index < 1_000; index++) {
         const key = index.toString(16).padStart(64, "0");

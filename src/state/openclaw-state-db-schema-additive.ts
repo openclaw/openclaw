@@ -3,6 +3,7 @@ import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
   assertSqliteSchemaContains,
+  createSqliteTableContractReader,
   getCanonicalSqliteNamedIndexNames,
   getCanonicalSqliteTableNames,
 } from "../infra/sqlite-schema-contract.js";
@@ -77,7 +78,6 @@ export function ensureGitHubPublicationSessionLifecycleSchema(database: EngineCo
   });
 }
 
-/** Lazily install the additive secret store table and index on first write. */
 export function ensureSecretStoreSchema(database: EngineConnection): void {
   ensureTable(database, "secret_store_entries", {
     endMarker: "ON secret_store_entries (scope_kind, scope_id, name) WHERE deleted_at_ms IS NULL;",
@@ -86,21 +86,24 @@ export function ensureSecretStoreSchema(database: EngineConnection): void {
   ensureColumn(database, "secret_store_entries", "allowed_hosts TEXT");
 }
 
-/** Lazily install durable MCP OAuth callback correlation on first feature use. */
 export function ensureMcpOAuthPendingSchema(database: EngineConnection): void {
   ensureTable(database, "mcp_oauth_pending_authorizations", {
     errorMessage: "OpenClaw MCP OAuth pending schema marker is missing.",
   });
 }
 
-/** Lazily install the additive device join-code table on first mint or redemption. */
 export function ensureDevicePairingJoinCodeSchema(database: EngineConnection): void {
   ensureTable(database, "device_pairing_join_codes", {
     errorMessage: "OpenClaw device pairing join-code schema marker is missing.",
   });
 }
 
-/** Lazily installs the Gateway's installation-local config revision key owner. */
+export function ensureDevicePairingBrowserRequestSchema(database: EngineConnection): void {
+  ensureTable(database, "device_pairing_browser_requests", {
+    errorMessage: "OpenClaw device pairing browser request schema marker is missing.",
+  });
+}
+
 export function ensureConfigRevisionKeySchema(database: EngineConnection): void {
   ensureTable(database, "config_revision_keys", {
     errorMessage: "OpenClaw config revision key schema marker is missing.",
@@ -115,7 +118,6 @@ export function assertAgentDeletionJournalAvailable(database: EngineConnection):
   }
 }
 
-/** Doctor calls this inside the transaction that records its recovery receipt. */
 export function reconstructAgentDeletionJournalSchema(
   database: DatabaseSync,
   databasePath: string,
@@ -146,30 +148,21 @@ export function ensureAgentDatabaseLeaseSchema(database: EngineConnection): void
   ensureColumn(database, "agent_database_leases", "provenance TEXT");
 }
 
-/**
- * Same-version additive table, registered in LAZY_ADDITIVE_STATE_TABLES so
- * existing v6 databases stay valid without it. Uses the canonical schema;
- * a downgraded reader simply loses setup-completion reconciliation.
- */
 export function ensureDevicePairSetupCompletionSchema(database: EngineConnection): void {
   ensureTable(database, "device_pair_setup_completions");
 }
 
-/** Lazily add setup correlation only when setup pairing first writes or consumes a token. */
 export function ensureDevicePairSetupBootstrapSchema(database: EngineConnection): void {
   ensureColumn(database, "device_bootstrap_tokens", "setup_id TEXT");
 }
 
-/** Installs environment-owned node binding columns at first cloud enrollment use. */
 export function ensureWorkerEnvironmentNodeEnrollmentSchema(database: EngineConnection): void {
   ensureDevicePairSetupCompletionSchema(database);
   ensureColumn(database, "worker_environments", "node_setup_id TEXT");
   ensureColumn(database, "worker_environments", "node_device_id TEXT");
 }
 
-/** Register fixed build ownership on the dedicated node's current transaction. */
 export function ensureNodeWorkerPreparedWorkspaceSchema(database: EngineConnection): void {
-  // Prepared DDL is reusable; admitted presence still follows transaction rollback.
   ensureTable(database, "node_worker_prepared_workspaces", {
     errorMessage: "Node prepared workspace schema marker is missing.",
   });
@@ -186,7 +179,6 @@ export function ensureGitHubPublicationSchema(db: EngineConnection): void {
   });
 }
 
-/** First personal publication write only; status and old readers leave this surface dormant. */
 export function ensurePersonalGitHubPublicationSchema(db: EngineConnection): void {
   ensureTable(db, "github_personal_publication_requests", {
     endMarker: "ON github_personal_publication_requests(status, updated_at_ms, request_id);",
@@ -194,10 +186,6 @@ export function ensurePersonalGitHubPublicationSchema(db: EngineConnection): voi
   });
 }
 
-/**
- * Complete first-use columns before a STRICT rebuild or in a private port copy.
- * Both require canonical layouts; ordinary admission leaves these columns lazy.
- */
 export function ensureFirstUseAdditiveStateColumnsForStrictMigration(db: DatabaseSync): void {
   for (const {
     columnName,
@@ -222,7 +210,38 @@ function ensureColumns(
   return added;
 }
 
-/** Runtime pairs new columns with their transforms; full historical repair stays explicit. */
+const RETIRED_DIAGNOSTIC_EVENT_INDEX = "idx_diagnostic_events_scope_created";
+
+export function hasAdditiveStateSchemaRepairWork(db: DatabaseSync): boolean {
+  if (
+    ["worker_turn_tool_authorities", "worker_session_tool_operations"].some(
+      (table) => !tableExists(db, table),
+    )
+  ) {
+    return true;
+  }
+  const definitions = [
+    ...CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS,
+    ...Object.values(columns)
+      .flat()
+      .map(([tableName, definition]) => ({
+        tableName,
+        columnName: definition.trim().split(/\s+/, 1)[0] ?? "",
+      })),
+  ];
+  return (
+    definitions.some(
+      ({ tableName, columnName }) =>
+        tableExists(db, tableName) && !tableHasColumn(db, tableName, columnName),
+    ) ||
+    Boolean(
+      createSqliteTableContractReader(db)("diagnostic_events")?.indexes.some(
+        (index) => index.name === RETIRED_DIAGNOSTIC_EVENT_INDEX,
+      ),
+    )
+  );
+}
+
 export function ensureAdditiveStateColumns(db: DatabaseSync, scope: "runtime" | "repair"): void {
   const repairHistoricalRows = scope === "repair";
   ensureWorkerSessionToolStateSchema(db);
@@ -239,8 +258,6 @@ export function ensureAdditiveStateColumns(db: DatabaseSync, scope: "runtime" | 
   ensureColumns(db, columns.packageIntegrity);
   const addedDiagnosticEventSequence = ensureColumn(db, ...columns.diagnosticSequence[0]);
   if (addedDiagnosticEventSequence) {
-    // Preserve the legacy (created_at, rowid) order before the new sequence
-    // index becomes authoritative, including stable ties within each scope.
     db.exec(`
       WITH ranked AS (
         SELECT
@@ -260,7 +277,7 @@ export function ensureAdditiveStateColumns(db: DatabaseSync, scope: "runtime" | 
     `);
   }
   if (addedDiagnosticEventSequence || repairHistoricalRows) {
-    db.exec("DROP INDEX IF EXISTS idx_diagnostic_events_scope_created;");
+    db.exec(`DROP INDEX IF EXISTS ${RETIRED_DIAGNOSTIC_EVENT_INDEX};`);
   }
   const addedCronLogColumns = ensureColumns(db, columns.cronRunLogs);
   if (
@@ -289,12 +306,8 @@ export function ensureAdditiveStateColumns(db: DatabaseSync, scope: "runtime" | 
   ) {
     backfillDeliveryQueueEntriesFromEntryJson(db);
   }
-  // The shipped JSON runtime predeclared this table but never populated it.
-  // The transitional default makes ADD COLUMN portable; schema-v2 tables are
-  // rebuilt from canonical STRICT SQL immediately afterward, removing it.
   ensureColumn(db, ...columns.originalMediaRoot[0]);
   ensureColumns(db, columns.beforeTaskAttribution);
-  // Keep the released physical layout without repairing retired Task attribution or bindings.
   ensureColumns(db, columns.taskRequester);
   ensureColumns(db, columns.taskRunDetails);
   if (repairHistoricalRows) {

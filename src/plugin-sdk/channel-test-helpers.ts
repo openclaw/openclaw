@@ -1,4 +1,3 @@
-// Channel test helper exports provide shared fixtures for plugin channel contract tests.
 export {
   createAccountPolicyInheritanceCases,
   validateTestChannelConfig,

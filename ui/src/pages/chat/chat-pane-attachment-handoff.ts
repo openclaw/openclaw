@@ -1,9 +1,14 @@
-import type { ChatInputRegion } from "../../app/chat-input-owner.ts";
+import { chatInputOwnerForContext, type ChatInputRegion } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
+import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
+import type { CreationComposerTransfer } from "../new-session/creation-composer.ts";
 import {
   releaseChatAttachmentPayloads,
   releaseDisplacedChatAttachmentPayloads,
@@ -19,6 +24,8 @@ import {
   isChatComposerOwnerCurrent,
   type captureChatComposerOwner,
 } from "./composer-persistence-state.ts";
+import { connectCreatedComposerQueue } from "./creation-composer-recovery.ts";
+import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
 import { publishQueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ChatSplitLayout } from "./split-layout-types.ts";
 import { visiblePanesOf } from "./split-layout.ts";
@@ -44,13 +51,12 @@ type ComposerOwnerScope = {
 };
 const composerPresentations = new WeakMap<ApplicationContext, Set<ChatPaneComposerHandoff>>();
 
-/** Transfers live composer ownership across regions, never between ordinary split panes.
- * The registry holds presentations only; existing persistence still owns stored drafts. */
 export class ChatPaneComposerHandoff {
   private readonly presentations: Set<ChatPaneComposerHandoff>;
   private scope: ComposerOwnerScope | null;
   private ownsComposer = true;
   private custody = Symbol("chat-composer-custody");
+  private createdTransfer: CreationComposerTransfer | undefined;
 
   constructor(
     private readonly context: ApplicationContext,
@@ -100,9 +106,32 @@ export class ChatPaneComposerHandoff {
       this.ownsComposer = true;
     }
     this.scope = scope;
-    // Most recently presented wins when the same Home appeared in multiple splits.
     this.presentations.delete(this);
     this.presentations.add(this);
+  }
+
+  adoptCreatedComposer(): (() => void) | undefined {
+    const state = this.host.state();
+    if (
+      !state ||
+      !this.host.presented() ||
+      chatInputOwnerForContext(this.context).current !== this.host.region() ||
+      this.captureOwner()?.resolveOwner() !== state
+    ) {
+      return undefined;
+    }
+    const transfer = takeCreatedComposer(this.context, state.sessionKey, state.client);
+    if (!transfer || this.createdTransfer === transfer) {
+      return undefined;
+    }
+    this.createdTransfer = transfer;
+    if (transfer.claimDraft()) {
+      state.chatMessage = transfer.draft;
+      state.chatMentions = transfer.mentions;
+      state.chatAttachments = transfer.attachments;
+      this.host.adoptAttachmentReads(transfer.reads);
+    }
+    return connectCreatedComposerQueue(this.context, state, transfer);
   }
 
   captureOwner(): ChatComposerRecoveryOwner | undefined {
@@ -122,8 +151,6 @@ export class ChatPaneComposerHandoff {
           continue;
         }
         const current = candidate.currentScope();
-        // Reconnect may retain payload custody; command completion separately
-        // fences draft mutation with its submitted client and connection epoch.
         if (
           current &&
           (current.owner === scope.owner || current.owner.recoveryScopeReady) &&
@@ -158,7 +185,10 @@ export class ChatPaneComposerHandoff {
     if (
       state &&
       captured?.recoveryScope &&
-      !isChatComposerOwnerCurrent({ ...state, connected: false }, captured)
+      !isChatComposerOwnerCurrent(
+        { settings: state.settings, client: state.client, connected: false },
+        captured,
+      )
     ) {
       return null;
     }
@@ -196,8 +226,6 @@ export class ChatPaneComposerHandoff {
       captured.gatewayOwner === scope.gatewayOwner &&
       captured.recoveryScope === scope.recoveryScope &&
       captured.scopeKey === scope.scopeKey &&
-      // A new transport must prove the same authenticated owner before taking
-      // over a live draft. Ordinary reconnects retain their captured identity.
       (current.owner === captured.owner || current.owner.recoveryScopeReady) &&
       current.gatewayOwner === captured.gatewayOwner &&
       current.recoveryScope === captured.recoveryScope &&
@@ -225,6 +253,12 @@ export class ChatPaneComposerHandoff {
       [attachments, ...Object.values(fallbacks).map((fallback) => fallback.attachments)],
     );
     targetState.chatMessage = sourceState.chatMessage;
+    const recall = activeChatInputRecall(sourceState);
+    targetState.chatInputRecall = recall && {
+      ...recall,
+      sessionKey: targetState.sessionKey,
+      pending: undefined,
+    };
     targetState.chatMentions = sourceState.chatMentions;
     targetState.chatGoalDraftMode = sourceState.chatGoalDraftMode;
     targetState.chatReplyTarget = sourceState.chatReplyTarget;
@@ -232,13 +266,13 @@ export class ChatPaneComposerHandoff {
     targetState.chatAttachments = attachments;
     targetState.chatComposerFallbackByScope = fallbacks;
     sourceState.chatMessage = "";
+    sourceState.chatInputRecall = undefined;
     sourceState.chatMentions = [];
     sourceState.chatGoalDraftMode = null;
     sourceState.chatReplyTarget = null;
     sourceState.chatQueuedEdit = null;
     sourceState.chatAttachments = [];
     sourceState.chatComposerFallbackByScope = {};
-    // Pending file reads move with the draft, including Send's preparation gate.
     target.host.adoptAttachmentReads(this.host.takeAttachmentReads());
     this.ownsComposer = false;
     target.ownsComposer = true;
@@ -293,7 +327,9 @@ export function restorePaneStagedAttachments(
     ...state.chatComposerFallbackByScope,
   };
   const currentFallback =
-    state.chatComposerFallbackByScope[handoffKey(paneId, state, owner).scopeKey];
+    state.chatComposerFallbackByScope[
+      storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey))
+    ];
   if (current && currentFallback?.storageFailed) {
     reportChatComposerDraftStorageError(state);
   }
@@ -314,28 +350,29 @@ export function preparePaneStagedAttachments(
   draftRevision: number,
   presentationOwner?: ReturnType<typeof captureChatComposerOwner>,
 ): void {
-  // Teardown may run after hello replaced the identity on this same client.
-  // Never mint a handoff for that new account from the retired pane’s input.
   if (
     presentationOwner &&
-    !isChatComposerOwnerCurrent({ ...state, connected: false }, presentationOwner)
+    !isChatComposerOwnerCurrent(
+      { settings: state.settings, client: state.client, connected: false },
+      presentationOwner,
+    )
   ) {
     return;
   }
-  const attachments = [...state.chatAttachments];
+  const draft = chatDraftForPersistence(state);
   context.chatAttachmentHandoff.prepare({
     reviewPrivateDraft: reviewPrivateComposerDraft,
     ...handoffKey(paneId, state, owner),
-    attachments,
+    attachments: state.chatAttachments,
     fallbacks: state.chatComposerFallbackByScope,
-    message: state.chatMessage,
-    mentions: state.chatMentions,
+    message: draft.chatMessage,
+    mentions: draft.chatMentions,
     goalMode: state.chatGoalDraftMode,
     replyTarget: state.chatReplyTarget,
     draftRevision,
     incognito: isIncognitoComposerScope(
       state,
-      resolveUiConversationIdentity(state, state.sessionKey),
+      resolveStoredUiConversationIdentity(state, state.sessionKey),
     ),
   });
 }
@@ -362,9 +399,6 @@ export function replacePaneStagedAttachmentGatewayOwner(
   if (!nextOwner || previousOwner === nextOwner) {
     return previousOwner;
   }
-  // Rotating the client invalidates annotation Undo context owned by the old
-  // client, but plain file/image payloads are client-local data URLs — a gap
-  // reconnect or plugin-install rotation must not silently discard them.
   if (state) {
     const dropAnnotations = (attachments: readonly ChatAttachment[]) => {
       releaseChatAttachmentPayloads(

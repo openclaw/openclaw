@@ -2,10 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
+import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
+import { initSessionState } from "../../auto-reply/reply/session.js";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { readSessionArchiveContentSync } from "./archive-compression.js";
 import {
   applySessionEntryLifecycleMutation,
   createSessionEntryWithTranscript,
@@ -97,9 +99,11 @@ async function failUnrelatedArchiveExport() {
   return path.join(fixture.sessionsDir(), readArchive().archive_name);
 }
 
-it("creates a fresh session without retrying an unrelated failed export, which deletion can still recover", async () => {
+it("starts and continues a session without retrying another session's failed export", async () => {
   const collisionPath = await failUnrelatedArchiveExport();
   const pendingArchive = readArchive();
+  const scope = freshScope();
+  const entry = { ...freshEntry, updatedAt: Date.now() };
   const owner = {
     actor: { type: "human" as const, id: "profile-owner" },
     assignedBy: { type: "agent" as const, id: "main" },
@@ -107,15 +111,30 @@ it("creates a fresh session without retrying an unrelated failed export, which d
   };
 
   await expect(
-    createSessionEntryWithTranscript(freshScope(), () => ({ ok: true, entry: freshEntry }), {
+    createSessionEntryWithTranscript(scope, () => ({ ok: true, entry }), {
       resolveOwnerAssignment: () => owner,
     }),
-  ).resolves.toEqual({ ok: true, entry: freshEntry, sessionFile: freshScope().sessionKey });
+  ).resolves.toEqual({ ok: true, entry, sessionFile: scope.sessionKey });
 
-  expect(loadSessionEntry(freshScope())).toMatchObject({ ...freshEntry, owner });
+  expect(loadSessionEntry(scope)).toMatchObject({ ...entry, owner });
   await expect(
-    loadTranscriptEvents({ ...freshScope(), sessionId: freshEntry.sessionId }),
-  ).resolves.toContainEqual(expect.objectContaining({ type: "session", id: freshEntry.sessionId }));
+    loadTranscriptEvents({ ...scope, sessionId: entry.sessionId }),
+  ).resolves.toContainEqual(expect.objectContaining({ type: "session", id: entry.sessionId }));
+  expect(readArchive()).toEqual(pendingArchive);
+  expect(fs.readFileSync(collisionPath, "utf8")).toBe("collision");
+
+  const reply = await initSessionState({
+    cfg: { session: { store: scope.storePath, reset: { mode: "idle", idleMinutes: 60 } } },
+    commandAuthorized: true,
+    ctx: finalizeInboundContext({ Body: "hello", SessionKey: scope.sessionKey }),
+  });
+  expect(reply).toMatchObject({ isNewSession: false, sessionId: entry.sessionId });
+  const continued = loadSessionEntry(scope);
+  expect(continued).toMatchObject({
+    sessionId: entry.sessionId,
+    lastInteractionAt: expect.any(Number),
+    owner,
+  });
   expect(readArchive()).toEqual(pendingArchive);
   expect(fs.readFileSync(collisionPath, "utf8")).toBe("collision");
 
@@ -126,8 +145,8 @@ it("creates a fresh session without retrying an unrelated failed export, which d
     published_at: expect.any(Number),
     last_publish_error: null,
   });
-  expect(readSessionArchiveContentSync(collisionPath)).toBe(`${JSON.stringify(archivedEvent)}\n`);
-  expect(loadSessionEntry(freshScope())).toMatchObject(freshEntry);
+  expect(readSessionArchiveText(collisionPath)).toBe(`${JSON.stringify(archivedEvent)}\n`);
+  expect(loadSessionEntry(scope)).toEqual(continued);
 });
 
 it.each(["canonical", "alias"] as const)(
@@ -222,9 +241,7 @@ it.each(["canonical", "alias"] as const)(
       });
       if (recovered) {
         expect(fs.readFileSync(collisionPath)).toEqual(Buffer.from(pendingArchive.archive_blob));
-        expect(readSessionArchiveContentSync(collisionPath)).toBe(
-          `${JSON.stringify(archivedEvent)}\n`,
-        );
+        expect(readSessionArchiveText(collisionPath)).toBe(`${JSON.stringify(archivedEvent)}\n`);
       } else {
         expect(fs.readFileSync(collisionPath, "utf8")).toBe("collision");
       }

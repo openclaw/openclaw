@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"id"}
+["channels.nostr.hideAdvanced","Hide advanced","Sembunyikan opsi lanjutan","2026-11-29T03:12:05.457Z"]
+["channels.nostr.importFromRelays","Import from relays","Impor dari relai","2026-11-29T03:12:05.457Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:12:05.457Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","Tidak dapat memastikan apakah OpenClaw telah mengimpor profil.","2026-11-29T03:12:05.457Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Terlalu banyak pembaruan profil. Tunggu satu menit sebelum mencoba lagi.","2026-11-29T03:12:05.457Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","Tidak dapat memastikan apakah OpenClaw telah menyimpan profil.","2026-11-29T03:12:05.457Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","Tidak dapat menyimpan profil. Periksa kolom profil.","2026-11-29T03:12:05.457Z"]
+["channels.nostr.publicKey","Public key","Kunci publik","2026-11-29T03:12:05.457Z"]
+["channels.nostr.saveAndPublish","Save and publish","Simpan dan publikasikan","2026-11-29T03:12:05.457Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Siapkan Nostr untuk menambahkan atau mengedit profil.","2026-11-15T22:13:42.534Z"]
+["channels.nostr.showAdvanced","Show advanced","Tampilkan opsi lanjutan","2026-11-29T03:12:05.457Z"]

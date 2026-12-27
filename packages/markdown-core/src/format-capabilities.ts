@@ -2,7 +2,6 @@ export type FormatConstruct = keyof typeof NATIVE_FORMAT_CONSTRUCTS;
 
 export type ConstructSupport = "native" | "fallback" | "strip";
 
-/** Static formatting capabilities declared by an outbound channel. */
 export type FormatCapabilityProfile = {
   mechanism: "markdown" | "html" | "ranges" | "blocks" | "plain";
   constructs: Record<FormatConstruct, ConstructSupport>;
@@ -44,7 +43,6 @@ type DefinedChunk<Chunk extends FormatCapabilityProfile["chunk"]> = Omit<
   "unit"
 > & { unit: Chunk["unit"] };
 
-/** Defines a channel profile with native support as the default for each construct. */
 function defineFormatProfile<
   const Mechanism extends FormatCapabilityProfile["mechanism"],
   const Overrides extends Partial<FormatCapabilityProfile["constructs"]> = object,
@@ -68,5 +66,4 @@ function defineFormatProfile<
   };
 }
 
-/** Runtime helpers for defining static channel formatting capabilities. */
 export const FormatCapabilityProfile = { define: defineFormatProfile };

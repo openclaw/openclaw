@@ -43,12 +43,6 @@ type CompletionGrantLineageParams = {
   >;
 };
 
-/**
- * Whether a completion grant's requester lineage still verifies. Grants without a
- * handoff carry no lineage and are always current. The child entry can be removed or
- * re-parented while a tool call awaits preparation, hooks or approvals, so the tool
- * list, the dispatch authorization and the tool's source-effect guard all ask this.
- */
 function isCompletionGrantLineageCurrent(params: CompletionGrantLineageParams): boolean {
   const { context } = params;
   return (
@@ -75,7 +69,6 @@ class CompletionLineageReadRequired extends Error {
   }
 }
 
-/** Register lineage predicates separately from the MCP grant's lifecycle assertion. */
 export function createCompletionGrantLineageAdmission(params: CompletionGrantLineageParams) {
   if (!params.context.trustedInternalHandoff) {
     return { isCurrent: () => true, admission: undefined };
@@ -288,7 +281,6 @@ export function createCompletionGrantLineageAdmission(params: CompletionGrantLin
   };
 }
 
-/** Rejects a tool list, built or cached, whose completion grant outlived its lineage. */
 export function assertCompletionGrantLineage(params: CompletionGrantLineageParams): void {
   if (!isCompletionGrantLineageCurrent(params)) {
     throw new Error("CLI completion tool grant no longer matches its requester policy");

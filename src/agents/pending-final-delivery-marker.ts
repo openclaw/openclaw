@@ -1,4 +1,3 @@
-/** Retains custody of already-produced final output until transport settlement. */
 import { randomUUID } from "node:crypto";
 import type { CommandOwnerAssertion } from "../auto-reply/command-owner-authority.js";
 import {
@@ -20,7 +19,7 @@ export type PendingFinalDeliverySource = Readonly<
 
 type PersistPendingFinalDeliveryMarkerParams = {
   admittedSource?: PendingFinalDeliverySource;
-  compactionTransitions?: readonly SessionAdmissionTransition[];
+  sourceRunId?: string;
   agentId: string;
   deliver: boolean;
   sessionStore?: Record<string, SessionEntry>;
@@ -61,7 +60,6 @@ export async function persistPendingFinalDeliveryMarker(
     params.sessionReboundDuringRun ||
     isSubagentSessionKey(params.sessionKey) ||
     !hasSendableFinalPayload ||
-    // Transport custody needs an exact delivery route.
     !params.deliveryContext
   ) {
     return {
@@ -74,26 +72,7 @@ export async function persistPendingFinalDeliveryMarker(
   params.assertCurrent?.();
   const sessionKey = resolveSqliteSessionKey(params.sessionKey, params.agentId);
   const now = Date.now();
-  let admitted = params.admittedSource;
-  for (const transition of params.compactionTransitions ?? []) {
-    if (
-      !admitted ||
-      transition.previous?.sessionId !== admitted.sessionId ||
-      transition.previous.lifecycleRevision !== admitted.lifecycleRevision
-    ) {
-      admitted = undefined;
-      break;
-    }
-    admitted = { ...admitted, ...transition.current };
-  }
-  if (params.admittedSource && !admitted) {
-    return {
-      sessionEntry: params.sessionEntry,
-      pendingFinalDeliveryMarkerPersisted: false,
-      hasSendableFinalPayload,
-    };
-  }
-  const expected = admitted ?? entry;
+  const expected = params.admittedSource ?? entry;
   const intentId = randomUUID();
   const deliveryId = randomUUID();
   const persisted = await applySessionEntryReplacements<SessionEntry | undefined>({
@@ -116,6 +95,7 @@ export async function persistPendingFinalDeliveryMarker(
         ...current,
         pendingFinalDelivery: {
           kind: "transport-only",
+          ...(params.sourceRunId ? { sourceRunId: params.sourceRunId } : {}),
           intentId,
           deliveries: [{ id: deliveryId, state: "prepared" as const }],
           createdAt: now,
@@ -157,7 +137,6 @@ export async function persistPendingFinalDeliveryMarker(
   };
 }
 
-/** Keep only this captured intent's completion locator in step with a host commit. */
 export function advancePendingFinalDeliveryCompletion(params: {
   payloads: ReplyPayload[];
   intentId?: string;

@@ -7,16 +7,19 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareStartupClientCredentials } from "../commands/startup-client-credentials.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { runClientCredentialOperationAsync } from "./client-credential-async.js";
 import { requestClientCredentialsFromApp } from "./client-credential-ipc.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
+  ClientCredentialBusyError,
   runClientCredentialOperation,
   type ClientCredentialOperation,
 } from "./client-credential-store.js";
@@ -25,7 +28,8 @@ import {
   storedDeviceIdentityToRow,
 } from "./device-identity-material.js";
 import type { ExecApprovalsSnapshot } from "./exec-approvals-core.js";
-import { attachExecApprovalsSocket } from "./exec-approvals-socket.js";
+import { attachExecApprovalsSocket, ensureExecApprovalsSocket } from "./exec-approvals-socket.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import * as workerCpu from "./worker-cpu.js";
 
@@ -143,6 +147,50 @@ it("serializes first creation, preserves the winner and cancels queued writes wi
   expect(fs.existsSync(path.join(root, "state"))).toBe(false);
 });
 
+it("reads the committed CLI identity and token while another connection holds the write lock", async () => {
+  const { env } = fixture();
+  const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+  runClientCredentialOperation(env, { kind: "identity.create", identity });
+  const { key, token } = replaceToken(identity.device_id, "committed-token");
+  runClientCredentialOperation(env, { kind: "token.replace", key, token });
+
+  using writer = openNodeSqliteDatabase(resolveClientCredentialStorePath(env));
+  writer.exec("BEGIN IMMEDIATE; UPDATE device_auth_tokens SET token = 'uncommitted-token'");
+
+  await expect(runClientCredentialOperationAsync(env, identityRead)).resolves.toEqual({
+    kind: "identity",
+    identity,
+  });
+  await expect(
+    runClientCredentialOperationAsync(env, { kind: "token.read", key }),
+  ).resolves.toEqual({
+    kind: "token",
+    token,
+  });
+});
+
+it.skipIf(process.platform === "win32")(
+  "recovers a hot rollback journal before returning the committed CLI token",
+  async () => {
+    const { env } = fixture();
+    const { key, token } = replaceToken("fixture-device", "committed-token");
+    runClientCredentialOperation(env, { kind: "token.replace", key, token });
+    const pathname = resolveClientCredentialStorePath(env);
+    createHotSqliteRollbackJournal({
+      path: pathname,
+      mutationSql: "UPDATE device_auth_tokens SET token = 'uncommitted-token'",
+    });
+
+    await expect(
+      runClientCredentialOperationAsync(env, { kind: "token.read", key }),
+    ).resolves.toEqual({
+      kind: "token",
+      token,
+    });
+    expect(fs.existsSync(`${pathname}-journal`)).toBe(false);
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "keeps credential authority bound to the current root alias",
   async () => {
@@ -188,6 +236,37 @@ it("waits for a short-lived offline owner when no app endpoint exists", async ()
     clearTimeout(timer);
     await (released ?? releaseStore(child));
   }
+});
+
+it("classifies startup preparation contention as a typed busy error", async () => {
+  const { env } = fixture();
+  const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+  await runClientCredentialOperationAsync(env, { kind: "identity.create", identity });
+  const child = await holdStore(env);
+  try {
+    const preparation = prepareStartupClientCredentials({ env });
+    await expect(preparation).rejects.toBeInstanceOf(ClientCredentialBusyError);
+    await expect(preparation).rejects.toMatchObject({
+      name: "ClientCredentialBusyError",
+      message: "Client credentials are busy; retry after the current owner finishes.",
+    });
+  } finally {
+    await releaseStore(child);
+  }
+}, 15_000);
+
+it("stores the default approval socket under an environment-only profile root", async () => {
+  const home = dirs.make("cc-profile-");
+  const root = path.join(home, ".openclaw-work");
+  fs.mkdirSync(root, { mode: 0o700 });
+  const env = { HOME: home, USERPROFILE: home, OPENCLAW_PROFILE: "work" };
+
+  await ensureExecApprovalsSocket(env);
+
+  expect(runClientCredentialOperation(env, { kind: "socket.read" })).toMatchObject({
+    kind: "socket",
+    socket: { socket_path: path.join(root, "exec-approvals.sock") },
+  });
 });
 
 mac("routes approval socket ensure through the captured named-profile app", async () => {
@@ -286,7 +365,6 @@ mac(
 
 mac.each([
   { code: "credential_root_unowned", message: "synthetic refusal", fallback: true },
-  // Released apps without the credential route refuse it before dispatch.
   { code: "invalid_request", message: "Unknown control operation.", fallback: true },
   { code: "invalid_request", message: "synthetic refusal", fallback: false },
 ])(
@@ -315,6 +393,61 @@ mac.each([
   },
 );
 
+it.each(["Work", "gateway"])(
+  "starts from the local store when macOS profile %s has no app endpoint",
+  async (profile) => {
+    const home = dirs.make("cc-profile-");
+    const env = { HOME: home, USERPROFILE: home, OPENCLAW_PROFILE: profile };
+    const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+    runClientCredentialOperation(env, { kind: "identity.create", identity });
+    await withMockedPlatform("darwin", async () => {
+      await prepareStartupClientCredentials({ env });
+      await expect(runClientCredentialOperationAsync(env, identityRead)).resolves.toEqual({
+        kind: "identity",
+        identity,
+      });
+    });
+  },
+);
+
+it("refuses to look for a macOS app under a profile name the CLI rejects", async () => {
+  const { env } = fixture();
+  await withMockedPlatform("darwin", () =>
+    expect(
+      requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "../work" }, identityRead),
+    ).rejects.toThrow("require a valid"),
+  );
+});
+
+it.each(["mac", "node"])("works without a macOS app for profile %s", async (profile) => {
+  const { env } = fixture();
+  await withMockedPlatform("darwin", () =>
+    expect(
+      requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: profile }, identityRead),
+    ).resolves.toBeUndefined(),
+  );
+});
+
+mac("asks the app that owns the same folder under a lowercase name", async ({ skip }) => {
+  const { root, env } = fixture();
+  const requests: string[] = [];
+  await using _ = await listenApp(
+    root,
+    (request, socket) => {
+      requests.push(request.operation);
+      socket.end(
+        `${JSON.stringify({ ok: false, error: { code: "busy", message: "synthetic owner" } })}\n`,
+      );
+    },
+    "work",
+  );
+  skip(!fs.existsSync(path.join(root, ".openclaw-Work")), "requires a case-insensitive disk");
+  await expect(
+    requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "Work" }, identityRead),
+  ).rejects.toThrow("synthetic owner");
+  expect(requests).toEqual(["client.credentials"]);
+});
+
 mac("rejects unsafe app credentials before dispatch", async () => {
   const { root, env } = fixture();
   const directory = path.join(root, ".openclaw");
@@ -330,6 +463,7 @@ it("retires the idle credential worker under pressure and preserves identity aft
 }) => {
   await drainGlobalSingletonLifecycleState();
   const created = vi.spyOn(workerCpu, "createCpuTrackedWorker");
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const entry = String(resolveRuntimeProcessEntrypointUrl("clientCredentials"));
   const observedWorkers = () =>
     created.mock.calls.flatMap(([url], index) => {
@@ -352,6 +486,7 @@ it("retires the idle credential worker under pressure and preserves identity aft
       throw new Error("Expected the real credential worker");
     }
     const exited = once(worker, "exit");
+    clock.mockReturnValue(1_000);
     channel("openclaw.memory.critical").publish(undefined);
     await withinTest(exited, signal);
     expect(worker.threadId).toBe(-1);
@@ -363,6 +498,7 @@ it("retires the idle credential worker under pressure and preserves identity aft
     expect(observedWorkers()[1]).not.toBe(worker);
   } finally {
     await drainGlobalSingletonLifecycleState();
+    clock.mockRestore();
     created.mockRestore();
   }
 });

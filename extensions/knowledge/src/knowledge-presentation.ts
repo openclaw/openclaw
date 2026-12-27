@@ -1,13 +1,8 @@
 import type { ControlUiAgent } from "openclaw/plugin-sdk/control-ui";
+import { t } from "./i18n/index.js";
 import { IDENTITY_KEY } from "./merge.js";
 import type { Envelope } from "./model.js";
 import { icon } from "./ui-icons.js";
-/**
- * Aliases worth showing as other names. Lookup still uses every alias; this hides
- * account keys such as `discord:123`, titles of pages merged into this one, and
- * disambiguating labels like "Jacob (standup participant)" whose base name is
- * already the title or another shown alias.
- */
 export function displayAliases(
   title: string,
   aliases: readonly string[],
@@ -16,7 +11,6 @@ export function displayAliases(
   const key = (name: string) => name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
   const merged = new Set(mergedTitles.map(key));
   const hidden = (alias: string) => IDENTITY_KEY.test(alias.trim()) || merged.has(key(alias));
-  // Unlabelled names are the bases a labelled variant is checked against.
   const known = new Set(
     [title, ...aliases.filter((alias) => !hidden(alias) && !/\s\(.+\)$/u.test(alias.trim()))].map(
       key,
@@ -43,13 +37,11 @@ export function confidenceView(
 ) {
   const node = document.createElement("span");
   node.className = "knowledge-confidence";
-  // Compact rows omit an unrecorded level: most records lack one, so repeating
-  // "not recorded" on every row adds noise. Evidence captions still state it.
   if (!confidence) {
     if (compact) {
       node.hidden = true;
     } else {
-      node.append(icon("circleQuestionMark", 12), "Attribution confidence not recorded");
+      node.append(icon("circleQuestionMark", 12), t("knowledge.presentation.confidenceUnknown"));
     }
     return node;
   }
@@ -64,7 +56,7 @@ export function confidenceView(
   }
   node.append(
     bars,
-    `${confidence.level[0]!.toUpperCase()}${confidence.level.slice(1)}${compact ? "" : " attribution confidence"}`,
+    t(`knowledge.presentation.${compact ? "confidenceShort" : "confidence"}.${confidence.level}`),
   );
   return node;
 }
@@ -72,7 +64,7 @@ export function identityTag(status?: string) {
   const node = document.createElement("span");
   node.className = "knowledge-identity-tag";
   if (status === "partial") {
-    node.append(icon("shieldQuestion", 12), "Identity unresolved");
+    node.append(icon("shieldQuestion", 12), t("knowledge.presentation.identityUnresolved"));
   } else {
     node.hidden = true;
   }
@@ -80,14 +72,14 @@ export function identityTag(status?: string) {
 }
 export function assertionOrigin(value?: string, attribution?: string, agentName?: string) {
   return value === "source"
-    ? "From source"
+    ? t("knowledge.presentation.fromSource")
     : value === "user_belief"
       ? attribution
-        ? `Statement by ${attribution}`
-        : "Statement by an unidentified user"
+        ? t("knowledge.presentation.statementBy", { name: attribution })
+        : t("knowledge.presentation.statementUnknown")
       : value === "agent_inference"
         ? agentName
-          ? `${agentName} inferred`
-          : "Agent inference"
-        : "Origin not recorded";
+          ? t("knowledge.presentation.inferredBy", { agent: agentName })
+          : t("knowledge.presentation.agentInference")
+        : t("knowledge.presentation.originUnknown");
 }

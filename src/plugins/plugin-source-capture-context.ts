@@ -11,12 +11,16 @@ import {
 } from "./plugin-instance-invocation.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 
+export const pluginSourceCaptureDirectory = new AsyncLocalStorage<{
+  directory: string;
+  managedRoot?: string;
+}>();
+
 export const pluginSourceCaptureOwnedRoots = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSourceCaptureOwnedRoots"),
   () => new Set<string>(),
 );
 
-/** Snapshot builders share capture custody until their stage is retired or renamed. */
 export function retainPluginSourceCaptureRoot(directory: string): () => void {
   const root = fs.realpathSync(directory);
   if (pluginSourceCaptureOwnedRoots.has(root)) {
@@ -47,7 +51,6 @@ export function resolvePluginSourceCaptureStorage(
   });
 }
 
-/** Capture storage outlives an inspection's private database and never redirects its writers. */
 export function withPluginSourceCaptureStorage<T>(
   storage: PluginSourceCaptureStorage,
   run: () => T,
@@ -68,7 +71,6 @@ export function withPluginSourceCaptureStorage<T>(
   );
 }
 
-/** Executable CLI ownership follows profile selection to each acquired capture root. */
 export const pluginSourceCaptureMaintenance = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSourceCaptureMaintenance"),
   () =>

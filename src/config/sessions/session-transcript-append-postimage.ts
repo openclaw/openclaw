@@ -8,7 +8,6 @@ export type TranscriptAppendPostimage = {
   anchor: TranscriptEntryAnchor;
 };
 
-// Receipts follow the local result object without expanding released return shapes or crossing IPC.
 const postimages = new WeakMap<object, TranscriptAppendPostimage>();
 
 export function retainTranscriptAppendPostimage<T extends object>(

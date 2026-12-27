@@ -1,19 +1,129 @@
-/**
- * Private temporary file helper for tool output spillover.
- *
- * Creates owner-only log files without reusing predictable names.
- */
-import { randomBytes } from "node:crypto";
-import { open } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { lstat, mkdir, open, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { finished } from "node:stream/promises";
+import { resolveStateDir } from "../../../config/state-dir.js";
+import { hasErrnoCode } from "../../../infra/errno.js";
+import { LOOSE_EXEC_OUTPUT, OUTPUT_FOLDER } from "../../../shared/saved-output-expiry.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
+
+export type SpillOwner = { agentId: string; sessionId: string };
+
+const durableLogRoot = () => join(resolveStateDir(), "processes");
+
+export const spillRootName = () =>
+  `openclaw-tool-output${typeof process.getuid === "function" ? `-${process.getuid()}` : ""}`;
+
+export const spillFolderName = (owner: SpillOwner) =>
+  createHash("sha256")
+    .update(JSON.stringify([owner.agentId, owner.sessionId]))
+    .digest("hex")
+    .slice(0, 32);
+
+function resolveSpillDir(owner: SpillOwner, parent?: string): string {
+  return join(parent ?? join(tmpdir(), spillRootName()), spillFolderName(owner));
+}
+
+async function assertPrivateDir(path: string): Promise<void> {
+  const stat = await lstat(path);
+  if (
+    !stat.isDirectory() ||
+    (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
+    (typeof process.getuid === "function" && stat.uid !== process.getuid())
+  ) {
+    throw new Error("Private output directory is not owner-only");
+  }
+}
+
+async function ensurePrivateDir(dir: string): Promise<string> {
+  for (const path of [dirname(dir), dir]) {
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    await assertPrivateDir(path);
+  }
+  return dir;
+}
+
+export async function ensureDurableLogDir(owner?: SpillOwner): Promise<string> {
+  const root = durableLogRoot();
+  if (owner) {
+    return ensurePrivateDir(resolveSpillDir(owner, root));
+  }
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
+export function savedOutputExpiredMessage(file: string): string | undefined {
+  const dir = dirname(file);
+  const name = basename(file);
+  const expires =
+    dir === tmpdir()
+      ? LOOSE_EXEC_OUTPUT.test(name)
+      : dirname(dir) === join(tmpdir(), spillRootName()) &&
+        OUTPUT_FOLDER.test(basename(dir)) &&
+        /^[a-z-]+-[0-9a-f]{16}\.log$/.test(name);
+  return expires
+    ? `Saved output expired or missing: ${file}. OpenClaw removes saved output after 30 days without activity in the chat, so it has most likely expired. If you still need it and the step that produced it is safe to repeat, run that step again.`
+    : undefined;
+}
+
+export async function readOwnSpillExpiry(
+  owner: SpillOwner,
+  filePath: string,
+): Promise<string | undefined> {
+  if (dirname(filePath) !== resolveSpillDir(owner)) {
+    return undefined;
+  }
+  return lstat(filePath).then(
+    () => undefined,
+    (error: unknown) =>
+      hasErrnoCode(error, "ENOENT") ? savedOutputExpiredMessage(filePath) : undefined,
+  );
+}
+
+export async function removeSpillFiles(owner: SpillOwner): Promise<void> {
+  const dir = resolveSpillDir(owner);
+  try {
+    await assertPrivateDir(dirname(dir));
+  } catch {
+    return;
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+export async function resolveOwnSpillFile(
+  owner: SpillOwner,
+  filePath: string,
+): Promise<string | undefined> {
+  try {
+    const resolved = await realpath(filePath);
+    const dir = dirname(resolved);
+    const durable = basename(dirname(dir)) === "processes" && resolved.endsWith(".log");
+    const spillDir = resolveSpillDir(owner, durable ? durableLogRoot() : undefined);
+    if (basename(dir) !== basename(spillDir)) {
+      return undefined;
+    }
+    await assertPrivateDir(dirname(spillDir));
+    await assertPrivateDir(spillDir);
+    if (dir !== (await realpath(spillDir))) {
+      return undefined;
+    }
+    const stat = await lstat(resolved);
+    return stat.isFile() && (typeof process.getuid !== "function" || stat.uid === process.getuid())
+      ? resolved
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type PrivateTempFileOptions = {
   sandbox?: { root?: string; bridge?: SandboxFsBridge };
   assertCurrent?: () => void;
   signal?: AbortSignal;
+  owner?: SpillOwner;
 };
 
 export async function writePrivateTempFile(
@@ -38,14 +148,14 @@ export async function writePrivateTempFile(
       assertCurrent: () => options.assertCurrent?.(),
     });
   }
-  const { capturePathRemovalGuard, removePathWithinRoot } =
+  const { capturePathRemovalGuardAsync, removePathWithinRoot } =
     await import("../../../infra/fs-safe-remove.js");
-  const filePath = createPrivateTempFilePath(prefix);
-  const assertRoot = capturePathRemovalGuard(tmpdir());
+  const dir = options?.owner ? await ensurePrivateDir(resolveSpillDir(options.owner)) : tmpdir();
+  const filePath = createPrivateTempFilePath(dir, prefix);
+  const assertRoot = await capturePathRemovalGuardAsync(dir);
   if (!assertRoot) {
     throw new Error("Private output directory is unavailable");
   }
-  // An unsuccessful exclusive open never grants custody of an existing path.
   const file = await open(filePath, "wx", 0o600);
   let assertFile: (() => void) | undefined;
   const cleanup = async () => {
@@ -53,7 +163,7 @@ export async function writePrivateTempFile(
       return;
     }
     await removePathWithinRoot({
-      rootDir: tmpdir(),
+      rootDir: dir,
       relativePath: basename(filePath),
       assertBeforeMutation: () => {
         assertRoot();
@@ -62,14 +172,13 @@ export async function writePrivateTempFile(
     });
   };
   try {
-    assertFile = capturePathRemovalGuard(filePath);
+    assertFile = await capturePathRemovalGuardAsync(filePath);
     if (!assertFile) {
       throw new Error("Private output disappeared during creation");
     }
     await file.writeFile(content);
     await file.close();
   } catch (error) {
-    // Preserve the operation's error even if best-effort removal also fails.
     await file.close().catch(() => undefined);
     await cleanup().catch(() => undefined);
     throw error;
@@ -78,7 +187,67 @@ export async function writePrivateTempFile(
   return filePath;
 }
 
-function createPrivateTempFilePath(prefix: string): string {
+export type PrivateTempFileStream = {
+  readonly path: string;
+  readonly bytes: number;
+  readonly limitReached: boolean;
+  write: (text: string) => void;
+  close: () => Promise<boolean>;
+  remove: () => Promise<void>;
+};
+
+export async function openPrivateTempFileStream(
+  prefix: string,
+  maxBytes: number,
+  options?: { owner?: SpillOwner },
+): Promise<PrivateTempFileStream> {
+  let dir = tmpdir();
+  if (options?.owner) {
+    try {
+      dir = await ensurePrivateDir(resolveSpillDir(options.owner));
+    } catch {}
+  }
+  const path = createPrivateTempFilePath(dir, prefix);
+  const stream = createWriteStream(path, { flags: "wx", mode: 0o600 });
+  const done = finished(stream).then(
+    () => true,
+    () => false,
+  );
+  let bytes = 0;
+  let limitReached = false;
+  return {
+    path,
+    get bytes() {
+      return bytes;
+    },
+    get limitReached() {
+      return limitReached;
+    },
+    write(text) {
+      if (limitReached || stream.writableEnded || stream.destroyed) {
+        return;
+      }
+      let data = Buffer.from(text);
+      if (bytes + data.length > maxBytes) {
+        data = data.subarray(0, maxBytes - bytes);
+        limitReached = true;
+      }
+      bytes += data.length;
+      stream.write(data);
+    },
+    close() {
+      stream.end();
+      return done;
+    },
+    async remove() {
+      stream.end();
+      await done;
+      await unlink(path).catch(() => undefined);
+    },
+  };
+}
+
+function createPrivateTempFilePath(dir: string, prefix: string): string {
   const id = randomBytes(8).toString("hex");
-  return join(tmpdir(), `${prefix}-${id}.log`);
+  return join(dir, `${prefix}-${id}.log`);
 }

@@ -1,5 +1,5 @@
 import { insert, render, spread } from "@solidjs/web";
-import { createRoot, createSignal, onCleanup } from "solid-js";
+import { createRoot, createSignal, onCleanup, onSettled } from "solid-js";
 import { applicationContext, type ApplicationContext } from "../app/context.ts";
 import { registerRouteElement } from "../app/route-elements.ts";
 import { shellLayoutOwnerForHost } from "../app/shell-layout-owner.ts";
@@ -24,7 +24,6 @@ type ComponentProps<Props, Methods> = Partial<Props> &
     children?: JSX.Element;
   };
 
-/** One native custom-element host for imperative and Solid callers. */
 export function defineSolidBridge<Props extends object, Methods extends object = object>(
   tag: string,
   content: (
@@ -36,6 +35,9 @@ export function defineSolidBridge<Props extends object, Methods extends object =
     connected?: (host: SolidBridgeElement<Props, Methods>) => void;
     disconnected?: (host: SolidBridgeElement<Props, Methods>) => void;
     propertyChanged?: (host: SolidBridgeElement<Props, Methods>, key: keyof Props) => void;
+    updateComplete?: (
+      host: SolidBridgeElement<Props, Methods>,
+    ) => Promise<boolean> | boolean | undefined;
     methods?: {
       [Key in keyof Methods]: Methods[Key] extends (...args: infer Args) => infer Result
         ? (host: SolidBridgeElement<Props, Methods>, ...args: Args) => Result
@@ -92,14 +94,18 @@ export function defineSolidBridge<Props extends object, Methods extends object =
         Object.defineProperty(this, key, {
           configurable: true,
           get: () => this.#values.get(key),
-          set: (value: unknown) => this.#write(key, value),
+          set: (value: unknown) => {
+            this.#write(key, value);
+          },
         });
       }
       this.#host = Object.assign(this, defaults, methods);
     }
 
     get updateComplete(): Promise<boolean> {
-      return this.#pending ?? Promise.resolve(true);
+      const mounted = this.#pending ?? Promise.resolve(true);
+      const complete = spec.updateComplete;
+      return complete ? mounted.then(() => complete(this.#host) ?? true) : mounted;
     }
 
     #write(key: string, value: unknown) {
@@ -148,7 +154,6 @@ export function defineSolidBridge<Props extends object, Methods extends object =
     }
 
     connectedMoveCallback() {
-      // Atomic parking keeps the existing provider and owned child tree.
       this.#registerRouteElement();
     }
 
@@ -198,7 +203,6 @@ export function defineSolidBridge<Props extends object, Methods extends object =
       this.#unregisterRouteElement = undefined;
       spec.disconnected?.(this.#host);
       if (!this.#solidOwned) {
-        // Reparenting within a turn keeps the root (and the live sidebar) intact.
         queueMicrotask(() => {
           if (!this.isConnected) {
             this.#disposeRoot();
@@ -233,16 +237,13 @@ export function defineSolidBridge<Props extends object, Methods extends object =
         } else {
           this.append(...this.#content.childNodes);
         }
-        // Adopt passthrough children in place so lazy upgrade keeps focus and hover intent.
         source = [...this.childNodes];
       }
       this.#mountedApplication = this.#application;
       const layout = !this.#solidOwned ? shellLayoutOwnerForHost(this) : undefined;
       const view = () => {
-        // Spreading defaults can let V8 retain old view getters through shared descriptors.
         const props: Record<string, unknown> = {};
         for (const [key] of properties) {
-          // Wrap callable values so Solid treats callbacks as data, not computations.
           const [value, setValue] = createSignal(
             { value: this.#values.get(key) },
             { ownedWrite: true, equals: (left, right) => Object.is(left.value, right.value) },
@@ -272,7 +273,6 @@ export function defineSolidBridge<Props extends object, Methods extends object =
           this,
         );
       };
-      // A nested top-level render would flush child effects under the parent's render owner.
       this.#dispose = this.#solidOwned
         ? createRoot((dispose) => {
             insert(this, view());
@@ -287,7 +287,6 @@ export function defineSolidBridge<Props extends object, Methods extends object =
       this.#unsubscribe = undefined;
       const outlet = this.#start?.parentNode;
       if (this.#content && outlet && outlet !== this.#content) {
-        // Caller-owned nodes may be appended to the outlet after mounting.
         this.#content.append(...outlet.childNodes);
       }
       this.#dispose?.();
@@ -302,7 +301,6 @@ export function defineSolidBridge<Props extends object, Methods extends object =
     static render(props: ComponentProps<Props, Methods>): JSX.Element {
       const host = new BridgeElement();
       host.#solidOwned = true;
-      // The renderer owns property binding timing, including the first mount.
       spread(
         host,
         () => {
@@ -323,6 +321,7 @@ export function defineSolidBridge<Props extends object, Methods extends object =
         true,
       );
       host.#mount(() => props.children);
+      onSettled(() => () => host.#disposeRoot());
       onCleanup(() => host.#disposeRoot());
       return host;
     }

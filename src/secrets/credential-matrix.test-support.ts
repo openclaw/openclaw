@@ -1,4 +1,3 @@
-/** Test support for the documented matrix of user-supplied fields that accept SecretRefs. */
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { buildSecretTargetRegistryFromPlugins } from "./target-registry-data.js";
 import { unsupportedSecretRefSurfacePolicy } from "./unsupported-surface-policy.js";
@@ -14,7 +13,7 @@ type CredentialMatrixEntry = {
   notes?: string;
 };
 
-export type SecretRefCredentialMatrixDocument = {
+type SecretRefCredentialMatrixDocument = {
   version: 1;
   matrixId: "strictly-user-supplied-credentials";
   pathSyntax: 'Dot path with "*" for map keys and "[]" for arrays.';
@@ -23,7 +22,6 @@ export type SecretRefCredentialMatrixDocument = {
   entries: CredentialMatrixEntry[];
 };
 
-/** Builds the public SecretRef credential matrix from the source target registry. */
 export function buildSecretRefCredentialMatrix(): SecretRefCredentialMatrixDocument {
   const { plugins } = resolvePluginMetadataSnapshot({
     env: {

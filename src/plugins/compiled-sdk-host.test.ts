@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createCompiledSdkHost } from "./compiled-sdk-host.test-support.js";
+import { prepareCompiledSdkHost } from "./compiled-sdk-host.test-support.js";
 import { writeArtifacts as writeTree } from "./public-surface.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -63,7 +63,7 @@ module.exports = {
   });
   const createHost = (first: string, ...rest: string[]) =>
     expectDefined(
-      createCompiledSdkHost([entrypoint(first), ...rest.map(entrypoint)], (prefix) =>
+      prepareCompiledSdkHost([entrypoint(first), ...rest.map(entrypoint)])((prefix) =>
         tempDirs.make(prefix),
       ),
       "compiled SDK host",
@@ -74,7 +74,6 @@ module.exports = {
   expect(require(path.join(narrowHost, "dist/plugin-sdk/second.js"))).toMatchObject({ value: 2 });
   expect(fs.existsSync(path.join(host, "dist/unrelated.js"))).toBe(false);
   expect(fs.existsSync(path.join(host, "dist/absent.js"))).toBe(false);
-  // A host retains its own native files and package identity, not aliases into the source tree.
   fs.writeFileSync(path.join(sourceRoot, "dist/shared.js"), "export const value = 99;");
   const first = require(path.join(host, "dist/plugin-sdk/first.js")) as {
     result: number;

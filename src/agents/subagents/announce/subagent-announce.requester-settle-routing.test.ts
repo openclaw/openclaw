@@ -144,15 +144,10 @@ describe("requester settle routing and session authority", () => {
             resolveGatewayContext: () => context,
           }),
       );
-      const unbound = mode !== "current";
-      expect(client.connect.scopes).toEqual(unbound ? [] : ["operator.sessions.write"]);
+      expect(client.connect.scopes).toEqual(["operator.sessions.write"]);
       const registry = context.getGatewayMethodRegistry!();
       const authorization = authorizeGatewayMethod("agent", client, request, registry, context);
-      if (unbound) {
-        expect(authorization.error).toMatchObject({ message: "missing scope: operator.write" });
-      } else {
-        expect(authorization).toEqual({ error: null, sessionScope: "operator.sessions.write" });
-      }
+      expect(authorization).toEqual({ error: null, sessionScope: "operator.sessions.write" });
       expect(
         authorizeGatewayMethod("agent", client, { ...request }, registry, context).error,
       ).toMatchObject({

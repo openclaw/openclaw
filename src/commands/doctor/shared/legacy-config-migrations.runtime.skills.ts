@@ -12,14 +12,13 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS: LegacyConfigMigrationSpec[
       {
         path: ["plugins"],
         message:
-          'skill-workshop plugin policy written while Skill Workshop was built in is ignored. Run "openclaw doctor --fix".',
+          'Plugin policy written while Skill Workshop was built in needs migration so Skill Workshop keeps running. Run "openclaw doctor --fix".',
         match: (_value, root) =>
           materializeSkillWorkshopPlugin(structuredClone(root)).changes.length > 0,
       },
     ],
     apply: (raw, changes) => {
       const migrated = materializeSkillWorkshopPlugin(raw);
-      // Marker-only conversion is stamped by the config writer, not an unrelated Doctor repair.
       if (migrated.changes.length === 0) {
         return;
       }
@@ -43,7 +42,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS: LegacyConfigMigrationSpec[
         return;
       }
       if (autonomous.mode === undefined) {
-        // enabled: true meant background reviews that propose changes for review.
         const mode = autonomous.enabled === false ? "off" : "propose";
         autonomous.mode = mode;
         changes.push(`Mapped skills.workshop.autonomous.enabled to mode: "${mode}".`);
@@ -87,7 +85,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS: LegacyConfigMigrationSpec[
     },
   },
   {
-    // Last: the rules above canonicalize older shapes before the settings move.
     id: "skills.workshop->plugins.entries.skill-workshop.config",
     legacyRules: [
       {

@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { deserialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi } from "vitest";
@@ -5,7 +6,6 @@ import { observeHostDataSql } from "../../test/helpers/sqlite-statement-executio
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as workerCpu from "./worker-cpu.js";
 
-/** Fault only the real import for this exact source; preserve admission messages and SQL. */
 export function observeLegacyMcpOAuthImport(
   sourceKey: string,
   mode: "observe" | "publication-error" | "result-delivery-error" | "native-exit",
@@ -49,15 +49,15 @@ export function observeLegacyMcpOAuthImport(
   const created = vi
     .spyOn(workerCpu, "createCpuTrackedWorker")
     .mockImplementation((filename, options) => {
+      let workerEntry = filename;
       let workerOptions = options;
       if (mode !== "observe") {
+        const operationUrl =
+          typeof filename === "string" ? pathToFileURL(filename).href : filename.href;
+        const source = `${preload}\nawait import(${JSON.stringify(operationUrl)});`;
+        workerEntry = new URL(`data:text/javascript,${encodeURIComponent(source)}`);
         workerOptions = {
           ...options,
-          execArgv: [
-            ...(options?.execArgv ?? []),
-            "--import",
-            `data:text/javascript,${encodeURIComponent(preload)}`,
-          ],
           workerData: {
             ...options?.workerData,
             mcpMigrationSourceKey: sourceKey,
@@ -66,7 +66,7 @@ export function observeLegacyMcpOAuthImport(
           },
         };
       }
-      const worker = create(filename, workerOptions);
+      const worker = create(workerEntry, workerOptions);
       const post = worker.postMessage.bind(worker);
       const posted = vi.spyOn(worker, "postMessage").mockImplementation((...args) => {
         const message: unknown = args[0];
@@ -108,7 +108,6 @@ export function observeLegacyMcpOAuthImport(
   };
 }
 
-/** Calibrate separately, then measure the entire migration with its target database still cold. */
 export async function measureMcpMigrationHostSql<T>(run: () => Promise<T>) {
   const { DatabaseSync } = requireNodeSqlite();
   const calibration = new DatabaseSync(":memory:");

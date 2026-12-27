@@ -1,6 +1,7 @@
 import type { NativeBrowserTab } from "../../app/native-browser-bridge.ts";
 import { resizeBrowserViewport, type BrowserRequestClient } from "./browser-client.ts";
 import type { BrowserPanelOperations } from "./browser-panel-operation-ownership.ts";
+import type { BrowserPanelStream } from "./browser-panel-stream.ts";
 import type { BrowserPanelView } from "./browser-panel-surface.ts";
 
 interface BrowserPanelViewportHost {
@@ -10,14 +11,18 @@ interface BrowserPanelViewportHost {
   readonly canAutoResizeViewport: boolean;
   readonly view: BrowserPanelView | null;
   readonly operations: Pick<BrowserPanelOperations, "captureClient">;
-  runAction(action: (client: BrowserRequestClient) => Promise<void>): Promise<boolean>;
+  readonly stream: Pick<BrowserPanelStream, "resize">;
+  runAction(
+    action: (client: BrowserRequestClient) => Promise<void>,
+    refreshView?: boolean,
+    options?: { passive?: boolean },
+  ): Promise<boolean>;
 }
 
 const VIEWPORT_RESIZE_DELAY_MS = 300;
 const MIN_VIEWPORT_DIMENSION = 100;
 const MAX_VIEWPORT_DIMENSION = 8192;
 
-/** Synchronous resize admission and acknowledgment; rendering does not own in-flight requests. */
 export class BrowserPanelViewportOwner {
   observedViewportSize: { width: number; height: number } | null = null;
   private lastResize: {
@@ -51,7 +56,6 @@ export class BrowserPanelViewportOwner {
     ) {
       request.acknowledged = true;
     }
-    // Repainting frames join the pending reconciliation without postponing it.
     this.schedule();
   }
 
@@ -108,7 +112,6 @@ export class BrowserPanelViewportOwner {
         return;
       }
       const previous = this.lastResize;
-      // Suppress an unchanged refusal, not a later resize by another browser user.
       if (
         previous?.targetId === targetId &&
         !previous.acknowledged &&
@@ -128,10 +131,14 @@ export class BrowserPanelViewportOwner {
         acknowledged: false,
       };
       this.lastResize = request;
-      // Invalidation retires observations, but an issued resize still has to settle.
       this.resizing = true;
       void this.controller
-        .runAction((client) => resizeBrowserViewport(client, request))
+        .runAction((client) => resizeBrowserViewport(client, request), true, { passive: true })
+        .then((current) => {
+          if (current) {
+            this.controller.stream.resize(true);
+          }
+        })
         .finally(() => {
           this.resizing = false;
           this.schedule();

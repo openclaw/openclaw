@@ -1,20 +1,12 @@
-// Owner-key spec section 11 acceptance tests: what this package proves at the protocol
-// level, and the end-to-end tests the integration worker must add (by these exact names).
-
-/** Component that owns an integration test. */
 export type AcceptanceOwner = "loader" | "gateway" | "tunnel-child" | "discovery" | "control-ui";
 
-/** One spec section 11 acceptance test. */
 export type AcceptanceCase = {
   id: number;
   title: string;
-  /** Protocol-level coverage in src/acceptance/*.test.ts (empty when only the full system can show it). */
   protocol: boolean;
-  /** Tests that need the full system, with the component that owns them. */
   integration: { name: string; owner: AcceptanceOwner; asserts: string }[];
 };
 
-/** The twelve acceptance tests of owner-key spec v0.2 section 11. */
 export const SPEC_11_ACCEPTANCE: readonly AcceptanceCase[] = [
   {
     id: 1,
@@ -121,7 +113,7 @@ export const SPEC_11_ACCEPTANCE: readonly AcceptanceCase[] = [
   },
   {
     id: 9,
-    title: "a claw's root never changes: no statement or descriptor replaces the pinned root",
+    title: "only an owner reset vouched for by K_gw replaces a claw's root, and no pin moves to it",
     protocol: true,
     integration: [
       {
@@ -173,7 +165,6 @@ export const SPEC_11_ACCEPTANCE: readonly AcceptanceCase[] = [
   },
 ];
 
-/** Title used for a case's describe block. */
 export function acceptanceTitle(id: number): string {
   const entry = SPEC_11_ACCEPTANCE.find((candidate) => candidate.id === id);
   if (!entry) {

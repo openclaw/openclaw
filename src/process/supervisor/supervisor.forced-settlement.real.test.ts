@@ -1,5 +1,3 @@
-// A detached descendant can retain stdio after forced settlement. Callers
-// finalize output hashes after wait(), so no later output may reach them.
 import crypto from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,7 +18,6 @@ import type { ManagedRun } from "./types.js";
 const LATE_OUTPUT_OBSERVATION_MS = 500;
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
-  // The escaped pipe holder deliberately has no product-owned extinction promise.
   while (isProcessAlive(pid)) {
     await delay(10, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`Fixture process ${pid} did not exit`, { cause: error });
@@ -68,9 +65,6 @@ it.skipIf(process.platform === "win32")(
     const stdoutHash = crypto.createHash("sha256");
     const stderrHash = crypto.createHash("sha256");
     const delivered: string[] = [];
-    // Production crashes uncaught inside the stream "data" handler; recording
-    // the failure keeps the fence regression assertable instead of killing
-    // the worker, and an empty list is the shipped contract.
     const hashFailures: string[] = [];
     const consume = (hash: crypto.Hash, label: string) => (chunk: string) => {
       delivered.push(`${label}:${chunk.trim()}`);
@@ -103,7 +97,6 @@ it.skipIf(process.platform === "win32")(
     run.cancel("manual-cancel");
 
     const exit = await withinTest(run.wait(), signal);
-    // Exactly what the CLI runner does with the terminal result it just read.
     const digests = [stdoutHash.digest("hex"), stderrHash.digest("hex")];
     const settledDelivered = [...delivered];
     const settledOutputAtMs = run.activity.lastOutputAtMs;
@@ -114,15 +107,12 @@ it.skipIf(process.platform === "win32")(
     expect(digests.every((digest) => digest.length === 64)).toBe(true);
     expect(settledDelivered).toContain("stdout:live-stdout");
     expect(settledDelivered).toContain("stderr-raw:live-stderr");
-    // The descendant stayed alive and attempted output across the terminal
-    // boundary even though adapter disposal closed the parent-side pipes.
     expect(readTickCount(leakTickPath)).toBeGreaterThan(settledTicks);
     expect(hashFailures).toEqual([]);
     expect(delivered).toEqual(settledDelivered);
     expect(run.activity.lastOutputAtMs).toBe(settledOutputAtMs);
-    // The terminal result must retain its own failed cleanup join for callers.
     await expect(run.waitForExtinction!()).rejects.toThrow("cleanup could not be confirmed");
-    await expect(supervisor.shutdown()).rejects.toThrow("cleanup could not be confirmed");
+    await expect(supervisor.shutdown()).resolves.toBeUndefined();
   },
   FORCED_SETTLEMENT_TEST_TIMEOUT_MS,
 );

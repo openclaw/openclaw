@@ -11,6 +11,11 @@ import {
   buildPublicSessionWidgetUrl,
 } from "./control-ui-public-session-attachments.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
+import {
+  getPublicSessionCardMedia,
+  publicSessionCardMediaMaxAge,
+  publicSessionPlayerUrls,
+} from "./control-ui-public-session-player.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import {
   isPublicSessionShareActive,
@@ -27,6 +32,7 @@ import {
 } from "./control-ui-public-session-token.js";
 import {
   buildControlUiSessionEntryUrl,
+  isControlUiSessionReturnPathQueryKey,
   parseControlUiSessionReturnPath,
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
@@ -36,9 +42,8 @@ import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY };
+export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, buildPublicSessionMediaBaseUrl };
 
-/** Both public routes recheck publication in the synchronous response frame, including 304s. */
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -47,6 +52,8 @@ export async function servePublicSessionRepresentation(params: {
   locator: PublicSessionShareLocator;
   projection: SessionRowProjection;
   offset: number;
+  playerOrigin?: string;
+  playerToken?: string;
   requestKey: string;
   document: Pick<
     Parameters<typeof renderPublicSessionDocument>[0],
@@ -62,7 +69,9 @@ export async function servePublicSessionRepresentation(params: {
   unavailable: (status: 404 | 429 | 503, retryAfterSeconds?: number) => true | Promise<true>;
 }): Promise<true> {
   const { req, res, config, gate, locator, projection, offset, unavailable } = params;
+  let cardMaxAgeMs: number | undefined;
   const result = await gate.run({
+    cacheMaxAgeMs: () => cardMaxAgeMs,
     kind: "transcript",
     publicationKey: locator.shareId,
     sessionKey: locator.sessionKey,
@@ -74,7 +83,6 @@ export async function servePublicSessionRepresentation(params: {
         return null;
       }
       const widgetUrls = new Map<string, string>();
-      // Disabled hosting serves no widget documents; omit their frames rather than link 404s.
       const items = isCoreCanvasHostEnabled(config)
         ? projectPublicSessionItems(session.messages)
         : [];
@@ -92,8 +100,28 @@ export async function servePublicSessionRepresentation(params: {
           }
         }
       }
+      const media =
+        params.playerToken && params.playerOrigin?.startsWith("https://")
+          ? await getPublicSessionCardMedia(locator, session.title)
+          : undefined;
+      cardMaxAgeMs = publicSessionCardMediaMaxAge(media);
+      const player =
+        media && params.playerOrigin && params.playerToken
+          ? publicSessionPlayerUrls(
+              {
+                origin: params.playerOrigin,
+                basePath: params.document.assetBasePath,
+                token: params.playerToken,
+                gate,
+                config,
+                locator,
+              },
+              media,
+            )
+          : undefined;
       return renderPublicSessionDocument({
         ...session,
+        player,
         ...params.document,
         widgetUrls,
         isLatest: offset === 0,
@@ -157,6 +185,22 @@ export async function serveControlUiPublicChat(params: {
 }): Promise<true> {
   const { req, res, basePath, config, projection, gate } = params;
   const url = new URL(req.url ?? "/", "http://localhost");
+  const knownQuery = new URLSearchParams(
+    [...url.searchParams].filter(
+      ([key]) => key === "offset" || isControlUiSessionReturnPathQueryKey(key),
+    ),
+  );
+  if (
+    knownQuery.size !== url.searchParams.size &&
+    (req.method === "GET" || req.method === "HEAD") &&
+    parseControlUiSessionReturnPath(url.pathname, basePath)
+  ) {
+    res.statusCode = 302;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Location", url.pathname + (knownQuery.size ? `?${knownQuery}` : ""));
+    res.end();
+    return true;
+  }
   const entryQuery = new URLSearchParams(url.searchParams);
   entryQuery.delete("offset");
   const entryPath = url.pathname + (entryQuery.size ? `?${entryQuery}` : "");
@@ -192,7 +236,6 @@ export async function serveControlUiPublicChat(params: {
     params.auth.mode === "token" || params.auth.mode === "password" ? basePath : undefined;
   const secureIngress = isSecurePublicSessionIngress(req, params.ingress, publicOrigin);
   if (!secureIngress && clientAuthBasePath !== undefined) {
-    // The shell contains no session data; token/password auth remains with the app.
     await params.serveApp(entryPath);
     return true;
   }
@@ -232,7 +275,6 @@ export async function serveControlUiPublicChat(params: {
     return unavailable(503);
   }
   try {
-    // No authentication happens on this path: all candidates are publication-filtered.
     const selected = await resolveControlUiSessionPath({
       target,
       projection,
@@ -266,6 +308,8 @@ export async function serveControlUiPublicChat(params: {
       locator,
       projection,
       offset,
+      playerOrigin: origin,
+      playerToken: token,
       requestKey: JSON.stringify([
         "canonical",
         share.id,

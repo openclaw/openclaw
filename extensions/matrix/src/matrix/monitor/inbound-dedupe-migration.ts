@@ -164,9 +164,6 @@ function parseLegacySqliteRow(row: {
     return null;
   }
   const accountId = row.key.slice(0, separator);
-  // Legacy keys embed sha256(accountId\0roomId\0eventId); recomputing it
-  // validates the account-prefix parse and drops corrupt rows, mirroring the
-  // retired runtime loader's expected-key check.
   const digest = createHash("sha256")
     .update(accountId)
     .update("\0")
@@ -180,12 +177,6 @@ function parseLegacySqliteRow(row: {
   return { accountId, roomId, eventId, ts };
 }
 
-/**
- * Reads one storage root's legacy SQLite dedupe rows without opening it through
- * the current state runtime. Historical per-account databases can predate the
- * current core schema, and detection must not upgrade them merely to inspect
- * these retired plugin-state namespaces.
- */
 export async function readLegacyInboundDedupeSqliteSource(
   storageRootDir: string,
 ): Promise<{ markers: LegacyInboundDedupeMarker[]; legacyRowCount: number }> {
@@ -197,15 +188,9 @@ export async function readLegacyInboundDedupeSqliteSource(
     const markers: LegacyInboundDedupeMarker[] = [];
     const now = Date.now();
     for (const row of rows) {
-      // The keyed-store reader filtered expired rows before decoding them. We
-      // still count that residue so doctor can retire it, but it has no replay
-      // value and malformed expired JSON must not block the whole root.
       if (isLegacySqliteRowExpired(row, now)) {
         continue;
       }
-      // The keyed-store reader parsed every value, including import-marker
-      // values. Keep that fail-closed behavior so corrupt sources are not
-      // retired unread.
       const value = JSON.parse(row.value_json) as unknown;
       if (row.namespace !== LEGACY_SQLITE_NAMESPACE) {
         continue;
@@ -221,16 +206,12 @@ export async function readLegacyInboundDedupeSqliteSource(
   }
 }
 
-/** Deletes only the two retired Matrix namespaces after a successful import. */
 export async function retireLegacyInboundDedupeSqliteRows(storageRootDir: string): Promise<void> {
   const { openNodeSqliteDatabase, runSqliteImmediateTransactionSync } =
     await import("openclaw/plugin-sdk/sqlite-worker-runtime");
   const databasePath = path.join(storageRootDir, STATE_DATABASE_RELATIVE_PATH);
   const db = openNodeSqliteDatabase(databasePath);
   try {
-    // Plan outside the write transaction, then re-read after BEGIN IMMEDIATE
-    // before deleting. The predicates intentionally cannot touch other Matrix
-    // namespaces or another plugin's rows.
     if (selectLegacySqliteRows(db).length === 0) {
       return;
     }
@@ -248,7 +229,6 @@ export async function retireLegacyInboundDedupeSqliteRows(storageRootDir: string
   }
 }
 
-/** Import committed replay markers as ingress tombstones without replaying payloads. */
 export async function importInboundDedupeMarkersToIngress(params: {
   context: PluginDoctorStateMigrationContext;
   markers: Iterable<LegacyInboundDedupeMarker>;
@@ -279,8 +259,6 @@ export async function importInboundDedupeMarkersToIngress(params: {
       queue = openQueue({ accountId: marker.accountId });
       queues.set(marker.accountId, queue);
     }
-    // Existing ingress claims and terminal rows already own this event identity.
-    // complete(id) creates only an absent tombstone or settles a pending replay.
     if (await queue.complete(marker.eventId, { completedAt: marker.ts })) {
       imported++;
     }
@@ -298,8 +276,6 @@ function resolveMatrixIngressQueueOpener(context: PluginDoctorStateMigrationCont
   return openQueue;
 }
 
-// These are the released replay guard's persisted namespace and retention, kept
-// only to move its committed identities into the ingress owner's tombstones.
 const MATRIX_INBOUND_DEDUPE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MATRIX_INBOUND_DEDUPE_STATE_MAX_ENTRIES = 20_000;
 const MATRIX_INBOUND_DEDUPE_STATE_NAMESPACE = `matrix.inbound-dedupe.${createHash("sha256").update("global").digest("hex").slice(0, 32)}`;
@@ -347,7 +323,6 @@ export const matrixReplayGuardIngressMigration: PluginDoctorStateMigration = {
     if (rows.length === 0) {
       return { changes: [], warnings: [] };
     }
-    // Only rows carrying a usable replay identity can become tombstones.
     const markers = rows.flatMap((row) => {
       const marker = parseReplayGuardMarker(row.value);
       return marker ? [marker] : [];
@@ -362,8 +337,6 @@ export const matrixReplayGuardIngressMigration: PluginDoctorStateMigration = {
       defaultTtlMs: MATRIX_INBOUND_DEDUPE_TTL_MS,
       env,
     });
-    // Startup migrations hold exclusive state ownership. Delete sources only
-    // after every tombstone persisted so interruption can retry idempotently.
     for (const row of rows) {
       await store.delete(row.key);
     }

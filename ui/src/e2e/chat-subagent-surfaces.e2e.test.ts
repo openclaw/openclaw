@@ -133,15 +133,23 @@ suite.define(() => {
           await expect
             .poll(() => block.textContent())
             .toContain(count === 1 ? firstChildLabel : String(count));
+          const heading = block.locator(":scope > summary");
+          if ((await heading.getAttribute("aria-expanded")) === "true") {
+            await heading.click();
+          }
+          await expect.poll(() => heading.getAttribute("aria-expanded")).toBe("false");
+          await heading
+            .getByRole("img", { name: label, exact: true })
+            .getByText(`${count} Working`, { exact: true })
+            .waitFor({ state: "visible" });
+          await heading.click();
           const artifactDir = createControlUiE2eArtifactDir("subagent-surfaces-" + name);
           const frame = await takeControlUiScreenshotFrame(page, pane, [footer, block], {
             animations: "disabled",
           });
           await writeFile(path.join(artifactDir, "active.png"), frame.png);
           expect(await pane.locator('[data-test-id="chat-delegation"]').count()).toBe(0);
-          expect(await pane.locator(".chat-thread openclaw-chat-subagent-activity").count()).toBe(
-            0,
-          );
+          expect(await pane.locator(".chat-thread .chat-subagent-activity").count()).toBe(0);
           await footer.getByRole("button", { name: label, exact: true }).click();
           const panel = pane.locator("openclaw-chat-subagents-panel");
           await panel.waitFor();

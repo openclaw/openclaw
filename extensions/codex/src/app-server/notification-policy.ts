@@ -1,8 +1,4 @@
-// Exact v2 method names, suppressed per connection during initialize. Keep this
-// list separate from payload no-ops: turn-scoped events can still renew progress
-// deadlines, and terminal interaction also records native execution for cleanup.
 export const CODEX_APP_SERVER_OPT_OUT_NOTIFICATION_METHODS = [
-  // No incoming consumer, and no turn id for progress or transcript projection.
   "account/login/completed",
   "app/list/updated",
   "command/exec/outputDelta",
@@ -37,9 +33,7 @@ export const CODEX_APP_SERVER_OPT_OUT_NOTIFICATION_METHODS = [
   "thread/realtime/transcript/done",
   "windows/worldWritableWarning",
   "windowsSandbox/setupCompleted",
-  // Cumulative diffs follow retained file-item/response completion events.
   "turn/diff/updated",
-  // Retired before the minimum supported server (0.149.0); canonical items remain.
   "item/fileChange/outputDelta",
   "thread/compacted",
 ] as const;

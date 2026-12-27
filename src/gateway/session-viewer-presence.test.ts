@@ -33,13 +33,13 @@ function createDeclarations() {
     usesSharedGatewayAuth: false,
     socket: { readyState: 1 } as GatewayWsClient["socket"],
     connect: connect(),
-    authenticatedUserId: "viewer@timing.test",
+    authenticatedUserId: "viewer-timing",
     personPresence: { onlineSince: Date.now() - 1_000 },
   };
   const clients = new GatewayClientRegistry([client]);
   const publishPresence = vi.fn();
   const declarations = createSessionViewerPresenceDeclarations({ clients, publishPresence });
-  const row = () => listSystemPresence().find((entry) => entry.user?.id === "viewer@timing.test");
+  const row = () => listSystemPresence().find((entry) => entry.user?.id === "viewer-timing");
   return { declarations, client, clients, publishPresence, row };
 }
 
@@ -101,6 +101,23 @@ describe("session viewer presence declarations", () => {
     expect(declarations.isViewedOnDevice("viewer-device", "beta")).toBe(false);
   });
 
+  it("reports a session viewed by a signed-in person on any open connection", () => {
+    const { declarations, client } = createDeclarations();
+    client.authenticatedUserProfile = {
+      profileId: "alice",
+      displayName: null,
+      avatarRevision: "0",
+      hasAvatar: false,
+      updatedAt: 0,
+    };
+    declarations.replace("conn-a", ["alpha"]);
+    expect(declarations.isViewedByProfile("alice", "alpha")).toBe(true);
+    expect(declarations.isViewedByProfile("bob", "alpha")).toBe(false);
+    expect(declarations.isViewedByProfile("alice", "beta")).toBe(false);
+    client.invalidated = true;
+    expect(declarations.isViewedByProfile("alice", "alpha")).toBe(false);
+  });
+
   it("rejects declarations from inactive connections and after stop", () => {
     const { declarations, client, clients, publishPresence } = createDeclarations();
     client.invalidated = true;
@@ -144,13 +161,13 @@ describe("session viewer presence declarations", () => {
       usesSharedGatewayAuth: false,
       socket: { readyState: 1 } as GatewayWsClient["socket"],
       connect: connect(),
-      authenticatedUserId: "replacement@timing.test",
+      authenticatedUserId: "replacement-viewer-timing",
       personPresence: { onlineSince: Date.now() },
     };
     clients.add(replacement);
     declarations.replace("conn-a", ["alpha"]);
     expect(
-      listSystemPresence().find((entry) => entry.user?.id === "replacement@timing.test"),
+      listSystemPresence().find((entry) => entry.user?.id === "replacement-viewer-timing"),
     ).toMatchObject({ watchedSessions: ["alpha"] });
     expect(publishPresence).toHaveBeenCalledTimes(2);
   });
@@ -234,7 +251,15 @@ describe("presence projection without resident session facts", () => {
       replaceSessionEntrySync({ agentId: "main", sessionKey: key }, entry);
       await projection.prepareMembership();
       expect(project(readers[1]!)).toEqual(presence);
-      cfg = { ...cfg, gateway: { roles: { definitions: {} } } };
+      cfg = {
+        ...cfg,
+        gateway: {
+          roles: {
+            default: "denied",
+            definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
+          },
+        },
+      };
       expect(project(readers[1]!)).toEqual([person]);
       cfg = { agents: { entries: { main: {} } } };
       expect(project(readers[1]!)).toEqual(presence);

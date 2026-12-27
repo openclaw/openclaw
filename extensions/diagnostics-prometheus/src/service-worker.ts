@@ -2,12 +2,14 @@ import type { OpenClawPluginServiceContext } from "../api.js";
 import { seconds } from "./prometheus-format.js";
 import type { PrometheusMetricStore } from "./prometheus-metric-store.js";
 
-// Request/phase consumers use totals and counts; queue-wait consumers also need quantiles.
 const TOTALS_ONLY_BUCKETS: number[] = [];
 
 const WORKER_REQUEST_PHASES = [
   ["dispatch", "dispatched", "posted"],
   ["delivery", "posted", "received"],
+  ["backend-load", "backendLoadStarted", "backendLoadFinished"],
+  ["open-grant", "openGrantStarted", "openGrantFinished"],
+  ["factory", "factoryStarted", "factoryFinished"],
   ["input", "received", "inputReady"],
   ["prepare", "inputReady", "executeStarted"],
   ["execute", "executeStarted", "executeFinished"],
@@ -48,8 +50,6 @@ export function createWorkerRequestMetricsRecorder(
     if (requestPhase !== "completed" || !timing) {
       return;
     }
-    // postFinished overlaps worker execution. These boundaries partition the
-    // request instead, including preparation and every input/result frame.
     for (const [phase, start, end] of WORKER_REQUEST_PHASES) {
       const started = timing[start];
       const finished = timing[end];

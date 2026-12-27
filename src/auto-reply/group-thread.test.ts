@@ -17,6 +17,7 @@ import type {
 } from "./reply/dispatch-from-config.types.js";
 import { createReplyDispatcher } from "./reply/reply-dispatcher.js";
 import type { ReplyDispatchRuntimeInfo } from "./reply/reply-dispatcher.types.js";
+import { resolveRoutedDeliveryThreadId } from "./reply/routed-delivery-thread.js";
 import * as sourceIds from "./reply/source-turn-id.js";
 import type { MsgContext } from "./templating.js";
 import type { ReplyPayload } from "./types.js";
@@ -54,7 +55,7 @@ const roster: Config["agents"] = {
   entries: {
     alice: { identity: { name: "Alice", emoji: "🦉" } },
     bob: { identity: { name: "Bob" } },
-    carol: { identity: { name: "Carol" } },
+    carol: { identity: { name: `${"C".repeat(79)}🥐` } },
   },
 };
 
@@ -183,7 +184,6 @@ async function completed(params: Parameters<typeof dispatch>[0]) {
   return run;
 }
 
-// Release blocked participants and drain delivery even if the interleaving assertion fails.
 async function held(
   params: NonNullable<Parameters<typeof dispatch>[0]> & { initialTurns?: number },
   inspect?: (run: ReturnType<typeof dispatch>) => void | Promise<void>,
@@ -298,6 +298,42 @@ describe("agent group thread dispatch", () => {
     expect(keys.size).toBe(8);
   });
 
+  it.each<[string, Partial<MsgContext>, string | undefined]>([
+    ["no thread for a top-level group message", {}, undefined],
+    ["the existing group thread", { MessageThreadId: "1735000000.000001" }, "1735000000.000001"],
+    [
+      "the thread in a direct session key",
+      {
+        ChatType: "direct",
+        NativeChannelId: "D1",
+        SessionKey: "agent:routed:slack:work:direct:u1:thread:1735000000.000001",
+      },
+      "1735000000.000001",
+    ],
+  ])("routes a second account to %s", async (_name, context, expected) => {
+    const threads: unknown[] = [];
+    await completed({
+      cfg: {
+        agents: roster,
+        broadcast: { "slack:C1": ["alice", "bob"], "slack:D1": ["alice", "bob"] },
+      },
+      context: {
+        Provider: "slack",
+        Surface: "slack",
+        OriginatingChannel: "slack",
+        OriginatingTo: "channel:C1",
+        NativeChannelId: "C1",
+        AccountId: "work",
+        ...context,
+      },
+      reply: ({ ctx }) => {
+        threads.push(resolveRoutedDeliveryThreadId({ ctx, sessionKey: ctx.SessionKey }));
+        return ["A useful answer."];
+      },
+    });
+    expect(threads).toEqual([expected, expected]);
+  });
+
   it("preserves shared main DM sessions", async () => {
     const shared = await completed({
       context: { ChatType: "direct", DmScope: "main", SessionKey: "agent:routed:main" },
@@ -309,20 +345,22 @@ describe("agent group thread dispatch", () => {
   });
 
   it("continues from delivered streamed answers without sharing supplemental blocks", async () => {
+    const answer = `Bob, the streamed answer is ready.${"a".repeat(3_965)}🥐`;
     const run = await completed({
-      cfg: continuationConfig(),
+      cfg: config({ agents: ["carol", "bob"], maxRounds: 2, maxTurns: 4 }),
       reply: (turn, index) => {
         if (index === 0) {
           turn.dispatcher.sendBlockReply({ text: "Private reasoning", isReasoning: true });
           turn.dispatcher.sendBlockReply({ text: "Working on it", isCommentary: true });
-          turn.dispatcher.sendBlockReply({ text: "Bob, the streamed answer is ready." });
+          turn.dispatcher.sendBlockReply({ text: answer });
         }
         return [];
       },
     });
     expect(run.turns).toHaveLength(4);
     const digest = run.turns[3]?.ctx.BodyForAgent;
-    expect(digest).toContain("Bob, the streamed answer is ready.");
+    expect(digest).toContain(`${"C".repeat(79)} (carol):\n${answer.slice(0, -2)}`);
+    expect(digest).toMatch(/a$/);
     expect(digest).not.toContain("Private reasoning");
     expect(digest).not.toContain("Working on it");
   });

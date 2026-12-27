@@ -17,7 +17,6 @@ import {
 
 export type ComposerProgressDisclosureContext = {
   presented?: boolean;
-  /** Details is a user-opened surface, not a transcript-scroll sheet. */
   manualOnly?: boolean;
   gatewayScope?: object;
   sessionIdentity?: string;
@@ -102,15 +101,12 @@ function createDisclosure(
       }
       dispatch({ type: "history", readingHistory });
     }
-    // A question retains the card but takes over its input surface. Hidden
-    // transcript gestures must not change the disclosure restored afterward.
     if (lifecycle?.presented === false) {
       takeover();
       disconnectHeader();
     }
     connectHeader();
     apply();
-    // The surrounding transcript may be inserted after this disclosure ref settles.
     queueMicrotask(() => {
       if (disposed) {
         return;
@@ -129,7 +125,6 @@ function createDisclosure(
     }
     const manual = event.type === "click" || event.type === "extent" || event.type === "clamp";
     const collapsed = event.type === "settle" && previous.open && !state.open;
-    // Another pane may have made a newer choice while this pane was scrolling.
     if (manual || (collapsed && choicesByCard.get(cardLifetime) === rememberedChoice)) {
       rememberedChoice = { choice: state.manualOpen ?? state.open };
       choicesByCard.set(cardLifetime, rememberedChoice);
@@ -177,7 +172,6 @@ function createDisclosure(
     if (touching || scrolling) {
       return;
     }
-    // The idle timer can precede the first native offset; no movement has settled yet.
     if (!gesture?.valid || gesture.distancePx > 0) {
       flushGesture();
     }
@@ -194,7 +188,11 @@ function createDisclosure(
     touching = observation.touching;
     if (observation.type === "offset") {
       scrolling = observation.scrolling;
-      if (observation.programmatic && gesture?.distancePx === 0) {
+      if (
+        observation.programmatic &&
+        gesture?.distancePx === 0 &&
+        !(gesture.kind === "touch" && touching)
+      ) {
         gesture = undefined;
       }
       if (!observation.programmatic && observation.delta !== 0) {
@@ -224,7 +222,6 @@ function createDisclosure(
         gesture = { kind: "wheel", valid: true, distancePx: 0 };
       }
       lastWheelAt = now;
-      // Keep the gesture alive before offsets arrive or while clamped at an edge.
       scheduleCollapse();
     } else if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
       if (event.type === "touchstart" && event.touches.length === 1) {
@@ -240,8 +237,6 @@ function createDisclosure(
       ) {
         gesture.valid = false;
       }
-      // Keep the same gesture through inertia. A stationary release may be
-      // the last notification after the native offset has already settled.
       if (!touching && scrollSettled) {
         settleDisclosure();
       }
@@ -279,13 +274,9 @@ function createDisclosure(
     headerConnected = true;
     const window = summary.ownerDocument.defaultView;
     if (window) {
-      // Only viewport changes can clamp a retained manual extent. Streamed card
-      // revisions cannot resize it, even when the revised note is shorter.
       stopViewportResize = observeWindowResize(window, clampExtent);
     }
-    if (typeof ResizeObserver !== "undefined") {
-      stopResize = observeResize([body], clampExtent);
-    }
+    stopResize = observeResize([body], clampExtent);
   }
 
   function disconnectHeader(): void {
@@ -360,8 +351,6 @@ function createDisclosure(
       return;
     }
     cancelDrag();
-    // Partial sheets expand first, but a gesture can already reveal the full
-    // viewport (or all short content) without choosing the boolean open state.
     const chosen = readChoice();
     const fullyRevealed =
       (typeof chosen === "boolean" && element.open) ||
@@ -409,9 +398,7 @@ function createDisclosure(
           ? limit()
           : 1;
     const next = readExtent() - event.deltaY * unit;
-    // The header is the only wheel target. Body and transcript scrolling stay native.
     event.preventDefault();
-    // Accepted input owns the panel even when its extent is already clamped.
     move(next);
   }
 
@@ -466,7 +453,6 @@ function createDisclosure(
     event.preventDefault();
     const requested = activeDrag.extent - dy;
     move(requested);
-    // Discard excess travel at a hard boundary so reversal responds immediately.
     if (requested < 0 || requested > limit()) {
       activeDrag.extent = readExtent();
       activeDrag.y = event.clientY;
@@ -506,7 +492,6 @@ function createDisclosure(
   return { update, click, wheel, pointerDown, pointerMove, pointerEnd, dispose };
 }
 
-/** Retains gesture and resource ownership across progress snapshots. */
 export function createComposerProgressDisclosure(input: Accessor<DisclosureInput>) {
   const presented = useContext(ContentPresentation);
   let element: HTMLDetailsElement;

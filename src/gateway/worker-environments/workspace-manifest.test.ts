@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { resolveGitHubPublicationFailure } from "../github-publication-failure.js";
 import { applyWorkspaceSourceOverlay } from "./workspace-manifest-overlay.js";
 import {
   parseWorkerWorkspaceManifest,
@@ -43,6 +44,11 @@ function rejectsEntry(value: unknown, error: string) {
   expect(() => readManifest({ ...manifest, entries: [value] })).toThrow(error);
   expect(() => readJournal({ ...journal, baseEntries: [value] })).toThrow(error);
 }
+
+it.each(["dir/", "name\ud800", "name\udfff"])("rejects non-canonical path %j", (path) => {
+  rejectsEntry(namedFile(path), "unsafe path");
+  rejectsEntry(directory(path), "unsafe path");
+});
 
 it("projects each overlay inventory once while preserving incoming and setup edits", () => {
   const source = {
@@ -91,7 +97,6 @@ it.each([false, true])("projects caches using trusted input context: %s", (trust
   const rawEntries = [...directories.map(directory), ...entries].toSorted((left, right) =>
     left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
   );
-  // Receipt contents cannot supply their own input-custody facts.
   const raw = JSON.stringify({ ...manifest, entries: rawEntries, buildCacheInputs: [generated] });
   const ref = manifestRef(raw);
   const buildCacheInputs = trusted ? [authored] : undefined;
@@ -149,6 +154,25 @@ it("preserves null, SHA-1, and SHA-256 base commits", () => {
   );
 });
 
+it("preserves actionable inventory-limit guidance through publication failure mapping", () => {
+  const directories = Array.from({ length: 250_001 }, (_, index) => String(index));
+  for (const read of [
+    () => readManifest({ ...manifest, entries: directories.map(directory) }),
+    () => serializeManifest({ ...manifest, entries: [], directories }),
+  ]) {
+    let failure: unknown;
+    try {
+      read();
+    } catch (error) {
+      failure = error;
+    }
+    expect(resolveGitHubPublicationFailure(failure)).toEqual({
+      code: "workspace_changed",
+      nextAction: expect.stringMatching(/250001.*limit 250000.*\.gitignore.*retrying/s),
+    });
+  }
+});
+
 it("rejects duplicate or unsorted manifest paths", () => {
   for (const paths of [
     ["b", "a"],
@@ -158,6 +182,36 @@ it("rejects duplicate or unsorted manifest paths", () => {
       "not unique and sorted",
     );
   }
+});
+
+it("preserves nested canonical Unicode directories and files", () => {
+  const directories = ["α", "α/β", "α/β/γ"];
+  const entries = [namedFile("α/β/γ/file")];
+  expect(
+    readManifest({ ...manifest, entries: [...directories.map(directory), ...entries] }),
+  ).toEqual({ ...manifest, entries, directories });
+});
+
+it.each([
+  ["missing grandparent", [directory("a/b"), namedFile("a/b/file")]],
+  ["file ancestor", [namedFile("a"), directory("a/b"), namedFile("a/b/file")]],
+  [
+    "symlink ancestor",
+    [
+      { path: "a", type: "symlink", mode: 0o777, target: "target" },
+      directory("a/b"),
+      namedFile("a/b/file"),
+    ],
+  ],
+  ["file parent", [directory("a"), namedFile("a/b"), namedFile("a/b/file")]],
+])("rejects a nested manifest with a %s", (_name, entries) => {
+  expect(() => readManifest({ ...manifest, entries })).toThrow("non-directory parent");
+});
+
+it("validates later raw entries before checking earlier ancestry", () => {
+  expect(() =>
+    readManifest({ ...manifest, entries: [namedFile("missing/child"), namedFile("z/")] }),
+  ).toThrow("unsafe path");
 });
 it.each(["baseDirectories", "appliedDirectories", "appliedManifestRef"] as const)(
   "validates optional journal field %s without reordering directories",

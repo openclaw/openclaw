@@ -1,6 +1,7 @@
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { listAmbientOnlyConfiguredChannelIds } from "../plugins/channel-presence-policy.js";
+import { pluginCommandSupportsChannel } from "../plugins/plugin-command-metadata.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
@@ -8,7 +9,6 @@ import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
 
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
 
-/** Keeps channel admission and route handoffs with one plugin reload operation. */
 export function createPluginReloadChannels({
   channelManager,
   previousRegistry,
@@ -29,6 +29,10 @@ export function createPluginReloadChannels({
 }) {
   const channelTargets = new Set<ChannelId>();
   let releaseChannelStarts: ReturnType<ChannelManager["pauseChannelStarts"]> | undefined;
+  const release = (outcome: "settled" | "rollback" | "failed") => {
+    releaseChannelStarts?.(outcome);
+    releaseChannelStarts = undefined;
+  };
   const stopChannel = (channelId: ChannelId) =>
     channelManager.stopChannel(channelId, undefined, {
       manual: false,
@@ -47,32 +51,39 @@ export function createPluginReloadChannels({
     errors: unknown[],
     targets: ReadonlySet<ChannelId> = channelTargets,
   ) => {
-    for (const { plugin } of registry.channels) {
-      if (skipChannels || !targets.has(plugin.id)) {
-        continue;
-      }
-      await attempt(errors, async () => {
-        // Whole-channel targets include preparation that had not reserved an account at drain.
-        const result = await channelManager.startChannel(plugin.id, undefined, {
-          reason: "plugin-reload",
-          manual: false,
-          preserveManualStop: true,
-          skipUnavailableAccounts: true,
-        });
-        // Early rollback can retain a live account behind the public task-owned outcome.
-        const failures = [...result].filter(
-          ([accountId, outcome]) =>
-            outcome.status === "retry" &&
-            (previousStopStarted() ||
-              outcome.reason !== "task-owned" ||
-              !channelManager.hasCurrentAccountTask(plugin.id, accountId)),
-        );
-        if (failures.length) {
-          throw new Error(
-            `Plugin channel ${plugin.id} could not start: ${failures.map(([id]) => id).join(", ")}`,
+    if (skipChannels) {
+      return;
+    }
+    const starts = registry.channels
+      .filter(({ plugin }) => targets.has(plugin.id))
+      .map(async ({ plugin }) => {
+        try {
+          const result = await channelManager.startChannel(plugin.id, undefined, {
+            reason: "plugin-reload",
+            manual: false,
+            preserveManualStop: true,
+            skipUnavailableAccounts: true,
+          });
+          const failures = [...result].filter(
+            ([accountId, outcome]) =>
+              outcome.status === "retry" &&
+              (previousStopStarted() ||
+                outcome.reason !== "task-owned" ||
+                !channelManager.hasCurrentAccountTask(plugin.id, accountId)),
           );
+          if (failures.length) {
+            throw new Error(
+              `Plugin channel ${plugin.id} could not start: ${failures.map(([id]) => id).join(", ")}`,
+            );
+          }
+        } finally {
+          releaseChannelStarts?.("settled", [plugin.id]);
         }
       });
+    for (const result of await Promise.allSettled(starts)) {
+      if (result.status === "rejected") {
+        errors.push(result.reason);
+      }
     }
   };
   const releaseChannelHandoffs = async (
@@ -80,7 +91,6 @@ export function createPluginReloadChannels({
     targets: ReadonlySet<ChannelId> = channelTargets,
   ) => {
     for (const channelId of targets) {
-      // The manager keeps handoffs already admitted by successful accounts.
       await attempt(errors, () => channelManager.releaseChannelRouteHandoffs(channelId));
     }
   };
@@ -89,7 +99,6 @@ export function createPluginReloadChannels({
       previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
       nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry))
     ) {
-      // Pending starts can retain commands before their first catalog read.
       for (const channel of previousRegistry.channels) {
         channelTargets.add(channel.plugin.id);
       }
@@ -99,13 +108,21 @@ export function createPluginReloadChannels({
         channelTargets.add(channel.plugin.id);
       }
     }
+    for (const { plugin } of previousRegistry.channels) {
+      if (
+        plugin.capabilities?.nativeCommands === true &&
+        previousRegistry.commands.some(({ command }) =>
+          pluginCommandSupportsChannel(command, plugin.id),
+        )
+      ) {
+        channelTargets.add(plugin.id);
+      }
+    }
   };
   const stopAdditional = async (
     nextRegistry: PluginRegistry,
     changedPluginIds: ReadonlySet<string>,
   ) => {
-    // Registration can introduce commands or channels absent from metadata. Preserve
-    // their existing handoff policy before publishing the completed registry.
     const additionalChannels = new Set<ChannelId>();
     const commandsChanged =
       previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
@@ -172,6 +189,7 @@ export function createPluginReloadChannels({
         );
         await startReplacedChannels(registry, errors);
       } finally {
+        release("settled");
         await releaseChannelHandoffs(errors);
       }
     },
@@ -195,8 +213,6 @@ export function createPluginReloadChannels({
           )
           .map(({ plugin }) => plugin.id),
       );
-      // Command catalog changes can stop healthy siblings. A failed changed owner
-      // must not strand their admission or force them to acquire a fresh instance.
       releaseChannelStarts("rollback", targets);
       try {
         await startReplacedChannels(previousRegistry, errors, targets);
@@ -207,9 +223,7 @@ export function createPluginReloadChannels({
     pause: () => {
       releaseChannelStarts = channelManager.pauseChannelStarts(channelTargets);
     },
-    release: (outcome: Parameters<NonNullable<typeof releaseChannelStarts>>[0]) => {
-      releaseChannelStarts?.(outcome);
-      releaseChannelStarts = undefined;
-    },
+    publish: () => releaseChannelStarts?.("published"),
+    release,
   };
 }

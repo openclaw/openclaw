@@ -29,7 +29,7 @@ it("reads the full installed README and package presentation without relying on 
         contracts: { speechProviders: ["local-speech"] },
         uiCapabilities: ["link-reader"],
         controlUi: { entry: "dist/browser/index.js" },
-        recommendedPrompts: ["Summarize  the selected document.\nKeep the key details."],
+        recommendedPrompts: ["Summarize the selected document. Keep the key details."],
       }),
     ),
   ).toEqual({
@@ -38,7 +38,7 @@ it("reads the full installed README and package presentation without relying on 
     repositoryUrl: "git+https://github.com/Acme/demo.git",
     documentationUrl: "https://example.org/docs",
     publisherName: "Acme",
-    recommendedPrompts: ["Summarize  the selected document.\nKeep the key details."],
+    recommendedPrompts: ["Summarize the selected document. Keep the key details."],
     capabilities: {
       providers: ["local-model"],
       channels: ["local-channel"],
@@ -48,7 +48,6 @@ it("reads the full installed README and package presentation without relying on 
   });
 });
 
-// UI capabilities describe contributions, not whether browser code is included.
 it.each([
   { controlUi: undefined, uiCapabilities: undefined, expected: false },
   { controlUi: undefined, uiCapabilities: ["page" as const], expected: false },

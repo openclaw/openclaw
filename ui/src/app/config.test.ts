@@ -53,6 +53,8 @@ afterEach(() => {
 
 it.each([
   ["chatBubblesEnabled", false],
+  ["audioRecordingsEnabled", false],
+  ["openclawIdEnabled", false],
   ["uploadsEnabled", true],
 ] as const)("publishes %s changes from its default %s", async (field, initial) => {
   fetchMock
@@ -217,3 +219,13 @@ it.each(["cookie", "retired", "replacement", "newer", "aborted"] as const)(
     }
   },
 );
+
+it("leaves the favicon setting unknown until the Gateway reports it", async () => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ basePath: "", automaticallyFetchFavicons: false }),
+  );
+  const config = setup();
+  expect(config.current.automaticallyFetchFavicons).toBeUndefined();
+  await config.refresh();
+  expect(config.current.automaticallyFetchFavicons).toBe(false);
+});

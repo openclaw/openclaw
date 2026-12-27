@@ -30,7 +30,6 @@ const MEDIA_TYPES = new Map([
   [".webm", "video/webm"],
 ]);
 
-/** Transfer only the inspected bytes from the invoking sandbox to its recorded PR repository. */
 export async function uploadGitHubPublicationEvidence(params: {
   evidence: GitHubPublicationEvidence;
   sandbox: SandboxContext | undefined;
@@ -88,14 +87,12 @@ export async function uploadGitHubPublicationEvidence(params: {
     });
   } catch (error) {
     params.assertCurrent();
-    // Filesystem diagnostics may name private host paths; only the cause retains them.
     throw new Error(
       "Evidence could not be read from this conversation's workspace; no upload was attempted.",
       { cause: error },
     );
   }
   params.assertCurrent();
-  // The bridge pins this provenance to the read itself, including remote mounts and aliases.
   if (media.workspaceRelativePath === undefined) {
     throw new Error("Evidence must belong to this conversation's workspace, not another mount.");
   }
@@ -124,7 +121,6 @@ export async function uploadGitHubPublicationEvidence(params: {
   if (!token || containsAsciiControlCharacter(token) || /\s/u.test(token)) {
     throw new Error("The selected publisher has no usable credential; no upload was attempted.");
   }
-  // Re-read the same publication and PR after media/transport preparation, before any write.
   await params.prepareEffect();
   params.assertCurrent();
   const url = new URL("https://uploads.github.com/user-attachments/assets");
@@ -192,14 +188,13 @@ export async function uploadGitHubPublicationEvidence(params: {
         throw error;
       }
       throw new Error(
-        "Upload authority changed after the request started. GitHub may have created the attachment; reconcile the original upload before retrying.",
+        "The upload ended after dispatch. GitHub may have created the attachment; reconcile the original upload before retrying.",
         { cause: error },
       );
     }
     if (!dispatched) {
       throw new Error("Evidence transport could not start; no upload was attempted.");
     }
-    // No retry: a rejected, interrupted or malformed response can follow an accepted write.
     return {
       status: "unconfirmed",
       message:

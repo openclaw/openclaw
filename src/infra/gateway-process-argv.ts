@@ -57,7 +57,6 @@ type ProcessPackageIdentity =
   | { kind: "absent" }
   | { kind: "unknown"; reason: string };
 
-/** Exhausted lookup proves absence; unreadable identities stay unresolved. */
 export function readProcessPackageIdentity(
   directory: string,
   searchParents = false,
@@ -99,14 +98,13 @@ export function readProcessPackageIdentity(
 type ClassificationOptions = {
   command?: string;
   serviceMarker?: string;
+  serviceMarkerUnavailable?: boolean;
   owner?: GatewayOwnerLeaseIdentity;
   port?: number;
   cwd?: string;
   pid?: number;
   additionalEntrypoints?: readonly string[];
-  /** Mutation admission needs package evidence, rather than executable-name hints. */
   requirePackageIdentity?: boolean;
-  /** Cleanup also needs package evidence for generic scripts. */
   inspectPackage?: boolean;
 };
 
@@ -120,9 +118,7 @@ export function readProcessWorkingDirectories(pids: readonly number[]): Map<numb
     for (const pid of requested) {
       try {
         directories.set(pid, fs.readlinkSync(`/proc/${pid}/cwd`));
-      } catch {
-        // A disappearing or inaccessible PID does not erase another PID's evidence.
-      }
+      } catch {}
     }
     return directories;
   }
@@ -138,12 +134,11 @@ export function readProcessWorkingDirectories(pids: readonly number[]): Map<numb
           env: resolveDiagnosticProcessEnv(),
         },
       );
-      // Exit 1 can accompany useful records when another selected PID disappears.
       if (result.error || (result.status !== 0 && result.status !== 1)) {
         return directories;
       }
       const fields = result.stdout.split("\0");
-      fields.pop(); // Only complete NUL-terminated fields establish a path.
+      fields.pop();
       const ambiguous = new Set<number>();
       let pid: number | undefined;
       for (const raw of fields) {
@@ -160,13 +155,10 @@ export function readProcessWorkingDirectories(pids: readonly number[]): Map<numb
         }
       }
     }
-  } catch {
-    // An inaccessible cwd never licenses resolving against this inspector's cwd.
-  }
+  } catch {}
   return directories;
 }
 
-/** Generic script names identify OpenClaw only inside a verified package root. */
 function classifyEntrypoint(
   args: string[],
   opts: ClassificationOptions = {},
@@ -212,7 +204,6 @@ function classifyEntrypoint(
   return identity.kind === "openclaw" ? { ...identity, entryIndex } : identity;
 }
 
-/** Path evidence is shared with cleanup even when launcher syntax is unfamiliar. */
 export function classifyOpenClawEntrypointPath(
   script: string,
   opts: Pick<
@@ -301,7 +292,6 @@ export function parseProcCmdline(raw: string): string[] {
   return normalizeStringEntries(raw.split("\0"));
 }
 
-/** One classification for process owners, command consumers, and diagnostics. */
 export function classifyOpenClawArgv(
   args: string[],
   opts: ClassificationOptions = {},
@@ -343,6 +333,13 @@ export function classifyOpenClawArgv(
       ))
   ) {
     return identity.kind === "openclaw" ? identity : { kind: "openclaw" };
+  }
+  if (opts.serviceMarkerUnavailable && !opts.requirePackageIdentity) {
+    return {
+      kind: "unclassified",
+      cause: "service-marker",
+      reason: "process environment is unreadable",
+    };
   }
   let marker = opts.serviceMarker;
   if (

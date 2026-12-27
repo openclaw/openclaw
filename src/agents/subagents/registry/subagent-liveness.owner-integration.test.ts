@@ -1,13 +1,14 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
-/** Registry projections must agree with admitted execution and queue owners. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { buildSubagentsStatusLine } from "../../../auto-reply/reply/commands-status-subagents.js";
 import { resolveSubagentEntryForToken } from "../../../auto-reply/reply/commands-subagents/shared.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import type { GatewayBroadcastToConnIdsFn } from "../../../gateway/server-broadcast-types.js";
+import { createLifecycleEventBroadcastHandler } from "../../../gateway/server-session-lifecycle-events.js";
+import { createSessionRowProjection } from "../../../gateway/session-row-projection.js";
 import { projectGatewaySessionRunState } from "../../../gateway/session-utils-display.js";
 import {
   claimAgentRunContext,
@@ -15,6 +16,7 @@ import {
   getAgentRunContext,
   getAgentRunContextOwnerStatus,
   hasLiveAgentRunContext,
+  recordAgentRunModel,
   registerAgentRunContext,
   releaseAgentRunContext,
   rotateAgentRunRegistryLifecycleGeneration,
@@ -22,13 +24,14 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { enqueueCommandInLane, getCommandLaneSnapshot } from "../../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../../process/command-queue.test-support.js";
+import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
 import { resolveSpawnAdmission } from "../../spawn-plan.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
-import { blockSubagentCompletionDelivery } from "../completion/subagent-completion-admission.store.js";
+import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import {
   activateSwarmRun,
@@ -54,6 +57,7 @@ import {
   countActiveRunsForSession,
   markSubagentRunTerminated,
   registerSubagentRun,
+  startQueuedSubagentRun,
 } from "./subagent-registry.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
 import { addSubagentRunForTests, testing } from "./subagent-registry.test-helpers.js";
@@ -100,7 +104,7 @@ async function register(id: string, collect = false, expectsCompletionMessage = 
   return subagentRuns.get(id)!;
 }
 
-it("admits new work at the child cap when finished descendants have suspended delivery", async () => {
+it("admits new work at the child cap when finished descendants have delivered results", async () => {
   const now = Date.now();
   const completed = Array.from({ length: 5 }, (_, index) => ({
     runId: `completed-orchestrator-${index}`,
@@ -120,7 +124,7 @@ it("admits new work at the child cap when finished descendants have suspended de
       runId: `${entry.runId}-child`,
       childSessionKey: `${entry.childSessionKey}:subagent:child`,
       requesterSessionKey: entry.childSessionKey,
-      delivery: { status: "suspended", suspendedAt: now, suspendedReason: "expiry" },
+      delivery: { status: "delivered" },
     });
   }
   const admission = () =>
@@ -192,12 +196,14 @@ it("retains quiet admitted execution in listing, admission count, and requester 
     expect(isSubagentRunLive(entry)).toBe(true);
     expect(isSubagentRunLive(updated)).toBe(true);
     expect(isSubagentRunLive({ ...updated })).toBe(false);
-    const displayed = buildSubagentSessionListReadIndex().getDisplaySubagentRun(
-      entry.childSessionKey,
-    );
-    expect(displayed).not.toBe(updated);
+    const index = buildSubagentSessionListReadIndex();
+    const displayed = index.getSessionDisplayFacts(entry.childSessionKey);
+    expect(displayed?.identity).not.toBe(updated);
     const serialize = vi.spyOn(JSON, "stringify");
-    const live = Array.from({ length: 100 }, () => isSubagentRunLive(displayed));
+    const live = Array.from(
+      { length: 100 },
+      () => index.getSessionDisplayFacts(entry.childSessionKey)?.active,
+    );
     const serializations = serialize.mock.calls.length;
     serialize.mockRestore();
     expect(live.every(Boolean)).toBe(true);
@@ -235,7 +241,6 @@ it("retains quiet admitted execution in listing, admission count, and requester 
         ).active.map((row) => ({ runId: row.runId, execution: row.execution.state })),
       )
       .toEqual([{ runId: entry.runId, execution: "running" }]);
-    // This sibling owes a continuation; fire-and-forget wakes retire independently.
     await addSubagentRunForTests({
       runId: "settled-sibling",
       childSessionKey: "agent:main:subagent:settled-sibling",
@@ -337,8 +342,6 @@ it("retains an exact queued collector reservation without calling it executor-li
   expect(isSubagentRunLive(entry)).toBe(false);
   expect(resolveSubagentSessionStatus(subagentRuns.get(entry.runId))).toBe("queued");
   expect(launch).not.toHaveBeenCalled();
-  // Compact projections carry facts; only the captured runtime owner supplies
-  // the live scheduler reservation.
   const index = buildSubagentSessionListReadIndex();
   const projected = index.listDescendantRunsForRequester(parent)[0]!;
   expect(projected).not.toBe(entry);
@@ -367,6 +370,9 @@ it("retains an exact queued collector reservation without calling it executor-li
   });
   const hold = holdQueuedSwarmRun(entry.runId);
   try {
+    await testing.sweepOnceForTests();
+    expect(subagentRuns.get(entry.runId)).toMatchObject({ execution: { status: "queued" } });
+    expect(subagentRuns.get(entry.runId)?.collectorCompletion).toBeUndefined();
     expect(hold?.withdraw()).toBe(true);
     expect(captured.countActiveDescendantRuns(parent)).toBe(0);
     expect(captured.countPendingDescendantRuns(parent)).toBe(0);
@@ -390,8 +396,6 @@ it("retains an exact queued collector reservation without calling it executor-li
 it("does not retain an old run after its last claim releases preserved routing metadata", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(start);
   const entry = await register("preserved-unowned");
-  // Admission/event routing can publish metadata before a tracked execution
-  // adopts it. A non-owning claim must preserve that metadata when it exits.
   registerAgentRunContext(entry.runId, { sessionKey: entry.childSessionKey });
   const routingContext = getAgentRunContext(entry.runId)!;
   const claim = claimAgentRunContext(
@@ -523,7 +527,6 @@ it("preserves queued retention across row values while rejecting replaced reserv
     expect(isSubagentRunQueued(successor)).toBe(true);
     expect(prepared.getExecutionObservation(prepared.runs[0]!)).toMatchObject({ state: "unknown" });
     expect(buildSubagentSessionListReadIndex().countActiveDescendantRuns(parent)).toBe(1);
-    // A previously issued projection cannot borrow the new generation's owner.
     expect(
       buildSubagentRunReadIndexFromRuns({
         runs: new Map([[id, compact]]),
@@ -588,7 +591,6 @@ it("does not keep a recent orphan executor-live after its admitted owner closes"
       admission.close();
     }
   });
-  // The executor closed before the registry observed a terminal lifecycle event.
   expect(entry.execution.endedAt).toBeUndefined();
   expect(getAgentRunContext(entry.runId)).toBeUndefined();
   expect(isSubagentRunLive(entry)).toBe(false);
@@ -603,10 +605,9 @@ it("does not keep a recent orphan executor-live after its admitted owner closes"
   ).toEqual([{ runId: entry.runId, execution: "unknown" }]);
 });
 
-it("retains durable suspended completion debt without reporting a live executor or awaiting automatic settlement", async () => {
+it("settles durable completion debt without reporting a live executor", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(start);
-  let entry = await register("suspended-debt", false, true);
-  // Restore a terminal result awaiting delivery, then use the real atomic suspension owner.
+  let entry = await register("history-settlement", false, true);
   await mutateSubagentRuns([entry.runId], (rows) => {
     const draft = structuredClone(rows.get(entry.runId)!);
     draft.execution = {
@@ -622,18 +623,12 @@ it("retains durable suspended completion debt without reporting a live executor 
   now.mockReturnValue(olderThanCutoff);
   expect(await countPendingDescendantRuns(parent, () => {})).toBe(1);
   expect(buildSubagentSessionListReadIndex().hasDescendantRunAwaitingSettle(parent)).toBe(true);
-  expect(
-    await blockSubagentCompletionDelivery({
-      subagent: entry,
-      reason: "delivery budget exhausted",
-      suspendedReason: "expiry",
-    }),
-  ).toBe(true);
-  const suspended = subagentRuns.get(entry.runId)!;
-  expect(suspended.delivery?.status).toBe("suspended");
+  expect(await settleSubagentCompletionInHistory({ subagent: entry })).toBe(true);
+  const settled = subagentRuns.get(entry.runId)!;
+  expect(settled.delivery?.status).toBe("delivered");
   expect(await countPendingDescendantRuns(parent, () => {})).toBe(1);
   expect(buildSubagentSessionListReadIndex().hasDescendantRunAwaitingSettle(parent)).toBe(false);
-  expect(isSubagentRunLive(suspended)).toBe(false);
+  expect(isSubagentRunLive(settled)).toBe(false);
   expect(isSubagentSessionRunActive(entry.childSessionKey)).toBe(false);
   expect(countActiveRunsForSession(parent)).toBe(0);
   subagentRuns.clear();
@@ -668,3 +663,169 @@ it("makes an admitted child inactive when termination is recorded", async () => 
     }
   });
 });
+
+it.each(["none", "running", "queued"] as const)(
+  "publishes collector parent activity after runtime teardown with %s sibling work",
+  async (siblingState) => {
+    await writeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      agentId: "main",
+      sessionKey: parent,
+      defaultSessionId: "parent-session",
+      lifecycleRevision: "parent-revision",
+    });
+    let child = await register("terminal-owner", true);
+    const runtimeRunId = "accepted-terminal-owner";
+    const hold = (runId: string, sessionKey: string) =>
+      claimAgentRunContext(
+        runId,
+        { sessionKey, agentId: "main", projectSessionActive: true },
+        { trackOwner: true, ownsContext: true },
+      );
+    const claim = hold(runtimeRunId, child.childSessionKey);
+    expect(claim).toBeDefined();
+    let sibling: Awaited<ReturnType<typeof register>> | undefined;
+    let siblingClaim: string | undefined;
+    if (siblingState !== "none") {
+      if (siblingState === "queued") {
+        expect(
+          reserveSwarmRun({
+            groupId: "liveness-group",
+            runId: "active-sibling",
+            maxConcurrent: 1,
+            activeRunIds: [child.runId],
+          }),
+        ).toBe(true);
+      }
+      sibling = await register("active-sibling", true);
+      if (siblingState === "running") {
+        siblingClaim = hold(sibling.runId, sibling.childSessionKey);
+      }
+    }
+    const projection = await createSessionRowProjection({
+      cfg: getRuntimeConfig(),
+      modelCatalog: [],
+    });
+    const broadcastToConnIds = vi.fn<GatewayBroadcastToConnIdsFn>();
+    const handler = createLifecycleEventBroadcastHandler({
+      broadcastToConnIds,
+      sessionEventSubscribers: { getAll: () => new Set(["observer"]) },
+      getSessionRowProjection: () => projection,
+    });
+    const publications: Promise<void>[] = [];
+    const stop = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === parent) {
+        publications.push(handler(event));
+      }
+    });
+    const publishedActivity = async (expectedCount = 1) => {
+      await Promise.all(publications.splice(0));
+      const events = broadcastToConnIds.mock.calls.splice(0);
+      expect(events).toHaveLength(expectedCount);
+      if (expectedCount === 0) {
+        return undefined;
+      }
+      const payload = events.at(-1)?.[1];
+      expect(payload).toMatchObject({ sessionKey: parent, session: { key: parent } });
+      return payload;
+    };
+    try {
+      await projection.ensureMaterialized();
+      for (let index = 0; index < 3; index += 1) {
+        recordAgentRunModel(runtimeRunId, { provider: "example", model: `model-${index}` });
+        registerAgentRunContext(runtimeRunId, {
+          sessionId: `runtime-session-${index}`,
+          projectSessionLifecycle: true,
+        });
+        const additionalClaim = hold(runtimeRunId, child.childSessionKey);
+        releaseAgentRunContext(runtimeRunId, additionalClaim);
+      }
+      await publishedActivity(0);
+      const runtimeKey = getSubagentRunRuntimeKey(child);
+      expect(await startQueuedSubagentRun(child.runId, runtimeRunId)).toBe(true);
+      expect(subagentRuns.has(child.runId)).toBe(false);
+      child = subagentRuns.get(runtimeRunId)!;
+      expect(getSubagentRunRuntimeKey(child)).toBe(runtimeKey);
+      expect(await publishedActivity()).toMatchObject({
+        reason: "swarm",
+        hasActiveSubagentRun: true,
+        session: { hasActiveSubagentRun: true },
+      });
+      await mutateSubagentRuns([child.runId], (rows) => ({
+        value: undefined,
+        postimages: new Map([
+          [
+            child.runId,
+            {
+              ...rows.get(child.runId)!,
+              execution: { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } },
+              collectorCompletion: { status: "done" },
+            },
+          ],
+        ]),
+      }));
+      expect(await publishedActivity()).toMatchObject({
+        hasActiveSubagentRun: true,
+        session: { hasActiveSubagentRun: true },
+      });
+      clearAgentRunContext(child.runId);
+      await publishedActivity(0);
+      expect(getAgentRunContext(child.runId)).toBeDefined();
+      expect(projection.snapshot({ key: parent, agentId: "main" }).row?.hasActiveSubagentRun).toBe(
+        true,
+      );
+      releaseAgentRunContext(child.runId, claim);
+      const released = await publishedActivity();
+      for (const expected of [
+        { hasActiveSubagentRun: true },
+        { session: { hasActiveSubagentRun: true } },
+      ]) {
+        if (siblingState === "none") {
+          expect(released).not.toMatchObject(expected);
+        } else {
+          expect(released).toMatchObject(expected);
+        }
+      }
+      if (sibling) {
+        if (siblingState === "queued") {
+          const reservation = holdQueuedSwarmRun(sibling.runId);
+          expect(reservation?.withdraw()).toBe(true);
+          await reservation?.release();
+        } else {
+          releaseAgentRunContext(sibling.runId, siblingClaim);
+        }
+        await mutateSubagentRuns([sibling.runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([
+            [
+              sibling.runId,
+              {
+                ...rows.get(sibling.runId)!,
+                execution: { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } },
+                collectorCompletion: { status: "done" },
+              },
+            ],
+          ]),
+        }));
+        expect(await publishedActivity(siblingState === "running" ? 2 : 1)).not.toMatchObject({
+          hasActiveSubagentRun: true,
+        });
+      }
+      const followup = hold("manual-followup", child.childSessionKey);
+      try {
+        expect(await publishedActivity()).toMatchObject({ hasActiveSubagentRun: true });
+      } finally {
+        releaseAgentRunContext("manual-followup", followup);
+      }
+      expect(await publishedActivity()).not.toMatchObject({ hasActiveSubagentRun: true });
+    } finally {
+      stop();
+      releaseAgentRunContext(runtimeRunId, claim);
+      if (sibling) {
+        releaseAgentRunContext(sibling.runId, siblingClaim);
+      }
+      await Promise.all(publications);
+      projection.dispose();
+    }
+  },
+);

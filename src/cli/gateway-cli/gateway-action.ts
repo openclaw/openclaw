@@ -6,11 +6,9 @@ import { formatCliJsonFailure, rethrowExpectedCliError } from "../failure-output
 export function gatewayAction(action: Parameters<Command["action"]>[0], label?: string) {
   return async function (this: Command, ...args: Parameters<typeof action>) {
     const json = Boolean(this.opts<{ json?: boolean }>().json);
-    // JSON mode preserves structured gateway errors for automation callers.
     try {
       await action.apply(this, args);
     } catch (err) {
-      // Completed output must reach CLI finalization without a second failure envelope.
       if (err instanceof ExitError) {
         throw err;
       }

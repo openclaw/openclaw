@@ -11,10 +11,8 @@ import type {
 } from "./exec-approval-manager.types.js";
 import type { insertOperatorApproval, OperatorApprovalKind } from "./operator-approval-store.js";
 
-// These opaque ids cross terminal, UI, push, and channel surfaces unchanged.
 const EXPLICIT_APPROVAL_ID_INVALID_CHAR_PATTERN = /[^A-Za-z0-9._:-]/;
 
-/** Typed creation failure for an explicit approval id outside the shared safe format. */
 export class InvalidApprovalIdError extends Error {
   readonly code = "EXEC_APPROVAL_ID_INVALID";
   readonly reason = "INVALID_APPROVAL_ID";
@@ -38,7 +36,6 @@ export function createExecApprovalRecord<TPayload>(
   if (expiresAtMs === undefined) {
     throw new Error("approval expiry is unavailable");
   }
-  // Empty remains the caller-facing sentinel for manager-generated ids.
   const hasExplicitId = id !== null && id !== undefined && id.length > 0;
   if (
     hasExplicitId &&
@@ -80,7 +77,6 @@ export async function prepareExecApprovalRegistration<TPayload>(params: {
   };
   let audienceSessionKeys: string[] = [];
   if (source.sessionKey) {
-    // Gateway owns lineage resolution; without it only the source is included.
     audienceSessionKeys = (await params.resolveAudienceSessionKeys?.(
       source.sessionKey,
       source.agentId,
@@ -91,6 +87,7 @@ export async function prepareExecApprovalRegistration<TPayload>(params: {
     kind: params.kind,
     presentation: params.presentation,
     requester: {
+      profileId: record.requestedByProfileId,
       deviceId: record.requestedByDeviceId,
       clientId: record.requestedByClientId,
       deviceTokenAuth: record.requestedByDeviceTokenAuth === true,

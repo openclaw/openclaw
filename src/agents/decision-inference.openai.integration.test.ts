@@ -67,8 +67,8 @@ it.each([
         if (profiles) {
           delete provider.apiKey;
         }
-        if (privateRoute && route !== "private denied") {
-          request.allowPrivateNetwork = true;
+        if (privateRoute) {
+          request.allowPrivateNetwork = route !== "private denied";
         }
         if (route === "unresolved header") {
           request.headers!["X-Unresolved"] = {
@@ -94,7 +94,6 @@ it.each([
               reasoning: false,
               input: ["text", "image"],
               maxTokens: 128000,
-              // Configured header values are guarded as credentials; avoid response field names.
               headers: { "X-Model": "synthetic-model-header", "X-Precedence": "model" },
               cost: { input: 42, output: 42, cacheRead: 0, cacheWrite: 0 },
             },
@@ -130,7 +129,6 @@ it.each([
           },
           path.dirname(pluginRoot),
         );
-        // Private routes retain real sockets and guarded fetch; only public HTTP is synthetic.
         if (!privateRoute) {
           mockFetch(baseUrl + "/decisions");
         }
@@ -162,8 +160,8 @@ it.each([
               preferBuiltPluginArtifacts: false,
               pluginSdkResolution: "src",
             });
+            await harness.warmRegisteredDecisionProvider(registry, "openai");
             const agentId = resolveDefaultAgentId(config);
-            // Unresolved config must fail through the public host, including preparation.
             await using prepared =
               route === "unresolved header"
                 ? undefined
@@ -180,6 +178,19 @@ it.each([
               expect(modelCatalog.entries).toContainEqual(
                 expect.objectContaining({ provider: "openai", id: "gpt-6-luna" }),
               );
+            }
+            if (route === "platform") {
+              const luna = prepared?.snapshot.modelCatalog.entries.find(
+                (entry) => entry.provider === "openai" && entry.id === "gpt-6-luna",
+              );
+              expect(luna?.inference).toMatchObject({
+                chat: true,
+                decision: {
+                  protocol: "openai-decisions",
+                  input: ["text", "image"],
+                  reasoning: { modes: ["auto"] },
+                },
+              });
             }
             const events = harness.trackDecisionUsage();
             const expectNoEffects = () => {
@@ -207,7 +218,6 @@ it.each([
                 }
                 return lookup(...args);
               });
-              // The loaded SDK uses native modules, outside Vitest's facade.
               syncBuiltinESMExports();
               restoreDns = () => {
                 spy.mockRestore();
@@ -261,10 +271,12 @@ it.each([
                   {
                     settled: { outcome: harness.unavailable("retiring") },
                     aborted: false,
-                    finalAdmission: false,
+                    finalAdmission: true,
                   },
                 );
-                expectNoEffects();
+                expect(requests).toHaveLength(1);
+                expect(events).toEqual([]);
+                expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);
               } finally {
                 release.resolve();
                 await settled;
@@ -337,6 +349,13 @@ it.each([
                 },
               ],
             });
+            expect(sent.body).toStrictEqual({
+              model: "gpt-6-luna",
+              input: expect.any(Array),
+              questions: [
+                { name: "visible", type: "predicate", instructions: "Is the object visible?" },
+              ],
+            });
             const legacy = await evaluateDecisionInRegistry(
               { state: "legacy text", questions: { visible: { type: "boolean" } } },
               options,
@@ -346,6 +365,27 @@ it.each([
             expect(legacy.status).toBe("ok");
             expect(requests).toHaveLength(2);
             expect(requests[1]?.body).toMatchObject({ input: "legacy text" });
+            expect(requests[1]?.body).toStrictEqual({
+              model: "gpt-6-luna",
+              input: "legacy text",
+              questions: [{ name: "visible", type: "predicate", instructions: "" }],
+            });
+            if (route === "platform") {
+              for (const reasoning of ["off", "on"] as const) {
+                await expect(
+                  evaluateDecisionV2InRegistry(
+                    {
+                      state: { type: "text", text: "legacy text" },
+                      questions: { visible: { type: "boolean" } },
+                    },
+                    { ...options, reasoning },
+                    registry,
+                    config,
+                  ),
+                ).resolves.toEqual(harness.unavailable("unsupported-input"));
+              }
+              expect(requests).toHaveLength(2);
+            }
             expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);
           });
         } finally {

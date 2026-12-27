@@ -57,7 +57,6 @@ describe("webchat admission to plugin node duplex authority", () => {
     })),
     ...(
       [
-        "permission",
         "session",
         "admission",
         "gateway",
@@ -246,7 +245,6 @@ describe("webchat admission to plugin node duplex authority", () => {
       const launchErrors: string[] = [];
       state.runEmbeddedAgentMock.mockImplementationOnce(
         async (originalParams: RunEmbeddedAgentParams) => {
-          // The shared fixture omits runId from its parameter stub; retain the real admission's id.
           const admission = originalParams.preparedRunAdmission!;
           const params = { ...originalParams, runId: admission.operationalRunInstance.runId };
           return placement.executeTurn(
@@ -267,7 +265,7 @@ describe("webchat admission to plugin node duplex authority", () => {
                   sessionId: params.sessionId,
                   sessionKey: params.sessionKey,
                   sessionTarget,
-                  permissionMode: params.permissionMode,
+                  permissionMode: admittedRunContext.executionGrant?.permissionMode,
                   abortSignal: params.abortSignal,
                   config: params.config,
                   workspaceDir: params.workspaceDir,
@@ -287,9 +285,6 @@ describe("webchat admission to plugin node duplex authority", () => {
                   case "unrelated-command":
                   case "missing-descriptor":
                   case "expanded-descriptor":
-                    break;
-                  case "permission":
-                    await upsertSessionEntryCore(sessionTarget, { permissionMode: "workspace" });
                     break;
                   case "session":
                     await upsertSessionEntryCore(sessionTarget, {
@@ -346,7 +341,6 @@ describe("webchat admission to plugin node duplex authority", () => {
                     withPluginRuntimePluginScope(
                       { pluginId: record.id, pluginOrigin: "bundled" },
                       async () => {
-                        // Runtime initialization completes asynchronously before opening the channel.
                         await new Promise<void>((resolve) => {
                           setImmediate(resolve);
                         });
@@ -385,6 +379,7 @@ describe("webchat admission to plugin node duplex authority", () => {
       Object.assign(followupRun.run, {
         sessionId: SESSION_ID,
         sessionKey: SESSION_KEY,
+        config: { session: { store: sessionTarget.storePath } },
         agentDir: root,
         workspaceDir: root,
         permissionMode: mode === "workspace" ? "workspace" : "full",
@@ -407,7 +402,6 @@ describe("webchat admission to plugin node duplex authority", () => {
           },
         },
       );
-      // Error classification may load provider hooks, but must not replace the node-policy registry.
       expect(getActivePluginRegistry()).toBe(registry);
       expect(getActivePluginRegistryVersion()).toBe(activeRegistryVersion);
       if (mode !== "placement" && mode !== "session") {
@@ -433,7 +427,9 @@ describe("webchat admission to plugin node duplex authority", () => {
         expect(prompt).toHaveBeenCalledOnce();
       } else {
         expect(launchErrors).toHaveLength(1);
-        expect(launchErrors[0]).toMatch(/no longer (active|current)/);
+        expect(launchErrors[0]).toMatch(
+          /no longer (active|current)|placement changed|The run or its session ended/,
+        );
         expect(prompt).not.toHaveBeenCalled();
         expect(invoke).not.toHaveBeenCalled();
       }

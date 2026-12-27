@@ -15,8 +15,6 @@ afterEach(async () => {
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
 });
 
-// Warm the worker, then await its IPC notification before advancing the deadline.
-// The caller must assert view[0] outside fallback, which could swallow a failed assertion.
 async function runPoolTaskWithDeadline(
   pool: WorkerTaskPool<unknown, { label: string }>,
 ): Promise<{ deadline: Error & { code?: string }; view: Int32Array }> {
@@ -28,14 +26,12 @@ async function runPoolTaskWithDeadline(
     () => ({ label: "hang-until-deadline", wait: true, counters, notifications: 1 }),
     { timeoutMs: 50, onNotification: () => started.resolve() },
   );
-  // Handle the expected rejection before advancing timers yields to the event loop.
   const deadline = pending.catch((value: unknown) => value);
   await started.promise;
   try {
     await vi.advanceTimersByTimeAsync(50);
     return { deadline: (await deadline) as Error & { code?: string }, view };
   } finally {
-    // Release the blocked worker for pool cleanup after cancellation.
     Atomics.store(view, 1, 1);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
@@ -68,7 +64,6 @@ it("stops configured fallback when a real pool deadline fires during preparation
     deadline = outcome.deadline;
     throw deadline;
   });
-  // Handle rejection before yielding to the candidate and its controlled deadline.
   const result = runWithModelFallback({ ...fallbackOptions, run }).catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(0);
   const failure = await result;
@@ -123,7 +118,11 @@ it("keeps real pool overload local through fallback and the normal failure reply
       (error: unknown) => error,
     );
     expect(overload).toBeInstanceOf(WorkerTaskError);
-    expect(overload).toMatchObject({ code: "overloaded", message: "worker task capacity reached" });
+    expect(overload).toMatchObject({
+      code: "overloaded",
+      message:
+        "worker task capacity reached [task=extension.task pool pending tasks: pendingTasks=1 maxPendingTasks=1 inputBytes=0]",
+    });
     expect(outcome).toBe(overload);
     expect(run).toHaveBeenCalledOnce();
     expect(

@@ -1,4 +1,3 @@
-// Package script tests validate root package script invariants.
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
@@ -171,9 +170,9 @@ describe("package scripts", () => {
     );
   });
 
-  it("runs dead-code reports fail-fast", () => {
+  it("runs all dead-code scopes through the shared report entrypoint", () => {
     expect(readPackageJson().scripts["deadcode:report"]).toBe(
-      "pnpm deadcode:full && pnpm deadcode:exports",
+      "node --import ./scripts/tsx.mjs scripts/check-deadcode-exports.mts --all",
     );
   });
 
@@ -257,7 +256,7 @@ describe("package scripts", () => {
 
   it.for([
     { platform: "windows", parts: [1, 2] },
-    { platform: "macos", parts: [1, 2] },
+    { platform: "macos", parts: [1, 2, 3] },
   ])(
     "partitions $platform CI coverage into disjoint explicit test lists",
     ({ platform, parts }) => {
@@ -291,6 +290,7 @@ describe("package scripts", () => {
       "test/scripts/check-deadcode-unused-files.test.ts",
       "test/scripts/format-generated-module.test.ts",
       "test/scripts/direct-run-entrypoints.test.ts",
+      "test/helpers/run-node-script.test.ts",
       "test/scripts/vitest-worker-artifacts.test.ts",
       "test/scripts/vitest-worker-artifacts.transforms.test.ts",
       "test/e2e/qa-lab/runtime/package-openclaw-for-docker.e2e.test.ts",

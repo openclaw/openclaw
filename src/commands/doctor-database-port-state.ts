@@ -54,7 +54,6 @@ export async function withDatabasePortStateOwner<T>(
 ) {
   const config = (await readDatabasePortConfigSnapshot(ctx)).snapshot.config;
   const shared = path.join(ctx.stateDir, "state", "openclaw.sqlite");
-  // Interrupted publication can leave config on the old engine. Custody follows the physical store.
   const engine = fs.existsSync(shared)
     ? readBackupEngine(shared).engine
     : resolveDatabaseFamilyEngines(config).state;
@@ -80,7 +79,6 @@ export async function selectDatabasePortEngine(
   config: OpenClawConfig,
   engine: DatabaseEngineId | undefined,
 ) {
-  // This task-scoped holder follows offline publication; boot selections remain frozen.
   const effectiveEngines = { ...resolveDatabaseFamilyEngines(config), state: engine ?? "sqlite" };
   Object.assign(ctx.engineSelection, {
     effectiveEngines: Object.freeze(effectiveEngines),
@@ -112,7 +110,6 @@ export async function prepareSharedStatePortSource(
     await import("../state/openclaw-state-worker-context.js");
   const { runOpenClawStateWorkerOperation } =
     await import("../state/openclaw-state-worker-store.js");
-  // The config writer needs shared state; include its canonical first-use store in the capture.
   await runOpenClawStateWorkerOperation(
     captureOpenClawStateWorkerContext({ env: ctx.env }),
     async () => {},

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
@@ -11,15 +12,19 @@ import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import type { PortListener } from "../infra/ports-types.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
 import { readWindowsProcessArgsSync } from "../infra/windows-port-pids.js";
-import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.js";
+import {
+  isWindowsProcessDefinitelyExited,
+  readWindowsProcessStartTimeSync,
+} from "../infra/windows-process-start.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { killProcessTree } from "../process/kill-tree.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -29,9 +34,11 @@ import { NODE_SERVICE_KIND } from "./constants.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
 import { readScheduledTaskCommand, resolveTaskName } from "./schtasks-layout.js";
 import {
+  findForwardedGatewayAncestors,
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
   getSnapshotProcessId,
+  hasInstalledGatewayLauncher,
   isCompleteWindowsProcessSnapshot,
   isNodeHostArgv,
   matchesInstalledGatewayChildArguments,
@@ -47,12 +54,15 @@ import {
   type ScheduledTaskSettlement,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 import { WINDOWS_TASK_SUPERVISOR_FLAG } from "./windows-task-supervisor-contract.js";
 
 const WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS = 15_000;
+
+class ScheduledTaskStopRefusal extends Error {}
 
 export function resolveScheduledTaskCommandPort(
   env: GatewayServiceEnv,
@@ -97,25 +107,11 @@ export function resolveGatewayListenerPids(listeners: PortListener[]): number[] 
   );
 }
 
-export async function resolveScheduledTaskOwnedGatewayPids(
-  env: GatewayServiceEnv,
-  context?: { port: number | null; probeHosts?: readonly string[] },
-  installedCommand?: GatewayServiceCommandConfig | null,
-): Promise<number[]> {
-  const ownership = await resolveScheduledTaskGatewayOwnership(env, context, installedCommand);
-  return ownership?.pids ?? [];
-}
-
 async function resolveScheduledTaskGatewayOwnership(
   env: GatewayServiceEnv,
   context?: { port: number | null; probeHosts?: readonly string[] },
-  installedCommand?: GatewayServiceCommandConfig | null,
-  captureExisting = false,
 ) {
-  const command =
-    installedCommand === undefined
-      ? await readScheduledTaskCommand(env).catch(() => null)
-      : installedCommand;
+  const command = await readScheduledTaskCommand(env).catch(() => null);
   const port = context ? context.port : resolveScheduledTaskCommandPort(env, command);
   if (!port) {
     return null;
@@ -135,6 +131,7 @@ async function resolveScheduledTaskGatewayOwnership(
       candidate.host === hostname() &&
       candidate.startedAt !== null &&
       readWindowsProcessStartTimeSync(candidate.pid, 5_000, ownerEnv) === candidate.startedAt);
+  const starts = new Map<number, number | null>();
   const pids = owner
     ? owner.port === port && hasCurrentProcessIdentity(owner) && isTaskSupervisor(owner.supervisor)
       ? [owner.pid]
@@ -143,16 +140,18 @@ async function resolveScheduledTaskGatewayOwnership(
   if (stalled) {
     pids.splice(0, pids.length, stalled.pid);
   }
-  if (captureExisting && owner && pids.length > 0) {
-    pids.push(
-      ...(
-        await resolveLegacyScheduledTaskOwnedGatewayPids(env, command, port, context?.probeHosts)
-      ).filter((pid) => pid !== owner.pid),
+  if (owner && pids.length > 0) {
+    const captured = await resolveLegacyScheduledTaskOwnedGatewayPids(
+      env,
+      command,
+      port,
+      context?.probeHosts,
+      { pid: owner.pid, startedAt: owner.startedAt, starts },
     );
+    pids.splice(0, pids.length, ...new Set([...captured, ...pids]));
   }
-  const starts = new Map<number, number | null>();
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
-  const changed = new Error("Gateway owner changed before terminating the captured process");
+  const exited = new Error("Captured Gateway task process exited before termination");
   const matchesOwner = (current: NonNullable<typeof owner>, pid?: number) =>
     owner &&
     (pid !== owner.pid || hasCurrentProcessIdentity(current)) &&
@@ -172,13 +171,21 @@ async function resolveScheduledTaskGatewayOwnership(
       }
       return;
     }
-    if (
-      pid !== undefined &&
-      starts.has(pid) &&
-      (starts.get(pid) === null ||
-        readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv) !== starts.get(pid))
-    ) {
-      throw changed;
+    if (pid !== undefined && starts.has(pid)) {
+      const capturedStart = starts.get(pid);
+      const currentStart = readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv);
+      if (
+        currentStart === null &&
+        (isWindowsProcessDefinitelyExited(pid) ||
+          probeWindowsTasklistProcessState(pid) === "missing")
+      ) {
+        throw exited;
+      }
+      if (currentStart === null || currentStart !== capturedStart) {
+        throw new ScheduledTaskStopRefusal(
+          `Could not verify captured process identity (pid ${pid}).`,
+        );
+      }
     }
   };
   return {
@@ -186,11 +193,14 @@ async function resolveScheduledTaskGatewayOwnership(
     pids,
     port,
     env: ownerEnv,
-    changed,
+    exited,
     assertProcessCurrent,
     acquireTerminationExclusion() {
-      if (process.platform === "win32" && starts.size === 0) {
+      if (process.platform === "win32") {
         for (const pid of pids) {
+          if (starts.has(pid)) {
+            continue;
+          }
           starts.set(
             pid,
             pid === owner?.pid
@@ -234,12 +244,11 @@ async function resolveScheduledTaskGatewayOwnership(
       assertProcessCurrent(pid);
       const current = await readGatewayOwnerLeaseAsync({ env: ownerEnv });
       assertProcessCurrent(pid);
-      // A released lease does not transfer authority over the captured PID incarnation.
       if (!current && (pid === undefined || !owner || starts.has(pid))) {
         return;
       }
       if (!current || !matchesOwner(current, pid)) {
-        throw changed;
+        throw new ScheduledTaskStopRefusal("Gateway owner changed: the lease no longer matches.");
       }
     },
   };
@@ -250,35 +259,39 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   command: GatewayServiceCommandConfig | null,
   port: number,
   probeHosts?: readonly string[],
+  captured?: { pid: number; startedAt: number | null; starts: Map<number, number | null> },
 ): Promise<number[]> {
   const installedArguments = command?.programArguments;
   if (!installedArguments?.length) {
     return [];
   }
-  const snapshot = readWindowsProcessSnapshot();
+  const snapshot = readWindowsProcessSnapshot(undefined, captured ? "ancestors" : "inspect");
   if (process.platform === "win32" && snapshot) {
-    // Before a Gateway exists, capture its exact supervisor, which can outlive /End.
-    const gatewayPid = findInstalledGatewayChildPid(snapshot, port, installedArguments);
-    if (gatewayPid) {
-      // Capture only this snapshot; later discovery could adopt a replacement.
-      const children = snapshot
-        .filter((entry) => getSnapshotProcessId(entry) !== gatewayPid)
-        .flatMap((row) => findInstalledGatewayChildPid([row], port, installedArguments) ?? []);
-      return [gatewayPid, ...children];
-    }
     const supervisorPid = findInstalledProcessPid(
       snapshot,
       port,
       [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG],
       () => true,
     );
+    const gatewayPid = findInstalledGatewayChildPid(snapshot, port, installedArguments);
+    if (gatewayPid) {
+      const children = snapshot
+        .filter((entry) => getSnapshotProcessId(entry) !== gatewayPid)
+        .flatMap((row) => findInstalledGatewayChildPid([row], port, installedArguments) ?? []);
+      return [...(supervisorPid ? [supervisorPid] : []), gatewayPid, ...children];
+    }
     if (supervisorPid) {
       return [supervisorPid];
     }
-    // A listener can be dual-stack or belong to another task; Windows control requires CIM argv proof.
+    if (captured) {
+      const ancestors = findForwardedGatewayAncestors(snapshot, installedArguments, captured);
+      for (const [pid, startedAt] of ancestors) {
+        captured.starts.set(pid, startedAt);
+      }
+      return [...ancestors.keys()].toReversed();
+    }
     return [];
   }
-  // Per-PID fallback still requires the same port and persisted argv.
   const diagnostics = await inspectPortUsage(port, {
     probeHosts: probeHosts ?? (await resolveGatewayServiceProbeHosts({ env, command })),
   }).catch(() => null);
@@ -311,7 +324,6 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   return Array.from(ownedPids);
 }
 
-/** A completed native snapshot distinguishes no match from unavailable inspection. */
 export async function readBoundedScheduledTaskProcess(
   env: GatewayServiceEnv,
   deadlineMs: number,
@@ -328,8 +340,6 @@ export async function readBoundedScheduledTaskProcess(
   const command =
     installedCommand === undefined
       ? await awaitWithinDeadline(
-          // Best-effort command reading only reads/parses the launcher file. Do
-          // not race strict native queries or release their children unjoined.
           () =>
             readScheduledTaskCommand(env, { timeoutMs: remaining() }).catch(
               ignoreNonCleanupCommandError,
@@ -352,11 +362,13 @@ export async function readBoundedScheduledTaskProcess(
     return null;
   }
   const gateway = shouldManageGatewayListenerPort(env);
+  const runtimeArguments = gateway
+    ? resolveServiceRuntimeArguments(command.programArguments)
+    : command.programArguments;
   let pid = gateway
-    ? findInstalledGatewayChildPid(snapshot, port, command.programArguments)
+    ? findInstalledGatewayChildPid(snapshot, port, command.programArguments, runtimeArguments)
     : findInstalledProcessPid(snapshot, port, command.programArguments, isNodeHostArgv);
   if (pid === null && gateway && parseTcpPortFromArgs(command.programArguments) === null) {
-    // Identical argv can serve different profiles/ports; an environment port needs its scoped owner.
     const candidates = snapshot.filter((entry) => {
       if (getSnapshotProcessId(entry) === null) {
         return false;
@@ -364,22 +376,21 @@ export async function readBoundedScheduledTaskProcess(
       const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
       return (
         argv !== null &&
-        (matchesInstalledProgramArguments(argv, command.programArguments) ||
+        (matchesInstalledProgramArguments(argv, runtimeArguments) ||
           matchesInstalledGatewayChildArguments(argv, command.programArguments))
       );
     });
     if (candidates.length > 0) {
-      const owner = await readGatewayOwnerLeaseAsync({
+      const timeoutMs = Math.max(1, Math.ceil(remaining()));
+      const owner = await readActiveGatewayLockIdentity({
         env: mergeGatewayServiceEnv(env, command),
-        signal: AbortSignal.timeout(Math.ceil(remaining())),
+        includeEmbedded: true,
+        requireInspection: true,
+        timeoutMs,
+        signal: AbortSignal.timeout(timeoutMs),
       });
       remaining();
-      if (
-        owner?.state !== "live" ||
-        owner.port !== port ||
-        owner.supervisor?.kind !== "schtasks" ||
-        owner.supervisor.name?.toLowerCase() !== resolveTaskName(env).toLowerCase()
-      ) {
+      if (!owner || owner.port !== port) {
         return null;
       }
       pid = candidates.some((entry) => getSnapshotProcessId(entry) === owner.pid)
@@ -390,25 +401,9 @@ export async function readBoundedScheduledTaskProcess(
       }
     }
   }
-  if (
-    pid === null &&
-    gateway &&
-    snapshot.some((entry) => {
-      const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
-      return (
-        getSnapshotProcessId(entry) !== null &&
-        argv !== null &&
-        matchesInstalledProgramArguments(argv, [
-          ...command.programArguments,
-          WINDOWS_TASK_SUPERVISOR_FLAG,
-        ])
-      );
-    })
-  ) {
-    // A surviving supervisor can still create a child; neither state nor a free port proves absence.
+  if (pid === null && gateway && hasInstalledGatewayLauncher(snapshot, command.programArguments)) {
     return null;
   }
-  // An exact match proves presence; only a complete snapshot can prove absence.
   const complete =
     pid !== null || isCompleteWindowsProcessSnapshot(snapshot, command.programArguments[0]);
   remaining();
@@ -418,7 +413,7 @@ export async function readBoundedScheduledTaskProcess(
 export async function terminateScheduledTaskNodeHost(
   env: GatewayServiceEnv,
   assertCurrent?: () => void,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
 ): Promise<number[]> {
   const command = await readScheduledTaskCommand(env).catch(() => null);
   const installedArguments = command?.programArguments;
@@ -433,7 +428,6 @@ export async function terminateScheduledTaskNodeHost(
   if (!snapshot) {
     return [];
   }
-  // Match full persisted argv so a same-port OpenClaw process cannot impersonate this task.
   const pid = findInstalledProcessPid(snapshot, port, installedArguments, isNodeHostArgv);
   if (!pid) {
     return [];
@@ -451,7 +445,7 @@ export async function terminateScheduledTaskGatewayListeners(
   assertCurrent?: () => void,
   stop?: {
     end: () => Promise<void>;
-    beforeMutation?: () => Promise<void>;
+    beforeMutation?: () => void | Promise<void>;
     restart?: boolean;
     onStopped?: () => void;
     warn: (message: string) => void;
@@ -461,7 +455,7 @@ export async function terminateScheduledTaskGatewayListeners(
 ): Promise<number[] | null> {
   const windows = process.platform === "win32";
   const ownership = shouldManageGatewayListenerPort(env)
-    ? await resolveScheduledTaskGatewayOwnership(env, context, undefined, true)
+    ? await resolveScheduledTaskGatewayOwnership(env, context)
     : null;
   if (!ownership) {
     if (stop && windows && shouldManageGatewayListenerPort(env)) {
@@ -471,8 +465,6 @@ export async function terminateScheduledTaskGatewayListeners(
     return [];
   }
   const exclusion = ownership.acquireTerminationExclusion();
-  // Authority checks read shared state while an ownerless Task is excluded.
-  // Keep those reads admitted across settlement awaits, then drain before release.
   const resources = exclusion
     ? createOpenClawDatabaseMaintenanceScope({
         assertOwnerCurrent: exclusion.assertCurrent,
@@ -485,8 +477,6 @@ export async function terminateScheduledTaskGatewayListeners(
     try {
       await stop?.beforeMutation?.();
       const owner = ownership.owner;
-      // Native recovery may lack the database engine selection. The file lock
-      // still targets a captured task process; the Gateway revalidates its owner.
       const lock =
         stop && windows && !owner && ownership.pids.length > 0
           ? await readActiveGatewayLockIdentity({
@@ -519,7 +509,6 @@ export async function terminateScheduledTaskGatewayListeners(
             },
           });
         } catch (error) {
-          // A lost reply can follow acceptance; only a correlated rejection rules it out.
           if (isGatewayProtocolResponseError(error)) {
             dispatched = false;
           }
@@ -533,14 +522,20 @@ export async function terminateScheduledTaskGatewayListeners(
         if (stop && windows && (await waitForProcessExit(pid, 0))) {
           continue;
         }
-        await terminateGatewayProcessTree(
-          pid,
-          () => {
-            assertCurrent?.();
-            ownership.assertProcessCurrent(pid);
-          },
-          () => retryScheduledTaskLeaseRead(() => ownership.assertOwnerCurrent(pid)),
-        );
+        try {
+          await terminateGatewayProcessTree(
+            pid,
+            () => {
+              assertCurrent?.();
+              ownership.assertProcessCurrent(pid);
+            },
+            () => retryScheduledTaskLeaseRead(() => ownership.assertOwnerCurrent(pid)),
+          );
+        } catch (error) {
+          if (!stop || error !== ownership.exited) {
+            throw error;
+          }
+        }
       }
       if (stop && !exclusion) {
         await retryScheduledTaskLeaseRead(ownership.assertOwnerCurrent);
@@ -567,7 +562,7 @@ export async function terminateScheduledTaskGatewayListeners(
       }, stop.end);
       stop.onSettlement?.(fact);
       if (fact.status === "replaced") {
-        throw ownership.changed;
+        throw new ScheduledTaskStopRefusal("The Scheduled Task run changed during stop.");
       }
       if (fact.status === "unavailable") {
         if (!stop.restart || !ownership.pids.length) {
@@ -583,13 +578,12 @@ export async function terminateScheduledTaskGatewayListeners(
     return await (resources ? resources.run(terminate) : terminate());
   } catch (error) {
     errors.push(error);
-    if (!stop || error !== ownership.changed) {
+    if (!stop || !(error instanceof ScheduledTaskStopRefusal)) {
       throw error;
     }
-    stop.warn("Gateway replacement or unverified process preserved during stop.");
+    stop.warn(`Gateway replacement or unverified process preserved during stop. ${error.message}`);
     return null;
   } finally {
-    // Failed drainage is terminal for native CLI control; retain exclusion until process exit.
     try {
       await resources?.close();
       exclusion?.release();
@@ -632,8 +626,8 @@ function probeWindowsTasklistProcessState(pid: number): "alive" | "missing" | "u
 
 async function waitForProcessExit(pid: number, timeoutMs: number): Promise<boolean> {
   const probe = process.platform === "win32" ? probeWindowsTasklistProcessState : probeProcessState;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = monotonicDeadlineAfter(timeoutMs);
+  while (remainingMonotonicMs(deadline) > 0) {
     if (probe(pid) === "missing") {
       return true;
     }
@@ -651,17 +645,28 @@ export async function stopStalledGatewayStartup(
     assertCurrent?.();
     stalled.assertPhysicalCurrent();
   };
+  // The stalled process can exit naturally after the last identity assertion;
+  // ESRCH at signal time means the stop goal is already met.
+  const signalStalled = (signal: "SIGTERM" | "SIGKILL") => {
+    try {
+      process.kill(stalled.pid, signal);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ESRCH")) {
+        throw error;
+      }
+    }
+  };
   if (isPidAlive(stalled.pid)) {
     if (process.platform === "win32") {
       await terminateGatewayProcessTree(stalled.pid, assertTarget, stalled.assertCurrent);
     } else {
       await stalled.assertCurrent();
       assertTarget();
-      process.kill(stalled.pid, "SIGTERM");
+      signalStalled("SIGTERM");
       if (!(await waitForProcessExit(stalled.pid, 300))) {
         await stalled.assertCurrent();
         assertTarget();
-        process.kill(stalled.pid, "SIGKILL");
+        signalStalled("SIGKILL");
       }
       if (!(await waitForProcessExit(stalled.pid, WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS))) {
         throw new Error(`Gateway startup pid ${stalled.pid} exit could not be confirmed`);
@@ -684,7 +689,6 @@ export async function terminateGatewayProcessTree(
   assertGatewayServiceUpdateCurrent();
   assertCurrent?.();
   if (process.platform !== "win32") {
-    // These PIDs come from argv/port ownership; leader verification avoids signaling our group.
     killProcessTree(pid, { graceMs });
     return;
   }
@@ -697,7 +701,6 @@ export async function terminateGatewayProcessTree(
       windowsHide: true,
     });
   const graceful = taskkill(false);
-  // Direct PID probes avoid signaling an exited owner despite a lagging CIM snapshot.
   if (await waitForProcessExit(pid, graceful.status === 0 && !graceful.error ? graceMs : 0)) {
     return;
   }

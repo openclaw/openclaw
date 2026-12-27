@@ -169,7 +169,6 @@ it("adopts a paired-node session with bounded history and an executable binding"
     kind: "codex-cli-node-session",
     version: 1,
     nodeId: "devbox",
-    // Forks share a session family; resume must select the exact listed thread.
     sessionId: remoteThreadId,
     agentId: "alpha",
     cwd: "/remote/repo",
@@ -216,7 +215,6 @@ it("keeps Gateway-first upgrades compatible with the released node selector and 
   const runtimeConfig = {
     agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
   } as OpenClawConfig;
-  // v2026.9.4 resolves every catalog packet through the node's configured agent roster.
   const selectReleasedNodeAgent = (params: unknown) =>
     resolveSessionAgentIdsStrict({
       config: runtimeConfig,
@@ -335,7 +333,6 @@ it("builds local and paired-node terminal plans from verified catalog records", 
     ),
     listPage: vi.fn(async () => ({ sessions: [localSession] })),
   });
-  // A title search cannot locate this thread by ID.
   const invoke = vi.fn<PluginRuntime["nodes"]["invoke"]>(async (request) =>
     payload({
       sourceHomeId: nodeSourceHomeId,

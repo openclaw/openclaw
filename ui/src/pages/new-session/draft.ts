@@ -20,7 +20,6 @@ import { DraftSubmissionFlow } from "./draft-submission-flow.ts";
 import { isPlaceTopologyEvent, nodePresenceStateSignature } from "./new-session-runtime.ts";
 import type { SubmissionOutcomeReason } from "./session-placement-recovery-state.ts";
 
-/** Shared creation owners; route retention and draft restoration stay with each surface. */
 export class NewSessionDraft {
   readonly gateway: DraftGatewayState;
   readonly browser: DraftPlaceBrowser;
@@ -44,6 +43,8 @@ export class NewSessionDraft {
       );
     const showBlocked = (changed = false) =>
       showToast({
+        severity: "error",
+        actionPrimary: true,
         message: t(changed ? "chat.privateDraftReload.changed" : "chat.privateDraftReload.blocked"),
         actionLabel: t("chat.privateDraftReload.review"),
         onAction: () => void review(),
@@ -101,7 +102,7 @@ export class NewSessionDraft {
         await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reloadOptions });
       } catch {
         if (currentOwner()) {
-          showToast({ message: t("chat.privateDraftReload.unavailable") });
+          showToast({ severity: "error", message: t("chat.privateDraftReload.unavailable") });
         }
       } finally {
         if (this.privateDraftReview?.controller === controller) {
@@ -156,6 +157,7 @@ export class NewSessionDraft {
           recoveryScope: "",
         },
         agentsHydrated: this.place?.agentsHydrated ?? false,
+        agentId: this.place?.agentId,
         runtimeId: this.place?.devicePlacementRuntime()?.id ?? "",
       }),
       {
@@ -249,7 +251,6 @@ export class NewSessionDraft {
     this.synchronize();
   }
 
-  /** Refresh derived discovery at the owning surface's read boundary. */
   synchronize() {
     if (!this.stopLifetime) {
       return;
@@ -260,7 +261,6 @@ export class NewSessionDraft {
       this.stopGateway = undefined;
       this.boundGateway = gateway;
       if (gateway) {
-        // Connection receipts synchronously retire stale discovery and submission authority.
         const stopStore = gateway.subscribe(() => {
           if (this.read().context?.gateway === gateway) {
             this.gateway.synchronize(gateway);

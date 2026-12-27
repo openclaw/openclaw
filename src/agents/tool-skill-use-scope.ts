@@ -5,7 +5,6 @@ import type { SkillTelemetrySource } from "../skills/types.js";
 import type { SkillUsageMatch } from "./agent-tools.before-tool-call.diagnostics.js";
 import { canonicalizePath } from "./utils/paths.js";
 
-/** One demonstrated skill read by the tool call that owns this scope. */
 export type ToolSkillUse = {
   skillFile: string;
   skillName: string;
@@ -13,19 +12,26 @@ export type ToolSkillUse = {
 };
 
 type ToolSkillUseRecorder = (use: ToolSkillUse) => boolean;
+type ToolFileReadRecorder = (filePath: string) => boolean;
 
-// Process-wide: plugin runtime facades and agent tool wrappers may load separate module
-// instances, and attribution must come from the executing tool call, never caller input.
 const toolSkillUseScope = resolveGlobalSingleton(
   Symbol.for("openclaw.agentToolSkillUseScope"),
   () => new AsyncLocalStorage<ToolSkillUseRecorder>(),
 );
 
-/** Recorder bound to one tool call's run facts; closed once that call settles. */
-export function createToolSkillUseRecorder(record: (match: SkillUsageMatch) => void) {
-  let open = true;
+const toolFileReadScope = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentToolFileReadScope"),
+  () => new AsyncLocalStorage<ToolFileReadRecorder>(),
+);
+
+export function createToolSkillUseRecorder(
+  record: (match: SkillUsageMatch) => void,
+  matchFileRead?: (filePath: string) => SkillUsageMatch | undefined,
+) {
+  let recordMatch: typeof record | undefined = record;
+  let matchRead = matchFileRead;
   const recorder: ToolSkillUseRecorder = (use) => {
-    if (!open) {
+    if (!recordMatch) {
       return false;
     }
     const skillFile = path.isAbsolute(use.skillFile)
@@ -34,7 +40,7 @@ export function createToolSkillUseRecorder(record: (match: SkillUsageMatch) => v
     if (!skillFile || path.basename(skillFile) !== "SKILL.md") {
       throw new Error(`Skill usage needs an absolute SKILL.md path: ${use.skillFile}`);
     }
-    record({
+    recordMatch({
       skillFile,
       skillName: use.skillName,
       skillSource: use.skillSource ?? "unknown",
@@ -42,15 +48,28 @@ export function createToolSkillUseRecorder(record: (match: SkillUsageMatch) => v
     });
     return true;
   };
+  const fileReadRecorder: ToolFileReadRecorder = (filePath) => {
+    const match = recordMatch && matchRead?.(filePath);
+    if (!match) {
+      return false;
+    }
+    recordMatch?.(match);
+    return true;
+  };
   return {
-    run: <T>(run: () => T): T => toolSkillUseScope.run(recorder, run),
+    run: <T>(run: () => T): T =>
+      toolSkillUseScope.run(recorder, () => toolFileReadScope.run(fileReadRecorder, run)),
     close: () => {
-      open = false;
+      recordMatch = undefined;
+      matchRead = undefined;
     },
   };
 }
 
-/** Records a skill use for the executing tool call; false outside a live tool execution. */
 export function recordToolSkillUse(use: ToolSkillUse): boolean {
   return toolSkillUseScope.getStore()?.(use) ?? false;
+}
+
+export function recordToolFileRead(filePath: string): boolean {
+  return toolFileReadScope.getStore()?.(filePath) ?? false;
 }

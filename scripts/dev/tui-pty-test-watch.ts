@@ -6,7 +6,7 @@ import { CliArgumentError } from "../lib/error-format.mts";
 import { terminateManagedChild } from "../lib/managed-child-process.mts";
 import { sleep as delay } from "../lib/sleep.mjs";
 import { resolveVitestHomeSelection } from "../lib/vitest-home-selection.mts";
-import { resolveVitestNodeArgs } from "../lib/vitest-process-env.mts";
+import { resolveVitestNodeArgs } from "../lib/vitest-node-args.mts";
 import { spawnOwnedVitestProcess } from "../lib/vitest-process.mts";
 
 type Options = {
@@ -350,8 +350,6 @@ async function main(): Promise<void> {
   });
 
   let childFinished = false;
-  // Keep escalation and mirror reads alive until descendants and output have joined.
-  // Capture rejection now so polling cannot leave a spawn/join failure unhandled.
   const childOutcome = completion
     .then(
       (result) => ({ result }),

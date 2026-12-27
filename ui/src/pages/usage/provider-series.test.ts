@@ -30,12 +30,10 @@ it("keeps known providers on fixed colors and folds overflow into the shared ton
     ...unknown.map((id, index) => day(id, 900 - index * 100)),
   ]);
   const colorOf = (id: string) => series.find((entry) => entry.id === id)?.color;
-  // Ranked by volume, but openai keeps its slot even with the least usage.
   expect(series.map((entry) => entry.id)).toEqual([...unknown, "openai"]);
   expect(colorOf("openai")).toBe("var(--chart-series-1)");
-  // Four free slots go to the largest unknown providers; the rest share the "other" tone.
   const assigned = unknown.slice(0, 4).map(colorOf);
   expect(new Set(assigned).size).toBe(4);
   expect(assigned).not.toContain("var(--chart-series-1)");
-  expect(colorOf("fresh-e")).toBe("var(--oc-border-strong)");
+  expect(colorOf("fresh-e")).toBe("var(--muted-strong)");
 });

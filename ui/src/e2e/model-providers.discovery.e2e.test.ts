@@ -6,7 +6,7 @@ import {
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 import * as setup from "./model-setup-fixtures.test-support.ts";
-import { installSetupGateway } from "./model-setup.test-support.ts";
+import { installSetupGateway, openModelSetup } from "./model-setup.test-support.ts";
 
 const rpc = setup.setupRpc;
 const suite = createControlUiE2eSuite({
@@ -15,7 +15,61 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("keeps the discovery action label while the setup module loads", async () => {
+  it.each([true, false])(
+    "does not activate a prepared model before an explicit switch (prepared ref: %s)",
+    async (preparedRef) => {
+      await suite.withPage(
+        setup.setupContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }),
+        async ({ page }) => {
+          const current = "openai/gpt-5";
+          const local = "ollama/example-local";
+          const kind = "provider-auto:ollama";
+          const initial = setup.makeDetection({
+            setupComplete: true,
+            configuredModel: current,
+            prepareOptions: setup.localPrepareOptions().filter(({ id }) => id === "ollama"),
+          });
+          const gateway = await installSetupGateway(page, {
+            agentModel: current,
+            models: [{ id: "gpt-5", name: "GPT-5", provider: "openai", available: true }],
+            featureMethods: [rpc.detect, rpc.prepare, rpc.activate, rpc.next],
+            deferredMethods: [rpc.prepare],
+            methodResponses: {
+              [rpc.detect]: initial,
+              [rpc.activate]: setup.activated(local),
+            },
+          });
+          await openModelSetup(page, suite.server.baseUrl);
+          await page.locator('[data-prepare-choice="ollama"] button').click();
+          await gateway.waitForRequest(rpc.prepare);
+          await gateway.setMethodResponse(rpc.detect, {
+            ...initial,
+            candidates: [setup.candidate(kind, "Ollama", local, { brandId: "ollama" })],
+          });
+          await gateway.resolveDeferred(rpc.prepare, {
+            done: true,
+            status: "done",
+            ...(preparedRef ? { preparedModelRef: local } : {}),
+          });
+          const use = page
+            .locator(`[data-candidate-kind="${kind}"]`)
+            .getByRole("button", { name: "Test & use for this agent" });
+          await use.waitFor();
+          expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
+
+          await use.click();
+          expect((await gateway.waitForRequest(rpc.activate)).params).toMatchObject({
+            agentId: "main",
+            kind,
+            modelRef: local,
+          });
+          await page.getByRole("heading", { name: "Model verified" }).waitFor();
+        },
+      );
+    },
+  );
+
+  it("names the discovery action and dialog while the setup module loads", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const held = await holdModuleResponse(
         page,
@@ -24,12 +78,32 @@ suite.define(() => {
       await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
       const discover = page.locator("[data-models-login-discover]");
-      const label = ((await discover.textContent()) ?? "").trim();
+      expect((await discover.textContent())?.trim()).toBe("Find local models");
       await discover.click();
       await held.request;
       await expect
-        .poll(() => page.getByRole("dialog", { name: label, exact: true }).isVisible())
+        .poll(() => page.getByRole("dialog", { name: "Available models", exact: true }).isVisible())
         .toBe(true);
+    });
+  });
+
+  it("reports a discovery load failure once without starting setup", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const module = controlUiE2eBuiltModuleRequest(
+        "ui/src/pages/model-setup/model-setup-page.tsx",
+      );
+      await page.route(module, (route) => route.abort("failed"));
+      const gateway = await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
+      const discover = page.locator("[data-models-login-discover]");
+      await discover.click();
+      const error = /Couldn’t complete the request/u;
+      const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
+      await expect.poll(() => toast.count()).toBe(1);
+      expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
+      expect(await page.getByRole("dialog", { name: "Available models" }).count()).toBe(0);
+      expect(await discover.isEnabled()).toBe(true);
+      expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
     });
   });
 

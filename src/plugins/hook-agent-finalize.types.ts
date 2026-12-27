@@ -1,4 +1,4 @@
-// Terminal agent-run hook payloads: finalize review and the observed run outcome.
+import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 
 export type PluginHookAgentEndEvent = {
   runId?: string;
@@ -6,9 +6,7 @@ export type PluginHookAgentEndEvent = {
   success: boolean;
   error?: string;
   durationMs?: number;
-  /** Model calls the run made, when the runtime reports them. */
   modelIterations?: number;
-  /** Skills the run invoked by command or read from disk, once per name, source and activation. */
   skillsUsed?: readonly {
     name: string;
     source: "bundled" | "unknown" | "workspace";
@@ -18,6 +16,7 @@ export type PluginHookAgentEndEvent = {
 
 export type PluginHookBeforeAgentFinalizeEvent = {
   runId?: string;
+  supportsFinalPresentation?: true;
   sessionId: string;
   sessionKey?: string;
   turnId?: string;
@@ -31,11 +30,7 @@ export type PluginHookBeforeAgentFinalizeEvent = {
 };
 
 export type PluginHookBeforeAgentFinalizeResult = {
-  /**
-   * continue: accept normal finalization.
-   * revise: block finalization and ask the harness for another model pass.
-   * finalize: force finalization even if another hook requested revision.
-   */
+  finalPresentation?: ReplyPayload["presentation"];
   action?: "continue" | "revise" | "finalize";
   reason?: string;
   retry?: {

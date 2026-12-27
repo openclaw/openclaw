@@ -1,13 +1,17 @@
-import type { SpawnSyncReturns } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
+  rmSync,
   readFileSync,
   readdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -18,6 +22,39 @@ import {
   writeNpmLifecycleFixture,
 } from "./install-npm-fixtures.js";
 import { linkPnpmBootstrapShellTools } from "./test-helpers.js";
+
+export function runInstallerFixtureShell(script: string, env: NodeJS.ProcessEnv = {}) {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-install-home-"));
+  try {
+    const home = env.HOME ?? root;
+    return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ZDOTDIR: undefined,
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_PREFIX: undefined,
+        OPENCLAW_PROFILE: undefined,
+        NPM_CONFIG_PREFIX: undefined,
+        npm_config_prefix: join(home, "npm-prefix"),
+        NPM_CONFIG_USERCONFIG: undefined,
+        npm_config_userconfig: undefined,
+        NPM_CONFIG_GLOBALCONFIG: undefined,
+        npm_config_globalconfig: undefined,
+        ...env,
+        HOME: home,
+        BASH_ENV: "",
+        ENV: "",
+        OPENCLAW_INSTALL_SH_NO_RUN: "1",
+        OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
+      },
+    });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}
 
 type InstallerContract = {
   scriptPath: string;
@@ -31,6 +68,18 @@ export function defineInstallerShellIsolationContract({
   runShell,
   createTempDir,
 }: InstallerContract) {
+  it("pins source-only guards and a disposable global npm prefix", () => {
+    const result = runShell(
+      `[[ "$OPENCLAW_INSTALL_SH_NO_RUN" == 1 && "$OPENCLAW_INSTALL_CLI_SH_NO_RUN" == 1 ]] || exit 91
+       [[ "$npm_config_prefix" == "$HOME/npm-prefix" && -z "$NPM_CONFIG_PREFIX" ]] || exit 92
+       printf '%s' "$HOME"`,
+      { OPENCLAW_INSTALL_SH_NO_RUN: "0", OPENCLAW_INSTALL_CLI_SH_NO_RUN: "0" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toBe(process.env.HOME);
+    expect(existsSync(result.stdout)).toBe(false);
+  });
+
   it.each(["0", "1"])(
     "isolates installer shell startup and logout files at SHLVL=%s",
     (shellLevel) => {
@@ -367,13 +416,10 @@ function writeInstalledEntry(nodeDir: string, nodeExecutable: string) {
   writeFileSync(entry, "");
 }
 
-function npmRetryFixture({
-  scriptPath,
-  runShell,
-  nodeExecutable,
-  prefix,
-  createTempDir,
-}: InstallerContract) {
+function npmRetryFixture(
+  { scriptPath, runShell, nodeExecutable, prefix, createTempDir }: InstallerContract,
+  callerUmask?: string,
+) {
   const root = createTempDir("openclaw-install-npm-retry-");
   const bin = join(root, "bin");
   const calls = join(root, "calls");
@@ -382,16 +428,19 @@ function npmRetryFixture({
   const npmRoot = join(prefix ? nodeDir : root, "lib", "node_modules");
   const nodeBin = prefix ? join(nodeDir, "bin") : bin;
   const npm = prefix ? join(root, "npm") : join(bin, "npm");
+  const packageDir = join(npmRoot, "openclaw");
   mkdirSync(nodeBin, { recursive: true });
   symlinkSync(nodeExecutable, join(nodeBin, "node"));
   writeNpmInstallRetryFixture(npm);
   return {
     calls,
+    packageDir,
     wrapper: join(installPrefix, "bin", "openclaw"),
     run(requested: string, outcome: string, error: string, packageProduced = true) {
       return runShell(
         [
           "set -euo pipefail",
+          ...(callerUmask ? [`umask ${callerUmask}`] : []),
           `source ${JSON.stringify(scriptPath)}`,
           ...(prefix
             ? [
@@ -416,7 +465,7 @@ function npmRetryFixture({
           NPM_FAKE_CALLS: calls,
           NPM_FAKE_ERROR: error,
           NPM_FAKE_OUTCOME: outcome,
-          ...(packageProduced ? { NPM_FAKE_PACKAGE_DIR: join(npmRoot, "openclaw") } : {}),
+          ...(packageProduced ? { NPM_FAKE_PACKAGE_DIR: packageDir } : {}),
           ...(prefix ? {} : { NPM_FAKE_ROOT: npmRoot }),
         },
       );
@@ -494,6 +543,16 @@ export function defineInstallerNpmRetryContract(installer: InstallerContract) {
     },
   );
 
+  it("installs the npm package without group-writable paths under a 0002 caller umask", () => {
+    const fixture = npmRetryFixture(installer, "0002");
+    const result = fixture.run("latest", "success", "");
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const paths = ["", "dist", "dist/entry.js", "openclaw.mjs"].map((entry) =>
+      join(fixture.packageDir, entry),
+    );
+    expect(paths.filter((path) => (lstatSync(path).mode & 0o022) !== 0)).toEqual([]);
+  });
+
   it("fails after retrying the exact npm spec when npm exits zero without installing OpenClaw", () => {
     const fixture = npmRetryFixture(installer);
     const result = fixture.run("latest", "success", "", false);
@@ -504,6 +563,7 @@ export function defineInstallerNpmRetryContract(installer: InstallerContract) {
     ]);
     const output = installer.prefix ? result.stdout : `${result.stdout}\n${result.stderr}`;
     expect(output).toContain("npm install did not produce a usable OpenClaw package");
+    expect(output).toContain("npm view openclaw dist-tags");
     expect(output).not.toContain("openclaw@next");
     if (installer.prefix) {
       expect(result.stdout).not.toContain('"status":"ok"');
@@ -534,7 +594,7 @@ export function defineInstallerNpmFreshnessContract({
       const installPrefix = join(root, "prefix");
       const home = join(root, "home");
       const project = join(root, "project");
-      const nodeDir = join(installPrefix, "tools", "node-v24.22.1");
+      const nodeDir = join(installPrefix, "tools", "node-v24.24.0");
       const bin = prefix ? join(nodeDir, "bin") : join(root, "bin");
       const argsLog = join(root, "npm-args.log");
       if (prefix) {

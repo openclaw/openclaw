@@ -9,10 +9,10 @@ import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 
 const FETCH_TIMEOUT_MS = 10 * 60_000;
 
-/** The caller retains scratch-directory custody until this operation settles. */
 export async function prepareRepositoryWorkerGitPack(params: {
   url: string;
   baseCommit: string;
+  retainedCommit?: string;
   token: string;
   temporaryRoot: string;
   signal: AbortSignal;
@@ -24,6 +24,9 @@ export async function prepareRepositoryWorkerGitPack(params: {
   if (!/^[a-f0-9]{40}$/u.test(params.baseCommit)) {
     throw new Error("Repository preparation requires an exact GitHub commit");
   }
+  if (params.retainedCommit !== undefined && !/^[a-f0-9]{40}$/u.test(params.retainedCommit)) {
+    throw new Error("Repository preparation requires an exact retained GitHub commit");
+  }
   if (!params.token.trim()) {
     throw new Error("Private repository preparation requires a current GitHub credential");
   }
@@ -32,8 +35,6 @@ export async function prepareRepositoryWorkerGitPack(params: {
     params.assertCurrent();
   };
   const repository = path.join(params.temporaryRoot, "repository.git");
-  // Inherited Git configuration, tracing, credential helpers and .netrc must not
-  // redirect this account-bound fetch or persist its credential. No checkout is made.
   const baseEnv = gitEnvironment({
     ...workerSshCommandOptions({ timeoutMs: FETCH_TIMEOUT_MS }).baseEnv,
     HOME: repository,
@@ -69,8 +70,6 @@ export async function prepareRepositoryWorkerGitPack(params: {
       },
     ).catch(() => {
       params.signal.throwIfAborted();
-      // Git errors may echo raw or encoded authentication; never retain their
-      // diagnostic payload or attach it as a cause across the preparation boundary.
       throw new Error("Git could not prepare the repository snapshot; retry preparation");
     });
     assertCurrent();
@@ -87,22 +86,30 @@ export async function prepareRepositoryWorkerGitPack(params: {
   assertCurrent();
   await fs.mkdir(repository, { mode: 0o700 });
   await command(["init", "--bare", "--quiet", "--template=", "--object-format=sha1"]);
-  // Depth bounds history, not incoming disk bytes. The existing pack owner caps
-  // the emitted snapshot; the temporary fetch also has a finite command deadline.
-  await command(
-    [
-      "fetch",
-      "--depth=1",
-      "--no-tags",
-      "--no-recurse-submodules",
-      "--no-auto-maintenance",
-      "--no-write-fetch-head",
-      "--",
-      params.url,
-      params.baseCommit,
-    ],
-    true,
-  );
+  const fetch = (commits: string[]) =>
+    command(
+      [
+        "fetch",
+        "--depth=1",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-auto-maintenance",
+        "--no-write-fetch-head",
+        "--",
+        params.url,
+        ...commits,
+      ],
+      true,
+    );
+  try {
+    await fetch([params.baseCommit, ...(params.retainedCommit ? [params.retainedCommit] : [])]);
+  } catch (error) {
+    assertCurrent();
+    if (!params.retainedCommit) {
+      throw error;
+    }
+    await fetch([params.baseCommit]);
+  }
   if ((await command(["cat-file", "-t", params.baseCommit])) !== "commit") {
     throw new Error("The pinned repository object is not a commit");
   }
@@ -110,6 +117,7 @@ export async function prepareRepositoryWorkerGitPack(params: {
   const pack = await prepareWorkerWorkspaceGitPack({
     root: repository,
     baseCommit: params.baseCommit,
+    retainedCommit: params.retainedCommit,
     temporaryRoot: params.temporaryRoot,
     signal: params.signal,
     baseEnv,

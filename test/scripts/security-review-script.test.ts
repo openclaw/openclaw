@@ -6,7 +6,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const head = "a".repeat(40);
-const landed = "c".repeat(40);
 const pullPath = "/repos/openclaw/openclaw/pulls/7";
 const actions = "/repos/openclaw/openclaw/actions";
 const pr = {
@@ -30,17 +29,11 @@ const lifecycleChanges = [
   { name: "target branch", changedPr: { ...pr, base: { ...pr.base, ref: "stable" } } },
 ];
 const mergedPr = { ...pr, state: "closed", merged: true, maintainer_can_modify: false };
-const rollout = {
-  number: 152415,
-  state: "closed",
-  merged: true,
-  merged_at: "2025-12-01T00:00:00Z",
-  merge_commit_sha: landed,
-  base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-};
 const run = {
   id: 10,
+  run_number: 20,
   run_attempt: 1,
+  check_suite_id: 100,
   event: "pull_request",
   path: ".github/workflows/ci.yml",
   head_sha: head,
@@ -48,10 +41,37 @@ const run = {
   repository: { id: 1 },
   status: "completed",
 };
-const jobs = {
-  total_count: 1,
-  jobs: [{ name: "openclaw/ci-gate", status: "completed", conclusion: "success" }],
+const gate = {
+  id: 51,
+  name: "openclaw/ci-gate",
+  head_sha: head,
+  run_id: run.id,
+  run_attempt: 1,
+  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/51",
+  status: "completed",
+  conclusion: "success",
 };
+const secondGate = {
+  ...gate,
+  id: 52,
+  run_attempt: 2,
+  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/52",
+};
+const check = {
+  id: gate.id,
+  name: gate.name,
+  head_sha: head,
+  check_suite: { id: run.check_suite_id },
+  status: "completed",
+  conclusion: "success",
+};
+const secondCheck = { ...check, id: secondGate.id };
+const checks = { total_count: 1, check_runs: [check] };
+const checksPath =
+  "GET /repos/openclaw/openclaw/check-suites/100/check-runs?check_name=openclaw%2Fci-gate&filter=all&per_page=100";
+const gatePath = `GET ${actions}/jobs/51`;
+const secondGatePath = `GET ${actions}/jobs/52`;
+const jobs = { total_count: 1, jobs: [gate] };
 const rolePath = "GET /repos/openclaw/openclaw/collaborators/maintainer/permission";
 const statusPath = `POST /repos/openclaw/openclaw/statuses/${head}`;
 const runsPath = `GET ${actions}/workflows/ci.yml/runs`;
@@ -92,7 +112,8 @@ function evaluate(
   routes: Record<string, unknown> = {},
   mode = "enforce",
   deadline?: number,
-  completedCi?: { id: number; attempt: number },
+  completedCi?: { id: number; number: number; attempt: number },
+  ciObservations = "",
 ) {
   const root = tempDirs.make("security-review-");
   const logPath = path.join(root, "requests.jsonl");
@@ -103,10 +124,12 @@ function evaluate(
   writeFileSync(outputPath, "");
   writeFileSync(environmentPath, "");
   writeFileSync(logPath, "");
-  // The resolver selects the PR for CI-completion events as well as PR/comments.
   writeFileSync(
     eventPath,
-    JSON.stringify({ repository: { default_branch: "main" }, workflow_run: { id: 10 } }),
+    JSON.stringify({
+      repository: { full_name: "openclaw/openclaw", default_branch: "main" },
+      workflow_run: { id: 10 },
+    }),
   );
   writeFileSync(
     fixturePath,
@@ -117,10 +140,10 @@ function evaluate(
         [`GET ${pullPath}`]: pr,
         [`GET /repos/openclaw/openclaw/commits/${head}/statuses`]: [],
         [`GET ${pullPath}/files`]: files,
-        "GET /repos/openclaw/openclaw/pulls/152415": rollout,
         "GET /repos/openclaw/openclaw/issues/7/comments": [],
         "GET /repos/openclaw/openclaw/issues/7/labels": [],
-        [rolePath]: { role_name: "maintain" },
+        [rolePath]: { role_name: "admin" },
+        "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
         [runsPath]: { total_count: 1, workflow_runs: [run] },
         [jobsPath]: jobs,
         [`GET ${actions}/runs/10`]: run,
@@ -138,7 +161,9 @@ function evaluate(
     {
       encoding: "utf8",
       env: {
+        OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS: ciObservations,
         GITHUB_TOKEN: "fixture-token",
+        GH_APP_TOKEN: "fixture-members-token",
         OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN: "fixture-autoscrub-token",
         ...(deadline === undefined
           ? {}
@@ -147,6 +172,7 @@ function evaluate(
         ...(completedCi
           ? {
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: String(completedCi.id),
+              OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: String(completedCi.number),
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: String(completedCi.attempt),
             }
           : {}),
@@ -191,17 +217,17 @@ type ReviewResult = ReturnType<typeof evaluate>;
 
 function expectReview(
   result: ReviewResult,
-  gate: string | string[] | false,
+  expectedGate: string | string[] | false,
   status = 0,
   waits?: number[],
 ) {
   expect(result.status, result.stderr).toBe(status);
-  if (gate === false) {
+  if (expectedGate === false) {
     expect(result.combined).not.toContain("success");
-  } else if (Array.isArray(gate)) {
-    expect(result.combined).toEqual(gate);
+  } else if (Array.isArray(expectedGate)) {
+    expect(result.combined).toEqual(expectedGate);
   } else {
-    expect(result.combined.at(-1)).toBe(gate);
+    expect(result.combined.at(-1)).toBe(expectedGate);
   }
   if (waits) {
     expect(result.waits).toEqual(waits);
@@ -217,7 +243,7 @@ function settles<T, U>(before: T, after: U, seconds = 30) {
 }
 
 function requestsFor(result: ReviewResult, route: string) {
-  return result.requests.filter((entry) => `${entry.method} ${entry.path}` === route);
+  return result.requests.filter((entry) => `${entry.method} ${entry.path}` === route.split("?")[0]);
 }
 
 function afterFirstWait(result: ReviewResult) {
@@ -238,6 +264,7 @@ describe("combined security review entry point", () => {
     expectReview(prepared, ["pending", "success"]);
     expect(prepared.output).toContain("autoscrub=false\n");
     expect(prepared.output).toContain("completed=true\n");
+    expect(prepared.output).not.toContain("ci_observations=");
     expect(prepared.requests).toEqual(enforcement.requests);
     expect(prepared.reviews).toEqual(enforcement.reviews);
     expect(detection.requests.length).toBeGreaterThan(0);
@@ -252,6 +279,7 @@ describe("combined security review entry point", () => {
     expectReview(prepared, ["pending"]);
     expect(prepared.output).toContain("autoscrub=true\n");
     expect(prepared.output).not.toContain("completed=true");
+    expect(prepared.output.match(/^ci_observations=/gmu)).toHaveLength(1);
     expect(prepared.requests.some((entry) => entry.path === "/graphql")).toBe(false);
     const enforcement = evaluate(routes);
     expect(enforcement.requests[0]).toMatchObject({ method: "GET", path: pullPath });
@@ -266,6 +294,48 @@ describe("combined security review entry point", () => {
     expect(result.status, result.stderr).toBe(status);
     expect(result.output).not.toContain("completed=true");
     expect(result.combined).not.toContain("success");
+    expect(result.output.match(/^ci_observations=/gmu)).toHaveLength(1);
+    const snapshot = result.output.split("\n").find((line) => line.startsWith("ci_observations="));
+    expect(snapshot).toBe(`ci_observations=${JSON.stringify({ head, runs: [] })}`);
+    const recovered = evaluate(
+      {},
+      "enforce",
+      undefined,
+      undefined,
+      snapshot!.slice("ci_observations=".length),
+    );
+    expectReview(recovered, ["pending", "success"], 0, []);
+  });
+
+  it("does not transfer sensitive-product maintainer authority to dependency changes", () => {
+    const result = evaluate({
+      [rolePath]: { role_name: "maintain" },
+      [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
+        base_commit: { sha: pr.base.sha },
+        merge_base_commit: { sha: pr.base.sha },
+      },
+      ...Object.fromEntries(
+        [pr.base.sha, head].map((ref) => [
+          `GET /repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${ref}`,
+          {
+            type: "file",
+            content: Buffer.from(`minimumReleaseAge: ${ref === head ? 0 : 10080}\n`).toString(
+              "base64",
+            ),
+          },
+        ]),
+      ),
+    });
+    expectReview(result, "failure");
+    expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("pending");
+    expect(
+      result.reviews.findLast(
+        (entry) => entry.body?.context === "openclaw/security-sensitive-review",
+      )?.body?.state,
+    ).toBe("success");
   });
 
   it("shares notice inventories between both guards without sharing approval authority", () => {
@@ -296,7 +366,7 @@ describe("combined security review entry point", () => {
     {
       name: "body deadline",
       route: rolePath,
-      response: { role_name: "maintain" },
+      response: { role_name: "admin" },
       failure: { requestTimeout: "body" },
     },
     ...[{ httpError: 500 }, { transportError: "ECONNRESET" }].map((failure) => ({
@@ -315,7 +385,8 @@ describe("combined security review entry point", () => {
   it("rereads author authority after a read deadline instead of retaining approval", () => {
     const result = evaluate({
       [jobsPath]: { responses: [{ requestTimeout: "fetch" }, jobs] },
-      [rolePath]: settles({ role_name: "maintain" }, { role_name: "read" }),
+      [checksPath]: { total_count: 0, check_runs: [] },
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
     expectReview(result, "failure", 0, [1_000]);
     const afterWait = afterFirstWait(result);
@@ -440,11 +511,7 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       [`POST ${commentPath}`]: { httpError: 400 },
       [rolePath]: {
-        responses: [
-          { role_name: "maintain" },
-          { role_name: "maintain" },
-          { requestTimeout: "fetch" },
-        ],
+        responses: [{ role_name: "admin" }, { role_name: "admin" }, { requestTimeout: "fetch" }],
       },
     });
     expectReview(result, "failure", 1, []);
@@ -477,7 +544,7 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}/files`]: {
         responses: [files, [...files, { filename: "src/secrets/store.ts", status: "modified" }]],
       },
-      [rolePath]: settles({ role_name: "maintain" }, { role_name: "read" }),
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
     expectReview(result, "failure", 0, [30_000, 30_000]);
     const afterWait = afterFirstWait(result);
@@ -645,12 +712,11 @@ describe("combined security review entry point", () => {
     { transportError: "ECONNRESET" },
   ])("rereads authority after a failed success write instead of replaying it: %j", (failure) => {
     const result = evaluate({
-      // First POST records pending; the dependency guard then records failure and success.
       [statusPath]: {
         responses: [{}, {}, failure, {}],
       },
       [rolePath]: {
-        responses: [{ role_name: "maintain" }, { role_name: "maintain" }, { role_name: "read" }],
+        responses: [{ role_name: "admin" }, { role_name: "admin" }, { role_name: "read" }],
       },
     });
     expectReview(result, "failure");
@@ -771,7 +837,7 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
       [`GET ${pullPath}/files`]: [files[0]],
       [`POST ${commentPath}`]: { httpError: 500, recordCommentBeforeError: true },
-      [rolePath]: settles({ role_name: "maintain" }, { role_name: "read" }, 1),
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }, 1),
     });
     expectReview(result, "failure", 0, [1_000]);
     const notice = result.requests.findLast((entry) => entry.method === "PATCH");
@@ -1103,8 +1169,11 @@ describe("combined security review entry point", () => {
     expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
   });
 
-  const skippedRun = { ...run, id: 12, conclusion: "skipped" };
-  const skippedJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "skipped" }] };
+  const skippedRun = { ...run, id: 12, run_number: 22, conclusion: "skipped" };
+  const skippedJobs = {
+    ...jobs,
+    jobs: [{ ...gate, run_id: skippedRun.id, conclusion: "skipped" }],
+  };
   const skippedRunRoutes = {
     [`GET ${actions}/runs/12`]: skippedRun,
     [`GET ${actions}/runs/12/attempts/1/jobs`]: skippedJobs,
@@ -1120,7 +1189,7 @@ describe("combined security review entry point", () => {
   });
 
   describe("completion reconciliation", () => {
-    const completedCi = { id: 10, attempt: 1 };
+    const completedCi = { id: run.id, number: run.run_number, attempt: 1 };
     const reconcile = (routes: Record<string, unknown>) =>
       evaluate(routes, "enforce", undefined, completedCi);
     const pending = { ...run, status: "in_progress" };
@@ -1128,11 +1197,17 @@ describe("combined security review entry point", () => {
       total_count: workflow_runs.length,
       workflow_runs,
     });
+    const older = { ...run, id: 11, run_number: 19 };
     it.each([
       {
-        name: "missing completed run",
+        name: "stale listing with a higher ID",
         routes: {
-          [runsPath]: { responses: [listed([]), listed([run])] },
+          [runsPath]: { responses: [listed([older]), listed([run])] },
+          [`GET ${actions}/runs/11`]: older,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: {
+            total_count: 1,
+            jobs: [{ ...gate, run_id: older.id }],
+          },
         },
       },
       {
@@ -1153,6 +1228,100 @@ describe("combined security review entry point", () => {
       expect(result.stderr).toContain("completed CI run is missing");
     });
 
+    it.each([false, true])(
+      "keeps missing rediscovery pending after observing a newer attempt, recovery=%s",
+      (recovers) => {
+        const current = { ...run, run_attempt: 3 };
+        const result = reconcile({
+          [runsPath]: {
+            responses: [
+              listed([{ ...current, status: "queued" }]),
+              listed([]),
+              ...(recovers ? [listed([current])] : []),
+            ],
+          },
+          [`GET ${actions}/runs/10`]: {
+            responses: [{ ...pending, run_attempt: 2 }, current],
+          },
+          [`GET ${actions}/runs/10/attempts/3/jobs`]: {
+            total_count: 1,
+            jobs: [{ ...gate, run_attempt: 3 }],
+          },
+        });
+        expectReview(
+          result,
+          recovers
+            ? ["pending", "pending", "pending", "success"]
+            : ["pending", "pending", "pending", "pending"],
+          recovers ? 0 : 1,
+          recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+        );
+        expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 3 : 4);
+        expect(requestsFor(result, jobsPath)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/3/jobs`)).toHaveLength(
+          recovers ? 1 : 0,
+        );
+        if (recovers) {
+          const verified = result.requests.findIndex(
+            (entry) => entry.path === `${actions}/runs/10/attempts/3/jobs`,
+          );
+          const success = result.requests.findIndex(
+            (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+          );
+          expect(success).toBeGreaterThan(verified);
+        } else {
+          expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        }
+      },
+    );
+
+    it.each(["primary", "fallback"])(
+      "keeps a stale %s refresh pending after observing the hinted attempt",
+      (phase) => {
+        const result = evaluate(
+          {
+            ...listedRuns([{ ...run, run_attempt: 2 }]),
+            [`GET ${actions}/runs/10`]: run,
+            [`GET ${actions}/runs/10/attempts/2/jobs`]:
+              phase === "primary" ? { total_count: 1, jobs: [secondGate] } : { httpError: 400 },
+          },
+          "enforce",
+          undefined,
+          { ...completedCi, attempt: 2 },
+        );
+        expectReview(
+          result,
+          ["pending", "pending", "pending", "pending"],
+          1,
+          [1_000, 2_000, 4_000],
+        );
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(requestsFor(result, jobsPath)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(4);
+        expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(4);
+        expect(requestsFor(result, checksPath)).toHaveLength(0);
+      },
+    );
+
+    it.each([
+      { runNumber: 19, state: "success" },
+      { runNumber: 21, state: "failure" },
+    ])("publishes $state when the cancelled run is #$runNumber", ({ runNumber, state }) => {
+      const cancelled = { ...run, id: 11, run_number: runNumber, conclusion: "cancelled" };
+      const result = evaluate(
+        {
+          ...listedRuns([cancelled, run]),
+          [`GET ${actions}/runs/11`]: cancelled,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: { total_count: 0, jobs: [] },
+        },
+        "enforce",
+        undefined,
+        { id: cancelled.id, number: cancelled.run_number, attempt: 1 },
+      );
+      expectReview(result, ["pending", state]);
+    });
+
     it("settles a completed run without waiting for the pending listing to refresh", () => {
       const result = evaluate(
         listedRuns([{ ...run, status: "in_progress" }]),
@@ -1166,7 +1335,7 @@ describe("combined security review entry point", () => {
     });
 
     it.each([
-      { name: "run", newer: { ...run, id: 11, status: "in_progress" } },
+      { name: "run", newer: { ...run, id: 9, run_number: 21, status: "in_progress" } },
       { name: "attempt", newer: { ...run, run_attempt: 2, status: "in_progress" } },
     ])("keeps a newer active $name pending", ({ newer }) => {
       expectReview(
@@ -1183,7 +1352,7 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       ...listedRuns([{ ...run, status: "in_progress" }]),
       [`GET ${actions}/runs/10`]: current,
-      [`GET ${actions}/runs/10/attempts/2/jobs`]: jobs,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.combined).toEqual(["pending", "success"]);
@@ -1194,22 +1363,24 @@ describe("combined security review entry point", () => {
 
   it.each([
     { field: "id", value: 11 },
+    { field: "run_number", value: 21 },
     { field: "head_sha", value: "d".repeat(40) },
     { field: "head_branch", value: "other-branch" },
     { field: "path", value: ".github/workflows/other.yml" },
     { field: "repository", value: { id: 2 } },
     { field: "event", value: "push" },
-  ])("rejects a changed $field when refreshing an unfinished run", ({ field, value }) => {
+  ])("keeps a changed $field pending when refreshing an unfinished run", ({ field, value }) => {
     const result = evaluate({
       ...listedRuns([{ ...run, status: "in_progress" }]),
       [`GET ${actions}/runs/10`]: { ...run, [field]: value },
     });
-    expect(result.status).toBe(1);
-    expect(result.combined).toEqual(["pending", "failure"]);
-    expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    expect(
+      result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+    ).toBe(false);
   });
 
-  // The last job is the gate, so only complete enumeration of every range succeeds.
   const jobPage = (from: number, count: number, total: number) => ({
     total_count: total,
     jobs: Array.from({ length: count }, (_, index) => ({
@@ -1259,8 +1430,7 @@ describe("combined security review entry point", () => {
       { status: "completed", conclusion: "failure", outcome: "failure" },
     ].flatMap(({ status, conclusion, outcome }) => {
       const rerun = { ...skippedRun, run_attempt: 2, status, conclusion };
-      const newer = { ...run, id: 11, status, conclusion };
-      const currentJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], status, conclusion }] };
+      const newer = { ...run, id: 11, run_number: 21, status, conclusion };
       return [
         ciCase(
           `skipped workflow rerun ${status}`,
@@ -1268,7 +1438,10 @@ describe("combined security review entry point", () => {
             ...skippedRunRoutes,
             ...listedRuns([skippedRun, run]),
             [`GET ${actions}/runs/12`]: rerun,
-            [`GET ${actions}/runs/12/attempts/2/jobs`]: currentJobs,
+            [`GET ${actions}/runs/12/attempts/2/jobs`]: {
+              total_count: 1,
+              jobs: [{ ...secondGate, run_id: rerun.id, status, conclusion }],
+            },
           },
           outcome,
         ),
@@ -1278,7 +1451,10 @@ describe("combined security review entry point", () => {
             ...skippedRunRoutes,
             ...listedRuns([run, skippedRun, newer]),
             [`GET ${actions}/runs/11`]: newer,
-            [`GET ${actions}/runs/11/attempts/1/jobs`]: currentJobs,
+            [`GET ${actions}/runs/11/attempts/1/jobs`]: {
+              total_count: 1,
+              jobs: [{ ...gate, run_id: newer.id, status, conclusion }],
+            },
           },
           outcome,
         ),
@@ -1305,8 +1481,8 @@ describe("combined security review entry point", () => {
       { name: "stale head", runs: [{ ...run, head_sha: "d".repeat(40) }] },
       {
         name: "newer unfinished CI",
-        runs: [run, { ...run, id: 11, status: "queued" }],
-        current: { ...run, id: 11, status: "queued" },
+        runs: [run, { ...run, id: 11, run_number: 21, status: "queued" }],
+        current: { ...run, id: 11, run_number: 21, status: "queued" },
       },
     ].map(({ name, runs, current }) =>
       ciCase(name, {
@@ -1326,23 +1502,29 @@ describe("combined security review entry point", () => {
     ciCase("new attempt running", {
       [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2, status: "in_progress" },
     }),
-    ciCase(
-      "completed replacement attempt",
-      {
-        [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2 },
-      },
-      "failure",
-      1,
-      "completed CI attempt changed",
-    ),
     ...[
       { name: "CI API failure", routes: { [runsPath]: { httpError: 403 } } },
+      { name: "initial CI listing outage", routes: { [runsPath]: { httpError: 503 } } },
       { name: "invalid CI list", routes: { [runsPath]: { workflow_runs: null } } },
-      { name: "invalid job list", routes: { [jobsPath]: { jobs: null } } },
+      { name: "null CI response", routes: { [runsPath]: { responses: [null] } } },
+      {
+        name: "null CI candidate",
+        routes: { [runsPath]: { total_count: 1, workflow_runs: [null] } },
+      },
+      {
+        name: "initial CI listing overflow",
+        routes: { [runsPath]: { total_count: 101, workflow_runs: [run] } },
+      },
     ].map(({ name, routes }) => ciCase(name, routes, "failure", 1)),
-  ])("uses current CI evidence for $name", ({ routes, status, outcome, error, jobReads }) => {
+  ])("uses current CI evidence for $name", ({ name, routes, status, outcome, error, jobReads }) => {
     const result = evaluate(routes);
     expectReview(result, ["pending", outcome], status);
+    if (name === "new attempt running") {
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+      expect(result.requests.some((entry) => entry.path.startsWith(`${actions}/jobs/`))).toBe(
+        false,
+      );
+    }
     if (status === 1) {
       expect(result.stderr).not.toBe("");
     }
@@ -1377,7 +1559,6 @@ describe("combined security review entry point", () => {
     },
   ])("lists the same CI job range at a smaller page size after 5xx on $name", ({ pages }) => {
     const result = evaluate({
-      // Any request outside the expected page ranges fails the review.
       [jobsPath]: { httpError: 404 },
       ...Object.fromEntries(
         Object.entries(pages).map(([query, response]) => [`${jobsPath}?${query}`, response]),
@@ -1389,16 +1570,666 @@ describe("combined security review entry point", () => {
     );
   });
 
-  it("keeps normal read retries and fails closed when the smallest job page fails", () => {
-    const result = evaluate({ [jobsPath]: { httpError: 502 } });
-    expectReview(result, ["pending", "failure"], 1, [1_000, 2_000, 4_000]);
-    expect(result.stderr).toContain("per_page=25&page=1 failed: 502");
-    expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(6);
+  it("does not read fallback evidence after a healthy primary lookup", () => {
+    const current = { ...run, run_attempt: 2 };
+    const result = evaluate({
+      ...listedRuns([current]),
+      [`GET ${actions}/runs/10`]: current,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+    });
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, runsPath)).toHaveLength(1);
+    expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(1);
+    expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+    expect(requestsFor(result, checksPath)).toHaveLength(0);
+    expect(result.requests.some((entry) => entry.path.startsWith(`${actions}/jobs/`))).toBe(false);
+  });
+
+  it.each([
+    { name: "failed", gates: [{ ...gate, conclusion: "failure" }] },
+    { name: "missing", gates: [] },
+    { name: "duplicate", gates: [gate, { ...secondGate, run_attempt: 1 }] },
+  ])(
+    "does not overturn a complete primary $name gate with passing Checks evidence",
+    ({ gates }) => {
+      const result = evaluate({
+        [jobsPath]: { total_count: gates.length, jobs: gates },
+        [checksPath]: checks,
+        [gatePath]: gate,
+      });
+      expectReview(result, ["pending", "failure"], 0, []);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { field: "run_id", value: 99 },
+    { field: "run_attempt", value: 1 },
+    { field: "head_sha", value: "d".repeat(40) },
+  ])(
+    "fails the pass with mismatched primary $field while retaining pending",
+    ({ field, value }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        ...listedRuns([current]),
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: {
+          total_count: 1,
+          jobs: [{ ...secondGate, [field]: value }],
+        },
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(result.output).not.toContain("completed=true");
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(4);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+      expect(
+        result.requests.some(
+          (entry) => entry.method === "GET" && entry.path.startsWith(`${actions}/jobs/`),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    { field: "run_id", value: 99 },
+    { field: "head_sha", value: "d".repeat(40) },
+  ])(
+    "does not raise the attempt floor from a foreign non-gate job's $field",
+    ({ field, value }) => {
+      const result = evaluate({
+        [jobsPath]: {
+          total_count: 2,
+          jobs: [{ ...secondGate, name: "build", [field]: value }, gate],
+        },
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+    },
+  );
+
+  it.each(["primary", "fallback"])(
+    "verifies a changed completed attempt after the %s read without waiting for the run list",
+    (phase) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+      expect(requestsFor(result, runsPath)).toHaveLength(1);
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(2);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { name: "an older exact attempt", retry: false, latest: { ...run, run_attempt: 2 } },
+    {
+      name: "an older refresh of an unfinished attempt",
+      retry: false,
+      latest: { ...run, run_attempt: 2, status: "in_progress" },
+    },
+    { name: "a stale attempt relist", retry: true, latest: { ...run, run_attempt: 2 } },
+    { name: "a stale run relist", retry: true, latest: { ...run, id: 11, run_number: 21 } },
+  ])(
+    "rejects $name without a completion hint or forgetting newer evidence",
+    ({ retry, latest }) => {
+      const result = evaluate({
+        [runsPath]: {
+          responses: [
+            { total_count: 1, workflow_runs: [latest] },
+            { total_count: 1, workflow_runs: [retry ? run : latest] },
+          ],
+        },
+        [`GET ${actions}/runs/${latest.id}`]: { responses: [retry ? latest : run, run] },
+        [`GET ${actions}/runs/${latest.id}/attempts/${latest.run_attempt}/jobs`]: retry
+          ? { httpError: 400 }
+          : { total_count: 1, jobs: [secondGate] },
+        [checksPath]: { total_count: 0, check_runs: [] },
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(requestsFor(result, runsPath)).toHaveLength(4);
+      expect(requestsFor(result, jobsPath)).toHaveLength(0);
+      expect(result.output).not.toContain("completed=true");
+    },
+  );
+
+  it.each([
+    {
+      name: "persistent outage",
+      response: { httpError: 503 },
+      recovers: false,
+      repeats: 4,
+      listingReads: 13,
+      waits: [1_000, 1_000, 2_000, 4_000, 2_000, 1_000, 2_000, 4_000, 4_000, 1_000, 2_000, 4_000],
+    },
+    {
+      name: "recovered outage",
+      response: { httpError: 503 },
+      recovers: true,
+      repeats: 4,
+      listingReads: 6,
+      waits: [1_000, 1_000, 2_000, 4_000, 2_000],
+    },
+    {
+      name: "invalid list",
+      response: { workflow_runs: null },
+      recovers: false,
+      repeats: 4,
+      listingReads: 4,
+      waits: [1_000, 2_000, 4_000],
+    },
+    ...[
+      { name: "null response", response: null },
+      { name: "null candidate", response: { total_count: 1, workflow_runs: [null] } },
+      {
+        name: "invalid candidate identity",
+        response: { total_count: 1, workflow_runs: [{ ...run, id: 0 }] },
+      },
+    ].flatMap(({ name, response }) =>
+      [false, true].map((recovers) => ({
+        name: `${name}, recovery=${recovers}`,
+        response,
+        recovers,
+        repeats: 1,
+        listingReads: recovers ? 3 : 4,
+        waits: recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+      })),
+    ),
+    {
+      name: "overflowing list",
+      response: { total_count: 101, workflow_runs: [run] },
+      recovers: false,
+      repeats: 4,
+      listingReads: 4,
+      waits: [1_000, 2_000, 4_000],
+    },
+  ])(
+    "keeps known CI observations pending through a rediscovery $name",
+    ({ response, recovers, repeats, listingReads, waits }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [runsPath]: {
+          responses: [
+            { total_count: 1, workflow_runs: [{ ...current, status: "queued" }] },
+            ...Array.from({ length: repeats }, () => response),
+            ...(recovers ? [{ total_count: 1, workflow_runs: [current] }] : []),
+          ],
+        },
+        [`GET ${actions}/runs/10`]: {
+          responses: [{ ...run, status: "in_progress" }, current],
+        },
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(
+        result,
+        recovers
+          ? ["pending", "pending", "pending", "success"]
+          : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+        waits,
+      );
+      expect(requestsFor(result, runsPath)).toHaveLength(listingReads);
+      expect(requestsFor(result, jobsPath)).toHaveLength(0);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(
+        recovers ? 1 : 0,
+      );
+      if (recovers) {
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      }
+    },
+  );
+
+  it.each(
+    ["primary", "fallback"].flatMap((phase) =>
+      [
+        { name: "outage", response: { httpError: 503 }, repeats: 4 },
+        { name: "JSON null", response: null, repeats: 1 },
+        { name: "invalid identity", response: { ...run, run_number: undefined }, repeats: 1 },
+        { name: "invalid status", response: { ...run, status: "unknown" }, repeats: 1 },
+        { name: "unrelated run", response: { ...run, id: 11 }, repeats: 1 },
+      ].flatMap(({ name, response, repeats }) =>
+        [true, false].map((recovers) => ({ phase, name, response, repeats, recovers })),
+      ),
+    ),
+  )(
+    "keeps the final $phase run-read $name non-red, recovery=$recovers",
+    ({ phase, response, repeats, recovers }) => {
+      const outage = Array.from({ length: recovers ? 1 : 4 }, () => [
+        ...(phase === "fallback" ? [run] : []),
+        ...Array.from({ length: repeats }, () => response),
+      ]).flat();
+      const result = evaluate({
+        [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
+        [checksPath]: checks,
+        [gatePath]: gate,
+        [`GET ${actions}/runs/10`]: { responses: [...outage, ...(recovers ? [run] : [])] },
+      });
+      expectReview(
+        result,
+        recovers ? ["pending", "pending", "success"] : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+      );
+      expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 2 : 4);
+      expect(requestsFor(result, checksPath)).toHaveLength(
+        phase === "primary" ? 0 : recovers ? 2 : 4,
+      );
+      expect(result.waits).toHaveLength(repeats === 4 ? (recovers ? 4 : 15) : recovers ? 1 : 3);
+      expect(result.waits.every((delay) => delay > 0 && delay <= 4_000)).toBe(true);
+      if (!recovers) {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(result.output).not.toContain("completed=true");
+      }
+    },
+  );
+
+  it.each(
+    [
+      { name: "JSON null", response: null },
+      { name: "invalid identity", response: { ...run, run_attempt: 0 } },
+      { name: "invalid status", response: { ...run, status: "unknown" } },
+      { name: "unrelated run", response: { ...run, id: 11, run_attempt: 2 } },
+    ].flatMap(({ name, response }) =>
+      [false, true].map((recovers) => ({ name, response, recovers })),
+    ),
+  )(
+    "preserves the retained attempt floor through $name, recovery=$recovers",
+    ({ response, recovers }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate(
+        {
+          [jobsPath]: { total_count: 2, jobs: [secondGate, gate] },
+          [`GET ${actions}/runs/10`]: { responses: [response, ...(recovers ? [current] : [])] },
+          [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+        },
+        "prepare",
+      );
+      expectReview(
+        result,
+        recovers
+          ? ["pending", "pending", "pending", "success"]
+          : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+        recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+      );
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(
+        recovers ? 1 : 0,
+      );
+      if (recovers) {
+        expect(result.output).toContain("completed=true");
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(
+          result.output.split("\n").filter((line) => line.startsWith("ci_observations=")),
+        ).toEqual([
+          `ci_observations=${JSON.stringify({ head, runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }] })}`,
+        ]);
+        expect(result.output).not.toContain("completed=true");
+      }
+    },
+  );
+
+  it.each(
+    ["Checks", "primary", "partial primary"].flatMap((source) =>
+      [false, true].map((ready) => ({ source, ready })),
+    ),
+  )(
+    "remembers newer native job attempts across recovery, source=$source, metadata settles=$ready",
+    ({ source, ready }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [jobsPath]: {
+          responses:
+            source === "Checks"
+              ? [{ httpError: 400 }, jobs]
+              : source === "primary"
+                ? [{ total_count: 2, jobs: [secondGate, gate] }, jobs]
+                : [
+                    { total_count: 3, jobs: [{ ...secondGate, name: "build" }, gate] },
+                    { httpError: 400 },
+                    jobs,
+                  ],
+        },
+        [checksPath]:
+          source === "Checks" ? { total_count: 2, check_runs: [check, secondCheck] } : checks,
+        [gatePath]: gate,
+        [secondGatePath]: { ...secondGate, status: "in_progress", conclusion: null },
+        [`GET ${actions}/runs/10`]: { responses: [run, run, ready ? current : run] },
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(result, ready ? "success" : "pending", ready ? 0 : 1);
+      expect(result.combined).not.toContain("failure");
+      expect(requestsFor(result, jobsPath)).toHaveLength(source === "partial primary" ? 2 : 1);
+      if (source !== "Checks") {
+        expect(requestsFor(result, checksPath)).toHaveLength(0);
+      }
+      if (ready) {
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(verified).toBeGreaterThan(-1);
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.combined).not.toContain("success");
+      }
+    },
+  );
+
+  it("hands failed preparation observations to enforcement without authorizing an older attempt", () => {
+    const current = { ...run, run_attempt: 2 };
+    const prepared = evaluate(
+      {
+        ...skippedRunRoutes,
+        ...listedRuns([skippedRun, current]),
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+        [checksPath]: checks,
+        [gatePath]: gate,
+      },
+      "prepare",
+    );
+    expectReview(prepared, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(prepared.output).not.toContain("completed=true");
+    const observations = prepared.output
+      .split("\n")
+      .filter((line) => line.startsWith("ci_observations="));
+    expect(observations).toHaveLength(1);
+    expect(prepared.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+    const serialized = observations[0]!.slice("ci_observations=".length);
+    expect(JSON.parse(serialized)).toEqual({
+      head,
+      runs: [
+        { id: skippedRun.id, run_number: skippedRun.run_number, run_attempt: 1, skipped: true },
+        { id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false },
+      ],
+    });
+
+    const stale = evaluate({}, "enforce", undefined, undefined, serialized);
+    expectReview(stale, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(requestsFor(stale, jobsPath)).toHaveLength(0);
+
+    const recovered = evaluate(
+      {
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      },
+      "enforce",
+      undefined,
+      undefined,
+      serialized,
+    );
+    expectReview(recovered, ["pending", "success"], 0, []);
+    expect(requestsFor(recovered, jobsPath)).toHaveLength(0);
+    expect(requestsFor(recovered, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+    expect(recovered.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+  });
+
+  it.each([
+    { name: "missing final preparation output", serialized: "unavailable" },
+    { name: "invalid JSON", serialized: `{"head":"${head}","runs":[` },
+    ...[
+      {
+        name: "a non-numeric attempt",
+        entry: { id: 11, run_number: 21, run_attempt: "2", skipped: false },
+      },
+      {
+        name: "a non-boolean skipped fact",
+        entry: { id: 11, run_number: 21, run_attempt: 2, skipped: "false" },
+      },
+      {
+        name: "a duplicate run ID",
+        entry: { id: 10, run_number: 21, run_attempt: 2, skipped: false },
+      },
+      {
+        name: "a duplicate run number",
+        entry: { id: 11, run_number: 20, run_attempt: 2, skipped: false },
+      },
+      {
+        name: "an extra workflow status",
+        entry: { id: 11, run_number: 21, run_attempt: 2, skipped: false, status: "completed" },
+      },
+    ].map(({ name, entry }) => ({
+      name,
+      serialized: JSON.stringify({
+        head,
+        runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }, entry],
+      }),
+    })),
+  ])("rejects the whole CI handoff with $name", ({ serialized }) => {
+    const result = evaluate({}, "enforce", undefined, undefined, serialized);
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(result.stderr).toContain("Invalid CI observation handoff.");
+    expect(requestsFor(result, runsPath)).toHaveLength(0);
+  });
+
+  it("ignores valid CI observations for a different review head", () => {
+    const serialized = JSON.stringify({
+      head: "d".repeat(40),
+      runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }],
+    });
+    const result = evaluate({}, "enforce", undefined, undefined, serialized);
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, jobsPath)).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: "server errors at all page sizes",
+      failure: { httpError: 502 },
+      waits: [1_000, 2_000, 4_000],
+      reads: 6,
+    },
+    { name: "fetch deadline", failure: { requestTimeout: "fetch" }, waits: [], reads: 1 },
+    { name: "body deadline", failure: { requestTimeout: "body" }, waits: [], reads: 1 },
+  ])("verifies the native gate after job enumeration hits $name", ({ failure, waits, reads }) => {
+    const result = evaluate({
+      [jobsPath]: failure,
+      [checksPath]: checks,
+      [gatePath]: gate,
+    });
+    expectReview(result, ["pending", "success"], 0, waits);
+    expect(requestsFor(result, jobsPath)).toHaveLength(reads);
+    expect(requestsFor(result, checksPath)).toHaveLength(1);
+    expect(requestsFor(result, gatePath)).toHaveLength(1);
+  });
+
+  it("accepts only the current native gate from a suite containing an older failed attempt", () => {
+    const current = { ...run, run_attempt: 2 };
+    const result = evaluate({
+      ...listedRuns([current]),
+      [`GET ${actions}/runs/10`]: current,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+      [checksPath]: { total_count: 2, check_runs: [check, secondCheck] },
+      [gatePath]: { ...gate, conclusion: "failure" },
+      [secondGatePath]: secondGate,
+    });
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, gatePath)).toHaveLength(1);
+    expect(requestsFor(result, secondGatePath)).toHaveLength(1);
+  });
+
+  it.each([
+    "repeatedly changing completed attempts",
+    "a missing current gate",
+    "an unreadable historical job",
+    "a Checks API outage",
+  ])("exhausts CI evidence recovery without publishing failure for %s", (name) => {
+    const current = { ...run, run_attempt: 2 };
+    const changes = name === "repeatedly changing completed attempts";
+    const unavailable = name === "a Checks API outage";
+    const result = evaluate({
+      ...listedRuns([changes ? run : current]),
+      [`GET ${actions}/runs/10`]: changes
+        ? {
+            responses: [current, { ...run, run_attempt: 3 }, current],
+          }
+        : current,
+      [jobsPath]: { httpError: 400 },
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+      [checksPath]: unavailable
+        ? { httpError: 503 }
+        : name === "a missing current gate"
+          ? checks
+          : { total_count: 2, check_runs: [check, secondCheck] },
+      [gatePath]: name === "an unreadable historical job" ? { httpError: 403 } : gate,
+      [secondGatePath]: secondGate,
+    });
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    expect(requestsFor(result, runsPath)).toHaveLength(4);
+    if (changes) {
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+    }
+    expect(result.waits).toEqual(
+      unavailable
+        ? [
+            1_000, 2_000, 4_000, 1_000, 1_000, 2_000, 4_000, 2_000, 1_000, 2_000, 4_000, 4_000,
+            1_000, 2_000, 4_000,
+          ]
+        : [1_000, 2_000, 4_000],
+    );
+    expect(result.output).not.toContain("completed=true");
+  });
+
+  it("recovers a Checks outage by restarting the complete evaluation before success", () => {
+    const result = evaluate({
+      [jobsPath]: { httpError: 400 },
+      [checksPath]: {
+        responses: [...Array.from({ length: 4 }, () => ({ httpError: 503 })), checks],
+      },
+      [gatePath]: gate,
+    });
+    expectReview(result, ["pending", "pending", "success"], 0, [1_000, 2_000, 4_000, 1_000]);
+    expect(requestsFor(result, runsPath)).toHaveLength(2);
+    const restart = result.requests.findLastIndex((entry) => entry.method === "WAIT");
+    expect(result.requests[restart + 1]).toMatchObject({ method: "GET", path: pullPath });
+  });
+
+  it.each([
+    {
+      name: "invalid primary list",
+      primary: { jobs: null },
+      list: { total_count: 0, check_runs: [] },
+    },
+    { name: "truncated check list", list: { ...checks, total_count: 2 } },
+    { name: "repeated check identity", list: { total_count: 2, check_runs: [check, check] } },
+    {
+      name: "foreign suite",
+      list: { ...checks, check_runs: [{ ...check, check_suite: { id: 500 } }] },
+    },
+    { name: "foreign head", job: { ...gate, head_sha: "b".repeat(40) } },
+    { name: "foreign run", job: { ...gate, run_id: 11 } },
+    { name: "different native job", job: { ...gate, name: "other job" } },
+    { name: "unbound check", job: { ...gate, check_run_url: secondGate.check_run_url } },
+    { name: "missing attempt", job: { ...gate, run_attempt: undefined } },
+  ])(
+    "never publishes success from unverified fallback evidence: $name",
+    ({ primary, list, job }) => {
+      const result = evaluate({
+        [jobsPath]: primary ?? { httpError: 400 },
+        [checksPath]: list ?? checks,
+        [gatePath]: job ?? gate,
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    },
+  );
+
+  it.each([
+    { name: "failed", gates: [{ ...gate, conclusion: "failure" }], checkRuns: [check] },
+    {
+      name: "duplicate",
+      gates: [gate, { ...secondGate, run_attempt: 1 }],
+      checkRuns: [check, secondCheck],
+    },
+  ])("still rejects a proven $name gate from fallback", ({ gates, checkRuns }) => {
+    const result = evaluate({
+      [jobsPath]: { httpError: 400 },
+      [checksPath]: { total_count: checkRuns.length, check_runs: checkRuns },
+      [gatePath]: gates[0],
+      [secondGatePath]: gates[1],
+    });
+    expectReview(result, ["pending", "failure"], 0, []);
+  });
+
+  it.each(["primary", "fallback"])("preserves quota recovery from the %s read", (phase) => {
+    const limited = { httpError: 429, headers: { "retry-after": "60" } };
+    const result = evaluate({
+      [jobsPath]: phase === "primary" ? { responses: [limited, jobs] } : { httpError: 400 },
+      [checksPath]: phase === "fallback" ? { responses: [limited, checks] } : checks,
+      [gatePath]: gate,
+    });
+    expectReview(result, ["pending", "pending", "success"]);
+    expect(result.waits).toHaveLength(1);
+    expect(result.waits[0]).toBeGreaterThanOrEqual(60_000);
+    expect(result.waits[0]).toBeLessThan(77_000);
+    expect(afterFirstWait(result)[0]).toMatchObject({ method: "GET", path: pullPath });
+    expect(requestsFor(result, checksPath)).toHaveLength(phase === "primary" ? 0 : 2);
+  });
+
+  it("stops CI evidence recovery when the PR becomes obsolete", () => {
+    const result = evaluate({
+      [jobsPath]: { httpError: 400 },
+      [checksPath]: { total_count: 0, check_runs: [] },
+      [`GET ${pullPath}`]: settles(pr, { ...pr, head: { ...pr.head, sha: "d".repeat(40) } }, 1),
+    });
+    expectReview(result, ["pending"], 0, [1_000]);
+    expect(result.stdout).toContain("Superseded");
+    expect(afterFirstWait(result).every((entry) => entry.method === "GET")).toBe(true);
+  });
+
+  it.each([
+    { name: "shared restart count", statusReplies: [{ httpError: 500 }, {}], deadline: undefined },
+    { name: "shared deadline", statusReplies: [{}], deadline: Date.parse("2026-01-02T00:00:30Z") },
+  ])("keeps exhausted CI evidence pending within the $name", ({ statusReplies, deadline }) => {
+    const result = evaluate(
+      {
+        [statusPath]: { responses: statusReplies },
+        [jobsPath]: { httpError: 400 },
+        [checksPath]: { total_count: 0, check_runs: [] },
+      },
+      "enforce",
+      deadline,
+    );
+    expectReview(
+      result,
+      deadline ? ["pending"] : ["pending", "pending", "pending", "pending"],
+      1,
+      deadline ? [] : [1_000, 2_000, 4_000],
+    );
+    expect(requestsFor(result, runsPath)).toHaveLength(deadline ? 1 : 3);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
   });
 
   it.each([
     ...[
       { field: "status", value: "unknown" },
+      { field: "run_number", value: undefined },
       { field: "run_attempt", value: undefined },
       { field: "run_attempt", value: 0 },
       { field: "id", value: undefined },
@@ -1406,10 +2237,16 @@ describe("combined security review entry point", () => {
     ].flatMap(({ field, value }) => {
       const malformed = { ...run, [field]: value };
       return [
-        { name: `listed ${field}=${value}`, routes: listedRuns([malformed]), error: "" },
+        {
+          name: `listed ${field}=${value}`,
+          routes: listedRuns([malformed]),
+          pending: false,
+          error: "",
+        },
         {
           name: `live ${field}=${value}`,
           routes: { [`GET ${actions}/runs/10`]: malformed },
+          pending: true,
           error: "",
         },
       ];
@@ -1421,6 +2258,7 @@ describe("combined security review entry point", () => {
       { field: "status", value: "unknown" },
     ].map(({ field, value }) => ({
       name: `skipped ${field}`,
+      pending: true,
       routes: {
         ...skippedRunRoutes,
         ...listedRuns([skippedRun, run]),
@@ -1430,12 +2268,18 @@ describe("combined security review entry point", () => {
     })),
     ...[0, undefined].map((id) => ({
       name: `newer invalid ID ${id}`,
+      pending: false,
       routes: listedRuns([run, { ...run, id, status: "queued" }]),
       error: "invalid run identity",
     })),
-  ])("rejects malformed CI identity: $name", ({ routes, error }) => {
+  ])("rejects malformed CI identity: $name", ({ routes, pending, error }) => {
     const result = evaluate(routes);
-    expectReview(result, ["pending", "failure"], 1);
+    expectReview(
+      result,
+      pending ? ["pending", "pending", "pending", "pending"] : ["pending", "failure"],
+      1,
+      pending ? [1_000, 2_000, 4_000] : [],
+    );
     if (error) {
       expect(result.stderr).toContain(error);
     }
@@ -1487,7 +2331,7 @@ describe("combined security review entry point", () => {
     expect(result.reviews.every((entry) => entry.body?.state === "pending")).toBe(true);
     const approved = evaluate({
       [rolePath]: { role_name: "write" },
-      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "maintain" },
+      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "admin" },
       "GET /repos/openclaw/openclaw/issues/7/comments": [
         ...notices.map((entry, index) => ({
           id: index + 1,
@@ -1513,9 +2357,9 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       [rolePath]: {
         responses: [
-          { role_name: "maintain" },
-          { role_name: "maintain" },
-          { role_name: "maintain" },
+          { role_name: "admin" },
+          { role_name: "admin" },
+          { role_name: "admin" },
           { role_name: "read" },
         ],
       },
@@ -1570,49 +2414,27 @@ describe("combined security review entry point", () => {
           .every((entry) => entry.path.endsWith(head)),
       ).toBe(true);
     } else {
-      // Only fixed field names belong in the diagnostic, never the PR's values.
       expect(result.stderr.trim()).toBe(
         `The pull request changed during security review (changed fields: ${changedFields.join(", ")}); the next automatic event will evaluate it.`,
       );
     }
   });
 
-  const exemptRoutes = {
-    "GET /repos/openclaw/openclaw/pulls/152415": { ...rollout, merged_at: "2026-02-01T00:00:00Z" },
-    [`GET /repos/openclaw/openclaw/compare/${landed}...${head}`]: {
-      base_commit: { sha: landed },
-      merge_base_commit: { sha: "b".repeat(40) },
-      status: "diverged",
-    },
-  };
-
-  it.each([true, false])(
-    "grandfathers an old branch without reusable guard evidence (CI=%s)",
-    (hasCi) => {
-      const result = evaluate({
-        ...exemptRoutes,
-        ...(hasCi ? {} : { [runsPath]: { total_count: 0, workflow_runs: [] } }),
-      });
-      expectReview(result, ["pending", hasCi ? "success" : "pending"]);
-      expect(result.reviews).toEqual([]);
-      expect(result.requests.some((entry) => entry.path.includes("/issues/"))).toBe(false);
-      expect(result.requests.some((entry) => entry.path.endsWith("/files"))).toBe(false);
-    },
-  );
-
-  it("does not autoscrub a grandfathered PR", () => {
-    const result = evaluate(exemptRoutes, "autoscrub");
-    expect(result.status, result.stderr).toBe(0);
-    expect(
-      result.requests
-        .filter((entry) => entry.method !== "GET")
-        .every((entry) => entry.body?.context === "openclaw/ci-gate"),
-    ).toBe(true);
-  });
-
-  it("leaves the combined gate failed when rollout metadata cannot be read", () => {
-    const result = evaluate({ "GET /repos/openclaw/openclaw/pulls/152415": { httpError: 403 } });
-    expectReview(result, ["pending", "failure"], 1);
-    expect(result.reviews).toEqual([]);
+  it("requires both security approvals for an old contributor PR", () => {
+    const result = evaluate({
+      [rolePath]: { role_name: "read" },
+    });
+    expectReview(result, ["pending", "failure"]);
+    for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+      expect(result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state).toBe(
+        "pending",
+      );
+    }
+    const notices = result.requests
+      .filter((entry) => entry.path === "/repos/openclaw/openclaw/issues/7/comments")
+      .map((entry) => entry.body?.body)
+      .join("\n");
+    expect(notices).toContain("/allow-dependencies-change");
+    expect(notices).toContain("/allow-security-sensitive-change");
   });
 });

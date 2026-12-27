@@ -12,7 +12,6 @@ export function deviceDesktopEnvironment(props: DevicesProps, environmentId: str
   )?.id;
 }
 
-/** Every request carries the same weight: an accent would read as a recommendation. */
 export function PendingDecisions(props: {
   devices: DevicesProps;
   requestId: string;
@@ -49,7 +48,6 @@ export function PendingDecisions(props: {
   );
 }
 
-/** What one device can do, shown only once its row is open. */
 export function DeviceEntryActions(props: {
   devices: DevicesProps;
   desktopEnvironment?: string;
@@ -60,19 +58,17 @@ export function DeviceEntryActions(props: {
     props.devices.inventorySaving || !props.devices.connected || !props.devices.canManagePairing;
   const deniedTitle = () =>
     props.devices.connected && !props.devices.canManagePairing
-      ? t("devices.readOnly.pairingRequired")
+      ? t("devices.readOnly.pairingRequiredTooltip")
       : undefined;
   return (
     <Show when={props.desktopEnvironment || props.onEditAlias || props.onRemove}>
       <div class="device-entry__actions">
         <Show when={props.desktopEnvironment}>
           {(environmentId) => (
-            // Settings routes suppress the docked Desktop panel, so the row opens the
-            // standalone desktop focus window instead of dispatching a panel toggle.
             <button
               class="btn btn--sm device-entry__desktop"
               data-device-action="desktop"
-              title={t("devices.inventory.desktopOpenWindow")}
+              title={t("devices.inventory.desktopOpenWindowTooltip")}
               onClick={() => openDesktopFocus(props.devices.basePath, environmentId())}
             >
               {t("devices.inventory.openDesktop")}

@@ -86,7 +86,6 @@ function subscribe(
 }
 
 async function pollAfter(subscriptions: ReturnType<typeof subscribe>, elapsed: number) {
-  // Move cache clocks without firing the scheduler's queued polls.
   elapsedMs += elapsed;
   vi.setSystemTime(Date.now() + elapsed);
   await subscriptions.pollNow();
@@ -216,6 +215,7 @@ describe("watched session PR retention", () => {
     const callsAtBackoff = fetchImpl.mock.calls.length;
     expect(callsAtBackoff).toBeGreaterThan(101);
     expectSnapshots(true);
+    elapsedMs += 61_000;
     vi.setSystemTime(Date.now() + 61_000);
     await subscriptions.replace("watcher", keys, new Set(keys));
     expect(fetchImpl.mock.calls).toHaveLength(callsAtBackoff);
@@ -280,7 +280,6 @@ describe("watched session PR retention", () => {
       );
     const pins = () => listenerCount(cacheLifetime.signal);
     try {
-      // Walk the same watch through moves, absent roots, failures, recovery and detach.
       for (const [nextRoot, nextBranch, result, elapsed, expectedPins] of [
         ["/retained/first", "feature-a", 200, 0, 1],
         ["/retained/second", "feature-b", 200, 0, 1],

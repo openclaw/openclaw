@@ -11,7 +11,6 @@ import { readAcceptedGatewayDeviceSourceAuthority } from "./device-revocation.js
 import { withRepositoryIdentity } from "./repository-integration-identity.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-/** Capture host-authenticated operator authority; no wire metadata can create this handle. */
 function captureRepositoryClientActor(input: {
   client: GatewayClient | null | undefined;
   claim: RepositoryOperation;
@@ -41,14 +40,9 @@ function captureRepositoryClientActor(input: {
       !client ||
       (retainedSource
         ? !retainedSource()
-        : client.invalidated ||
-          client.connectionSignal?.aborted ||
-          input.hasCurrentClientAuthority?.() === false) ||
+        : client.invalidated || client.connectionSignal?.aborted) ||
       !client.connId ||
       client.connId !== connectionId ||
-      client.connect.role !== role ||
-      JSON.stringify(client.connect.scopes ?? []) !== JSON.stringify(scopes) ||
-      (client.internal?.authenticatedOperator === true) !== authenticatedOperator ||
       (!client.internal?.syntheticClient &&
         !client.internal?.agentRuntimeIdentity &&
         !client.internal?.agentToolCaller) !== directPerson ||
@@ -58,7 +52,7 @@ function captureRepositoryClientActor(input: {
       client.authenticatedUserProfile?.profileId !== profileId ||
       client.authenticatedRepositoryCredentialSource !== credentialSource
     ) {
-      throw new Error("Repository caller authority changed");
+      throw new Error("Repository caller connection or identity changed. Reconnect and try again.");
     }
   };
   assertCurrent();
@@ -92,7 +86,6 @@ type ChatDispatchAdmission = {
 };
 const chatDispatchAdmission = new AsyncLocalStorage<ChatDispatchAdmission>();
 
-/** Carry the current authenticated input, never a broker proof, into worker preparation. */
 export async function withRepositoryChatDispatch<T>(
   admission: ChatDispatchAdmission,
   run: () => Promise<T>,
@@ -144,7 +137,6 @@ export function repositoryChatDispatchCredentialReader(
   });
 }
 
-/** Worker source access cannot replace required caller admission with stored credentials. */
 export function assertRepositoryDispatchAdmission(
   reader: GitHubCredentialReader | undefined,
   config?: OpenClawConfig,
@@ -155,7 +147,6 @@ export function assertRepositoryDispatchAdmission(
   reader?.assertCurrent?.();
 }
 
-/** A dispatch reader retains its original actor and exact request identity. */
 export function repositoryDispatchCredentialReader(params: {
   client: GatewayClient | null | undefined;
   agentId: string;

@@ -37,7 +37,7 @@ suite.define(() => {
       const aboutLink = page.getByRole("link", { name: "About", exact: true });
       await expectAttribute(aboutLink, "aria-current").toBe("page");
 
-      const ui = page.locator('dl.about-build__facts[aria-label="Control UI build details"]');
+      const ui = page.locator('dl.about-build__facts[aria-label="Web app build details"]');
       const gatewayFacts = page.locator('dl.about-build__facts[aria-label="Gateway"]');
       const fact = (list: typeof ui, term: string) =>
         list.locator("dt", { hasText: term }).locator("xpath=following-sibling::dd[1]");
@@ -79,7 +79,6 @@ suite.define(() => {
         console.log(`About proof: ${suite.artifactDir}`);
       }
 
-      // The shared control swaps its accessible name to the result, so keep the element handle.
       const copy = rail.locator(".chat-copy-btn");
       await expectAttribute(copy, "aria-label").toBe("Copy version and commit");
       await copy.click();
@@ -88,7 +87,6 @@ suite.define(() => {
       expect(await gateway.getRequests("update.status")).toHaveLength(0);
 
       const clawd = page.getByRole("button", { name: "Wave hello to Clawd" });
-      // CLAWD_WAVE_MS clears the class after 1400ms, so click and read it in one browser step.
       const clawdWaving = await clawd.evaluate(async (element) => {
         const button = element as HTMLButtonElement;
         const owner = element.closest("openclaw-about-page") as

@@ -1,23 +1,9 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createIdleReplyDispatcher } from "../../plugins/reply-dispatch.test-support.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
-import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
-
-function createUntrackedDispatcher(overrides: Partial<ReplyDispatcher> = {}): ReplyDispatcher {
-  return {
-    sendToolResult: () => true,
-    sendBlockReply: () => true,
-    sendFinalReply: () => true,
-    waitForIdle: async () => {},
-    getQueuedCounts: () => ({ tool: 0, block: 0, final: 0 }),
-    getFailedCounts: () => ({ tool: 0, block: 0, final: 0 }),
-    markComplete: () => {},
-    ...overrides,
-  };
-}
-
 function trackedLedger(
   options: Parameters<typeof createReplyDispatcher>[0] = { deliver: async () => {} },
 ) {
@@ -50,25 +36,23 @@ it("distinguishes visible progress from a settled terminal reply", async () => {
 
 it("preserves a legacy idle observer's rejection", async () => {
   const error = new Error("Synthetic idle failure");
-  const ledger = createReplyTurnLedger(
-    createUntrackedDispatcher({
-      waitForIdle: async () => {
-        throw error;
-      },
-    }),
-  );
+  const ledger = createReplyTurnLedger({
+    ...createIdleReplyDispatcher(),
+    waitForIdle: async () => {
+      throw error;
+    },
+  });
   await expect(ledger.settleQueued()).rejects.toBe(error);
 });
 
 it("keeps caller cancellation ahead of a same-turn idle receipt", async () => {
   const controller = new AbortController();
-  const ledger = createReplyTurnLedger(
-    createUntrackedDispatcher({
-      waitForIdle: async () => {
-        queueMicrotask(() => controller.abort());
-      },
-    }),
-  );
+  const ledger = createReplyTurnLedger({
+    ...createIdleReplyDispatcher(),
+    waitForIdle: async () => {
+      queueMicrotask(() => controller.abort());
+    },
+  });
   await expect(ledger.settleQueued(controller.signal)).resolves.toBe("aborted");
 });
 
@@ -85,7 +69,7 @@ it("does not authorize another final after an adapter copies a terminal payload"
 });
 
 it("records routed settlements only when delivered and contentful", () => {
-  const ledger = createReplyTurnLedger(createUntrackedDispatcher());
+  const ledger = createReplyTurnLedger(createIdleReplyDispatcher());
   ledger.recordRoutedDelivery(
     "final",
     { text: "suppressed" },
@@ -126,3 +110,13 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps a replaced final notice pending when transport is ambiguous", async () => {
+  const { ledger } = trackedLedger({
+    beforeDeliver: async () => ({ text: "The requested answer." }),
+    deliver: async () => ({ ambiguous: true }),
+  });
+  ledger.sendQueued("final", { text: "Preparing the reply.", isStatusNotice: true });
+  await ledger.settleQueued();
+  expect(ledger.resolveTerminalDelivery()).toBe("pending");
+});

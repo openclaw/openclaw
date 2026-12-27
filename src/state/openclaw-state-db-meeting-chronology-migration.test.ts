@@ -42,7 +42,6 @@ import {
 import { resolveSchemaMigrationBackupTables as backupScope } from "./schema-migration-backup-scope.js";
 import { assertSqliteMigrationScopePreserved as preserveScope } from "./sqlite-migration-scope.test-support.js";
 
-// Local-date migration uses the process calendar; worker TZ mutations do not change V8's zone.
 const retainedStarts = [
   ["iso", "2026-01-01T00:00:00Z", 1767225600000],
   ["offset", "2026-01-01T02:00:00+02:00", 1767225600000],
@@ -182,11 +181,9 @@ it("keeps Doctor on a full backup when a later version has no declared scope", a
 it("restores a historical chronology archive without performing unrelated repairs", async () => {
   const { env, pathname } = fixture("doctor-version");
   using db = new DatabaseSync(pathname);
-  // Version migration must leave same-version repair to its later Doctor owner.
   db.exec("DROP INDEX idx_acp_replay_sessions_updated;");
   const originalSessions = readRows(db, readSessions);
   const migration = { ...chronologyMigration, path: pathname };
-  // This archive predates the image import; restore its recorded scope, not today's scope.
   const tables = historicalBackupTables;
   await withMaintenance((maintenance) =>
     preserveScope(db, tables, async () => {
@@ -196,7 +193,6 @@ it("restores a historical chronology archive without performing unrelated repair
         tables,
         beforePublish: () => maintenance.assertAdmission(),
       });
-      // Reconstruct the historical v23 result; current-chain migration is covered below.
       runSqliteImmediateTransactionSync(db, () => {
         expect(migrateMeetingTranscriptStartTime(db, migration.foundVersion)).toBe(true);
         db.exec(`
@@ -246,6 +242,8 @@ it.each(["runtime", "doctor"] as const)(
     const migrationTables = [
       ...backupTables,
       ...stateTemplateNamesMigration.tables,
+      "operator_approvals",
+      "worker_session_placements",
       "acp_replay_events",
       "device_identities",
       "device_auth_tokens",

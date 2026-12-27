@@ -1,4 +1,3 @@
-// Control UI E2E proves model-aware /think completion in the rendered composer.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -64,7 +63,7 @@ suite.define(() => {
       await expect.poll(() => composer.inputValue()).toBe("/think ");
       await composer.press("Enter");
       const log = page.getByRole("log");
-      await expect.poll(() => log.textContent()).toContain("Current thinking level: Unknown.");
+      await expect.poll(() => log.textContent()).toContain("Current effort: Unknown.");
       expect(await log.textContent()).toContain("Options: Unknown.");
       expect(await page.locator('[data-chat-thinking-option="high"]').count()).toBe(0);
       expect(await page.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
@@ -119,13 +118,11 @@ suite.define(() => {
         const { pickerBox, inputBox } = await page
           .locator(".agent-chat__input")
           .evaluate(async (input) => {
-            // The mobile composer animates its height when editing starts.
             await Promise.all(input.getAnimations().map((animation) => animation.finished));
             const menu = input.querySelector(".slash-menu[role='listbox']");
             if (!menu) {
               throw new Error("Missing thinking argument picker");
             }
-            // Sample both bounds in one frame, including while the host sheet moves.
             const bounds = (element: Element) => {
               const { x, y, width, height } = element.getBoundingClientRect();
               return { x, y, width, height };
@@ -142,6 +139,8 @@ suite.define(() => {
         expect(browserErrors).toEqual([]);
 
         await composer.press("ArrowUp");
+        await composer.press("Shift+ArrowLeft");
+        await page.evaluate(() => new Promise(requestAnimationFrame));
         await composer.press("Tab");
         await expect.poll(() => composer.inputValue()).toBe("/think ultra");
         await composer.press("Enter");

@@ -1,4 +1,7 @@
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import {
+  resolveIdentityPathViaExistingAncestor,
+  resolveIdentityPathViaExistingAncestorSync,
+} from "../../infra/path-existence.js";
 import {
   captureSystemEventStoreCurrentCheck,
   getSystemEventStorePath,
@@ -13,6 +16,7 @@ import {
   resolveSessionStorePathCore,
   type SessionStorePathScope,
 } from "./paths.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
   prepareSqliteTargetFromSessionStorePath,
   resolveSqliteTargetFromSessionStorePath,
@@ -31,17 +35,18 @@ export function resolvePhysicalSessionStorePath(
   );
 }
 
-/** Prepare ownership in the read worker before resolving the physical path identity. */
 export async function preparePhysicalSessionStorePath(
   scope: SessionStorePathScope,
   cfg?: OpenClawConfig,
 ): Promise<string> {
   const agentId = scope.agentId ?? resolveAgentIdFromSessionKey(scope.sessionKey);
-  const target = await prepareSqliteTargetFromSessionStorePath(
-    resolveSessionStorePathForScope(scope, cfg),
-    { agentId, env: scope.env },
-  );
-  return resolveIdentityPathViaExistingAncestorSync(target.path);
+  const storePath = resolveSessionStorePathForScope(scope, cfg);
+  const exact = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
+  const target =
+    exact.agentId || exact.shared
+      ? exact
+      : await prepareSqliteTargetFromSessionStorePath(storePath, { agentId, env: scope.env });
+  return resolveIdentityPathViaExistingAncestor(target.path);
 }
 
 export function publishSystemEventStoreConfig(cfg: OpenClawConfig): void {
@@ -65,7 +70,6 @@ export function publishSystemEventStoreConfig(cfg: OpenClawConfig): void {
       const { scope, key } = resolve(sessionKey, owner);
       if (!paths.has(key)) {
         const prepared = await preparePhysicalSessionStorePath(scope, cfg);
-        // A synchronous sibling may already have installed the same owner's selection.
         if (!paths.has(key)) {
           paths.set(key, prepared);
         }
@@ -94,7 +98,6 @@ export type PreparedSessionWatcherStorePaths = {
   assertCurrent(): void;
 };
 
-/** Prepare exact watcher stores and retain their owner checks through worker admission. */
 export async function prepareSessionWatcherStorePaths(
   keys: readonly string[] = [],
   env?: NodeJS.ProcessEnv,

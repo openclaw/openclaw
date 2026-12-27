@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"nl"}
+["channels.nostr.hideAdvanced","Hide advanced","Geavanceerde opties verbergen","2026-11-29T03:17:05.950Z"]
+["channels.nostr.importFromRelays","Import from relays","Importeren uit relays","2026-11-29T03:17:05.950Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:17:05.950Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","Kon niet bevestigen of OpenClaw het profiel heeft geïmporteerd.","2026-11-29T03:17:05.950Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Te veel profielupdates. Wacht een minuut voordat je het opnieuw probeert.","2026-11-29T03:17:05.950Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","Kon niet bevestigen of OpenClaw het profiel heeft opgeslagen.","2026-11-29T03:17:05.950Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","Kon het profiel niet opslaan. Controleer de profielvelden.","2026-11-29T03:17:05.950Z"]
+["channels.nostr.publicKey","Public key","Openbare sleutel","2026-11-29T03:17:05.950Z"]
+["channels.nostr.saveAndPublish","Save and publish","Opslaan en publiceren","2026-11-29T03:17:05.950Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Stel Nostr in om een profiel toe te voegen of te bewerken.","2026-11-15T22:15:12.721Z"]
+["channels.nostr.showAdvanced","Show advanced","Geavanceerde opties tonen","2026-11-29T03:17:05.950Z"]

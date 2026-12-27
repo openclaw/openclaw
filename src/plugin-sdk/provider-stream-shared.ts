@@ -1,12 +1,20 @@
+import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
 import {
+  normalizeOpenAIReasoningEffort,
+  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
+  resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
+import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
   createPromotedPlainTextToolCallEvents,
@@ -16,7 +24,9 @@ import {
   type PlainTextToolCallMessageProjection,
   type PlainTextToolCallNameMatcher,
   type PlainTextToolCallMessageNormalization,
+  type PlainTextToolCallProtectedRangeResolver,
 } from "../../packages/tool-call-repair/src/index.js";
+import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { StreamFn } from "../agents/runtime/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import {
@@ -29,27 +39,31 @@ import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { mapAssistantMessageStream } from "../llm/utils/stream-wrapper.js";
-import { findCodeRegions } from "../shared/text/code-regions.js";
+import { createCodeRegionResolver } from "../shared/text/code-regions.js";
 import { assertProviderStreamEvent } from "./provider-stream-event-normalization.js";
+export { stripReasoningReplayPayload } from "./provider-reasoning-replay.js";
 export { recordSuppressedReasoning } from "@openclaw/llm-core/diagnostics";
-export { applyOpenAICompletionsToolReasoning } from "@openclaw/ai/internal/openai";
+export {
+  applyOpenAICompletionsToolReasoning,
+  resolveOpenAICompletionsResponseFormat,
+} from "@openclaw/ai/internal/openai";
 export {
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
   isGoogleGemini3ThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 export {
+  applyAnthropicFastModePricing,
   applyAnthropicRefusal,
+  applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
-  resolveAnthropicServerCompactionPlan,
   resolveAnthropicThinkingEffort,
 } from "@openclaw/ai/internal/anthropic";
 export { createDeferredEventBuffer } from "@openclaw/ai/internal/runtime";
 export { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
-// Native stream primitives must not initialize the full agent/plugin transport host.
-// Keep these on their canonical owners, not the provider-transport-runtime barrel.
 export { buildAssistantMessage } from "../agents/stream-message-shared.js";
 export {
+  boundToolCallArgumentsForReplay,
   describeUnsupportedToolResultMedia,
   extractToolResultText,
   formatToolResultText,
@@ -59,6 +73,7 @@ export {
   stripSystemPromptCacheBoundary,
 } from "@openclaw/ai/internal/shared";
 export {
+  applyProviderPayloadHook,
   createEmptyTransportUsage,
   mergeTransportHeaders,
   createProviderWaitObserver,
@@ -70,16 +85,14 @@ export {
 
 type ProviderWrapStreamFnContext = import("../plugins/types.js").ProviderWrapStreamFnContext;
 
-/** Optional provider stream decorator factory used by shared provider wrappers. */
 export type ProviderStreamWrapperFactory =
-  /** Wrapper factory that can decorate, replace, or omit a provider stream function. */
-  ((streamFn: StreamFn | undefined) => StreamFn | undefined) | null | undefined | false;
+  | ((streamFn: StreamFn | undefined) => StreamFn | undefined)
+  | null
+  | undefined
+  | false;
 
-/** Compose stream wrapper factories from left to right around a base stream function. */
 export function composeProviderStreamWrappers(
-  /** Base provider stream function to pass through the wrapper chain. */
   baseStreamFn: StreamFn | undefined,
-  /** Ordered wrapper factories; falsey entries are skipped. */
   ...wrappers: ProviderStreamWrapperFactory[]
 ): StreamFn | undefined {
   return wrappers.reduce(
@@ -91,6 +104,7 @@ export function composeProviderStreamWrappers(
 function promotePlainTextToolCalls(
   message: unknown,
   toolNames: Set<string>,
+  resolveProtectedRanges: PlainTextToolCallProtectedRangeResolver,
 ): PlainTextToolCallMessageProjection | undefined {
   const messageRecord = asOptionalObjectRecord(message);
   if (
@@ -104,7 +118,7 @@ function promotePlainTextToolCalls(
     createToolCallBlock: createPromotedPlainTextToolCallBlock,
     isRetainableNonTextBlock: () => true,
     message,
-    resolveProtectedRanges: findCodeRegions,
+    resolveProtectedRanges,
   });
 }
 
@@ -127,6 +141,7 @@ function normalizeProviderDoneMessage(
   allowPromotion: boolean,
   toolNames: Set<string>,
   matcher: PlainTextToolCallNameMatcher,
+  resolveProtectedRanges: PlainTextToolCallProtectedRangeResolver,
   preserveEmptyTextBlocks = false,
 ): PlainTextToolCallMessageNormalization {
   const scrubbedMessage = projectScrubbedPlainTextToolCallMessage({
@@ -134,17 +149,15 @@ function normalizeProviderDoneMessage(
     matcher,
     message,
     preserveEmptyTextBlocks,
-    resolveProtectedRanges: findCodeRegions,
+    resolveProtectedRanges,
   });
   if (scrubbedMessage) {
     return { kind: "scrubbed", ...scrubbedMessage };
   }
-  // Token-limit and error terminals can leave complete-looking tool syntax.
-  // Only normal completion or explicit tool use may promote it into an executable call.
   if (!allowPromotion) {
     return undefined;
   }
-  const promotedMessage = promotePlainTextToolCalls(message, toolNames);
+  const promotedMessage = promotePlainTextToolCalls(message, toolNames, resolveProtectedRanges);
   return promotedMessage ? { kind: "promoted", ...promotedMessage } : undefined;
 }
 
@@ -160,6 +173,7 @@ function wrapPlainTextToolCallStream(
     return source;
   }
   const matcher = createProviderToolNameMatcher(toolNames);
+  const resolveProtectedRanges = createCodeRegionResolver();
   const output = createAssistantMessageEventStream();
 
   void (async () => {
@@ -173,13 +187,11 @@ function wrapPlainTextToolCallStream(
             allowPromotion,
             toolNames,
             matcher,
+            resolveProtectedRanges,
             preserveEmptyTextBlocks,
           ),
-        // findCodeRegions resolves exactly the CommonMark fenced/indented/inline code shapes
-        // the carried fence scan models (and yields to the full parse for the rest), so its
-        // protection is safe to trust from the fast path.
         protectedRangesFenceCompatible: true,
-        resolveProtectedRanges: findCodeRegions,
+        resolveProtectedRanges,
         stopAfterDone: true,
       });
       for await (const normalizedEvent of normalizedEvents) {
@@ -210,14 +222,7 @@ function wrapPlainTextToolCallStream(
   return output;
 }
 
-/**
- * Provider stream wrapper for local/proxy providers that sometimes emit a
- * standalone textual tool-call block even when native tool calling is enabled.
- */
-export function createPlainTextToolCallCompatWrapper(
-  /** Provider stream function to wrap; defaults to the simple stream implementation. */
-  baseStreamFn: StreamFn | undefined,
-): StreamFn {
+export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | undefined): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     return mapAssistantMessageStream(underlying(model, context, options), (stream) =>
@@ -228,7 +233,6 @@ export function createPlainTextToolCallCompatWrapper(
 
 /** @deprecated Bundled provider stream helper; do not use from third-party plugins. */
 export function defaultToolStreamExtraParams(
-  /** Existing provider extra params; explicit tool_stream values are preserved. */
   extraParams?: Record<string, unknown>,
 ): Record<string, unknown> {
   if (extraParams?.tool_stream !== undefined) {
@@ -240,27 +244,26 @@ export function defaultToolStreamExtraParams(
   };
 }
 
-/** Wrap a provider stream so callers can patch the outbound provider payload once. */
+export function resolveAnthropicFastMode(
+  extraParams: Record<string, unknown> | undefined,
+): boolean | undefined {
+  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
+  const fastMode = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
+}
+
 export function createPayloadPatchStreamWrapper(
-  /** Provider stream function whose outbound payload should be patched. */
   baseStreamFn: StreamFn | undefined,
   patchPayload: (params: {
-    /** Mutable provider payload immediately before the underlying stream dispatches it. */
     payload: Record<string, unknown>;
-    /** Model selected for the stream call. */
     model: Parameters<StreamFn>[0];
-    /** Stream context passed by the runtime. */
     context: Parameters<StreamFn>[1];
-    /** Stream options passed by the runtime. */
     options: Parameters<StreamFn>[2];
   }) => void,
   wrapperOptions?: {
     shouldPatch?: (params: {
-      /** Model selected for the stream call. */
       model: Parameters<StreamFn>[0];
-      /** Stream context passed by the runtime. */
       context: Parameters<StreamFn>[1];
-      /** Stream options passed by the runtime. */
       options: Parameters<StreamFn>[2];
     }) => boolean;
   },
@@ -276,12 +279,46 @@ export function createPayloadPatchStreamWrapper(
   };
 }
 
-/** OpenAI Responses hosted-search wire policy shared by native and admitted proxy routes. */
+type HostedSearchPredicate = NonNullable<
+  NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
+>;
+
+export function createAnthropicHostedWebSearchWrapper(
+  baseStreamFn: StreamFn | undefined,
+  admitted: boolean | undefined,
+  shouldPatch: HostedSearchPredicate,
+): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  if (admitted !== true) {
+    return underlying;
+  }
+  const hostedType = "web_search_20250305";
+  return (
+    model,
+    context,
+    options?: Parameters<StreamFn>[2] &
+      Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
+  ) => {
+    if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
+      return underlying(model, context, options);
+    }
+    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
+      options?.openclawCodeModeAllowedHostedToolTypes?.add(hostedType);
+      const tools: unknown[] = Array.isArray(payload.tools) ? payload.tools : [];
+      const search = tools
+        .map(asOptionalObjectRecord)
+        .find((tool) => tool?.name === "web_search" && tool.type === hostedType);
+      payload.tools = [
+        ...tools.filter((tool) => asOptionalObjectRecord(tool)?.name !== "web_search"),
+        search ?? { type: hostedType, name: "web_search" },
+      ];
+    });
+  };
+}
+
 export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
-  shouldPatch: NonNullable<
-    NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
-  >,
+  shouldPatch: HostedSearchPredicate,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (
@@ -315,14 +352,9 @@ export function createOpenAIHostedWebSearchWrapper(
   };
 }
 
-/**
- * Applies explicit disabled-thinking intent to OpenAI-compatible Chat
- * Completions payloads without changing enabled reasoning levels.
- */
 export function createOpenAICompatibleCompletionsThinkingOffWrapper(
   baseStreamFn: StreamFn | undefined,
   thinkingLevel?: ThinkLevel,
-  /** Original wire API when the runtime uses a dispatch alias. */
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
@@ -366,7 +398,6 @@ function assistantMessageHasAnthropicToolUse(message: Record<string, unknown>): 
   );
 }
 
-/** Removes trailing assistant prefills while preserving assistant tool calls. */
 export function stripTrailingAssistantPrefillMessages(payload: Record<string, unknown>): number {
   if (!Array.isArray(payload.messages)) {
     return 0;
@@ -408,7 +439,10 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
 ): StreamFn {
   return createPayloadPatchStreamWrapper(
     baseStreamFn,
-    ({ payload }) => {
+    ({ payload, model, context, options }) => {
+      if (restorePausedSearchReplay(context.messages?.at(-1), model, options)) {
+        return;
+      }
       const stripped = stripTrailingAnthropicAssistantPrefillWhenThinking(payload);
       if (stripped > 0) {
         onStripped?.(stripped);
@@ -416,6 +450,182 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
     },
     wrapperOptions,
   );
+}
+
+/** @internal Resolve the same template the Chat Completions payload policy will send. */
+export function resolveOpenAICompatibleBodyOverrides(
+  extraParams: ProviderWrapStreamFnContext["extraParams"],
+) {
+  const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
+  // The payload policy applies extra_body last. A null template clears
+  // inherited fields, so a provider must not suppress effort on their behalf.
+  const template = asOptionalObjectRecord(
+    body?.chat_template_kwargs !== undefined
+      ? body.chat_template_kwargs
+      : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
+  );
+  return { body, template };
+}
+
+/** @internal Preserve response options such as exclude when a provider overrides generation. */
+export function retainOpenAICompatibleReasoningOptions(
+  payload: Record<string, unknown>,
+  source: unknown = payload.reasoning,
+) {
+  const options = { ...asOptionalRecord(source) };
+  delete options.enabled;
+  delete options.effort;
+  delete options.max_tokens;
+  if (Object.keys(options).length) {
+    payload.reasoning = options;
+  } else {
+    delete payload.reasoning;
+  }
+}
+
+/** @internal Shared by bundled providers with a finite set of wire efforts. */
+export function resolveOpenAICompatibleEffortTiers<
+  T extends keyof NonNullable<Model["thinkingLevelMap"]>,
+>(
+  model: Pick<Model, "compat" | "thinkingLevelMap">,
+  level: ProviderWrapStreamFnContext["thinkingLevel"],
+  tiers: readonly T[],
+  selectedLevel = level,
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
+) {
+  const map = model.thinkingLevelMap;
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  // An operator's exact wire override can be outside the generated tiers.
+  // Honor account restrictions without adding that value to the native menu.
+  const { body, template: configuredTemplate } = resolveOpenAICompatibleBodyOverrides(extraParams);
+  const format =
+    model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
+  const template = format === "qwen-chat-template" ? configuredTemplate : undefined;
+  // A custom proxy can supply its own switch without declaring a format.
+  // Preserve that field without inventing one for ordinary native requests.
+  const topLevelSwitch =
+    format === "qwen" || (!format && typeof body?.enable_thinking === "boolean");
+  const reasoning =
+    format === "together" || format === "openrouter" || !format
+      ? asOptionalObjectRecord(body?.reasoning)
+      : undefined;
+  const switchValue = topLevelSwitch
+    ? body?.enable_thinking
+    : (template?.enable_thinking ?? reasoning?.enabled);
+  const configuredSwitch = typeof switchValue === "boolean" ? switchValue : undefined;
+  const reasoningSwitch =
+    format === "together" ||
+    (format === "openrouter" && efforts?.length === 0) ||
+    (reasoning && configuredSwitch !== undefined);
+  const admitted = (value: unknown) =>
+    typeof value === "string" && efforts?.includes(value) !== false ? value : undefined;
+  const configured = body?.reasoning_effort;
+  // An explicit null removes an inherited effort, even when a provider has
+  // to reapply the disabled switch. A missing field has no such meaning.
+  const clearsEffort = (value: unknown) => configured === null && value === null;
+  const override = admitted(configured);
+  const templateEffort = admitted(template?.reasoning_effort);
+  const aliases = resolveOpenAIReasoningEffortMap(model);
+  const readAlias = (key: typeof level) => {
+    if (!key || key === "adaptive" || map?.[key] === null) {
+      return undefined;
+    }
+    const raw = resolveOpenAIReasoningEffortMapping(key, aliases) ?? map?.[key];
+    return raw == null ? undefined : normalizeOpenAIReasoningEffort(raw);
+  };
+  // An account can clamp a scalar before the session starts. A selected off alias
+  // controls the binary switch even if the account cannot send a "none" scalar.
+  const selected = readAlias(selectedLevel);
+  const alias =
+    selectedLevel === level || selected === "off" || selected === "none"
+      ? selected
+      : readAlias(level);
+  const disabled =
+    alias === "none" ||
+    alias === "off" ||
+    (override === undefined && (configured === "none" || configured === "off"));
+  const mapped = tiers.find((tier) => tier === alias);
+  const allowed = tiers.filter(
+    (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
+  );
+  return {
+    allowed,
+    mapped,
+    disabled,
+    override,
+    clearsEffort,
+    configuredThinking: body?.thinking,
+    configuredSwitch,
+    declared: efforts !== undefined,
+    // A proxy may advertise its own identifiers. A native tier still has
+    // to pass the model's exclusions unless the selected alias encodes it.
+    acceptsEdit: (value: unknown) => {
+      if (clearsEffort(value)) {
+        return true;
+      }
+      const choices = tiers.some((tier) => tier === value) ? allowed : efforts;
+      return choices?.some((tier) => tier === value) ?? false;
+    },
+    // Read only the active switch. A hook can edit it while leaving the
+    // provider's generated native field in place.
+    switchDisabled: (payload: Record<string, unknown>) => {
+      if (topLevelSwitch) {
+        return payload.enable_thinking === false;
+      }
+      if (format === "qwen-chat-template") {
+        return asOptionalObjectRecord(payload.chat_template_kwargs)?.enable_thinking === false;
+      }
+      if (reasoningSwitch) {
+        return asOptionalObjectRecord(payload.reasoning)?.enabled === false;
+      }
+      return asOptionalObjectRecord(payload.thinking)?.type === "disabled";
+    },
+    // Reapply the switch in the format the proxy reads. A template can accept
+    // the configured or encoded effort even if no native tier is available.
+    applySwitch: (payload: Record<string, unknown>, enabled: boolean) => {
+      if (topLevelSwitch) {
+        payload.enable_thinking = enabled;
+        return;
+      }
+      delete payload.enable_thinking;
+      if (format === "qwen-chat-template") {
+        // A null template explicitly clears inherited settings. Rebuilding
+        // it here would reverse the payload policy's final override.
+        if (payload.chat_template_kwargs === null) {
+          return;
+        }
+        const updated: Record<string, unknown> = {
+          ...asOptionalObjectRecord(payload.chat_template_kwargs),
+          enable_thinking: enabled,
+        };
+        const effort = templateEffort ?? admitted(updated.reasoning_effort);
+        if (enabled && effort) {
+          updated.reasoning_effort = effort;
+        } else {
+          delete updated.reasoning_effort;
+        }
+        payload.chat_template_kwargs = updated;
+      } else if (reasoningSwitch) {
+        // The switch and configured effort belong to this policy. The hook
+        // owns edits to response options such as exclude.
+        const updated: Record<string, unknown> = {
+          ...reasoning,
+          ...asOptionalObjectRecord(payload.reasoning),
+          enabled,
+        };
+        const effort = admitted(reasoning?.effort) ?? admitted(updated.effort);
+        if (enabled && effort) {
+          updated.effort = effort;
+        } else {
+          delete updated.effort;
+        }
+        if (!enabled) {
+          delete updated.max_tokens;
+        }
+        payload.reasoning = updated;
+      }
+    },
+  };
 }
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */
@@ -435,7 +645,6 @@ export function isOpenAICompatibleThinkingEnabled(params: {
   return normalized !== "off" && normalized !== "none";
 }
 
-/** Applies the shared reasoning payload policy used by OpenAI-compatible proxy providers. */
 export function normalizeOpenAICompatibleReasoningPayload(
   payload: Record<string, unknown>,
   thinkingLevel?: ThinkLevel,
@@ -494,31 +703,36 @@ function resolveDeepSeekV4ReasoningEffort(
   return thinkingLevel === "xhigh" || thinkingLevel === "max" ? "max" : "high";
 }
 
-/** Normalizes assistant reasoning replay shared by OpenAI-compatible provider families. */
 export function normalizeOpenAICompatibleReasoningReplay(
   payload: Record<string, unknown>,
   params: {
-    /** Disabled reasoning strips replay fields instead of backfilling assistant turns. */
     thinkingEnabled: boolean;
-    /** Restricts disabled-reasoning cleanup to assistant messages when required. */
     stripAssistantMessagesOnly?: boolean;
-    /** Replaces explicit null values for transports that require string reasoning. */
     replaceNullReasoningContent?: boolean;
-    /** Preserves provider-specific tool-call selection for assistant replay. */
     shouldBackfillAssistantMessage?: (message: Record<string, unknown>) => boolean;
   },
 ): void {
   if (!Array.isArray(payload.messages)) {
     return;
   }
-  for (const message of payload.messages) {
+  // A payload hook may install the operator's message array by reference.
+  // Copy only the entries we edit so a later request can still replay them.
+  const messages: unknown[] = payload.messages;
+  let updated: unknown[] | undefined;
+  for (const [index, message] of messages.entries()) {
     if (!message || typeof message !== "object") {
       continue;
     }
     const record = message as Record<string, unknown>;
     if (!params.thinkingEnabled) {
-      if (!params.stripAssistantMessagesOnly || record.role === "assistant") {
-        delete record.reasoning_content;
+      if (
+        Object.hasOwn(record, "reasoning_content") &&
+        (!params.stripAssistantMessagesOnly || record.role === "assistant")
+      ) {
+        const copy = { ...record };
+        delete copy.reasoning_content;
+        updated ??= messages.slice();
+        updated[index] = copy;
       }
       continue;
     }
@@ -532,15 +746,21 @@ export function normalizeOpenAICompatibleReasoningReplay(
       !("reasoning_content" in record) ||
       (params.replaceNullReasoningContent && record.reasoning_content == null)
     ) {
-      record.reasoning_content = "";
+      updated ??= messages.slice();
+      updated[index] = { ...record, reasoning_content: "" };
     }
+  }
+  if (updated) {
+    payload.messages = updated;
   }
 }
 
 /** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
 export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
   baseStreamFn: StreamFn | undefined;
-  thinkingLevel: DeepSeekV4ThinkingLevel;
+  thinkingLevel:
+    | DeepSeekV4ThinkingLevel
+    | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
@@ -555,7 +775,11 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       return underlying(model, context, options);
     }
 
-    const thinkingLevel = options?.reasoning ?? params.thinkingLevel;
+    const thinkingLevel =
+      options?.reasoning ??
+      (typeof params.thinkingLevel === "function"
+        ? params.thinkingLevel(model)
+        : params.thinkingLevel);
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
         payload.thinking = { type: "disabled" };
@@ -600,10 +824,10 @@ function promoteThinkingOnlyFinalOutputToText(message: AssistantMessage): void {
   );
 }
 
-/** Mutate streamed and final message objects without replacing or buffering events. */
 export function transformProviderStreamMessages(
   stream: Awaited<ReturnType<StreamFn>>,
   transformMessage: (message: AssistantMessage) => void,
+  options?: { includeError?: boolean },
 ): Awaited<ReturnType<StreamFn>> {
   const originalResult = stream.result.bind(stream);
   stream.result = async () => {
@@ -622,7 +846,11 @@ export function transformProviderStreamMessages(
           const event = result.value;
           if (event.type === "done") {
             transformMessage(event.message);
-          } else if (event.type !== "error" && event.partial) {
+          } else if (event.type === "error") {
+            if (options?.includeError) {
+              transformMessage(event.error);
+            }
+          } else if (event.partial) {
             transformMessage(event.partial);
           }
         }
@@ -683,6 +911,7 @@ export function createGoogleThinkingPayloadWrapper(
         payload,
         modelId: model.id,
         thinkingLevel,
+        thinkingLevelMap: model.thinkingLevelMap,
       });
     }
   });
@@ -712,5 +941,8 @@ export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream
 export { mapAssistantMessageStream };
 export { createToolStreamWrapper } from "../llm/providers/stream-wrappers/zai.js";
 
-export { applyCompletionsAnthropicCacheControl } from "@openclaw/ai/transports";
+export {
+  applyCompletionsAnthropicCacheControl,
+  inlineOpenAIResponsesAudio,
+} from "@openclaw/ai/transports";
 export { projectCopilotRequestFacts } from "@openclaw/ai/internal/shared";

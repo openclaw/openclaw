@@ -1,10 +1,3 @@
-// Isolated status-owner measurement; never use operator state.
-// Supply a built status module/export to compare pinned builds, and configure the
-// synthetic Gateway with OPENCLAW_STATE_DIR / OPENCLAW_CONFIG_PATH.
-// node --import ./scripts/tsx.mjs scripts/perf/gateway-status-read-measure.mts --subject <module> --export <name>
-// Run two baseline controls and five serial counterbalanced pairs. Acceptance:
-// unchanged RPC/drift results, zero staged directories, no >20% metric regression.
-// CPU and sampled allocation cover the caller and its threads, not child processes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -34,6 +27,8 @@ const observeStaging = (root = stagingRoot) => {
         const directory = path.join(root, entry.name);
         staged.add(directory);
         observeStaging(directory);
+      } else if (entry.isDirectory() && /^sqlite-[a-f0-9]{24}$/u.test(entry.name)) {
+        observeStaging(path.join(root, entry.name));
       }
     }
   } catch (error) {
@@ -45,8 +40,6 @@ const observeStaging = (root = stagingRoot) => {
 observeStaging();
 assert.equal(staged.size, 0, "Use an empty task-owned cache directory");
 if (values["missing-owner"]) {
-  // Model unavailable owner metadata only at the native-read optimization. The
-  // real Gateway, RPC, admission and effect-time authority checks remain intact.
   const read = fs.readFileSync;
   fs.readFileSync = new Proxy(read, {
     apply(target, receiver, args) {
@@ -108,5 +101,7 @@ console.log(
     hostLoad: loadavg(),
     rpcOk: result.rpc?.ok,
     pluginVersionDrift: result.pluginVersionDrift,
+    updateRun: result.activeRun?.runId ?? result.lastRun?.runId,
+    runStatusError: result.runStatusError,
   }),
 );

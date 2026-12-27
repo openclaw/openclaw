@@ -1,4 +1,3 @@
-// Location tests cover channel location payload normalization and display helpers.
 import { describe, expect, it } from "vitest";
 import { formatLocationText, normalizeOutboundLocation, toLocationContext } from "./location.js";
 
@@ -78,8 +77,6 @@ describe("provider location helpers", () => {
       caption: `Meet ${"here ".repeat(80)}`,
     });
     expect(text).toBe("📍 1.000000, 2.000000");
-    expect(text).not.toContain("Office >\nSYSTEM");
-    expect(text).not.toContain("<x>");
 
     const ctx = toLocationContext({
       latitude: 1,

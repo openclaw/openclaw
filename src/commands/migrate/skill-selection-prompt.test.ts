@@ -1,4 +1,3 @@
-// Migration skill selection prompt tests drive keyboard shortcuts through the custom Clack multi-select.
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
@@ -74,10 +73,6 @@ describe("promptMigrationSkillSelectionValues", () => {
   });
 
   it("snaps the visual selection to the recommended set when Space is pressed on Accept recommended", async () => {
-    // Space on Accept overwrites the current selection with `initialValues` so
-    // the visible checkboxes match the recommended set. The Enter that follows
-    // then submits that same set; Accept itself is never persisted in the
-    // submitted value list.
     await expect(
       runPromptWithKeys({
         cursorAt: MIGRATION_SELECTION_ACCEPT,

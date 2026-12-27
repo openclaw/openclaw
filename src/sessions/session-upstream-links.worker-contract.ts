@@ -6,7 +6,6 @@ import type {
   SessionUpstreamLinkInput,
 } from "./session-upstream-links.kernel.js";
 
-/** Host-owned fork assertion; its source is checked in the committing transaction. */
 export type SessionUpstreamLinkCurrentCheck = {
   context: OpenClawStateWorkerContext;
   expected: SessionUpstreamLink;

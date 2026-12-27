@@ -2,18 +2,14 @@ import { compareReleaseVersions, parseReleaseVersion } from "./release-version.m
 import catalog from "./upgrade-survivor-scenarios.json" with { type: "json" };
 
 const UPGRADE_SURVIVOR_SCENARIOS = Object.freeze(catalog.scenarios);
-// Frozen Codex allowlist recipes retain their assertion-only scenario.
 export const UPGRADE_SURVIVOR_ASSERTION_SCENARIOS = Object.freeze([
   ...UPGRADE_SURVIVOR_SCENARIOS,
   ...catalog.assertionOnlyScenarios,
 ]);
 
-// Oldest release line supported by the operator-state upgrade regression gate.
-export const OLDEST_SUPPORTED_UPGRADE_SURVIVOR_BASELINE = catalog.oldestSupportedBaseline;
 export const MINIMUM_UPGRADE_SURVIVOR_BASELINE = "2026.6.1";
 export const CUSTOM_PLUGIN_SIBLINGS_BASELINE = "openclaw@2026.9.4";
 
-// Keep the released strict readers in the matrix after latest/previous advance.
 const PACKAGE_RECOVERY_BASELINES = ["openclaw@2026.9.8", "openclaw@2026.9.9"];
 export function isPackageRecoveryScenario(scenario) {
   return (
@@ -28,13 +24,11 @@ export function packageRecoveryBaselines(scenario) {
     : PACKAGE_RECOVERY_BASELINES;
 }
 
-// 2026.9.7 retired code mode; older baselines must still seed the migration specimen.
 export function usesStructuredToolSearchAtBaseline(baselineVersion) {
   const comparison = compareReleaseVersions(baselineVersion ?? "", "2026.9.7");
   return comparison !== null && comparison >= 0;
 }
 
-// The June SQLite cron codec predates persisted owners; July introduced the owner columns.
 export function usesCronOwnerAtBaseline(baselineVersion) {
   const comparison = compareReleaseVersions(baselineVersion ?? "", "2026.7.1");
   return comparison !== null && comparison >= 0;
@@ -42,36 +36,38 @@ export function usesCronOwnerAtBaseline(baselineVersion) {
 
 const scenarioMinimumBaselines = new Map([
   ["custom-plugin-siblings", CUSTOM_PLUGIN_SIBLINGS_BASELINE],
-  ["legacy-operator-state", `openclaw@${OLDEST_SUPPORTED_UPGRADE_SURVIVOR_BASELINE}`],
+  ["legacy-operator-state", "openclaw@2026.6.34"],
   ["mobile-pairing-reconnect", "openclaw@2026.7.1"],
   ["watchos-direct-node", "openclaw@2026.8.1"],
 ]);
 
-// These black-box scenarios are implemented entirely by the current trusted
-// release harness and treat the selected tree only as the package under test.
 const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
+  "git-release",
+  "pnpm-first-hop",
+  "release-update",
   "mobile-pairing-reconnect",
   "abandoned-update",
+  "boot-plugin-convergence",
   "projects-doctor",
   "channel-owner-policy",
   "projects-startup-migration",
   "workshop-doctor-recovery",
   "update-report-recovery",
-  "dreaming-cron-doctor",
   "cron-owner-doctor",
+  "cron-requester-admission",
 ]);
 
 export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
   return TRUSTED_HARNESS_OWNED_SCENARIOS.has(scenario);
 }
 
-// Registry proof needs its artifact contract; versioned auth fixtures exercise
-// legacy import rather than native state from every baseline in a broad sweep.
-// Platform pairing probes run only through explicit or dedicated scheduled
-// qualification until their runtime cost justifies aggregate release coverage.
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
     scenario !== "abandoned-update" &&
+    scenario !== "boot-plugin-convergence" &&
+    scenario !== "git-release" &&
+    scenario !== "pnpm-first-hop" &&
+    scenario !== "release-update" &&
     scenario !== "backup-schedule" &&
     scenario !== "session-share" &&
     scenario !== "missing-configured-plugin-migration" &&
@@ -81,8 +77,8 @@ const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
     scenario !== "projects-startup-migration" &&
     scenario !== "workshop-doctor-recovery" &&
     scenario !== "update-report-recovery" &&
-    scenario !== "dreaming-cron-doctor" &&
     scenario !== "cron-owner-doctor" &&
+    scenario !== "cron-requester-admission" &&
     scenario !== "mobile-pairing-reconnect" &&
     scenario !== "watchos-direct-node" &&
     scenario !== "prerelease-plugin-registry" &&
@@ -94,8 +90,6 @@ const scenarioAliases = new Map([
   ["far-reaching", aggregateScenarios],
 ]);
 
-// Historical catalogs contain only scenarios. Candidate-owned qualification also
-// records its support floor; neither format can introduce executable policy.
 export function readUpgradeSurvivorScenarioCatalog(text, { includeAssertionOnly = true } = {}) {
   let value;
   try {
@@ -174,7 +168,6 @@ export function parseUpgradeSurvivorBaselineSpecs(raw) {
   ];
 }
 
-// Historical receipts retain syntax-only parsing; active harnesses enforce the floor.
 export function assertSupportedUpgradeSurvivorBaselineSpec(spec) {
   if (!spec || /^openclaw@(alpha|beta|latest)$/u.test(spec)) {
     return;
@@ -239,6 +232,19 @@ function comparePublishedReleaseVersion(a, b) {
 }
 
 export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec) {
+  if (scenario === "git-release") {
+    return ["openclaw@2026.11.12", "openclaw@2026.11.13", "openclaw@2026.12.1-beta.2"].includes(
+      baselineSpec,
+    );
+  }
+  if (scenario === "pnpm-first-hop") {
+    return [
+      "openclaw@2026.11.5",
+      "openclaw@2026.11.12",
+      "openclaw@2026.11.13",
+      "openclaw@2026.12.1-beta.2",
+    ].includes(baselineSpec);
+  }
   if (isPackageRecoveryScenario(scenario)) {
     return packageRecoveryBaselines(scenario).includes(baselineSpec);
   }
@@ -250,7 +256,6 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
   }
   if (scenario === "missing-load-path") {
     const release = parseReleaseVersion((baselineSpec ?? "").replace(/^openclaw@/u, ""));
-    // Floating tags are checked again against the installed baseline before seeding.
     if (!release) {
       return true;
     }
@@ -258,8 +263,12 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
     return comparison !== null && comparison >= 0;
   }
   const version = parsePublishedReleaseVersion(baselineSpec);
-  if (scenario === "dreaming-cron-doctor") {
-    return baselineSpec === "openclaw@2026.9.6";
+  if (scenario === "cron-requester-admission") {
+    return (
+      baselineSpec === "openclaw@2026.11.5" ||
+      baselineSpec === "openclaw@2026.12.7" ||
+      baselineSpec === "openclaw@2026.12.8"
+    );
   }
   if (scenario === "cron-owner-doctor") {
     return baselineSpec === "openclaw@2026.9.4" || baselineSpec === "openclaw@2026.9.7";

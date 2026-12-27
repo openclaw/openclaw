@@ -9,14 +9,18 @@ import {
 import {
   inferToolMetaFromArgs,
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  readAsyncStartedTaskIds,
+  type getInternalToolResultContentSource,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import {
   auditNativeToolTerminalStatus,
@@ -80,7 +84,7 @@ export type ToolTranscriptResultInput = {
   outcomeUnknown?: true;
   captureTruncated?: true;
   details?: unknown;
-  resultContentSource?: "network";
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -109,7 +113,12 @@ export class CodexToolProgressProjection {
   readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
-  constructor(private readonly params: EmbeddedRunAttemptParams) {}
+  constructor(
+    private readonly params: CodexRunAttemptParams,
+    private readonly emitAgentEvent: (
+      event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
+    ) => void,
+  ) {}
 
   get outputTextByItem(): ReadonlyMap<string, string> {
     return this.output.textByItem;
@@ -174,18 +183,24 @@ export class CodexToolProgressProjection {
     callId: string;
     tool: string;
     asyncStarted?: boolean;
-    terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
+    terminate?: boolean;
+    terminalResolution?: ReturnType<NonNullable<CodexRunAttemptParams["observeToolTerminal"]>>;
     success: boolean;
     terminalType?: "blocked" | "completed" | "error";
     sideEffectEvidence?: boolean;
     contentItems: CodexDynamicToolCallOutputContentItem[];
+    details?: unknown;
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
   }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);
     this.metas.set(params.callId, {
       toolName: existing?.toolName ?? params.tool,
       ...(existing?.meta ? { meta: existing.meta } : {}),
-      ...(params.asyncStarted === true ? { asyncStarted: true } : {}),
+      ...(params.asyncStarted === true
+        ? { asyncStarted: true, ...readAsyncStartedTaskIds({ details: params.details }) }
+        : {}),
+      ...(params.terminate === true && params.success ? { terminate: true } : {}),
       isError: !params.success,
     });
     if (params.terminalResolution) {
@@ -217,6 +232,23 @@ export class CodexToolProgressProjection {
       rawLength: storedOutput.normalizedLength,
       rawPrefix: storedOutput.rawPrefix,
       streamedDisplay: true,
+    });
+    this.emitAgentEvent({
+      stream: "tool",
+      data: {
+        phase: "update",
+        outputOnly: true,
+        name: toolName,
+        itemId,
+        toolCallId: itemId,
+        partialResult: Object.freeze({
+          text: storedOutput.text,
+          ...(storedOutput.liveOutput
+            ? { liveOutput: Object.freeze(storedOutput.liveOutput) }
+            : {}),
+        }),
+        hideFromChannelProgress: true,
+      },
     });
     if (!this.shouldEmitToolOutput()) {
       return;
@@ -311,7 +343,6 @@ export class CodexToolProgressProjection {
   }
 
   emitToolResultSummary(item: CodexThreadItem | undefined): void {
-    // Dynamic requests own their transcript progress; native notifications only confirm it.
     if (!item || item.type === "dynamicToolCall") {
       return;
     }
@@ -388,7 +419,14 @@ export class CodexToolProgressProjection {
     this.metas.set(item.id, {
       toolName,
       ...(meta ? { meta } : {}),
-      ...(existing?.asyncStarted ? { asyncStarted: true } : {}),
+      ...(existing?.asyncStarted
+        ? {
+            asyncStarted: true,
+            ...(existing.asyncTaskRunId ? { asyncTaskRunId: existing.asyncTaskRunId } : {}),
+            ...(existing.asyncTaskId ? { asyncTaskId: existing.asyncTaskId } : {}),
+          }
+        : {}),
+      ...(existing?.terminate ? { terminate: true } : {}),
       ...(isError === undefined ? {} : { isError }),
     });
   }
@@ -468,12 +506,8 @@ export class CodexToolProgressProjection {
           }),
           ...(params.isError === true ? { isError: true } : {}),
         }),
-      ).catch(() => {
-        // Optional progress delivery must not fail an otherwise successful turn.
-      });
-    } catch {
-      // Tool progress delivery is best-effort and should not affect the turn.
-    }
+      ).catch(() => {});
+    } catch {}
   }
 
   private shouldEmitToolResult(): boolean {
@@ -489,13 +523,11 @@ export class CodexToolProgressProjection {
   }
 
   private shouldIncludeFormattedMeta(commandBearing: boolean): boolean {
-    // Channel command detail comes from structured events, where commandText policy applies.
     const channel = this.params.messageChannel ?? this.params.messageProvider;
     return !commandBearing || (!channel && this.shouldEmitToolOutput());
   }
 
   private emitTranscriptToolCallProgress(params: ToolTranscriptCallInput): void {
-    // Successful cards use the typed plan stream after the write completes.
     if (params.name === "progress_card") {
       return;
     }

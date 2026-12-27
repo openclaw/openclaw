@@ -1,4 +1,3 @@
-// Re-exports fs-safe helpers with OpenClaw defaults and wrappers.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -13,27 +12,19 @@ import type { CompatibleFsSafeRoot, LegacyNonBlockingReadOption } from "./fs-saf
 
 export { FsSafeError, type FsSafeErrorCode } from "@openclaw/fs-safe/errors";
 export {
-  assertAbsolutePathInput,
   canonicalPathFromExistingAncestor,
   findExistingAncestor,
   resolveAbsolutePathForRead,
   resolveAbsolutePathForWrite,
-  type AbsolutePathSymlinkPolicy,
-  type EnsureAbsoluteDirectoryOptions,
-  type EnsureAbsoluteDirectoryResult,
-  type ResolvedAbsolutePath,
-  type ResolvedWritableAbsolutePath,
 } from "@openclaw/fs-safe/advanced";
 export { isPathInside } from "@openclaw/fs-safe/path";
-export { pathExists, pathExistsSync } from "@openclaw/fs-safe/advanced";
-export { movePathToTrash, type MovePathToTrashOptions } from "@openclaw/fs-safe/advanced";
+export { pathExistsSync } from "@openclaw/fs-safe/advanced";
+export { movePathToTrash } from "@openclaw/fs-safe/advanced";
 export { resolveLocalPathFromRootsSync } from "@openclaw/fs-safe/advanced";
 export {
   appendRegularFile,
-  appendRegularFileSync,
   readRegularFile,
   readRegularFileSync,
-  resolveRegularFileAppendFlags,
   statRegularFile,
   statRegularFileSync,
 } from "@openclaw/fs-safe/advanced";
@@ -45,21 +36,30 @@ export {
   type ReadResult,
 } from "@openclaw/fs-safe/root";
 export { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
-export {
-  readSecureFile,
-  type SecureFileReadOptions,
-  type SecureFileReadResult,
-} from "@openclaw/fs-safe/secure-file";
-export {
-  walkDirectory,
-  walkDirectorySync,
-  type WalkDirectoryEntry,
-  type WalkDirectoryOptions,
-  type WalkDirectoryResult,
-} from "@openclaw/fs-safe/walk";
+export { readSecureFile } from "@openclaw/fs-safe/secure-file";
+export { walkDirectory, walkDirectorySync } from "@openclaw/fs-safe/walk";
 export { withTimeout } from "@openclaw/fs-safe/advanced";
 
-// Root.walk remains core-only on this facade; temp workspace stores keep their shipped full Root.
+export async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    let target = filePath;
+    if (process.platform === "win32" && /^[\\/]{2}[?.][\\/][A-Za-z]:[\\/]/.test(filePath)) {
+      if (filePath.length === 7) {
+        target = `${filePath[4]}:\\`;
+      } else {
+        const resolved = path.resolve(filePath);
+        if (/^[\\/]{2}[?.][\\/][A-Za-z]:$/.test(resolved) && !filePath.includes(":", 6)) {
+          target = `${resolved[4]}:\\`;
+        }
+      }
+    }
+    await fs.stat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type Root = Omit<CompatibleFsSafeRoot, "walk">;
 
 export const readLocalFileFromRoots: (
@@ -70,7 +70,10 @@ export async function root(
   rootDir: string,
   defaults?: RootDefaults & LegacyNonBlockingReadOption,
 ): Promise<Root> {
-  return await fsSafeRoot(rootDir, defaults);
+  return await fsSafeRoot(rootDir, {
+    ...defaults,
+    allowDrvfsRenameRecovery: defaults?.allowDrvfsRenameRecovery ?? true,
+  });
 }
 
 export type ExternalFileWriteOptions = {
@@ -107,9 +110,7 @@ export async function ensureAbsoluteDirectory(
       if (!stat.isSymbolicLink() && stat.isDirectory()) {
         return { ok: true, path: absolutePath };
       }
-    } catch {
-      // Fall through to the uniform invalid-path result below.
-    }
+    } catch {}
   }
   return { ok: false, error: new Error(`Invalid path: must stay within ${scopeLabel}`) };
 }
@@ -125,9 +126,8 @@ export async function writeExternalFileWithinRoot(
     staging: "sibling",
     producerIsolation: "private-directory",
     fallbackFileName: options.fallbackFileName ?? options.tempPrefix,
+    allowDrvfsRenameRecovery: true,
   });
-  // Preserve the caller-facing path spelling while carrying forward any
-  // portable basename selected by fs-safe (for example, /var vs /private/var).
   return { path: path.join(path.dirname(requestedPath), path.basename(result.path)) };
 }
 

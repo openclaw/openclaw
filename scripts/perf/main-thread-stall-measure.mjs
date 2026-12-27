@@ -1,10 +1,3 @@
-// Run with node --import ./scripts/tsx.mjs on the approved Node 26 benchmark host.
-// Native control polling: main-thread-stall-measure.mjs worker-service 21 1000000
-// Compare five counterbalanced base/candidate pairs. Allocation is sampled separately
-// from untraced wall/CPU time; this measures the monitored decode probe, not a Gateway.
-// Leaf-attribution proof: main-thread-stall-measure.mjs flight (Node 26 native profiler).
-// Native launch cost: --expose-gc main-thread-stall-measure.mjs native-spawn 5 50
-// Use Linux with jemalloc for fork measurements; heap is ~1.76 GB of resident doubles.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pbkdf2Sync, scryptSync } from "node:crypto";
@@ -23,12 +16,50 @@ import { createStallFlightRecorder as createDefaultStallRecorder } from "../../s
 
 const [mode = "phase", countText = "21", iterationsText = "200000", recorderModule] =
   process.argv.slice(2);
-// An explicit baseline snapshot avoids switching a checkout used by another proof.
 const createStallFlightRecorder = recorderModule
   ? (await import(recorderModule)).createStallFlightRecorder
   : createDefaultStallRecorder;
-// Linux: kernel 5 3600 (blocked) or kernel 5 0 (idle A/A control).
-// Compare pinned base/candidate builds in ABBA order; no operator data is needed.
+if (mode === "interrupt") {
+  const { stallCpuOwner } = await import("../../src/logging/diagnostic-stall-cpu.test-support.ts");
+  const warnings = [];
+  const recorder = createStallFlightRecorder((message) => warnings.push(message));
+  try {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1_000);
+    });
+    for (let sample = 0; sample < Number(countText); sample++) {
+      const before = process.memoryUsage();
+      const cpu = process.cpuUsage();
+      const startedAt = performance.now();
+      stallCpuOwner(Number(iterationsText));
+      const endedAt = performance.now();
+      const reportAt = performance.now();
+      const report = recorder.sample({ startedAt, endedAt });
+      const reportMs = performance.now() - reportAt;
+      const used = process.cpuUsage(cpu);
+      console.log(
+        JSON.stringify({
+          node: process.version,
+          sample,
+          elapsedMs: endedAt - startedAt,
+          reportMs,
+          cpuMs: (used.user + used.system) / 1000,
+          before,
+          after: process.memoryUsage(),
+          load: loadavg(),
+          warnings,
+          report,
+        }),
+      );
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
+    }
+  } finally {
+    recorder.stop();
+  }
+  process.exit(0);
+}
 if (mode === "kernel") {
   const workers = [];
   const track = (worker) => workers.push(worker);

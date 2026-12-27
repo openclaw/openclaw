@@ -1,4 +1,3 @@
-// Shared content signatures and complete output inventories for build artifacts.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -70,7 +69,6 @@ function collectCacheFiles(
 }
 
 export function listCacheFiles(rootDir: string, entries: BuildCacheEntry[], fsImpl: typeof fs) {
-  // One inventory avoids copying each subtree and spreading unbounded argument lists.
   const files: string[] = [];
   for (const entry of entries) {
     const cacheEntry = typeof entry === "string" ? { path: entry } : entry;
@@ -90,6 +88,7 @@ export function hashInputFiles(
   envEntries: string[] = [],
   env: NodeJS.ProcessEnv = process.env,
   compilerIdentity = "",
+  fileDigests?: Map<string, string>,
 ) {
   const hash = createHash("sha256");
   hash.update(`v${ARTIFACT_CACHE_VERSION}\0node:${process.versions.node}\0${compilerIdentity}\0`);
@@ -102,13 +101,21 @@ export function hashInputFiles(
   for (const file of files) {
     hash.update(portableRelativePath(rootDir, file));
     hash.update("\0");
-    hash.update(fsImpl.readFileSync(file));
+    if (fileDigests) {
+      let digest = fileDigests.get(file);
+      if (digest === undefined) {
+        digest = createHash("sha256").update(fsImpl.readFileSync(file)).digest("hex");
+        fileDigests.set(file, digest);
+      }
+      hash.update(digest);
+    } else {
+      hash.update(fsImpl.readFileSync(file));
+    }
     hash.update("\0");
   }
   return hash.digest("hex");
 }
 
-/** Records every successful output byte; a surviving barrel is not a complete generation. */
 function collectArtifactRecord(
   rootDir: string,
   signature: string,
@@ -208,7 +215,6 @@ export function writeArtifactRecord(file: string, record: ArtifactRecord) {
   }
 }
 
-/** Copy only changed bytes, and prune only the caller's previous owned inventory. */
 export function publishArtifactFiles(
   sourceRoot: string,
   targetRoot: string,
@@ -225,7 +231,6 @@ export function publishArtifactFiles(
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const temporary = `${target}.${randomUUID()}.tmp`;
     try {
-      // Clone where supported, with an independent-inode copy elsewhere.
       fs.copyFileSync(source, temporary, fs.constants.COPYFILE_FICLONE);
       fs.renameSync(temporary, target);
     } finally {
@@ -239,7 +244,6 @@ export function publishArtifactFiles(
   }
 }
 
-/** Private stages become visible only through their owner's final publication. */
 function copyArtifactFilesToStaging(sourceRoot: string, targetRoot: string, files: string[]) {
   for (const file of files) {
     const target = path.resolve(targetRoot, file);
@@ -248,7 +252,6 @@ function copyArtifactFilesToStaging(sourceRoot: string, targetRoot: string, file
   }
 }
 
-/** Hash the bundler and the checkout-owned native emitter, including its executable and API. */
 export function resolveTsdownCompilerFiles() {
   const require = createRequire(import.meta.url);
   const tsdown = fs.realpathSync(require.resolve("tsdown"));
@@ -324,7 +327,6 @@ function buildArtifactLockOptions(timeoutMs: number) {
   };
 }
 
-/** Snapshot locks never own subprocess lifetimes. */
 export function acquireBuildArtifactLock(target: string, timeoutMs = 600_000) {
   return acquireFileLockSync(target, buildArtifactLockOptions(timeoutMs));
 }
@@ -350,12 +352,9 @@ export type BuildCacheStep = { label: string; env?: NodeJS.ProcessEnv; cache?: B
 type BuildCacheFs = typeof fs;
 export type BuildCacheParams = {
   rootDir?: string;
-  // A producer may publish from a private stage while its inputs remain checkout-relative.
   artifactRoot?: string;
   fs?: BuildCacheFs;
   env?: NodeJS.ProcessEnv;
-  // Compiler-owned membership replaces the static byte set, retaining this same
-  // whole-generation record, output validation, lock and publication owner.
   inputSignature?: (inputs: string[]) => string;
 };
 
@@ -372,8 +371,6 @@ function resolveCacheRequiredOutputs(cache: BuildCache, env: NodeJS.ProcessEnv) 
 }
 
 function resolveBuildCacheRoot(rootDir: string, env: NodeJS.ProcessEnv) {
-  // Dev update preflight and final builds run in separate worktrees. A shared
-  // root lets content signatures decide reuse without relocating built trees.
   const configuredRoot = env?.BUILD_ALL_CACHE_ROOT?.trim();
   if (!configuredRoot) {
     return path.resolve(rootDir, ".artifacts/build-all-cache");
@@ -395,7 +392,6 @@ function resolveCachePaths(rootDir: string, step: BuildCacheStep, env: NodeJS.Pr
 
 const BUILD_CACHE_INPUT_DIRECTORY = ".artifacts/build-cache-inputs";
 
-/** The build owner resets receipts before admitting children, then joins them before publication. */
 export function resetBuildCacheInputs(rootDir: string) {
   fs.rmSync(path.join(rootDir, BUILD_CACHE_INPUT_DIRECTORY), { recursive: true, force: true });
 }
@@ -463,10 +459,7 @@ export function resolveBuildStepCacheState(
           signature = params.inputSignature(stamp.inputs);
           consumedInputs = stamp.inputs;
         }
-      } catch {
-        // Missing previous inputs invalidate normally; the successful compiler
-        // supplies the next membership before this owner can seal a generation.
-      }
+      } catch {}
       signature ??= params.inputSignature([]);
     } else {
       signature = hashInputFiles(
@@ -557,8 +550,6 @@ export function writeBuildStepCacheStamp(
   const relativeOutputSet = new Set(
     cacheState.relativeOutputFiles.map((output) => normalizePortablePath(output)),
   );
-  // Validate before copying so an incomplete run cannot mutate the cached tree
-  // while leaving its previous stamp in place.
   if (
     !requiredOutputs.every((output) => relativeOutputSet.has(output)) ||
     !hasAllFiles(rootDir, requiredOutputs, fsImpl)
@@ -575,11 +566,7 @@ export function writeBuildStepCacheStamp(
     if (cacheState.consumedInputs) {
       record.inputs = cacheState.consumedInputs;
     }
-    // Invalidate before the first copied byte; readers and publishers use this
-    // same lock, so neither crashes nor overlap can expose a partial snapshot.
     fsImpl.rmSync(cacheState.stampPath, { force: true });
-    // This cache tree belongs entirely to the step. Replace it even when an old
-    // or missing record cannot enumerate obsolete bytes for pruning.
     fsImpl.rmSync(cacheState.outputRoot, { force: true, recursive: true });
     copyArtifactFilesToStaging(rootDir, cacheState.outputRoot, Object.keys(record.outputs));
     if (
@@ -656,8 +643,6 @@ export function finalizeBuildStepCache(
   if (params.reusedCache && step.cache?.runOnHit?.finalize !== "refresh") {
     return restoreBuildStepCacheOutputs(cacheState, params);
   }
-  // Validator-style cache hits may update a restored seed. Capture that result;
-  // restoring the old seed here would silently discard the validated refresh.
   writeBuildStepCacheStamp(step, resolveBuildStepCacheStampState(step, cacheState, params), params);
   return true;
 }

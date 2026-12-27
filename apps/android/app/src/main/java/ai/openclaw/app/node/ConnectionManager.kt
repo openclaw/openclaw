@@ -1,7 +1,9 @@
 package ai.openclaw.app.node
 
 import ai.openclaw.app.BuildConfig
+import ai.openclaw.app.GatewayCredentials
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -20,6 +22,7 @@ class ConnectionManager internal constructor(
   private val inlineWidgetsAvailable: () -> Boolean,
   private val permissionSnapshot: () -> AndroidPermissionSnapshot,
   private val manualTls: (GatewayEndpoint) -> Boolean,
+  private val credentials: (String) -> GatewayCredentials = prefs::loadGatewayCredentials,
 ) {
   companion object {
     internal val legacyOperatorScopes: List<String> =
@@ -144,6 +147,7 @@ class ConnectionManager internal constructor(
       scopes = scopes,
       caps =
         buildList {
+          add("ui-desktop-commands")
           add(AGENT_KIND_CLIENT_CAPABILITY)
           if (inlineWidgetsAvailable()) add(INLINE_WIDGETS_CLIENT_CAPABILITY)
           add(USAGE_REFRESHING_CLIENT_CAPABILITY)
@@ -151,6 +155,8 @@ class ConnectionManager internal constructor(
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
           add("presence-deltas")
           add("health-summary")
+          add("question-form-message")
+          add(PERSONAL_SESSION_PINS_CAPABILITY)
         },
       commands = emptyList(),
       permissions = emptyMap(),
@@ -159,7 +165,14 @@ class ConnectionManager internal constructor(
     )
 
   fun resolveTlsParams(endpoint: GatewayEndpoint): GatewayTlsParams? {
-    val stored = prefs.loadGatewayTlsFingerprint(endpoint.stableId)
-    return resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
+    val setup = credentials(endpoint.stableId).setupTlsFingerprint
+    val expected = setup ?: prefs.loadGatewayTlsFingerprint(endpoint.stableId)
+    val tls =
+      if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
+        GatewayTlsParams(expectedFingerprint = expected, requireSystemTrust = true)
+      } else {
+        resolveTlsParamsForEndpoint(endpoint, storedFingerprint = expected, manualTlsEnabled = manualTls(endpoint))
+      }
+    return if (setup != null) tls?.copy(expectedFromSetupCode = true) else tls
   }
 }

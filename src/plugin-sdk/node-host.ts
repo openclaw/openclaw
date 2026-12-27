@@ -14,13 +14,13 @@ export type {
   OpenClawPluginNodeWorkspaceLease,
 } from "../plugins/types.node-host.js";
 
-/** Resolve a node-host executable using the selected PATH source policy. */
 export function resolveNodeHostExecutable(
   executable: string,
   options: {
     env?: NodeJS.ProcessEnv;
     pathEnv?: string;
     includeExtensionless?: boolean;
+    useCache?: false;
     strategy: "direct" | "fallback" | "prefer";
   },
 ): { executable: string; pathEnv?: string } | undefined {
@@ -31,7 +31,7 @@ export function resolveNodeHostExecutable(
         executable,
         options.pathEnv ?? env.PATH ?? env.Path ?? "",
         env,
-        { includeExtensionless },
+        { includeExtensionless, useCache: options.useCache },
       );
       return resolved ? { executable: resolved } : undefined;
     }
@@ -45,7 +45,5 @@ export function resolveNodeHostExecutable(
   if (options.includeExtensionless !== undefined || process.platform !== "win32") {
     return resolve(options.includeExtensionless ?? true);
   }
-  // npm installs a non-runnable bare shim beside its .cmd launcher. Search every
-  // PATH source for PATHEXT launchers before retaining bare-only native hosts.
   return resolve(false) ?? resolve(true);
 }

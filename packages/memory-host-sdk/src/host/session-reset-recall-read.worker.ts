@@ -1,4 +1,4 @@
-import { readTranscriptExportSnapshotReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-read.js";
+import { readTranscriptExportSnapshotReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-export-read.js";
 import {
   resolveSessionResetRecallCutoff,
   type SessionResetRecallCutoff,
@@ -11,7 +11,6 @@ export type SessionResetRecallScope = {
   storePath: string;
 };
 
-/** Read only reset navigation; transcript bodies are irrelevant to recall visibility. */
 export function readSessionResetRecallCutoffInProcess(
   scope: SessionResetRecallScope,
 ): SessionResetRecallCutoff {

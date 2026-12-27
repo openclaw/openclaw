@@ -14,7 +14,6 @@ export function installCustodyMatrixPlugin(outbound: ChannelOutboundAdapter) {
   );
 }
 
-/** Fail promptly if the operation settles instead of reaching its held reply. */
 export function awaitCustodyReply<T>(held: Promise<T>, outcome: Promise<unknown>) {
   return Promise.race([
     held,

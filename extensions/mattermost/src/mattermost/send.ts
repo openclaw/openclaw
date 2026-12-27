@@ -10,6 +10,7 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { resolveTextChunksWithFallback } from "openclaw/plugin-sdk/reply-payload";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -38,7 +39,7 @@ import { parseMattermostTarget, resolveMattermostOpaqueTarget } from "./target-r
 
 type MattermostSendOpts = Pick<
   ChannelOutboundContext,
-  "assertDirectAdapterHandoff" | "onPlatformSendDispatch"
+  "assertDirectAdapterHandoff" | "onPlatformSendDispatch" | "mediaAccess"
 > & {
   cfg: OpenClawConfig;
   botToken?: string;
@@ -48,13 +49,12 @@ type MattermostSendOpts = Pick<
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   workspaceDir?: string;
-  /** Fail the send if media cannot be loaded/uploaded instead of posting text-only. */
   requireMediaUpload?: boolean;
+  singlePost?: boolean;
   replyToId?: string;
   props?: Record<string, unknown>;
   buttons?: Array<unknown>;
   attachmentText?: string;
-  /** Report the provider-finalized send before later fallible bookkeeping. */
   onDeliveryResult?: (result: MattermostSendResult) => Promise<void> | void;
 };
 
@@ -73,8 +73,6 @@ const channelByNameCache = new Map<string, string>();
 const dmChannelCache = new Map<string, string>();
 
 function cacheOutboundEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
-  // Cache reads stay insertion ordered; only a newly resolved value refreshes
-  // recency before the oldest retained entry is pruned.
   cache.delete(key);
   cache.set(key, value);
   pruneMapToMaxSize(cache, maxEntries);
@@ -97,7 +95,6 @@ export async function sendMessageMattermost(
     accountId: opts.accountId,
   });
 
-  // Keep lookup, DM creation, and delivery on the same account transport policy.
   const { client } = createMattermostAccountClient(account, opts, opts.assertDirectAdapterHandoff);
   const dmRetryOptions = account.config.dmChannelRetry;
 
@@ -179,8 +176,6 @@ export async function sendMessageMattermost(
       return channel.id;
     })();
   } catch (error) {
-    // Target preparation cannot have posted a message. Recheck outside its
-    // retry history before returning the failure to delivery settlement.
     client.assertRequestCurrent?.();
     throw error;
   }
@@ -215,6 +210,7 @@ export async function sendMessageMattermost(
     try {
       const media = await loadOutboundMediaFromUrl(mediaUrl, {
         maxBytes: mediaMaxBytes,
+        mediaAccess: opts.mediaAccess,
         mediaLocalRoots: opts.mediaLocalRoots,
         mediaReadFile: opts.mediaReadFile,
         workspaceDir: opts.workspaceDir,
@@ -229,7 +225,6 @@ export async function sendMessageMattermost(
     } catch (err) {
       client.assertRequestCurrent?.();
       uploadError = err instanceof Error ? err : new Error(String(err));
-      // An unchecked URL fallback would bypass an explicit operator media cap.
       if (opts.requireMediaUpload || mediaMaxBytes !== undefined) {
         throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
           cause: err,
@@ -264,6 +259,34 @@ export async function sendMessageMattermost(
     throw new Error("Mattermost message is empty");
   }
 
+  const messageParts =
+    message && !opts.singlePost
+      ? resolveTextChunksWithFallback(
+          message,
+          core.channel.text.chunkMarkdownTextWithMode(
+            message,
+            core.channel.text.resolveTextChunkLimit(cfg, "mattermost", accountId, {
+              fallbackLimit: account.textChunkLimit ?? 4000,
+            }),
+            core.channel.text.resolveChunkMode(cfg, "mattermost", accountId),
+          ),
+        )
+      : [message];
+  const kind = fileIds?.length ? "media" : opts.buttons?.length || props ? "card" : "text";
+  type SentPost = { messageId: string; content: string; sentAt: number };
+  const posts: SentPost[] = [];
+  const createResult = (sent: readonly SentPost[]): MattermostSendResult => ({
+    messageId: sent[0]!.messageId,
+    channelId,
+    receipt: createMessageReceiptFromOutboundResults({
+      results: sent.map(({ messageId }) => ({ channel: "mattermost", messageId, channelId })),
+      kind,
+      sentAt: sent[0]!.sentAt,
+      ...(opts.replyToId ? { replyToId: opts.replyToId } : {}),
+    }),
+    content: sent.map((post) => post.content).join("\n"),
+  });
+
   client.assertRequestCurrent?.();
   try {
     await opts.onPlatformSendDispatch?.();
@@ -271,44 +294,33 @@ export async function sendMessageMattermost(
     client.assertRequestCurrent?.();
     throw error;
   }
-  const post = await createMattermostPost(client, {
-    channelId,
-    message,
-    rootId: opts.replyToId,
-    fileIds,
-    props,
-  });
-
-  const messageId = post.id;
-  const receipt = createMessageReceiptFromOutboundResults({
-    results: [{ channel: "mattermost", messageId, channelId }],
-    kind: fileIds?.length ? "media" : opts.buttons?.length || props ? "card" : "text",
-    ...(opts.replyToId ? { replyToId: opts.replyToId } : {}),
-  });
-  const result: MattermostSendResult = {
-    messageId,
-    channelId,
-    receipt,
-    content: post.message ?? message,
-  };
   try {
-    // Core must learn the provider identity before local bookkeeping can fail;
-    // preserve the receipt if either post-send step rejects to prevent a duplicate retry.
-    await opts.onDeliveryResult?.(result);
+    for (const [index, part] of messageParts.entries()) {
+      const post = await createMattermostPost(client, {
+        channelId,
+        message: part,
+        rootId: opts.replyToId,
+        ...(index === 0 ? { fileIds, props } : {}),
+      });
+      posts.push({ messageId: post.id, content: post.message ?? part, sentAt: Date.now() });
+      await opts.onDeliveryResult?.(createResult(posts.slice(-1)));
+    }
     getOptionalMattermostRuntime()?.channel.activity.record({
       channel: "mattermost",
       accountId,
       direction: "outbound",
     });
   } catch (error: unknown) {
-    // The provider post is already durable. Preserve its identity so callers do not
-    // retry and duplicate the visible message when local bookkeeping fails afterward.
+    if (posts.length === 0) {
+      throw error;
+    }
+    const sent = createResult(posts);
     throw createChannelPartialDeliveryError(error, {
-      messageIds: listMessageReceiptPlatformIds(receipt),
-      receipt,
+      messageIds: listMessageReceiptPlatformIds(sent.receipt),
+      receipt: sent.receipt,
       visibleReplySent: true,
-      content: result.content,
+      content: sent.content,
     });
   }
-  return result;
+  return createResult(posts);
 }

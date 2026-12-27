@@ -10,12 +10,9 @@ export const model = {
   api: "openai-chatgpt-responses" as const,
 };
 export function configureAuthFixture(
-  kind: "secret-ref" | "external-oauth" | "unresolved-secret-ref",
+  kind: "secret-ref" | "unresolved-secret-ref",
   catalogAuthRejected = false,
 ) {
-  if (kind === "external-oauth") {
-    return;
-  }
   const apiKeyModel = { ...model, api: "openai-responses" as const };
   mocks.buildPreparedModelCatalogSnapshot.mockResolvedValue({
     entries: [apiKeyModel],

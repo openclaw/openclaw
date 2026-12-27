@@ -1,12 +1,3 @@
-/**
- * Warm catalog retained-data census: 40 providers and 10,000 immutable remote models.
- * Run timing and allocation separately, alternating baseline/candidate launches:
- * node --import ./scripts/tsx.mjs scripts/perf/catalog-retained-data-measure.ts
- *   [--owner-file /absolute/baseline-owner.ts] [--iterations 3000]
- *   [--allocation [--profile /absolute/census.heapprofile]]
- * --owner-file replaces only the production census owner, preserving its import URLs.
- * This owner microbenchmark excludes Gateway startup, task transport, and idle timers.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -16,6 +7,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type { PreparedModelRuntimePluginGeneration } from "../../src/agents/prepared-model-runtime.types.js";
 import type { ActiveRemoteModelCatalog } from "../../src/model-catalog/remote-overlay.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -88,12 +80,7 @@ let census = expected;
 const inspector = values.allocation ? new Session() : undefined;
 try {
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const hostLoadBefore = loadavg();
   const started = performance.now();

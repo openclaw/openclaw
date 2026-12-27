@@ -6,7 +6,6 @@ import { resolveDatabaseFamilyEngines } from "./registry.js";
 import type { DatabaseEngineInput, DatabaseEngineSelection } from "./types.js";
 export type { DatabaseEngineInput } from "./types.js";
 
-/** External stores follow the default engine, independent of built-in family overrides. */
 export async function resolveDatabaseEngineInput(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -30,7 +29,6 @@ export async function resolveDatabaseEngineSelection(
   });
 }
 
-/** Resolve on the host; the existing broker transport carries the captured connection. */
 async function resolveDatabasePostgresInput(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -56,12 +54,20 @@ async function resolveDatabasePostgresInput(
   });
   if (!value) {
     throw new Error(
-      `${unresolvedRefReason ?? "A postgres database family requires database.postgres.connection."} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`,
+      unresolvedRefReason
+        ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
+        : "The PostgreSQL connection is missing. Set database.postgres.connection to your database address.",
     );
   }
   return Object.freeze({
     connection: value,
     schemaPrefix: config.database?.postgres?.schemaPrefix ?? "openclaw",
     ...(ref?.source === "env" ? { connectionEnvKey: ref.id } : {}),
+    ...(config.database?.postgres?.recoveryCaptures === "server"
+      ? { serverRecoveryCaptures: true as const }
+      : {}),
+    ...(config.database?.postgres?.ownership === "installation"
+      ? { ownership: "installation" as const }
+      : {}),
   });
 }

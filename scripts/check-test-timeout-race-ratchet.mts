@@ -53,7 +53,6 @@ export function countTestTimeoutRaceReferences(
     if (ts.isImportSpecifier(node)) {
       return;
     }
-    // Count every reference so aliases, re-exports, and local copies cannot hide a deadline.
     if (ts.isIdentifier(node) && names.has(node.text)) {
       count += 1;
     }
@@ -64,7 +63,6 @@ export function countTestTimeoutRaceReferences(
 }
 
 export function main(root = process.cwd(), argv: string[] = process.argv.slice(2)) {
-  // Current and historical scans share this compiler; counts escape each scan, never its AST.
   using parser = createNativeTypeScriptParser({ cwd: root });
   function collectTestTimeoutRaceCounts(options: { staged: boolean }) {
     const result = spawnSync(
@@ -99,7 +97,6 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
         ]);
     const counts = new Map<string, number>();
     const candidates = [...sources];
-    // Bound retained syntax trees while avoiding a new native snapshot for every file.
     const batchSize = 32;
     for (let offset = 0; offset < candidates.length; offset += batchSize) {
       const batch = candidates.slice(offset, offset + batchSize);
@@ -137,7 +134,7 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
       increaseTitle: "Wall-clock test timeout races exceed the grandfathered per-file baseline:",
       expansionTitle: "The test timeout race baseline may only shrink:",
       guidance:
-        "New wall-clock test deadlines are not allowed (docs/help/testing/writing-tests.md: Cost budget, Flake triage).\n" +
+        "New wall-clock test deadlines are not allowed (contributing/help/testing/writing-tests.md: Cost budget, Flake triage).\n" +
         "Instead of withTestTimeout/raceWithTimeoutResult or a local copy, wait for the owned completion signal:\n" +
         "awaitGateBeforeSettlement(gate, operation, message) or withinTest(work, signal) from test/helpers/promise.ts,\n" +
         "or vi.useFakeTimers() driven through the owner's injected clock seam.",

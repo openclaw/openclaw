@@ -9,10 +9,11 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureWorkspaceSnapshot } from "../gateway/worker-environments/workspace-manifest-worker.js";
 import {
   workerWorkspaceResultStaging,
-  readStagedWorkerWorkspaceResult,
+  withStagedWorkerWorkspaceResult,
 } from "../gateway/worker-environments/workspace-result-staging.js";
 import { getNodeSqliteKysely, executeSqliteQuerySync } from "../infra/kysely-sync.js";
-import { prepareSkillLibraryBundle, skillLibraryRevisionDir } from "../skills/library/bundle.js";
+import { prepareSkillLibraryBundle } from "../skills/library/bundle.js";
+import { skillLibraryRevisionDir } from "../skills/library/paths.js";
 import { loadSkillLibrarySelection } from "../skills/library/selection.js";
 import { ensureSkillLibrarySchema } from "../skills/library/store.js";
 import { captureDatabaseArtifact } from "../snapshot/database-backup.js";
@@ -23,7 +24,7 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
-import { mergeProfiles } from "../state/user-profile-writes.worker.js";
+import { mergeCanonicalUserProfiles } from "../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createOpenClawTestState,
@@ -345,7 +346,7 @@ it("restores a merged owner's selected revision and checkpoint privately and rep
   await expect(restoreSessionDependencies({ input, sha256: seal })).rejects.toThrow("payload");
   await git(sourceRoot, "update-ref", checkpointRef, originalRef);
   const canonical = ensureProfileForEmail("canonical@example.invalid", { env: state.env });
-  mergeProfiles(profileId, canonical.id, { env: state.env });
+  await mergeCanonicalUserProfiles(profileId, canonical.id, { env: state.env });
   profileId = canonical.id;
   const request = JSON.parse(await fs.readFile(path.join(input, "request.json"), "utf8"));
   request.profileId = profileId;
@@ -381,12 +382,13 @@ it("restores a merged owner's selected revision and checkpoint privately and rep
     ),
   ).toHaveLength(1);
   const artifact = state.statePath("state/repository-workspaces", workspaceId + ".git");
-  const restored = await readStagedWorkerWorkspaceResult(artifact, checkpointRef);
-  const entries = [];
-  for await (const entry of restored.readEntries()) {
-    entries.push(entry);
-  }
-  expect(entries).toHaveLength(1);
+  await withStagedWorkerWorkspaceResult(
+    { root: artifact, stagedResultRef: checkpointRef },
+    async (restored) => {
+      expect(restored.changedEntryCount).toBe(1);
+      expect(await fs.readdir(restored.stagingRoot)).toHaveLength(1);
+    },
+  );
   const database = openOpenClawStateDatabase({ env: state.env });
   expect(
     database.db

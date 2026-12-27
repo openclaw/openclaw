@@ -39,7 +39,6 @@ const normalizedColors = {
 
 function makeCommandFixture() {
   const root = commandDirs.make("plain-gh-commands-");
-  // Extensionless fixture commands use CommonJS.
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"commonjs"}\n');
   const home = path.join(root, "home");
   const protectedBin = path.join(home, "bin");
@@ -86,7 +85,6 @@ if (argv[0] === "auth" && argv[1] === "token") {
 
 function makeFixture() {
   const root = tempDirs.make("plain-gh-");
-  // Share executable files only; environments and outputs stay private to each test.
   const { home, protectedBin, secondBin, toolsBin } = commands;
   const calls = path.join(root, "calls.jsonl");
   fs.writeFileSync(calls, "");
@@ -132,6 +130,33 @@ function runGh(engine: (typeof engines)[number], env: NodeJS.ProcessEnv, cwd?: s
   return runShell('source "$1"; shift; gh_plain "$@"', env, versionArgs, cwd);
 }
 
+it("bounds failed and asynchronous GitHub attempts within each command", async () => {
+  const fixture = makeFixture();
+  const args = ["api", "repos/openclaw/openclaw/actions/runs/1"];
+  await gh.withGithubRequestBudget(2, async (budget) => {
+    fixture.env.FAKE_GH_REJECT = "1";
+    expect(() => gh.execPlainGh(args, fixture.options)).toThrow();
+    delete fixture.env.FAKE_GH_REJECT;
+    await gh.execGhReadAsync(args, fixture.options);
+    await expect(gh.execPlainGhAsync(args, fixture.options)).rejects.toThrow(
+      "request budget exhausted",
+    );
+    expect(budget.used).toBe(2);
+    expect(fixture.calls()).toHaveLength(2);
+  });
+  await gh.withGithubRequestBudget(1, async () => {
+    await Promise.resolve();
+    gh.execGhRead(args, fixture.options);
+  });
+  expect(fixture.calls()).toHaveLength(3);
+  gh.withGithubRequestBudget(1, () => {
+    expect(() => gh.execPlainGh([...args, "--paginate"], fixture.options)).toThrow(
+      "explicit REST requests",
+    );
+  });
+  expect(fixture.calls()).toHaveLength(3);
+});
+
 describe.each(engines)("%s plain gh execution", (engine) => {
   it("preserves a protected refusal and both output streams without fallback", () => {
     const fixture = makeFixture();
@@ -149,7 +174,6 @@ describe.each(engines)("%s plain gh execution", (engine) => {
     } else {
       fixture.env.OPENCLAW_GH_BIN = path.join(fixture.root, "not-executable");
       fs.writeFileSync(fixture.env.OPENCLAW_GH_BIN, "not executable");
-      // Existing ambient credentials isolate executable validation from split-auth probing.
       fixture.env.GH_TOKEN = "fixture-ambient";
     }
     expect(() => runGh(engine, fixture.env)).toThrow();
@@ -276,7 +300,6 @@ describe("plain gh subprocess contracts", () => {
     "preserves bytes, streams, and limits (%#)",
     (execute) => {
       const fixture = makeFixture();
-      // Explicit selection also keeps this payload proof harmless on the pre-fix resolver.
       fixture.env.OPENCLAW_GH_BIN = fixture.override;
       fixture.env.GH_TOKEN = "fixture-ambient";
       fixture.env.FAKE_GH_BYTES = String(2 * 1024 * 1024);

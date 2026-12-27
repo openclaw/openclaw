@@ -15,7 +15,6 @@ import * as stateOwnerHeartbeat from "../infra/gateway-state-owner-heartbeat.js"
 import { requireNodeSqlite, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import {
   captureSqliteDatabaseAdmissions,
-  invalidateSqliteDatabaseCleanClose,
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 import {
@@ -24,6 +23,9 @@ import {
 } from "../infra/sqlite-lifecycle-errors.js";
 import * as sqliteReadonlyLocation from "../infra/sqlite-snapshot-source.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
@@ -74,7 +76,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
       for (const directory of tempDirs.dirs) {
         retireFixtureAdmissions(directory);
       }
-      // Synchronous lease release unlinks locks before its heartbeat worker finishes closing them.
       await Promise.all(heartbeatExits);
       const openFiles = findOpenFixtureFiles(tempDirs.dirs);
       assert.deepEqual(openFiles, [], "Fixture files remain open after database cleanup");
@@ -118,7 +119,6 @@ function claimFixture(managerId = "gateway-supervisor") {
   return { databasePath, externalEnv, ownership, unmarkedEnv: withoutExternalMarker(externalEnv) };
 }
 
-// Compare snapshots with Node: Vitest expands every Buffer byte into a JavaScript entry.
 function snapshotSqliteFamily(databasePath: string) {
   const directory = path.dirname(databasePath);
   const entries = fs.readdirSync(directory).toSorted();
@@ -308,22 +308,36 @@ describe("external shared-state ownership", () => {
     },
   );
 
-  it("preserves typed malformed metadata refusal from the native ownership worker", async () => {
+  it.for([
+    "direct",
+    ...(process.platform === "linux" && supportsSpawnBrokerCommandTransport()
+      ? (["broker"] as const)
+      : []),
+  ] as const)("preserves typed malformed metadata refusal through the %s route", async (route) => {
     const root = tempDirs.make("ownership-native-malformed-");
     const databasePath = path.join(root, "state.sqlite");
     const database = new (requireNodeSqlite().DatabaseSync)(databasePath);
     database.exec(
       "PRAGMA journal_mode=WAL; CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY,value_json TEXT); INSERT INTO config_machine_state VALUES('gateway.supervision','not-json');",
     );
+    const broker = route === "broker" ? createSpawnBrokerHost() : undefined;
     try {
-      const admission = assertOpenClawStateWriteAllowedAtPath({ databasePath });
+      await broker?.ready();
+      const spawn = broker && vi.spyOn(broker, "spawnExeca");
+      const admission = runWithSpawnBroker(broker, () =>
+        assertOpenClawStateWriteAllowedAtPath({ databasePath }),
+      );
       await expect(admission).rejects.toBeInstanceOf(OpenClawStateOwnershipMetadataError);
       await expect(admission).rejects.toThrow("reserved value is not valid JSON");
       expect(
         database.prepare("SELECT value_json FROM config_machine_state").get()?.value_json,
       ).toBe("not-json");
+      if (spawn) {
+        expect(spawn).toHaveBeenCalledTimes(1);
+      }
     } finally {
       database.close();
+      await broker?.close();
     }
   });
 
@@ -555,8 +569,6 @@ describe("external shared-state ownership", () => {
           JSON.stringify(transientOwnership),
           transientOwnership.claimedAt,
         );
-        // Fresh pages force cache misses even when SQLite's global cache retains existing rows.
-        // Use another B-tree after releasing the ownership cursor; rollback discards these pages.
         for (let index = 0; index < 256; index += 1) {
           insertPressure.run(payload);
         }
@@ -673,14 +685,20 @@ describe("external shared-state ownership", () => {
     ).toBeDefined();
   });
 
-  it.each(["SDK sync", "Doctor async"] as const)(
-    "fences a claim made immediately before dangling Workshop index repair (%s)",
-    async (reader) => {
+  it.each(
+    (["SDK sync", "Doctor async"] as const).flatMap((reader) =>
+      [false, true].map((dangling) => ({ reader, dangling })),
+    ),
+  )(
+    "fences a claim after schema preparation ($reader, dangling: $dangling)",
+    async ({ reader, dangling }) => {
       const env = createEnv();
       const databasePath = openOpenClawStateDatabase({ env }).path;
       closeOpenClawStateDatabaseForTest();
       const { DatabaseSync } = requireNodeSqlite();
-      createDanglingSkillWorkshopReviewIndex(databasePath);
+      if (dangling) {
+        createDanglingSkillWorkshopReviewIndex(databasePath);
+      }
 
       const originalExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
         ?.value as ((this: import("node:sqlite").DatabaseSync, sql: string) => void) | undefined;
@@ -693,28 +711,24 @@ describe("external shared-state ownership", () => {
         sql: string,
       ) {
         if (sql === "BEGIN IMMEDIATE" && ++immediateTransactionCount === 1) {
-          const claimant = new DatabaseSync(databasePath);
-          try {
-            claimant.enableDefensive?.(false);
-            claimant.exec("PRAGMA writable_schema = ON;");
-            claimant
-              .prepare(
-                `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+          using claimant = new DatabaseSync(databasePath);
+          claimant.enableDefensive?.(false);
+          claimant.exec("PRAGMA writable_schema = ON;");
+          claimant
+            .prepare(
+              `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
                VALUES (?, ?, ?)`,
-              )
-              .run(
-                STATE_SUPERVISION_KEY,
-                JSON.stringify({
-                  version: 1,
-                  mode: "external",
-                  managerId: "race-manager",
-                  claimedAt: 1,
-                }),
-                1,
-              );
-          } finally {
-            claimant.close();
-          }
+            )
+            .run(
+              STATE_SUPERVISION_KEY,
+              JSON.stringify({
+                version: 1,
+                mode: "external",
+                managerId: "race-manager",
+                claimedAt: 1,
+              }),
+              1,
+            );
         }
         return originalExec.call(this, sql);
       });
@@ -734,18 +748,13 @@ describe("external shared-state ownership", () => {
       }
       expect(immediateTransactionCount).toBe(1);
 
-      const verify = new DatabaseSync(databasePath, { readOnly: true });
-      try {
-        verify.enableDefensive?.(false);
-        verify.exec("PRAGMA writable_schema = ON;");
-        expect(
-          verify
-            .prepare("SELECT rootpage FROM sqlite_schema WHERE type = 'index' AND name = ?")
-            .get("idx_skill_workshop_collection_reviews_workspace_time"),
-        ).toBeDefined();
-      } finally {
-        verify.close();
-      }
+      using verify = new DatabaseSync(databasePath, { readOnly: true });
+      verify.enableDefensive?.(false);
+      verify.exec("PRAGMA writable_schema = ON;");
+      const index = verify
+        .prepare("SELECT rootpage FROM sqlite_schema WHERE type = 'index' AND name = ?")
+        .get("idx_skill_workshop_collection_reviews_workspace_time");
+      expect(Boolean(index)).toBe(dangling);
     },
   );
 
@@ -857,7 +866,6 @@ describe("external shared-state ownership", () => {
     closeOpenClawStateDatabaseForTest();
     retireSqliteDatabaseAdmissionForPath(database.path);
     assert.throws(() => fs.fstatSync(owner.descriptor), { code: "EBADF" });
-    // Persisted startup damage gets a new physical admission, not a live foreign edit.
     fs.copyFileSync(database.path, `${database.path}.startup`);
     fs.renameSync(`${database.path}.startup`, database.path);
 
@@ -881,7 +889,9 @@ describe("external shared-state ownership", () => {
         "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
       )
       .run(STATE_SUPERVISION_KEY, malformed, Date.now());
-    database.db.exec("ALTER TABLE worktrees ADD COLUMN unexpected_claim_column TEXT DEFAULT NULL;");
+    database.db.exec(
+      "ALTER TABLE worktrees ADD COLUMN unexpected_claim_column TEXT DEFAULT 'legacy';",
+    );
     const databasePath = database.path;
     closeOpenClawStateDatabaseForTest();
 
@@ -903,8 +913,6 @@ describe("external shared-state ownership", () => {
 
   it("fences state repair and config health writes while allowing health reads", async () => {
     const fixture = claimFixture();
-    // Maintenance can discard derived seal proof before refusing a database write.
-    invalidateSqliteDatabaseCleanClose(fixture.databasePath);
     if (process.platform !== "win32") {
       fs.chmodSync(fixture.databasePath, 0o666);
     }

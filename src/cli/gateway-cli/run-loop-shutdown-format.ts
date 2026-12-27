@@ -10,18 +10,25 @@ import type { GatewayRunSignalRequest } from "./run-loop-request.js";
 
 export function formatBootCompletionContext(
   completion: GatewayBootLifecycleCompletion,
-  ...reasons: (string | undefined)[]
+  replacement?: string,
+  trigger?: GatewayDrainReason,
 ): GatewayBootLifecycleCompletion {
-  const context = reasons.filter(Boolean).join("; ");
-  return context
-    ? {
-        ...completion,
-        reason: truncateUtf16Safe(
-          `${context}; ${completion.reason ?? completion.outcome}`,
-          GATEWAY_BOOT_REASON_MAX_UTF16_CODE_UNITS,
-        ),
-      }
-    : completion;
+  if (!replacement && !trigger) {
+    return completion;
+  }
+  const reason = completion.reason ?? completion.outcome;
+  const suffix = trigger ? `${trigger}; ${reason}` : reason;
+  const prefix =
+    replacement && trigger
+      ? truncateUtf16Safe(replacement, GATEWAY_BOOT_REASON_MAX_UTF16_CODE_UNITS - suffix.length - 2)
+      : replacement;
+  return {
+    ...completion,
+    reason: truncateUtf16Safe(
+      prefix ? `${prefix}; ${suffix}` : suffix,
+      GATEWAY_BOOT_REASON_MAX_UTF16_CODE_UNITS,
+    ),
+  };
 }
 
 export function formatShutdownReason(
@@ -66,8 +73,6 @@ export function formatStartupFailureCompletion(
   error: unknown,
   startupReason?: GatewayBootLifecycleCompletion["startupReason"],
 ): GatewayBootLifecycleCompletion {
-  // Only the exact pre-channel prerequisite error qualifies. Cleanup failures wrap it and
-  // remain genuine unclean boots; matching error messages never bypass the breaker.
   const reason =
     startupReason ?? (error instanceof TailscaleBackendStoppedError ? error.code : undefined);
   return {
@@ -85,4 +90,10 @@ export function formatHostExitCompletion(
     outcome: failed ? "forced_stop" : "clean_stop",
     reason: failed ? "gateway.restart_close_failed" : (reason ?? "stop (process exit)"),
   };
+}
+
+export function combineShutdownFailures(error: unknown, startupFailure?: { error: unknown }) {
+  return startupFailure && startupFailure.error !== error
+    ? new AggregateError([startupFailure.error, error], "Gateway startup and close cleanup failed")
+    : error;
 }

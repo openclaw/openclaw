@@ -1,3 +1,4 @@
+import { url as inspectorUrl } from "node:inspector";
 import { performance } from "node:perf_hooks";
 import { isMainThread, MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
@@ -5,6 +6,7 @@ import {
   resolveRuntimeWorkerThreadExecArgv,
   resolveRuntimeWorkerUrl,
 } from "../infra/runtime-worker-url.js";
+import { hasProfilerConflict } from "./diagnostic-profile.js";
 
 type KernelSample = {
   at: number;
@@ -19,7 +21,6 @@ type KernelSample = {
   sched?: number[];
 };
 
-/** Capture live kernel evidence without waiting for the main thread or blocking the observer. */
 export function createStallKernelRecorder(
   warn: (message: string) => void,
   packageRoot: string | null,
@@ -27,8 +28,12 @@ export function createStallKernelRecorder(
   if (!isMainThread) {
     return undefined;
   }
-  const heartbeat = new BigInt64Array(new SharedArrayBuffer(8));
-  const beat = () => Atomics.store(heartbeat, 0, BigInt(Math.floor(performance.now())));
+  const heartbeat = new BigInt64Array(new SharedArrayBuffer(16));
+  const profiling = hasProfilerConflict();
+  const beat = () => {
+    Atomics.store(heartbeat, 1, profiling || inspectorUrl() ? 1n : 0n);
+    Atomics.store(heartbeat, 0, BigInt(Math.floor(performance.now())));
+  };
   beat();
   const { port1, port2 } = new MessageChannel();
   let worker: Worker | undefined;
@@ -43,7 +48,12 @@ export function createStallKernelRecorder(
     const workerUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.stallObserver);
     worker = new Worker(workerUrl, {
       execArgv: resolveRuntimeWorkerThreadExecArgv(workerUrl),
-      workerData: { heartbeat: heartbeat.buffer, port: port2, packageRoot },
+      workerData: {
+        heartbeat: heartbeat.buffer,
+        port: port2,
+        packageRoot,
+        timeOrigin: performance.timeOrigin,
+      },
       transferList: [port2],
     });
     worker.on("error", () => {
@@ -59,10 +69,12 @@ export function createStallKernelRecorder(
     return undefined;
   }
   return {
+    isCurrentBeat(at: number | undefined) {
+      return at === Number(Atomics.load(heartbeat, 0));
+    },
     take(stall?: { startedAt: number; endedAt: number }) {
       const samples: KernelSample[] = [];
       let received: ReturnType<typeof receiveMessageOnPort>;
-      // Drain synchronously: the health timer can run before queued worker message callbacks.
       while ((received = receiveMessageOnPort(port1))) {
         const sample: KernelSample = received.message;
         if (
@@ -78,7 +90,6 @@ export function createStallKernelRecorder(
       if (!samples.length) {
         return "";
       }
-      // Preserve all state/wchan observations; shed counter detail before exceeding the log budget.
       let result = JSON.stringify(samples);
       for (const key of ["psi", "io", "ctxt", "rssKb", "stack", "sched"] as const) {
         if (Buffer.byteLength(result) <= 1_400) {

@@ -1,6 +1,8 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { listRuntimeVisibleChannelPlugins } from "./runtime-visible-channels.js";
+import { missingChannelDestinationError } from "./target-errors.js";
 
 const TARGET_KIND_PREFIXES: readonly string[] = [
   "channel",
@@ -13,7 +15,6 @@ const TARGET_KIND_PREFIXES: readonly string[] = [
 ];
 const TARGET_KIND_PATTERN = new RegExp(`^(${TARGET_KIND_PREFIXES.join("|")}):`, "i");
 
-/** Removes a selected channel/provider prefix from an outbound target string. */
 export function stripTargetProviderPrefix(raw: string, ...providers: string[]): string {
   const trimmed = raw.trim();
   const lower = trimmed.toLowerCase();
@@ -26,7 +27,6 @@ export function stripTargetProviderPrefix(raw: string, ...providers: string[]): 
   return trimmed;
 }
 
-/** Removes generic target-kind prefixes such as room:, thread:, or user:. */
 export function stripOutboundTargetKindPrefix(
   raw: string,
   kinds: readonly string[] = TARGET_KIND_PREFIXES,
@@ -39,16 +39,6 @@ export function stripOutboundTargetKindPrefix(
     .filter((kind): kind is string => Boolean(kind))
     .join("|");
   return kindPattern ? raw.replace(new RegExp(`^(${kindPattern}):`, "i"), "").trim() : raw.trim();
-}
-
-/** Strips plugin topic suffixes while preserving ordinary colon-containing targets. */
-export function stripTargetTopicSuffix(
-  raw: string,
-  options: { allowNumericShorthand?: boolean } = {},
-): string {
-  const trimmed = raw.trim();
-  const numericTopicMatch = options.allowNumericShorthand ? /^(-?\d+):(\d+)$/.exec(trimmed) : null;
-  return numericTopicMatch?.[1] ?? trimmed.replace(/:topic:.*$/i, "").trim();
 }
 
 function resolveChannelTargetProviderPrefix(
@@ -72,12 +62,32 @@ function resolveChannelTargetProviderPrefix(
   return undefined;
 }
 
-/** Resolves the channel implied by a plugin-owned target prefix, if any. */
 export function resolveTargetPrefixedChannel(raw?: string | null): string | undefined {
   return resolveChannelTargetProviderPrefix(raw)?.channel;
 }
 
-/** Rejects targets whose plugin-owned prefix belongs to a different selected channel. */
+export function resolveChannelNamespaceTargetError(
+  raw: unknown,
+  plugin?: ChannelPlugin,
+): Error | undefined {
+  const normalized = normalizeOptionalLowercaseString(raw);
+  if (!normalized || !plugin) {
+    return undefined;
+  }
+  return [
+    plugin.id,
+    ...(plugin.meta?.aliases ?? []),
+    ...(plugin.messaging?.targetPrefixes ?? []),
+  ].some((candidate) => normalizeOptionalLowercaseString(candidate) === normalized)
+    ? missingChannelDestinationError(
+        plugin.meta.label,
+        normalized,
+        plugin.id,
+        plugin.messaging?.targetResolver?.hint,
+      )
+    : undefined;
+}
+
 export function validateTargetProviderPrefix(params: {
   channel: string;
   to?: string | null;

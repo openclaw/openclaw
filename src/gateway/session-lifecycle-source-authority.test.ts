@@ -8,8 +8,8 @@ import {
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
-  captureGatewayToolCallerAssertion,
   createAdmittedGatewayToolCallerIdentity,
+  getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
@@ -19,7 +19,10 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { captureSessionEntrySourceAssertion } from "../config/sessions/session-entry-source-authority.js";
-import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import {
+  composePreparedOnlySessionSource,
+  composeSessionSourceAssertion,
+} from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
@@ -221,7 +224,6 @@ it("reuses the eager write through chat while persisting the remapped terminal r
 it("settles terminal bookkeeping after its source authority no longer admits work", async () => {
   const fixture = await sourceFixture("changed");
   try {
-    // A yielded checkpoint needs a resume write; an already-running start is a no-op.
     const replacement = {
       ...fixture.entry,
       endedAt: 1_500,
@@ -316,7 +318,7 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
     );
     await withGatewayToolCallerIdentity(caller, async () => {
       const assertCallerCurrent = expectDefined(
-        captureGatewayToolCallerAssertion("sessions.abort"),
+        composePreparedOnlySessionSource(getGatewayToolCallerIdentity()),
         "captured Stop caller",
       );
       const context = createDirectChatContext();
@@ -324,7 +326,6 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.write"],
       });
-      // Dispatch carries the actual captured caller through its composed host guard.
       const sessionMutationCommitGuard = composeSessionSourceAssertion([assertCallerCurrent]);
       const req = {
         type: "req" as const,
@@ -353,7 +354,6 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
         undefined,
       );
       const authority = readGatewayRequestMutationAuthority(handler);
-      // sessions.abort passes this request authority into the same lifecycle writer.
       const assertAbortCurrent = composeSessionSourceAssertion([authority.assertCurrent]);
       const sql = observeHostDataSql();
       try {

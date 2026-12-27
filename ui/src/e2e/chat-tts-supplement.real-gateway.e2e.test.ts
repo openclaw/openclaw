@@ -13,6 +13,7 @@ import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:speech-supplement";
@@ -270,9 +271,12 @@ suite.define(() => {
                 consumedAfterResponse: boolean;
               }> = [];
               page.on("websocket", (socket) => {
+                const observedFrames = new ControlUiWebSocketFrames();
+                socket.on("close", () => observedFrames.dispose());
                 const connection = ++historyConnection;
                 const historyRequests = new Map<string, boolean>();
                 socket.on("framesent", ({ payload }) => {
+                  observedFrames.sent(payload);
                   const frame: HistoryFrame = JSON.parse(payload.toString());
                   const initialHistory =
                     frame.method === "sessions.messages.subscribe" &&
@@ -299,7 +303,11 @@ suite.define(() => {
                   }
                 });
                 socket.on("framereceived", ({ payload }) => {
-                  const frame: HistoryFrame = JSON.parse(payload.toString());
+                  const observed = observedFrames.received(payload);
+                  if (!observed?.complete) {
+                    return;
+                  }
+                  const frame: HistoryFrame = JSON.parse(observed.text);
                   if (!frame.id || !historyRequests.has(frame.id)) {
                     return;
                   }
@@ -319,7 +327,7 @@ suite.define(() => {
               });
               await page.addInitScript(() => {
                 localStorage.setItem(
-                  "openclaw:control-ui:community-invite:v2",
+                  "openclaw:control-ui:community-invite:v3",
                   JSON.stringify({ dismissedAtMs: 1770000000000 }),
                 );
               });
@@ -363,7 +371,7 @@ suite.define(() => {
                   await element.play();
                   element.pause();
                 });
-                expect(await page.locator(".chat-bubble audio").count()).toBe(total);
+                await expect.poll(() => page.locator(".chat-bubble audio").count()).toBe(total);
                 expect(
                   await page
                     .locator(".chat-bubble")
@@ -382,8 +390,6 @@ suite.define(() => {
                   .toBe(true);
                 await expect.poll(() => provider.speech.length).toBe(index + 1);
                 if (index === 1) {
-                  // The first turn covers live delivery; this turn covers speech after hydration.
-                  // Persist before reload so startup must reconcile the warm snapshot.
                   await page.evaluate(async () => {
                     const pane = document.querySelector<
                       HTMLElement & { sessionSnapshotStore?: SessionSnapshotStore }
@@ -399,7 +405,6 @@ suite.define(() => {
                   await expect
                     .poll(
                       async () => {
-                        // A hydrated answer can be validated by an empty history delta.
                         const hydrationResponses = history.filter(
                           ({ connection }) => connection > previousConnection,
                         );

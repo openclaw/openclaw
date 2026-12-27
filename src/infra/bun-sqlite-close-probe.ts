@@ -86,7 +86,6 @@ export async function probeSqliteNativeClose(): Promise<SqliteCloseProbeResult> 
   } finally {
     clearTimeout(deadline);
   }
-  // A known conservative decision must not wait for a potentially stuck native worker.
   const background = !result.explicitSqliteCloseReleasesNativeResources;
   const cleanup = cleanupProbe(worker, directory, background);
   if (background) {

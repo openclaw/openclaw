@@ -2,8 +2,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { getCanonicalSqliteTableNames } from "../infra/sqlite-schema-contract.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { extractSqliteTableSchema, quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   canRepairLegacyAuditEventsSchema,
   hasCanonicalAuditEventsSchema,
@@ -38,11 +40,58 @@ import {
   resolveOpenClawAgentDatabaseStoredPath,
   resolveOpenClawStateDirForDatabasePath,
 } from "./openclaw-state-db.paths.js";
+import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
-type StateMigrationKind = OpenClawStateDatabaseSchemaMigration["kind"];
+export function normalizeSqliteText(db: DatabaseSync): void {
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND strict = 0) ORDER BY rowid",
+    )
+    // SAFETY: the statement fixes the column names and types of each row.
+    .all() as Array<{ name: string }>;
+  if (tables.length === 0) {
+    return;
+  }
+  // SAFETY: PRAGMA foreign_keys returns one row with its integer foreign_keys setting.
+  const { foreign_keys: foreignKeys } = db.prepare("PRAGMA foreign_keys").get() as {
+    foreign_keys: number;
+  };
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    runSqliteImmediateTransactionSync(db, () => {
+      const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+      for (const { name } of tables) {
+        // SAFETY: table_xinfo fixes the names and types of these catalog columns.
+        const columns = db.prepare(`PRAGMA table_xinfo(${quote(name)})`).all() as Array<{
+          name: string;
+          type: string;
+          hidden: number;
+        }>;
+        for (const column of columns) {
+          if (column.hidden !== 0 || column.type === "" || /BLOB/iu.test(column.type)) {
+            continue;
+          }
+          const c = quote(column.name);
+          if (
+            !db.prepare(`SELECT 1 FROM ${quote(name)} WHERE typeof(${c}) = 'blob' LIMIT 1`).get()
+          ) {
+            continue;
+          }
+          db.prepare(
+            `UPDATE ${quote(name)} SET ${c} = CAST(${c} AS TEXT) WHERE typeof(${c}) = 'blob'`,
+          ).run();
+        }
+      }
+    });
+  } finally {
+    db.exec(`PRAGMA foreign_keys = ${foreignKeys ? "ON" : "OFF"}`);
+  }
+}
 
-/** Tables whose existing read contracts can change before this migration completes. */
+type StateMigrationKind = OpenClawStateDatabaseSchemaMigration["kind"];
+let strictReadTables: readonly string[] | undefined;
+
 export const STATE_SCHEMA_MIGRATION_READ_TABLES: Record<StateMigrationKind, readonly string[]> = {
   "agent-databases-composite-primary-key": ["agent_databases"],
   "audit-events-v2": ["audit_events", "audit_identity_keys"],
@@ -111,19 +160,21 @@ export const STATE_SCHEMA_MIGRATION_READ_TABLES: Record<StateMigrationKind, read
   ],
   "operator-approvals-system-agent": ["operator_approvals"],
   "session-watch-cursor-provenance-v4": ["session_watch_cursors"],
-  // STRICT migration can rebuild every ordinary table in the canonical schema.
-  "strict-tables-v3": OPENCLAW_STATE_SCHEMA_SQL.split("\n").flatMap((line) => {
-    const table = /^CREATE TABLE IF NOT EXISTS (\w+) \(/u.exec(line)?.[1];
-    return table ? [table] : [];
-  }),
+  get "strict-tables-v3"() {
+    return (strictReadTables ??= getCanonicalSqliteTableNames(OPENCLAW_STATE_SCHEMA_SQL));
+  },
 };
 
+export const LEGACY_STATE_TABLES = [
+  ["database", "verifications"].join("_"),
+  "node_pairing_pending",
+  "node_pairing_paired",
+] as const;
+
 export function dropLegacyStateTables(db: DatabaseSync): void {
-  // Unreleased transient history; drop, do not migrate.
-  const transientHistoryTable = ["database", "verifications"].join("_");
-  db.exec(`DROP TABLE IF EXISTS ${transientHistoryTable};`);
-  // Retired node pairing tables never had a shipped writer.
-  db.exec("DROP TABLE IF EXISTS node_pairing_pending; DROP TABLE IF EXISTS node_pairing_paired;");
+  for (const table of LEGACY_STATE_TABLES) {
+    db.exec(`DROP TABLE IF EXISTS ${table};`);
+  }
 }
 
 export function migrateWorkerPlacementExecutionModeSchema(
@@ -141,7 +192,7 @@ export function migrateWorkerPlacementExecutionModeSchema(
     ensureColumn(db, "worker_session_placements", definition);
   }
   const placementSchema = extractSqliteTableSchema(
-    OPENCLAW_STATE_SCHEMA_SQL,
+    getOpenClawStatePredecessorSchema(8),
     "worker_session_placements",
     { errorMessage: "Canonical worker placement schema block is missing" },
   );
@@ -269,7 +320,6 @@ export function migrateAgentDatabaseRelativePaths(
     const storedPath = resolveOpenClawAgentDatabaseStoredPath(databasePath, registeredPath);
     if (!path.isAbsolute(storedPath)) {
       if (hasPath.get(agentId, storedPath)) {
-        // Namespace aliases can converge before the foreign-path repair pass.
         retainNewerFacts.run(agentId, storedPath, registeredPath);
         deletePath.run(agentId, registeredPath);
         deleted.push(registeredPath);
@@ -305,13 +355,9 @@ export function migrateAgentDatabaseRelativePaths(
         counterpartAbsolute,
       );
       if (hasPath.get(agentId, counterpartStored)) {
-        // The same agent already owns its in-root canonical registration. Keeping a second
-        // default-layout registration guarantees duplicate canonical session keys on every list.
         deletePath.run(agentId, registeredPath);
         deleted.push(registeredPath);
       } else if (existsSync(counterpartAbsolute)) {
-        // Re-anchor a copied or moved state directory onto its copied database instead of
-        // deleting the registration or leaving it dangling at the source root.
         updatePath.run(counterpartStored, agentId, registeredPath);
         reanchored.push(registeredPath);
       }
@@ -341,8 +387,6 @@ export function repairLegacyGatewayRestartHandoffsForStrictMigration(db: Databas
   if (!tableExists(db, "gateway_restart_handoff")) {
     return;
   }
-  // Schema v2 accepted fractional performance-clock values in INTEGER-affinity columns.
-  // Expired handoffs are transient; retain live rows by canonicalizing only those REAL cells.
   db.prepare("DELETE FROM gateway_restart_handoff WHERE expires_at <= ?").run(Date.now());
   db.exec(`
     UPDATE gateway_restart_handoff
@@ -375,12 +419,6 @@ export function assertCanonicalStateSchemaShape(db: DatabaseSync, pathname: stri
   }
 }
 
-/**
- * Detect migrations against a caller-owned handle.
- *
- * Registry discovery runs this per lookup while already holding a state
- * connection; opening a second one there made reads scale with row count.
- */
 export function detectOpenClawStateDatabaseSchemaMigrationsFromDatabase(
   db: DatabaseSync,
   pathname: string,

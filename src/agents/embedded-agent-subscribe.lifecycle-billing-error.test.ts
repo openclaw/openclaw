@@ -162,7 +162,8 @@ it("preserves the prepared custom-route owner through real terminal dispatch", a
       expect.soft(lifecycleData(observer, "error")).toMatchObject([
         {
           phase: "error",
-          error: "The AI service is temporarily overloaded. Please try again in a moment.",
+          error:
+            "The AI service is temporarily overloaded. Please try again in a moment.\n\nError details: fixture refusal",
         },
       ]);
     }

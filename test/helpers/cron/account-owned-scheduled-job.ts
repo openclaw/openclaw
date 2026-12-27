@@ -5,7 +5,6 @@ import { expect } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import type { CronJobCreate } from "../../../src/cron/types.js";
 
-/** Creates through the live Gateway's authenticated automation tool, without a chat ingress. */
 export async function createAccountOwnedScheduledJob(params: {
   cfg: OpenClawConfig;
   gatewayPort: number;
@@ -15,11 +14,10 @@ export async function createAccountOwnedScheduledJob(params: {
   model: { provider: string; model: string };
   job: CronJobCreate;
 }) {
-  // Import after the outer fixture isolates its environment and starts its Gateway.
   const [
     { createTestAdmittedRunContext },
     { withGatewayToolCallerIdentity },
-    { McpLoopbackToolCache },
+    { resolveMcpLoopbackScopedTools },
     { getGatewayLifecycleRuntime },
     { getGatewayContextResolver },
     {
@@ -58,7 +56,6 @@ export async function createAccountOwnedScheduledJob(params: {
   const { operationalRunInstance } = createTestAdmittedRunContext(runId);
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance, assertContextCurrent);
   const controller = new AbortController();
-  const cache = new McpLoopbackToolCache();
   try {
     registerAgentRunContext(runId, {
       agentId: params.agentId,
@@ -73,11 +70,15 @@ export async function createAccountOwnedScheduledJob(params: {
         operationalRunInstance,
         approvalAuthority: authority,
         approvalSignals: [controller.signal],
-        receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+        receiptAuthority: () => {
+          if (!validateAgentRunDelegatedAuthority(authority)) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
+        },
         gatewayContextResolver: resolveGatewayContext,
       },
       async () => {
-        const scoped = await cache.resolve({
+        const scoped = await resolveMcpLoopbackScopedTools({
           cfg: params.cfg,
           signal: controller.signal,
           context: {
@@ -116,7 +117,6 @@ export async function createAccountOwnedScheduledJob(params: {
     );
   } finally {
     controller.abort();
-    cache.clear();
     releaseAgentRunDelegatedAuthority(authority);
     clearAgentRunContext(runId, authority.lifecycleGeneration);
   }

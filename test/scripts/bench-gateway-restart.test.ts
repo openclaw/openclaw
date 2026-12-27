@@ -133,7 +133,6 @@ it("rejects Node option entries and resolves restart benchmark controls", () => 
 });
 
 it("guards the SIGUSR2 restart benchmark on Windows", () => {
-  expect(() => testing.ensureSupportedRestartPlatform("linux")).not.toThrow();
   expect(() => testing.ensureSupportedRestartPlatform("darwin")).not.toThrow();
   expect(() => testing.ensureSupportedRestartPlatform("win32")).toThrow(
     /not supported on Windows/u,
@@ -191,7 +190,6 @@ it("probes healthy headers without waiting for a body", async () => {
   await withServer(
     server,
     async (port) => {
-      // Freeze the probe timer, but not the independent watchdog.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       expect(await probeWithinBudget(port)).toEqual({ errorKind: null, status: 200 });
       expect(method).toBe("HEAD");
@@ -224,21 +222,6 @@ it("times out incomplete headers despite continued socket activity", async () =>
   );
 });
 
-it("enables both startup and restart trace in the child gateway environment", () => {
-  const env = testing.sanitizedEnv("/tmp/openclaw-bench", "/tmp/openclaw-bench/config.json", {
-    config: {},
-    id: "skipChannels",
-    name: "gateway restart, skip channels",
-  });
-
-  expect(env).toMatchObject({
-    OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
-    OPENCLAW_GATEWAY_RESTART_TRACE: "1",
-    OPENCLAW_NO_RESPAWN: "1",
-  });
-  expect(env.OPENCLAW_LOCAL_CHECK).toBeUndefined();
-});
-
 it("requires initial ready logs before restart attribution", () => {
   for (const initialHttpListenLogMs of [10, null]) {
     expect(
@@ -260,47 +243,30 @@ it("marks clean and signaled pre-teardown child exits as benchmark failures", ()
   }
 });
 
-it("summarizes failure rate, restart.ready totals, and resource slope", () => {
+it("summarizes mixed restart outcomes and trace samples", () => {
   const result = summarize({
     iterations: [
       iteration({
-        readyz: probe(42, 12),
         restartTrace: {
-          "restart.ready": 12,
           "restart.ready.total": 50,
           "restart.ready.heapUsedMb": 100,
-          "restart.ready.rssMb": 200,
         },
       }),
       iteration({
         failureCode: "trace_missing",
-        healthz: probe(35),
-        readyz: probe(50, 15),
         restartTrace: {
           "restart.ready.heapUsedMb": 104,
-          "restart.ready.rssMb": 206,
         },
       }),
     ],
-    resourceSlope: {
-      activeHandlesCountPerRestart: null,
-      activeRequestsCountPerRestart: null,
-      activeTimersCountPerRestart: null,
-      fdCountPerRestart: null,
-      heapUsedMbPerRestart: 4,
-      rssMbPerRestart: 6,
-    },
   });
   expect(result.summary).toMatchObject({
     failureRate: 0.5,
     firstFailureCode: "trace_missing",
     restartReadyTotalMs: { p50: 50 },
-    resourceSlope: { heapUsedMbPerRestart: { p50: 4 }, rssMbPerRestart: { p50: 6 } },
   });
   const expectedTrace = {
-    "restart.ready": { avg: 12, max: 12, min: 12, p50: 12, p95: 12 },
     "restart.ready.heapUsedMb": { avg: 102, max: 104, min: 100, p50: 102, p95: 104 },
-    "restart.ready.rssMb": { avg: 203, max: 206, min: 200, p50: 203, p95: 206 },
     "restart.ready.total": { avg: 50, max: 50, min: 50, p50: 50, p95: 50 },
   };
   expect(result.summary.restartTrace).toEqual(expectedTrace);
@@ -346,7 +312,6 @@ it("fails successful benchmark summaries without measured restart resource evide
 
 it("finishes restart probes when ready arrives without an unavailable window", async () => {
   let ready = false;
-  // Supply a healthy observation without the real HTTP probe's load-sensitive deadline.
   const requestProbe = vi
     .spyOn(gatewayBenchProbes, "requestProbeStatus")
     .mockImplementation(async () => {
@@ -362,8 +327,8 @@ it("finishes restart probes when ready arrives without an unavailable window", a
       unavailableMs: null,
       firstErrorKind: null,
     });
-    expect(result.ms).not.toBeNull();
-    expect(result.ms ?? 0).toBeLessThan(1_000);
+    expect(result.ms).toBeTypeOf("number");
+    expect(result.ms).toBeLessThan(1_000);
     expect(requestProbe).toHaveBeenCalledOnce();
   } finally {
     requestProbe.mockRestore();

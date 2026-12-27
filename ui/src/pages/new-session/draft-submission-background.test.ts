@@ -182,11 +182,8 @@ it.each([
   expect(context.gateway.setSessionKey).not.toHaveBeenCalled();
   expect(context.agentSelection.set).not.toHaveBeenCalled();
   expect(flow.message).toBe("");
-  expect(flow.completedSubmission?.key).toBe("agent:main:dashboard:accepted");
-  expect(flow.pendingMessage?.content).toContainEqual({
-    type: "text",
-    text: "Create without moving my current session",
-  });
+  expect(flow.completedSubmission).toBeNull();
+  expect(flow.pendingMessage).toBeNull();
 });
 
 it.each([
@@ -262,6 +259,8 @@ it("previews a background start on its route, retries in place, and admits the r
   await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
   const key = create.mock.calls[0]?.[0]?.key ?? "";
   expect(key).toMatch(/^agent:main:dashboard:[\da-f-]{36}$/u);
+  expect(flow.pendingMessage).toBeNull();
+  expect(flow.message).toBe("Fix the automation timing");
   const creation = context.chatSubmissions.creationFor(key);
   expect(creation).toEqual({ sessionKey: key, admitted: false });
   expect(context.chatSubmissions.readCreateMessage(key)?.content).toEqual([
@@ -271,14 +270,15 @@ it("previews a background start on its route, retries in place, and admits the r
   refused.resolve(null);
   await submission;
   const failure = context.chatSubmissions.readCreateFor(key)?.failure;
-  expect(failure?.error).toBe("Couldn't create the session.");
+  expect(failure?.error).toBe("OpenClaw couldn’t confirm the session was created.");
+  expect(flow.message).toBe("Fix the automation timing");
+  expect(flow.pendingMessage).toBeNull();
   expect(creation?.admitted).toBe(false);
 
   const accepted = createDeferred<Awaited<ReturnType<typeof context.sessions.createResult>>>();
   create.mockReturnValueOnce(accepted.promise);
   failure?.retry();
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-  // Try again keeps the route's session and clears its error.
   expect(create.mock.calls[1]?.[0]?.key).toBe(key);
   expect(context.chatSubmissions.creationFor(key)).toBe(creation);
   expect(context.chatSubmissions.readCreateFor(key)?.failure).toBeUndefined();
@@ -292,7 +292,6 @@ it("previews a background start on its route, retries in place, and admits the r
   });
   accepted.resolve({ key, initialRun: { status: "started", runId: "background-run" } });
   await vi.waitFor(() => expect(creation?.admitted).toBe(true));
-  // The route never mounts an empty conversation between preview and transcript.
   expect(retainedAtAdmission).toBe(true);
   expect(context.chatSubmissions.creationFor(key)).toBeUndefined();
 });

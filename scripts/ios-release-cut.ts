@@ -1,4 +1,3 @@
-// iOS release cutter promotes Unreleased notes into the planned App Store version.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cutIosReleaseChangelog, type IosReleasePlan } from "./lib/ios-release-plan.ts";

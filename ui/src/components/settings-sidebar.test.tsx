@@ -139,6 +139,7 @@ describe("settings sidebar search", () => {
     });
     search.input.focus();
     search.enter("collapse task progress");
+    await vi.dynamicImportSettled();
     await waitForSolid(() => expect(labels(".settings-sidebar__subitem-label")).toContain("Chat"));
     expect(container.querySelector(".settings-sidebar__search-input")).toBe(search.input);
     expect(document.activeElement).toBe(search.input);
@@ -149,7 +150,12 @@ describe("settings sidebar search", () => {
     const onRetry = vi.fn();
     render({
       presentation: "embed-page",
-      saveIndicator: { ...saveIndicator(), status: "error", lastError: "Save failed", onRetry },
+      saveIndicator: {
+        ...saveIndicator(),
+        status: "error",
+        lastError: "Couldn’t save settings. Try again.",
+        onRetry,
+      },
     });
     expect(container.querySelector<HTMLElement>(".settings-sidebar")).toBeNull();
     await vi.waitFor(() => {
@@ -202,11 +208,11 @@ describe("settings sidebar search", () => {
   it("does not match the middle of a word for a short query", () => {
     render({
       searchQuery: "cp",
-      searchBlockMatches: [block("connection", "Gateway Host", "#settings-connection-host")],
+      searchBlockMatches: [block("connection", "This computer", "#settings-connection-host")],
     });
 
     const resultLabels = labels(".settings-sidebar__item-label, .settings-sidebar__subitem-label");
-    expect(resultLabels).toEqual(["Gateway Host"]);
+    expect(resultLabels).toEqual(["This computer"]);
     expect(labels(".settings-sidebar__subitem-page")).toEqual(["Gateway"]);
   });
 
@@ -289,7 +295,7 @@ describe("settings sidebar search", () => {
     ]);
   });
 
-  it("finds Agent Defaults by page name after its sidebar demotion", () => {
+  it("finds Agent defaults by page name after its sidebar demotion", () => {
     render({
       activeRouteId: "agents",
       searchQuery: "agent defaults",
@@ -298,7 +304,7 @@ describe("settings sidebar search", () => {
     const result = container.querySelector<HTMLAnchorElement>(
       '.settings-sidebar__item[href="/settings/ai-agents"]',
     );
-    expect(result?.textContent?.trim()).toBe("Agent Defaults");
+    expect(result?.textContent?.trim()).toBe("Agent defaults");
   });
 
   it("excludes admin-only pages and config blocks from non-admin search", () => {
@@ -343,11 +349,10 @@ describe("settings sidebar search", () => {
     const onNavigate = vi.fn();
     const { input, enter: enterQuery } = searchHarness("", { onNavigate });
     const allLabels = labels();
-    expect(input).toMatchObject({ ariaLabel: "Search settings", placeholder: "Search settings…" });
-    // Management surfaces moved back to the workspace sidebar.
+    expect(input).toMatchObject({ ariaLabel: "Search settings", placeholder: "Search" });
     expect(allLabels).not.toContain("Activity");
     expect(allLabels).not.toContain("Sessions");
-    expect(allLabels).toContain("Privacy & Security");
+    expect(allLabels).toContain("Privacy & security");
     expect(allLabels.indexOf("Updates")).toBe(allLabels.indexOf("Logs") + 1);
     expect(allLabels.indexOf("About")).toBe(allLabels.indexOf("Updates") + 1);
 
@@ -367,7 +372,7 @@ describe("settings sidebar search", () => {
     enterQuery("does-not-exist");
     expect(labels()).toEqual([]);
     expect(container.querySelector<HTMLElement>('[role="status"]')?.textContent?.trim()).toBe(
-      "No matching settings.",
+      "No settings match your search.",
     );
 
     container.querySelector<HTMLButtonElement>(".settings-sidebar__search-clear")?.click();
@@ -401,6 +406,35 @@ describe("settings sidebar search", () => {
     expect(onExit).toHaveBeenCalledOnce();
   });
 
+  it("clears native search text while asynchronous results hold the previous query", async () => {
+    const prepared = Promise.withResolvers<void>();
+    const prepareLocale = vi.spyOn(i18n, "prepareLocale").mockReturnValue(prepared.promise);
+    const onExit = vi.fn();
+    const search = searchHarness("", {
+      onExit,
+      searchParams: { query: "appearance", schema: null, value: null, uiHints: {} },
+    });
+    search.input.focus();
+    try {
+      search.enter("appearance");
+      await vi.waitFor(() => expect(prepareLocale).toHaveBeenCalled());
+      expect(search.input.value).toBe("appearance");
+      search.input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      expect(onExit).not.toHaveBeenCalled();
+      expect(search.value).toBe("");
+      expect(document.activeElement).toBe(search.input);
+    } finally {
+      prepared.resolve();
+      prepareLocale.mockRestore();
+      await prepared.promise;
+      flush();
+    }
+    await waitForSolid(() => expect(search.input.value).toBe(""));
+    expect(container.querySelector(".settings-sidebar__search-input")).toBe(search.input);
+  });
+
   it("lists a group's pages after name matches when the query is its exact name", () => {
     render({
       searchQuery: "connections",
@@ -430,7 +464,7 @@ describe("settings sidebar search", () => {
 
     expect(labels(".settings-sidebar__item-label, .settings-sidebar__subitem-label")).toEqual([
       "Agents",
-      "Agent Defaults",
+      "Agent defaults",
       "Agent sandbox",
     ]);
   });
@@ -455,13 +489,10 @@ describe("settings sidebar search", () => {
     expect(labels()).toEqual(["Appearance"]);
   });
 
-  it("sends Escape from an empty search up a level and shows esc only where it exits", () => {
+  it("sends Escape from an empty search up a level", () => {
     const onExit = vi.fn();
     const onEscape = vi.fn();
-    render({ activeRouteId: "appearance", onExit, onEscape });
-    expect(container.querySelector(".settings-sidebar__esc")).not.toBeNull();
     render({ activeRouteId: "lobsterdex", onExit, onEscape });
-    expect(container.querySelector(".settings-sidebar__esc")).toBeNull();
     expect(
       container.querySelector('.settings-sidebar__item[href="/settings/appearance"]')?.className,
     ).toContain("settings-sidebar__item--active");
@@ -539,12 +570,14 @@ describe("settings sidebar search", () => {
           lastError,
           gatewayVersion: "1.0.0",
           onRetryConnect,
-          saveIndicator: { ...saveIndicator(), status: "error", lastError: "Save failed" },
+          saveIndicator: {
+            ...saveIndicator(),
+            status: "error",
+            lastError: "Couldn’t save settings. Try again.",
+          },
         });
 
       renderSidebar(null);
-      expect(container.querySelector<HTMLElement>(".gateway-status__outbox")).toBeNull();
-      // The web page floats this feedback over its content instead of the sidebar.
       if (presentation !== "sidebar") {
         await vi.waitFor(() => {
           expect(
@@ -706,9 +739,34 @@ describe("Settings agent selector", () => {
     );
     const rows = selector.querySelectorAll("[data-agent-option]");
     expect(rows[1]?.querySelector(".agent-select__option-description")?.textContent?.trim()).toBe(
-      t("agents.createdBy", { id: "main" }),
+      t("agents.createdBy", { id: "Main" }),
     );
     expect(rows[2]?.querySelector(".agent-select__option-description")).toBeNull();
+    expect(rows[4]?.querySelector(".agent-select__option-description")?.textContent).toBe(
+      t("agents.createdBy", { id: "cycle-a" }),
+    );
+  });
+
+  it("distinguishes same-named creators without changing the selected child", async () => {
+    const props = renderSidebar({
+      agents: [
+        { id: "ops-east", name: "Operations" },
+        { id: "ops-west", identity: { name: "Operations" } },
+        { id: "notes", name: "Field Notes", creatorAgentId: "ops-west" },
+      ],
+    });
+    const selector = container.querySelector<AgentSelectElement>("openclaw-agent-select")!;
+    await selector.updateComplete;
+    selector.querySelector<HTMLButtonElement>(".agent-select__trigger")!.click();
+    const label = t("agents.createdBy", { id: "Operations (ops-west)" });
+    const row = () => selector.querySelector<HTMLElement>(`[data-agent-option][value="notes"]`);
+    await waitForSolid(() => expect(row()?.textContent).toContain(label));
+    const operations = (id: string) =>
+      selector.querySelector<HTMLElement>(`[role=option][aria-label="Operations, ${id}"]`);
+    expect(operations("ops-east")?.textContent).toContain("ops-east");
+    expect(operations("ops-west")?.textContent).toContain("ops-west");
+    operations("ops-west")!.click();
+    expect(props.settingsAgentSelection.set).toHaveBeenCalledExactlyOnceWith("ops-west");
   });
 });
 

@@ -11,7 +11,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { safeTranscriptPathSegment } from "../transcripts/store-artifacts.js";
 import { TranscriptsStore } from "../transcripts/store.js";
-import { summarizeTranscripts } from "../transcripts/summary.js";
+import { summarizeTranscripts } from "../transcripts/summary.test-helpers.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import { withGatewayLockHeld } from "./state-migrations.gateway-lock.test-support.js";
 import { migrationDb } from "./state-migrations.meeting-transcripts-database.js";
@@ -601,7 +601,6 @@ async function seedStoredSession(sessionId: string, options: { historicalSlug?: 
       .where("session_id", "=", sessionId),
   );
   if (options.historicalSlug) {
-    // Model the old durable projection without creating an impossible filename.
     const selector = `2026-07-01/${options.historicalSlug}`;
     executeSqliteQuerySync(
       db,

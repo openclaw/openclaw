@@ -1,4 +1,3 @@
-// Private IPC instrumentation for ws-counter-stress.ts; never loaded by normal Gateways.
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { isMainThread } from "node:worker_threads";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";

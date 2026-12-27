@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   createWriteStream,
   existsSync,
@@ -9,8 +10,10 @@ import {
   writeFileSync,
   renameSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { json } from "node:stream/consumers";
 import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { startQaBusServer, createQaBusState } from "../extensions/qa-lab/bus-api.ts";
@@ -38,8 +41,14 @@ import {
 const { values } = parseArgs({
   options: {
     entry: { type: "string", default: "dist/entry.js" },
+    "mcp-list-delay-ms": { type: "string" },
+    "fresh-chats": { type: "boolean", default: false },
+    "mcp-first-ever": { type: "boolean", default: false },
+    "state-dir": { type: "string" },
+    "workspace-dir": { type: "string" },
     help: { type: "boolean", short: "h" },
     resources: { type: "boolean", default: false },
+    "after-idle": { type: "boolean", default: false },
     "cpu-profile": { type: "boolean", default: false },
     "tool-invocations": { type: "boolean", default: false },
     "tool-argument-bytes": { type: "string", default: "65536" },
@@ -54,7 +63,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--fresh-chats] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --fresh-chats uses a distinct direct conversation for every turn and waits 30 seconds between the first two. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
   );
   process.exit(0);
 }
@@ -62,19 +71,74 @@ if (values["tool-invocations"]) {
   await measureToolInvocations();
   process.exit(0);
 }
+const mcpListDelayMs =
+  values["mcp-list-delay-ms"] === undefined ? undefined : Number(values["mcp-list-delay-ms"]);
+if (
+  mcpListDelayMs !== undefined &&
+  (!Number.isSafeInteger(mcpListDelayMs) || mcpListDelayMs < -1)
+) {
+  throw new Error("--mcp-list-delay-ms requires -1 or a non-negative integer");
+}
+let mcpLists = 0;
+const mcp =
+  mcpListDelayMs === undefined
+    ? undefined
+    : createServer((req, res) => {
+        void (async () => {
+          if (req.method !== "POST") {
+            res.writeHead(req.method === "DELETE" ? 204 : 405).end();
+            return;
+          }
+          const message = (await json(req)) as {
+            id?: number | string;
+            method: string;
+            params?: { protocolVersion?: string };
+          };
+          let result: unknown;
+          if (message.method === "initialize") {
+            result = {
+              protocolVersion: message.params?.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "synthetic-catalog", version: "1" },
+            };
+          } else if (message.method === "tools/list") {
+            if (++mcpLists > 1 || values["mcp-first-ever"]) {
+              if (mcpListDelayMs === -1) {
+                return;
+              }
+              await delay(mcpListDelayMs);
+            }
+            result = {
+              tools: [
+                {
+                  name: "probe",
+                  description: "Read a synthetic fact.",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            };
+          } else {
+            res.writeHead(202).end();
+            return;
+          }
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+        })().catch(() => res.writeHead(500).end());
+      });
 const toolArgsChars = Number(values["tool-args-chars"]);
 if (!Number.isSafeInteger(toolArgsChars) || toolArgsChars < 0) {
   console.error("--tool-args-chars must be a non-negative integer");
   process.exit(2);
 }
-// Brace-dense TypeScript, like a coding agent writing a source file.
 const toolCallSource = readFileSync(new URL(import.meta.url), "utf8");
 const toolCallContent = toolCallSource
   .repeat(Math.ceil(toolArgsChars / toolCallSource.length))
   .slice(0, toolArgsChars);
 const output = mkdtempSync(path.join(tmpdir(), "sqlmeasure-channel-"));
-const fixture = path.join(output, "fixture");
-mkdirSync(fixture);
+const fixture = values["state-dir"]
+  ? path.resolve(values["state-dir"])
+  : path.join(output, "fixture");
+mkdirSync(fixture, { recursive: true });
 type TurnIdentity = { phase: string; turnId: string };
 type TurnEvidence = TurnIdentity & {
   key: string;
@@ -128,6 +192,8 @@ function cleanup() {
         children.map((child) => stopChild(child, { teardownGraceMs: 10000, killGraceMs: 2000 })),
       );
     } finally {
+      mcp?.closeAllConnections();
+      mcp?.close();
       await bus?.stop();
       evidence.phases.push({ phase, start: phaseStart, end: Date.now() });
       save();
@@ -185,6 +251,10 @@ function publish(file: string, value: unknown) {
 writeFileSync(path.join(output, "phase"), phase);
 console.log("OUTPUT", output);
 try {
+  mcp?.listen(0, "127.0.0.1");
+  if (mcp) {
+    await once(mcp, "listening");
+  }
   const port = await getFreePort();
   const mockPort = await getFreePort();
   evidence.ports = { port, mockPort };
@@ -192,32 +262,44 @@ try {
   bus = await startQaBusServer({ state });
   const cfg: OpenClawConfig = structuredClone(BASE_GATEWAY_BENCH_CONFIG);
   cfg.tools = { codeMode: false };
+  const mcpAddress = mcp?.address();
+  if (mcpAddress && typeof mcpAddress !== "string") {
+    cfg.mcp = {
+      servers: {
+        fixture: { transport: "streamable-http", url: `http://127.0.0.1:${mcpAddress.port}/mcp` },
+      },
+    };
+  }
   applyMockOpenAiModelConfig(cfg, {
     mockPort,
     modelRef: toolArgsChars > 0 ? "mock-completions/gpt-4.1" : "openai/gpt-4.1",
   });
   const mockProvider = cfg.models?.providers?.openai;
   if (toolArgsChars > 0 && mockProvider) {
-    // Malformed tool-call argument repair wraps Chat Completions streams, not Responses.
     mockProvider.api = "openai-completions";
     for (const model of mockProvider.models) {
       model.api = "openai-completions";
     }
     cfg.models = { ...cfg.models, providers: { "mock-completions": mockProvider } };
-    // One session per turn keeps large tool-call histories below the context window.
+  }
+  const separateChats = values["fresh-chats"] || toolArgsChars > 0 || mcp;
+  if (separateChats) {
     cfg.session = { dmScope: "per-peer" };
   }
   cfg.agents = {
     ...cfg.agents,
     defaults: { ...cfg.agents?.defaults, skipBootstrap: true },
   };
-  cfg.agents.entries = { main: { workspace: path.join(fixture, "workspace") } };
-  mkdirSync(path.join(fixture, "workspace"));
+  const workspace = values["workspace-dir"]
+    ? path.resolve(values["workspace-dir"])
+    : path.join(fixture, "workspace");
+  cfg.agents.entries = { main: { workspace } };
+  mkdirSync(workspace, { recursive: true });
   cfg.plugins = {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
+
       "qa-channel": { enabled: true },
     },
   };
@@ -283,7 +365,7 @@ try {
   if (ready.status !== 200) {
     throw new Error("Gateway not ready");
   }
-  await delay(1000);
+  await delay(values["after-idle"] ? 30_000 : 1000);
   let warmResources: GatewayResourceSnapshot | undefined;
   for (let i = 0; i <= 10; i++) {
     if (i === 1) {
@@ -318,7 +400,7 @@ try {
           }
         : {}),
     });
-    const peer = toolArgsChars > 0 ? `sqlmeasure-peer-${i}` : "sqlmeasure-peer";
+    const peer = separateChats ? `sqlmeasure-peer-${i}` : "sqlmeasure-peer";
     const start = Date.now();
     const cursor = state.getSnapshot().cursor;
     const firstOutbound = state
@@ -333,7 +415,7 @@ try {
       {
         accountId: "default",
         conversation: { kind: "direct", id: peer },
-        senderId: toolArgsChars > 0 ? `sqlmeasure-user-${i}` : "sqlmeasure-user",
+        senderId: separateChats ? `sqlmeasure-user-${i}` : "sqlmeasure-user",
         senderName: "SQL measurement",
         text: `Please give a short synthetic status report for measurement turn ${i}.`,
         timestamp: 1800000000000 + i,
@@ -349,7 +431,6 @@ try {
     });
     const finalOutboundMs = Date.now() - start;
     const firstOutboundMs = await firstOutbound;
-    // Exact completion follows dispatch, preview cleanup and receipt settlement.
     const deadline = Date.now() + 180000;
     while (!state.hasCompletedInboundEvent("default", inboundCursor)) {
       if (gateway.exitCode !== null || gateway.signalCode !== null) {
@@ -380,6 +461,9 @@ try {
     if (!result) {
       throw new Error("No durable outbound reply after dispatch settled");
     }
+    if (mcp) {
+      console.log("MCP_LISTS", mcpLists);
+    }
     evidence.turns.push({
       phase,
       key: `qa-channel:${peer}`,
@@ -406,7 +490,7 @@ try {
         evidence.resources = { before: warmResources, after: await readGatewayResources(gateway) };
       }
     }
-    await delay(1000);
+    await delay(values["fresh-chats"] && i === 0 ? 30_000 : 1000);
   }
   setPhase("08.shutdown");
   const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
@@ -436,7 +520,6 @@ try {
   process.off("SIGTERM", onSigterm);
 }
 
-/** Measures custody and progress through the real wrapper, harness and subscription handler. */
 async function measureToolInvocations() {
   const integerOption = (
     name:
@@ -465,7 +548,6 @@ async function measureToolInvocations() {
   if (!gcLog || !process.execArgv.includes("--trace-gc-nvp")) {
     throw new Error("--tool-invocations requires --trace-gc-nvp and --tool-gc-log <stdout-log>");
   }
-  // Source imports and fixture construction are deliberately outside all sampling windows.
   const [
     { Session },
     { Type },
@@ -546,7 +628,6 @@ async function measureToolInvocations() {
     description: "Emit synthetic progress for allocation measurement.",
     parameters: Type.Object({}, { additionalProperties: true }),
     async execute(toolCallId, args) {
-      // Real tools may mutate their inputs; snapshots must neither alias nor freeze them.
       mutationOf(args).executor = true;
       for (let index = 0; index < progressEvents; index++) {
         handleToolExecutionUpdate(ctx, {
@@ -650,7 +731,6 @@ async function measureToolInvocations() {
     argumentClones = 0;
     const startFile = values["tool-start-file"];
     if (samplePhase === "warm-0" && startFile) {
-      // Release both prepared processes with the same future capture timestamp.
       writeFileSync(`${startFile}.${process.pid}.ready`, "ready");
       const deadline = Date.now() + 120000;
       while (!existsSync(startFile)) {
@@ -704,7 +784,6 @@ async function measureToolInvocations() {
           overCadenceCalls += 1;
         }
       }
-      // Keep both sides at the same offered rate and drain observer callbacks naturally.
       await delay(Math.max(0, windowStart + count * cadenceMs - performance.now()));
       await immediate();
     } finally {
@@ -755,7 +834,6 @@ async function measureToolInvocations() {
     };
   };
   try {
-    // Identify the main isolate once; this forced collection is outside every capture.
     writeGatewayGcTraceMarker("identify-start");
     globalThis.gc();
     writeGatewayGcTraceMarker("identify-stop");

@@ -7,14 +7,11 @@ import { fileURLToPath } from "node:url";
 import { hasUnjoinedWork, type RunManagedCommandOptions } from "./managed-child-process.mts";
 import { resolveManagedMemoryEntrypointUrl } from "./managed-memory-entrypoint.mts";
 
-/** systemd owns the cgroup; the managed child owner still owns signals and output. */
 export async function runLinuxMemoryCommand(
   options: RunManagedCommandOptions,
   run: (options: RunManagedCommandOptions) => Promise<number>,
 ) {
   const { memoryLimitBytes, onMemoryScope, ...command } = options;
-  // Scope names belong to this invocation. A caller-selected name can race
-  // creation and let a failed contender stop another command during cleanup.
   const unit = "openclaw-check-" + randomUUID() + ".scope";
   options.signal?.throwIfAborted();
   const control = (args: string[]) =>
@@ -25,7 +22,6 @@ export async function runLinuxMemoryCommand(
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-  // Qualification precedes creation: unavailable backends must not strand admission.
   const initial = control(["show", "--property=LoadState"]);
   if (initial.error || !initial.stdout?.includes("LoadState=not-found")) {
     throw new Error(
@@ -35,12 +31,10 @@ export async function runLinuxMemoryCommand(
   onMemoryScope?.(unit);
   options.signal?.throwIfAborted();
   const env = { ...(options.env ?? process.env) };
-  // The trusted launcher verifies kernel limits before restoring workload preloads.
   env.OPENCLAW_MANAGED_NODE_OPTIONS = env.NODE_OPTIONS ?? "";
   delete env.NODE_OPTIONS;
+  delete env.OPENCLAW_MANAGED_MEMORY_SCOPE;
   const cleanupScope = async (failure: unknown) => {
-    // Inner cleanup has finished its grace period. A stop-client timeout does not
-    // escalate systemd's longer stop timer, so kill any remaining owned descendants.
     control(["kill", "--kill-whom=all", "--signal=SIGKILL"]);
     control(["stop"]);
     const deadline = Date.now() + 5_000;
@@ -82,8 +76,6 @@ export async function runLinuxMemoryCommand(
       }
       await delay(50);
     } while (Date.now() < deadline);
-    // A failed scope can still contain descendants after a SIGKILL timeout.
-    // Only kernel extinction or manager-confirmed removal releases admission.
     if (!empty) {
       throw Object.assign(
         new Error("Memory scope cleanup could not be verified: " + unit, { cause: failure }),
@@ -94,8 +86,6 @@ export async function runLinuxMemoryCommand(
       );
     }
     if (hasUnjoinedWork(failure)) {
-      // The cgroup includes detached descendants that escaped the inner process group.
-      // Preserve failure, but replace its superseded cleanup receipt after extinction.
       throw Object.assign(new Error(failure instanceof Error ? failure.message : String(failure)), {
         code: "EPROCESSGROUP_CLEANUP_FAILED",
         processTreeState: "terminated",
@@ -106,8 +96,6 @@ export async function runLinuxMemoryCommand(
   try {
     return await run({
       ...command,
-      // Cgroup ownership starts cleanup at launcher exit, even when a detached
-      // descendant still holds output open and the caller supplied no deadline.
       requireProcessTreeExit: true,
       bin: "systemd-run",
       shell: false,

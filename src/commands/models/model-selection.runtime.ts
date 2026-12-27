@@ -1,13 +1,10 @@
-/** Prepares only the provider owners needed by a model config mutation. */
 import { tryResolveConfiguredAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { modelKey, type ModelRef } from "../../agents/model-ref-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
 import { resolvePluginProviderRegistryCore } from "../../plugins/providers.runtime.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 
 export function withModelCommandProviderRuntime<T>(
   params: {
@@ -23,8 +20,6 @@ export function withModelCommandProviderRuntime<T>(
   const metadataSnapshot = loadManifestMetadataSnapshot({ config, env, workspaceDir });
   const providerRefs = new Set<string>();
   const modelRefs = new Set<string>();
-  // Reuse the operation's selection policy with hooks fenced off. Combining
-  // alternate source/runtime interpretations would activate unused providers.
   const selections = withPluginRuntimeGenerationScope({ metadataSnapshot }, params.selectModelRefs);
   for (const ref of selections) {
     if (ref) {
@@ -46,8 +41,6 @@ export function withModelCommandProviderRuntime<T>(
     : undefined;
   return withPluginRuntimeGenerationScope(
     { metadataSnapshot, pluginRegistry: selected?.registry },
-    // An empty retained scope is authoritative; a fresh empty selection only
-    // means that this candidate has no owner in the available metadata inventory.
     () => run(!retainedRegistry || retainedRegistry.providers.length > 0),
   );
 }

@@ -52,7 +52,6 @@ export async function createChannelThawScenario(
     ? startChannelHealthMonitor({ scheduler, channelManager: manager })
     : undefined;
   if (healthFirst) {
-    // Make the health sweep the oldest due job when the shared scheduler wakes.
     now += 60_000;
     clock.setTime(now);
   }
@@ -63,6 +62,7 @@ export async function createChannelThawScenario(
     isNixMode: true,
     activeWorkInspectors: { getChatRuns: () => (state.busy ? 1 : 0) },
   });
+  await timers.stopMediaCleanup();
   return {
     manager,
     starts,

@@ -1,8 +1,11 @@
 import { For } from "solid-js";
-import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
-import type { HumanMentionMenu, HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
+import {
+  mentionPersonStatus,
+  type HumanMentionMenu,
+  type HumanMentionMenuHost,
+} from "./chat-composer-mention-menu-state.ts";
 import { renderComposerMenuOption as ComposerMenuOption } from "./chat-composer-menu.tsx";
 
 export function HumanMentionMenuOptions(props: { args: [HumanMentionMenu, HumanMentionMenuHost] }) {
@@ -32,7 +35,7 @@ export function HumanMentionMenuOptions(props: { args: [HumanMentionMenu, HumanM
           }
           iconHidden={true}
           name={person.displayName}
-          description={person.online ? t("chat.mentions.online") : null}
+          description={mentionPersonStatus(person) ?? null}
         />
       )}
     </For>

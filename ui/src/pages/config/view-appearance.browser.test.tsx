@@ -1,4 +1,62 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { normalizeThemePalette } from "../../app/theme-palette.ts";
+import { i18n } from "../../i18n/index.ts";
+
+it("localizes a palette failure captured before Settings opens", async () => {
+  let failure: unknown;
+  try {
+    normalizeThemePalette("light", {}, undefined);
+  } catch (error) {
+    failure = error;
+  }
+  const original = i18n.t.bind(i18n);
+  const translate = vi
+    .spyOn(i18n, "t")
+    .mockImplementation((key, params) =>
+      key === "configView.appearance.themeImport.missingToken"
+        ? "Localized missing " + params?.token
+        : original(key, params),
+    );
+  onTestFinished(() => translate.mockRestore());
+  const { container } = renderAppearance({
+    themeCatalog: { themes: [], error: failure instanceof Error ? failure : String(failure) },
+  });
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  await vi.waitFor(() => expect(container.textContent).toContain("Localized missing background"));
+});
+
+it("localizes unnamed themes and the system typeface inside the default option", async () => {
+  const original = i18n.t.bind(i18n);
+  const translate = vi.spyOn(i18n, "t").mockImplementation((key, params) => {
+    if (key === "configView.appearance.customTheme") {
+      return "Localized unnamed theme";
+    }
+    if (key === "configView.appearance.fonts.system") {
+      return "Localized system font";
+    }
+    return original(key, params);
+  });
+  onTestFinished(() => translate.mockRestore());
+  const { container } = renderAppearance({
+    theme: "custom",
+    hasCustomTheme: true,
+    customThemeLabel: "",
+    fontUi: undefined,
+    fontChat: undefined,
+  });
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  await updatePickers(container);
+  expect(container.textContent).toContain("Localized unnamed theme");
+  const fontRow = settingsRow(container, original("configView.appearance.fonts.ui"));
+  await openPicker(required(fontRow, "openclaw-select-picker", HTMLElement) as SelectPicker);
+  expect(translate).toHaveBeenCalledWith("configView.appearance.fonts.themeFace", {
+    theme: "Localized unnamed theme",
+    face: "Localized system font",
+  });
+});
 import type { SelectPicker } from "../../components/select-picker.ts";
 import { warmJson5 } from "../../lib/json5-runtime.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
@@ -57,6 +115,56 @@ describe("config appearance preferences", () => {
       selection: null,
     };
   }
+
+  it("windows the small model picker by available, distinct models", async () => {
+    const models = Array.from({ length: 499 }, (_, index) => ({
+      id: `m${index}`,
+      name: `Model ${index}`,
+      provider: "example",
+    }));
+    const save = vi.fn(async () => true);
+    const { container, props } = renderAppearance({
+      sessionObserverModels: [
+        ...models,
+        { id: "example/m0", name: "Duplicate", provider: "example" },
+        { id: "offline", name: "Offline", provider: "example", available: false },
+      ],
+      sessionObserverUtilityModel: "example/saved",
+      setSessionObserverUtilityModel: save,
+    });
+    container.style.height = "100dvh";
+    container.style.overflow = "auto";
+    await updatePickers(container);
+    const row = settingsRow(container, "Small model");
+    row.scrollIntoView({ block: "center", behavior: "instant" });
+    const picker = await openPicker(required(row, "openclaw-select-picker", HTMLElement));
+    const options = () => picker.querySelectorAll<HTMLElement>('[role="option"]');
+    await expect.poll(() => options().length).toBe(502);
+    expect(options()[0]?.dataset.value).toBe("example/saved");
+
+    renderConfigInto(
+      {
+        ...props,
+        sessionObserverModels: [...models, { id: "last", name: "Last model", provider: "example" }],
+      },
+      container,
+    );
+    await expect.poll(() => options()[0]?.getAttribute("aria-setsize")).toBe("503");
+    expect(options().length).toBeLessThan(50);
+    expect(options()[0]?.dataset.value).toBe("example/saved");
+    expect(options()[1]?.textContent?.trim()).toBe("Auto (provider default)");
+    expect(options()[2]?.textContent?.trim()).toBe("Disabled");
+
+    const search = required(picker, ".picker-select__search", HTMLInputElement);
+    await userEvent.fill(search, "Last model");
+    await expect
+      .poll(
+        () => document.getElementById(search.getAttribute("aria-activedescendant")!)?.dataset.value,
+      )
+      .toBe("example/last");
+    await userEvent.keyboard("{Enter}");
+    expect(save).toHaveBeenCalledExactlyOnceWith({ kind: "model", model: "example/last" });
+  });
 
   it("lets config pages grow with their content instead of creating an inner viewport", async () => {
     const { container } = renderAppearance({
@@ -293,9 +401,9 @@ describe("config appearance preferences", () => {
     );
     const followUpRow = settingsRow(container, "Follow-ups while the agent is working");
 
-    expect(themeDescription.textContent).toContain("Waiting to sync through the gateway");
+    expect(themeDescription.textContent).toContain("Waiting to sync.");
     expect(themeDescription.textContent).not.toContain("Synced across your devices");
-    expect(followUpRow?.textContent).toContain("Waiting to sync through the gateway");
+    expect(followUpRow?.textContent).toContain("Waiting to sync.");
     expect(followUpRow?.textContent).not.toContain("Synced across your devices");
   });
 
@@ -309,7 +417,6 @@ describe("config appearance preferences", () => {
       camera: mediaDevice("camera-1", "Desk Camera"),
       onCameraSelect: vi.fn().mockResolvedValue(undefined),
       onCameraRefresh,
-      composerHoldToRecord: true,
     });
 
     const shortcutGroup = required(
@@ -336,7 +443,7 @@ describe("config appearance preferences", () => {
     for (const select of [microphoneSelect, cameraSelect]) {
       expect(select.closest(".settings-row")?.querySelector("button")).toBeNull();
     }
-    expect(container.textContent).toContain("Hold the mic button to dictate");
+    expect(container.textContent).not.toContain("Hold the mic button to dictate");
 
     microphoneSelect.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
     cameraSelect.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));

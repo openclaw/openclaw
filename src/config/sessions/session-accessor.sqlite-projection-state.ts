@@ -1,11 +1,13 @@
+import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
-import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-repair.js";
 import {
-  sqliteSessionEntriesEqual,
-  type SqliteLifecycleTargetSnapshot,
-} from "./session-accessor.sqlite-entry-equality.js";
+  deferOpenClawAgentPostCommitPublication,
+  type OpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
+import { isInternalSessionEffectsKey } from "./internal-session-key.js";
+import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
+import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
+import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
 import {
   deleteLegacySessionEntryRows,
@@ -37,6 +39,7 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { SessionEntryLifecycleUpsertConflictError } from "./session-mutation-conflict-error.js";
+import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
 import type { SessionEntry } from "./types.js";
 
 type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "maintenance"> & {
@@ -47,7 +50,6 @@ type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "main
     postimages?: SessionEntryWritePostimages,
   ) => SessionEntryMaintenancePlan;
   postimages?: SessionEntryWritePostimages;
-  currentEntrySnapshot?: SqliteLifecycleTargetSnapshot[number];
   onArchived?: (sessionKey: string, previous: SessionEntry, current: SessionEntry) => void;
   onResetBoundary?: (facts: {
     sessionKey: string;
@@ -74,7 +76,6 @@ function readProjectedRemovalEntry(
   return { entry: projected.expectedEntry };
 }
 
-/** The native and worker paths execute the same exact-row batch in their admitted transaction. */
 export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   database: OpenClawAgentDatabase,
   options: ProjectedLifecycleCommitOptions,
@@ -82,6 +83,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   const { projected, removalPlans, materializationFailed } = options;
   let pendingArchives = true;
   const removedSessionKeys: string[] = [];
+  const publicShareRevokedKeys: string[] = [];
   if (
     projected.archiveRecovery?.databaseIdentity ===
     readOpenClawAgentDatabaseIdentity(database).identity
@@ -132,16 +134,15 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     resetBoundary,
   } of projected.upsertedEntries) {
     const sameKeyRemoval = validatedRemovals.find((removal) => removal.sessionKey === sessionKey);
-    const retained = options.currentEntrySnapshot;
+    // A retained actor can supply the plan, never the commit check. A stale actor
+    // would accept its own old plan and reject fresh plans that read related rows.
     const currentRow = sameKeyRemoval
       ? validatedRemovalRows.get(sessionKey)
-      : retained?.sessionKey === sessionKey && retained.row
-        ? { entry: retained.entry, row: retained.row }
-        : options.allowCanonicalRepair
-          ? readExactSessionEntryRowForCanonicalRepair(database, sessionKey, {
-              allowMalformedRowRepair: true,
-            })
-          : readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
+      : options.allowCanonicalRepair
+        ? readExactSessionEntryRowForCanonicalRepair(database, sessionKey, {
+            allowMalformedRowRepair: true,
+          })
+        : readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
     const currentEntry = sameKeyRemoval
       ? validatedRemovalEntries.get(sessionKey)
       : currentRow?.entry;
@@ -190,14 +191,13 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         ? [removal.sessionKey]
         : [];
     });
-    writeSessionEntry(database, sessionKey, entry, {
-      // Inbound initialization observes activity even without authoritative route facts.
+    const nextEntry = resetBoundary?.context === "clear" ? clearSessionPublicShare(entry) : entry;
+    writeSessionEntry(database, sessionKey, nextEntry, {
       observeConversation: true,
       publishConversationBinding: relatedRemovalKeys.length > 0,
       allowStoredAliases: options.allowCanonicalRepair === true,
       preserveNodeSuggestions: options.allowCanonicalRepair === true,
       previousEntry: expectedCurrentEntry ?? null,
-      // Reset appends can change entry metadata after the authoritative read above.
       ...(!resetBoundary
         ? {
             canonicalPreviousEntry: currentEntry ?? null,
@@ -209,6 +209,16 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
       postimages: options.postimages,
       ...(routeContext !== undefined ? { routeContext } : {}),
     });
+    if (resetBoundary?.context === "clear" && resolveSessionPublicShare(currentEntry)) {
+      publicShareRevokedKeys.push(sessionKey);
+      deferOpenClawAgentPostCommitPublication(database, () => {
+        emitSessionLifecycleEvent({
+          agentId: options.resetScope.agentId,
+          sessionKey,
+          reason: "sharing",
+        });
+      });
+    }
     if (!currentEntry) {
       afterCount += 1;
     }
@@ -243,6 +253,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     }
   }
   const upsertedKeys = new Set(projected.upsertedEntries.map((upsert) => upsert.sessionKey));
+  let transcriptInventoryUnchanged = false;
   for (const removal of validatedRemovals) {
     if (upsertedKeys.has(removal.sessionKey)) {
       continue;
@@ -256,20 +267,27 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         postimages: options.postimages,
       });
     } else {
-      deleteSessionEntryRows(database, removal.sessionKey, {
+      const preserved = deleteSessionEntryRows(database, removal.sessionKey, {
         deleteOwnedWindows: removal.removal.deleteOwnedWindows === true,
         deliveryCleanupKeys: removal.removal.deliveryCleanupKeys,
         validatedEntry: entry,
         postimages: options.postimages,
       });
+      transcriptInventoryUnchanged =
+        preserved &&
+        validatedRemovals.length === 1 &&
+        upsertedKeys.size === 0 &&
+        isInternalSessionEffectsKey(removal.sessionKey) &&
+        !removal.archiveTranscript &&
+        removalPlans.every((plan) => plan.snapshot.sessionKey === removal.sessionKey);
     }
     removedSessionKeys.push(removal.sessionKey);
     afterCount -= 1;
   }
   return {
     archivedTranscripts,
+    ...(transcriptInventoryUnchanged ? { transcriptInventoryUnchanged: true } : {}),
     beforeCount,
-    // Offline repair and native callbacks can change rows outside the ordinary lifecycle delta.
     afterCount:
       options.allowCanonicalRepair ||
       projected.removals.some(({ removal }) => removal.expectedRawEntryJson !== undefined) ||
@@ -278,18 +296,18 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         : afterCount,
     maintenancePlans: [options.applyMaintenance(database, options.postimages)],
     removedSessionKeys,
+    publicShareRevokedKeys,
     pendingArchives,
   };
 }
 
-/** Adapt prepared lifecycle inputs to the shared transaction kernel. */
 export function commitPreparedSessionEntryLifecycleMutationInDatabase(
   database: OpenClawAgentDatabase,
   input: ProjectedLifecycleCommitInput,
   removalPlans: MaterializedSessionStateDeletePlan[],
   options?: Pick<
     ProjectedLifecycleCommitOptions,
-    "resetScope" | "onResetBoundary" | "onArchived" | "postimages" | "currentEntrySnapshot"
+    "resetScope" | "onResetBoundary" | "onArchived" | "postimages"
   >,
 ): ProjectedLifecycleCommitResult {
   return commitProjectedSessionEntryLifecycleMutationInDatabase(database, {
@@ -298,7 +316,6 @@ export function commitPreparedSessionEntryLifecycleMutationInDatabase(
     resetScope: options?.resetScope ?? { agentId: database.agentId },
     onResetBoundary: options?.onResetBoundary,
     postimages: options?.postimages,
-    currentEntrySnapshot: options?.currentEntrySnapshot,
     onArchived: options?.onArchived,
     applyMaintenance: (current, postimages) => {
       const maintenance = input.maintenance;

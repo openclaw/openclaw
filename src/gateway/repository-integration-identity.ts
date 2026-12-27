@@ -8,7 +8,6 @@ import type {
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
 type RepositoryCredential = { claim: RepositoryOperation; assertCurrent: () => void };
 
-/** Native lifetimes surround policy; plugins never replace current session/profile owners. */
 export async function withRepositoryIdentity<T>(
   actor: RepositoryActor,
   credential: RepositoryCredential,
@@ -42,13 +41,6 @@ export async function withRepositoryIdentity<T>(
       : Object.freeze({ kind: "admitted-operation" as const });
   const actorFacts = Object.freeze({ ...actor, authorization });
   const assertCurrent = () => {
-    if (
-      getRepositoryIntegration() !== integration ||
-      resolveGitHubHost() !== host ||
-      resolveGitHubApiBaseUrl() !== apiBaseUrl
-    ) {
-      throw new Error("Repository operation authority changed");
-    }
     actor.assertCurrent();
     credential.assertCurrent();
     profile.readCurrentFacts();

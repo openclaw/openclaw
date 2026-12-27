@@ -1,11 +1,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
-import type { MemorySearchManager } from "../memory-host-sdk/host/types.js";
 import type { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -16,12 +24,27 @@ const plugin = vi.hoisted(() => ({
   open: vi.fn<typeof getActiveMemorySearchManagerCore>(),
 }));
 
-// The selected plugin is external I/O; physical custody and config loading stay real.
 vi.mock("../plugins/memory-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/memory-runtime.js")>()),
   getActiveMemorySearchManagerCore: plugin.open,
 }));
-// Host sizing is measured state; pin it so scheduling does not depend on the CI runner.
+const ownership = vi.hoisted(() => ({ rejects: undefined as "before" | "after" | undefined }));
+vi.mock("../cli/local-state-owner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../cli/local-state-owner.js")>();
+  return {
+    ...actual,
+    runWithLocalStateOwner: async <T>(params: Parameters<typeof runWithLocalStateOwner<T>>[0]) => {
+      if (ownership.rejects === "before") {
+        throw new Error("ownership refused");
+      }
+      const result = await actual.runWithLocalStateOwner(params);
+      if (ownership.rejects === "after") {
+        throw new Error("ownership release failed");
+      }
+      return result;
+    },
+  };
+});
 const host = vi.hoisted(() => ({ rebuildConcurrency: undefined as number | undefined }));
 vi.mock("./doctor-database-port-memory-concurrency.js", async (importOriginal) => {
   const actual =
@@ -40,6 +63,7 @@ beforeEach(async () => {
 afterEach(async () => {
   plugin.open.mockReset();
   host.rebuildConcurrency = undefined;
+  ownership.rejects = undefined;
   try {
     await state.cleanup();
   } finally {
@@ -221,6 +245,111 @@ it("does not open unrelated, unconfigured, or retained custom-path memory stores
   ).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("reports a retained sibling under its registered owner without an unreachable retry", async () => {
+  await state.writeConfig({
+    agents: { ownership: "explicit", entries: { scribe: {}, former: {} } },
+  });
+  const current = path.join(state.agentDir("scribe"), "openclaw-agent.sqlite");
+  const retained = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+  for (const store of [current, retained]) {
+    openOpenClawAgentDatabase({ agentId: "scribe", env: state.env, path: store });
+  }
+  closeOpenClawAgentDatabasesForTest();
+  closeOpenClawStateDatabaseForTest();
+  plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+
+  const results = await rebuildPortedAgentMemory({
+    stateDir: state.stateDir,
+    stores: [current, retained],
+  });
+
+  expect(plugin.open).toHaveBeenCalledTimes(1);
+  expect(results.find((result) => result.path === current)).toMatchObject({
+    agentId: "scribe",
+    status: "rebuilt",
+  });
+  const skipped = results.find((result) => result.path === retained);
+  expect(skipped).toMatchObject({ agentId: "scribe", status: "failed" });
+  expect(skipped?.warning).toContain(retained);
+  expect(skipped?.warning).not.toContain("openclaw memory index --agent");
+});
+
+it("uses the owner stored in each database over stale registrations and folder names", async () => {
+  await state.writeConfig({ agents: { ownership: "explicit", entries: { alpha: {} } } });
+  const [current, copied] = await agentStores(["alpha", "alpha-old"]);
+  const moved = path.join(state.path("elsewhere"), "openclaw-agent.sqlite");
+  const open = (agentId: string, store: string) => {
+    openOpenClawAgentDatabase({ agentId, env: state.env, path: store });
+    closeOpenClawAgentDatabasesForTest();
+  };
+  open("zulu", current!);
+  await fs.rm(path.dirname(current!), { recursive: true });
+  open("alpha", current!);
+  await fs.copyFile(current!, copied!);
+  open("alpha", moved);
+  const { db } = openOpenClawStateDatabase({ env: state.env });
+  const stale = db
+    .prepare("DELETE FROM agent_databases WHERE agent_id = 'alpha' AND path LIKE '%alpha%'")
+    .run();
+  const older = db
+    .prepare(
+      "UPDATE agent_databases SET schema_version = schema_version - 1 WHERE path LIKE '%elsewhere%'",
+    )
+    .run();
+  expect([Number(stale.changes), Number(older.changes)]).toEqual([1, 1]);
+  closeOpenClawStateDatabaseForTest();
+  plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+
+  const results = await rebuildPortedAgentMemory({
+    stateDir: state.stateDir,
+    stores: [current!, copied!, moved],
+  });
+
+  expect(plugin.open).toHaveBeenCalledTimes(1);
+  expect(results).toHaveLength(3);
+  for (const [store, status] of [
+    [current, "rebuilt"],
+    [copied, "failed"],
+    [moved, "failed"],
+  ]) {
+    const result = results.find((candidate) => candidate.path === store);
+    expect(result).toMatchObject({ agentId: "alpha", status });
+    expect(result?.warning ?? "").not.toContain("openclaw memory index --agent");
+  }
+});
+
+it.each(["before", "after"] as const)(
+  "offers an index retry only for a verified current store when ownership rejects %s the rebuild",
+  async (rejects) => {
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { scribe: {}, former: {} } },
+    });
+    const stores = await agentStores(["scribe", "former"]);
+    for (const store of stores) {
+      openOpenClawAgentDatabase({ agentId: "scribe", env: state.env, path: store });
+    }
+    closeOpenClawAgentDatabasesForTest();
+    closeOpenClawStateDatabaseForTest();
+    plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+    ownership.rejects = rejects;
+
+    const results = await rebuildPortedAgentMemory({ stateDir: state.stateDir, stores });
+
+    const [current, retained] = stores.map((store) =>
+      results.find((result) => result.path === store),
+    );
+    if (rejects === "before") {
+      expect(current?.warning).toContain(stores[0]);
+      expect(current?.warning).not.toContain("openclaw memory index --agent");
+    } else {
+      expect(current?.warning).toContain("openclaw memory index --agent scribe");
+    }
+    expect(retained).toMatchObject({ status: "failed" });
+    expect(retained?.warning).toContain(stores[1]);
+    expect(retained?.warning).not.toContain("openclaw memory index --agent");
+  },
+);
+
 it("resolves each agent's embedding SecretRef without a peer's missing key blocking it", async () => {
   vi.stubEnv("OPENCLAW_TEST_PORT_MEMORY_READY", "synthetic-memory-value");
   vi.stubEnv("OPENCLAW_TEST_PORT_MEMORY_MISSING", undefined);
@@ -265,7 +394,6 @@ function overlappingSyncs(expected: number) {
       if (started >= expected) {
         allStarted.resolve();
       }
-      // Release only once `expected` rebuilds overlap; a sequential scheduler fails by test timeout.
       await allStarted.promise;
       active -= 1;
     },

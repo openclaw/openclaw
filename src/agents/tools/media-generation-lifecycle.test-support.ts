@@ -1,8 +1,12 @@
-import { expect, it, vi, type MockInstance } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type * as SessionEntryRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { encodePngRgba } from "../../media/png-encode.js";
 import type { loadWebMedia } from "../../media/web-media.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { findMediaGenerationOperation } from "../media-generation-activity.js";
@@ -55,7 +59,6 @@ const imageReference = (value: string) => ({
   contentType: "image/png",
 });
 
-/** Hold external results while native detached tasks reach terminal publication. */
 export async function withHeldMediaGenerationResult(
   generate: MockInstance,
   tasks: TaskMocks,
@@ -80,25 +83,6 @@ export async function withHeldMediaGenerationResult(
   }
 }
 
-/** Join the exact cron cleanup tail before this fixture restores module mocks. */
-export async function withHeldCronMediaGenerationResult(
-  ...args: Parameters<typeof withHeldMediaGenerationResult>
-) {
-  const cleanup = vi.spyOn(
-    await import("../../cron/run-continuation-cleanup.js"),
-    "removeCronRunContinuationSessionIfIdle",
-  );
-  try {
-    await withHeldMediaGenerationResult(...args);
-  } finally {
-    try {
-      await Promise.all(cleanup.mock.results.map(({ value }) => value));
-    } finally {
-      cleanup.mockRestore();
-    }
-  }
-}
-
 export function defineMediaGenerationCancellationTests(
   params: ToolContract & {
     setup: (phase: "preparation" | "reference" | "accepted") => {
@@ -107,7 +91,6 @@ export function defineMediaGenerationCancellationTests(
     };
     loadMedia: () => MockInstance<typeof loadWebMedia>;
     references: string[];
-    referenceSignal: "caller" | "composed";
   },
 ) {
   const { kind, tasks } = params;
@@ -163,11 +146,7 @@ export function defineMediaGenerationCancellationTests(
     expect(loadMedia).toHaveBeenCalledOnce();
     const loadOptions = loadMedia.mock.calls[0]?.[1];
     const signal = typeof loadOptions === "object" ? loadOptions.requestInit?.signal : undefined;
-    if (params.referenceSignal === "caller") {
-      expect(signal).toBe(f.controller.signal);
-    } else {
-      expect(signal).toMatchObject({ aborted: true, reason: f.abortReason });
-    }
+    expect(signal).toBe(f.controller.signal);
   });
 
   it(`keeps an accepted detached ${kind} task running after its requester aborts`, async () => {
@@ -214,6 +193,9 @@ export function defineMediaGenerationDuplicateTests(
     });
     await withHeldMediaGenerationResult(generate, tasks, async (complete) => {
       await tool.execute("call-model-only-start", testCase.request);
+      const activeRetry = await tool.execute("call-active-retry", testCase.request);
+      expect(activeRetry.details).toMatchObject({ duplicateGuard: true, active: true });
+      expect(tasks.createOperation).toHaveBeenCalledTimes(1);
       await complete();
       const createdTask = tasks.createOperation.mock.calls[0]?.[0];
       params.listTasks.mockReturnValue([
@@ -244,4 +226,74 @@ export function defineMediaGenerationDuplicateTests(
       }
     });
   });
+}
+
+export function defineMediaGenerationReferenceIdentityTests(
+  params: ToolContract & {
+    primary: string;
+    references: Array<"image" | "video" | "audio">;
+    setupProviders: () => MockInstance | Promise<MockInstance>;
+  },
+) {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  it.each(params.references)(
+    `starts new ${params.kind} work for overwritten %s references but dedupes unchanged active and recent retries`,
+    async (reference) => {
+      const root = tempDirs.make(`${params.kind}-reference-identity-`);
+      const extension = { image: "png", video: "mp4", audio: "wav" }[reference];
+      const file = path.join(root, `reference.${extension}`);
+      const buffers = [1, 2, 3].map((value) => {
+        if (reference === "image") {
+          return encodePngRgba(Buffer.from([value, 0, 0, 255]), 1, 1);
+        }
+        if (reference === "audio") {
+          const bytes = Buffer.from(
+            "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "base64",
+          );
+          bytes.writeInt16LE(value, 44);
+          return bytes;
+        }
+        const bytes = Buffer.from(
+          "0000001c6674797069736f6d0000000069736f6d00000000000000000000000c6672656500000000",
+          "hex",
+        );
+        bytes.writeUInt32BE(value, bytes.length - 4);
+        return bytes;
+      });
+      const generate = await params.setupProviders();
+      const tool = params.createTool({
+        config: mediaConfig(params.kind, params.primary),
+        workspaceDir: root,
+        agentSessionKey,
+        requesterOrigin: params.requesterOrigin,
+      });
+      const request = {
+        prompt: "Use the updated reference",
+        [reference === "audio" ? "audioRef" : reference]: file,
+      };
+      await withHeldMediaGenerationResult(generate, params.tasks, async (complete) => {
+        for (const [index, bytes] of buffers.entries()) {
+          await fs.writeFile(file, bytes);
+          const started = await tool.execute(`start-${index}`, request);
+          expect(started.details).toMatchObject({ status: "started" });
+          expect(started.details).not.toHaveProperty("duplicateGuard");
+          if (index === 1) {
+            await complete(2);
+          }
+          if (index < 2) {
+            const retry = await tool.execute(`retry-${index}`, request);
+            expect(retry.details).toMatchObject({ duplicateGuard: true, active: index === 0 });
+          }
+        }
+        await complete(3);
+        const input = { image: "inputImages", video: "inputVideos", audio: "inputAudios" }[
+          reference
+        ];
+        expect(generate.mock.calls.map(([options]) => options[input]?.[0]?.buffer)).toEqual(
+          buffers,
+        );
+      });
+    },
+  );
 }

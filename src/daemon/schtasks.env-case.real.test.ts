@@ -16,10 +16,7 @@ import {
   encodeWindowsLauncherScript,
   readScheduledTaskCommand as readCommand,
 } from "./schtasks-layout.js";
-import {
-  resolveScheduledTaskOwnedGatewayPids,
-  terminateScheduledTaskGatewayListeners,
-} from "./schtasks-process.js";
+import { terminateScheduledTaskGatewayListeners } from "./schtasks-process.js";
 import { startStartupEntry } from "./schtasks-runtime.js";
 
 type ChildEnvironment = { pid: number; value?: string; control?: string };
@@ -133,6 +130,7 @@ server.listen(port, "127.0.0.1", () => {
           programArguments,
           workingDirectory: dir,
           environment: {
+            OPENCLAW_STATE_DIR: path.join(dir, ".openclaw"),
             OPENCLAW_TEST_LAUNCHER_VALUE: "retained",
             OPENCLAW_TEST_LOG_PATH: "gateway.log output.log",
             NODE_OPTIONS: "",
@@ -140,7 +138,7 @@ server.listen(port, "127.0.0.1", () => {
         }).trimEnd() + ` >> ${redirectTarget} 2>&1\r\n`;
       const originalBytes = encodeCmd(content);
       await fs.writeFile(scriptPath, originalBytes);
-      const env = { OPENCLAW_TASK_SCRIPT: scriptPath };
+      const env = { OPENCLAW_TASK_SCRIPT: scriptPath, HOME: dir, USERPROFILE: dir };
       const launch = (): LaunchedChild => {
         const child = spawn(
           getWindowsCmdExePath(),
@@ -190,22 +188,7 @@ server.listen(port, "127.0.0.1", () => {
       expect(installed?.environment?.OPENCLAW_TEST_LAUNCHER_VALUE).toBe("retained");
       if (normalized) {
         expect(installed?.programArguments).toEqual(programArguments);
-        await expect(resolveScheduledTaskOwnedGatewayPids(env, { port })).resolves.toEqual([
-          observed.pid,
-        ]);
-        await expect(
-          resolveScheduledTaskOwnedGatewayPids(
-            env,
-            { port },
-            {
-              ...expectDefined(installed, "installed launcher"),
-              programArguments: [...programArguments, "--foreign"],
-            },
-          ),
-        ).resolves.toEqual([]);
       } else {
-        // Ambiguous quoting and filename delimiters must not manufacture a
-        // shortened installed command that could authorize another process.
         expect(installed?.programArguments).toEqual([
           ...programArguments,
           "<",
@@ -214,12 +197,13 @@ server.listen(port, "127.0.0.1", () => {
           extraArgument ? redirectTarget : outputPath,
           "2>&1",
         ]);
-        await expect(resolveScheduledTaskOwnedGatewayPids(env, { port })).resolves.toEqual([]);
+        await expect(
+          terminateScheduledTaskGatewayListeners(env, { port, probeHosts: ["127.0.0.1"] }),
+        ).resolves.toEqual([]);
+        expect(() => process.kill(observed.pid, 0)).not.toThrow();
       }
       expect(await fs.readFile(scriptPath)).toEqual(originalBytes);
       if (normalized) {
-        // This live listener has the shortened argv that an unresolved target
-        // must never authorize. Restore the real launcher before owned recovery.
         await fs.writeFile(
           scriptPath,
           encodeCmd(
@@ -285,8 +269,6 @@ it.for([
           child.kill();
         }
       }
-      // Join the owned instances even after an assertion fails. An uncertain
-      // close retains their inputs instead of treating PID disappearance as cleanup.
       await Promise.all(children.map(({ closed }) => closed));
       await fs.rm(dir, { recursive: true });
     });
@@ -324,7 +306,6 @@ fs.renameSync(file + ".tmp", file);
       if (options?.cwd !== dir && options?.env?.OPENCLAW_TASK_SCRIPT !== scriptPath) {
         return;
       }
-      // Observe close at spawn, before Startup discards its child handle.
       observeChild(child, children);
     };
     await withEnvAsync({ OPENCLAW_TEST_FALLBACK_CASE: "inherited" }, async () => {

@@ -7,10 +7,13 @@ const catalog = {
     commands: {
       arguments: "Command arguments",
       menu: "Slash commands",
-      optionCount: "{count} options",
-      clearDescription: "Clear chat history",
-      redirectDescription: "Abort and restart with a new message",
-      steerDescription: "Inject a message into the active run",
+      devicesDescription: "Add an SSH machine to this request",
+      sshMachine: "SSH machine “{name}”",
+      agentsDescription: "List available agents",
+      usageDescription: "Show token and context usage for this session",
+      clearDescription: "Clear this conversation",
+      redirectDescription: "Restart the agent’s reply with a new message",
+      steerDescription: "Guide the agent’s current reply",
       exportDescription: "Download this conversation as Markdown",
       categories: {
         session: "Session",

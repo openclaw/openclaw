@@ -44,7 +44,6 @@ export function holdRequesterWakeResponses(
         ? gates.get(sourceSessionKey)
         : undefined;
     if (gate) {
-      // Delay the transport response only after the actual controller turn has completed.
       await gate;
       if (emptyReply()) {
         return { result: { payloads: [] } };
@@ -66,6 +65,10 @@ export function createGatewayContext() {
         timeoutMs: options?.timeoutMs,
         signal: options?.signal,
         assertDispatchCurrent: options?.assertCurrent,
+        onDispatch: options?.onDispatch,
+        ...(options?.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: options.expectedSessionMutationTarget }
+          : {}),
       }),
     sendNotice: async () => {
       throw new Error("Unexpected lifecycle notice");
@@ -154,7 +157,7 @@ export function createRequesterWakeSessionFixture(params: {
         requesterTurnRunId,
         requesterAgentIdOverride: "main",
         config: {
-          agents: { entries: { main: {} } },
+          agents: { defaults: { model: "openai/gpt-6-astra" }, entries: { main: {} } },
           session: { mainKey: "main", scope: "per-sender" },
         },
         callGateway: vi.fn(async () => ({

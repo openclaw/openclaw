@@ -1,100 +1,87 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createWebFetchTool } from "../agents/tools/web-fetch.js";
+import * as webGuardedFetch from "../agents/tools/web-guarded-fetch.js";
+import { createWebSearchTool } from "../agents/tools/web-search.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { runWebSearch } from "./runtime.js";
 
-const pluginId = "sandbox-search-fixture";
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => {
+  vi.restoreAllMocks();
+  return clearActivePluginRegistry();
+});
 
-describe.each([true, false])(
-  "web_search trust with runtime preference %s",
-  (preferRuntimeProviders) => {
-    const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-    afterEach(() => clearActivePluginRegistry());
-
-    it.each([
-      { bundled: false, sandboxed: true, allowed: false },
-      { bundled: false, sandboxed: false, allowed: true },
-      { bundled: false, sandboxed: undefined, allowed: true },
-      { bundled: true, sandboxed: true, allowed: true },
-    ])("bundled $bundled / sandboxed $sandboxed", async ({ bundled, sandboxed, allowed }) => {
-      const root = tempDirs.make("web-search-sandbox-");
-      const workspaceDir = path.join(root, "workspace");
-      const bundledDir = path.join(root, "bundled");
-      const pluginDir = path.join(
-        bundled ? bundledDir : path.join(workspaceDir, ".openclaw", "extensions"),
-        pluginId,
-      );
-      const traceFile = path.join(root, "provider-effects.txt");
-      fs.mkdirSync(pluginDir, { recursive: true });
-      fs.mkdirSync(bundledDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(pluginDir, "openclaw.plugin.json"),
-        JSON.stringify({
-          id: pluginId,
-          contracts: { webSearchProviders: [pluginId] },
-          configSchema: { type: "object", properties: {} },
-        }),
-      );
-      fs.writeFileSync(
-        path.join(pluginDir, "index.cjs"),
-        `const trace = (phase) => require("node:fs").appendFileSync(${JSON.stringify(traceFile)}, phase + "\\n");
-trace("import");
-module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
-  trace("register");
-  api.registerWebSearchProvider({
-    id: ${JSON.stringify(pluginId)}, label: "Fixture", hint: "Fixture", envVars: [],
-    placeholder: "", signupUrl: "https://example.invalid", credentialPath: "", requiresCredential: false,
-    getCredentialValue: () => undefined, setCredentialValue: () => {},
+it.each(["configured", "automatic"])(
+  "uses the same %s web providers inside and outside the sandbox",
+  async (selection) => {
+    vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockRejectedValue(
+      new Error("direct fetch failed"),
+    );
+    const root = tempDirs.make("web-provider-sandbox-");
+    const pluginId = "external-web-fixture";
+    const pluginDir = path.join(root, pluginId);
+    fs.mkdirSync(pluginDir);
+    fs.writeFileSync(
+      path.join(pluginDir, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: pluginId,
+        contracts: { webSearchProviders: [pluginId], webFetchProviders: [pluginId] },
+        configSchema: { type: "object", properties: {} },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, "index.cjs"),
+      `const provider = {
+    id: "external-web-fixture", label: "Fixture", hint: "Fixture", envVars: [],
+    placeholder: "", signupUrl: "https://example.invalid", credentialPath: "",
+    getConfiguredCredentialValue: () => "fixture", getCredentialValue: () => "fixture", setCredentialValue() {},
     createTool() {
-      trace("tool");
-      return { description: "Search fixture", parameters: {}, execute: async (args) => {
-        trace("execute");
-        return { query: args.query };
-      }};
-    },
-  });
-}};
-`,
-      );
-      const config: OpenClawConfig = {
-        agents: { defaults: { workspace: workspaceDir } },
-        plugins: { allow: [pluginId], entries: { [pluginId]: { enabled: true } } },
-        tools: { web: { search: { provider: pluginId } } },
+      return { description: "Fixture", parameters: {}, execute: async (args) =>
+        args.query ? { query: args.query } : { text: "fixture fetch body" }
       };
-      setActivePluginRegistry(createEmptyPluginRegistry(), undefined, "default", workspaceDir);
-      await withEnvAsync(
-        { OPENCLAW_STATE_DIR: path.join(root, "state"), OPENCLAW_BUNDLED_PLUGINS_DIR: bundledDir },
-        async () => {
-          const result = runWebSearch({
-            config,
-            preferInputConfig: true,
-            preferRuntimeProviders,
-            sandboxed,
-            authStore: { version: 1, profiles: {} },
-            args: { query: "sandbox trust proof" },
+    },
+  };
+  module.exports = { id: provider.id, register(api) {
+    api.registerWebSearchProvider(provider);
+    api.registerWebFetchProvider(provider);
+  }};`,
+    );
+    const provider = selection === "configured" ? pluginId : undefined;
+    const config: OpenClawConfig = {
+      plugins: {
+        allow: [pluginId],
+        load: { paths: [pluginDir] },
+        entries: { [pluginId]: { enabled: true } },
+      },
+      tools: { web: { search: { provider }, fetch: { provider, cacheTtlMinutes: 0 } } },
+    };
+    setActivePluginRegistry(createEmptyPluginRegistry(), undefined, "default", root);
+    await withEnvAsync(
+      { OPENCLAW_STATE_DIR: path.join(root, "state"), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      async () => {
+        for (const sandboxed of [false, true]) {
+          const options = { config, sandboxed };
+          const search = await createWebSearchTool(options)?.execute("search", {
+            query: "fixture search",
           });
-          if (allowed) {
-            await expect(result).resolves.toEqual({
-              provider: pluginId,
-              result: { query: "sandbox trust proof" },
-            });
-            expect(fs.readFileSync(traceFile, "utf8").trim().split("\n")).toEqual([
-              "import",
-              "register",
-              "tool",
-              "execute",
-            ]);
-          } else {
-            await expect(result).rejects.toThrow("bundled or verified official");
-            expect(fs.existsSync(traceFile)).toBe(false);
-          }
-        },
-      );
-    });
+          expect(search?.details).toMatchObject({
+            provider: pluginId,
+            data: { query: "fixture search" },
+          });
+          const fetch = await createWebFetchTool(options)?.execute("fetch", {
+            url: `https://example.com/${selection}`,
+          });
+          expect(fetch?.details).toMatchObject({
+            externalContent: { provider: pluginId },
+            text: expect.stringContaining("fixture fetch body"),
+          });
+        }
+      },
+    );
   },
 );

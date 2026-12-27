@@ -1,8 +1,3 @@
-/**
- * Shared provider-auth runtime types and errors. Provider calls use these
- * helpers to fail with actionable auth provenance while keeping secret
- * normalization local.
- */
 import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderSyntheticAuthResult } from "../plugins/provider-external-auth.types.js";
@@ -14,12 +9,15 @@ const AWS_ACCESS_KEY_ENV = "AWS_ACCESS_KEY_ID";
 const AWS_SECRET_KEY_ENV = "AWS_SECRET_ACCESS_KEY";
 const AWS_PROFILE_ENV = "AWS_PROFILE";
 
+export const OAUTH_ACCESS_HASH = Symbol.for("openclaw.oauthAccessHash");
+
 export type ResolvedProviderAuth = {
   apiKey?: string;
   profileId?: string;
+  accountId?: string;
+  [OAUTH_ACCESS_HASH]?: string;
   source: string;
   mode: "api-key" | "oauth" | "token" | "aws-sdk";
-  /** Provider-owned OAuth grant family; distinct from credential renewal mode. */
   authFlow?: string;
   nativeAuth?: ProviderSyntheticAuthResult["nativeAuth"];
 };
@@ -31,8 +29,6 @@ export function resolveDirectProviderCredentialMode(params: {
 }): ResolvedProviderAuth["mode"] {
   const configuredMode = resolveMergedModelProviderEntry(params.cfg, params.provider)
     ?.providerConfig.auth;
-  // apiKey is the generic credential slot; an authored subscription mode owns
-  // the route for literal, SecretRef, and environment-backed material alike.
   return configuredMode === "oauth" || configuredMode === "token"
     ? configuredMode
     : params.inferredMode;
@@ -40,8 +36,6 @@ export function resolveDirectProviderCredentialMode(params: {
 
 type ProviderAuthErrorCode = "missing-api-key" | "missing-provider-auth";
 
-// Native plugin chunks can load a second constructor. Only these constructors
-// brand instances; retain the original error rather than trusting its shape.
 const authErrorInstances = resolveGlobalSingleton(
   Symbol.for("openclaw.providerAuthErrorInstances"),
   () => ({ provider: new WeakSet<object>(), missing: new WeakSet<object>() }),
@@ -56,9 +50,9 @@ export class ProviderAuthError extends Error {
     code: ProviderAuthErrorCode,
     provider: string,
     message: string,
-    options?: { providerGuidance?: boolean },
+    options?: { providerGuidance?: boolean; cause?: unknown },
   ) {
-    super(message);
+    super(message, { cause: options?.cause });
     this.name = "ProviderAuthError";
     this.code = code;
     this.provider = provider;
@@ -67,7 +61,6 @@ export class ProviderAuthError extends Error {
   }
 }
 
-/** Native login is availability evidence, never an HTTP credential. */
 export function assertProviderAuthSupportsHttp(
   auth: { nativeAuth?: ProviderSyntheticAuthResult["nativeAuth"] },
   provider: string,

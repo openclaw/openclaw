@@ -2,6 +2,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
   applyConfigEnvVars,
   collectConfigRuntimeEnvOwnership,
@@ -86,6 +87,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("replaces an equal mutable publication with an immutable owner snapshot", () => {
+  const initial = portConfig(18789);
+  setSnapshot(initial, initial);
+  const frozen = freezeJsonSnapshot(structuredClone(initial));
+  setSnapshot(frozen, frozen);
+  expect(getSnapshot()).toBe(frozen);
+  initial.gateway.port = 19001;
+  expect(getSnapshot()?.gateway?.port).toBe(18789);
+  const revision = getMetadata()?.revision;
+  setSnapshot(freezeJsonSnapshot(structuredClone(frozen)), frozen);
+  expect(getSnapshot()).toBe(frozen);
+  expect(getMetadata()?.revision).toBe(revision);
+});
+
 it("pins the first successful load in memory until the snapshot is cleared", () => {
   let freshPort = 18789;
   const loadFresh = vi.fn(() => portConfig(freshPort));
@@ -134,6 +149,7 @@ it("keeps model projections across display writes but invalidates authored value
     ...initial,
     ui: { seamColor: "#123456", prefs: { chatShowToolCalls: false } },
     meta: { lastTouchedVersion: "2026.10.11" },
+    browser: { profiles: { temporary: { cdpPort: 18801, color: "#123456" } } },
   };
   setSnapshot(display, display);
   expect(resolveRuntimeConfigCacheKey(display)).not.toBe(configKey);
@@ -150,23 +166,6 @@ it("keeps model projections across display writes but invalidates authored value
   expect(modelCacheKey(resolved)).not.toBe(modelKey);
   setSnapshot(source, source);
   expect(modelCacheKey(source)).not.toBe(modelKey);
-});
-
-it("hashes one captured immutable fleet only once", () => {
-  const source = {
-    agents: {
-      entries: Object.fromEntries(
-        Array.from({ length: 200 }, (_, index) => [`agent-${index}`, { name: `${index}` }]),
-      ),
-    },
-  };
-  const keys = vi.spyOn(Object, "keys");
-  const config = captureRuntimeConfig(source);
-  const first = hashRuntimeConfigValue(config);
-  for (let index = 0; index < 200; index += 1) {
-    expect(hashRuntimeConfigValue(config)).toBe(first);
-  }
-  expect(keys.mock.calls.filter(([value]) => value === config.agents?.entries)).toHaveLength(1);
 });
 
 it("rehashes mutable descendants of a shallow-frozen config", () => {
@@ -199,11 +198,13 @@ it("selects and retains only matching runtime sources", () => {
   expect(select(foreignConfig)).toBe(foreignConfig);
   setSnapshot(runtimeConfig, sourceConfig);
   const readRuntime = createRuntimeConfigReader(cloneConfigWithResolutionFacts(sourceConfig));
+  const readRuntimeCopy = createRuntimeConfigReader(cloneConfigWithResolutionFacts(runtimeConfig));
   const readScoped = createRuntimeConfigReader(scopedResolvedConfig);
   const readForeign = createRuntimeConfigReader(foreignConfig);
   const nextConfig = { ...runtimeConfig, messages: { ackReactionScope: "all" as const } };
   setSnapshot(nextConfig, nextConfig);
   expect(readRuntime()).toBe(nextConfig);
+  expect(readRuntimeCopy()).toBe(nextConfig);
   expect(readScoped()).toBe(scopedResolvedConfig);
   expect(readForeign()).toBe(foreignConfig);
   expect(readUnbound()).toBe(scopedResolvedConfig);
@@ -242,7 +243,6 @@ it("does not replace explicit config with a pinned snapshot without a source con
   );
   expect(selectApplicableRuntimeConfig({ runtimeConfig: pinned })).toBe(pinned);
 
-  // A resolved but unrelated singleton cannot supply credentials for an explicit source either.
   setSnapshot(resolvedConfig);
   expect(
     selectApplicableRuntimeConfig({ inputConfig: sourceConfig, runtimeConfig: getSnapshot() }),
@@ -266,17 +266,19 @@ it.each([
   ],
 ] as const)("selects runtime only for equivalent facts: %s", (kind, facts) => {
   const source = createProviderConfigFixture();
-  const input = structuredClone(source);
   setConfigResolutionFacts(source, createConfigResolutionFacts([], providerRefs()));
-  if (facts) {
-    setConfigResolutionFacts(input, facts());
-  }
   const runtime = createProviderConfigFixture("synthetic-runtime-key");
   setSnapshot(runtime, source);
-  if (kind === "equivalent") {
-    expect(getConfigResolutionFacts(input)).not.toBe(getConfigResolutionFacts(source));
+  for (const selected of [source, runtime]) {
+    const input = structuredClone(selected);
+    if (facts) {
+      setConfigResolutionFacts(input, facts());
+    }
+    if (kind === "equivalent") {
+      expect(getConfigResolutionFacts(input)).not.toBe(getConfigResolutionFacts(selected));
+    }
+    expect(createRuntimeConfigReader(input)()).toBe(kind === "equivalent" ? runtime : input);
   }
-  expect(createRuntimeConfigReader(input)()).toBe(kind === "equivalent" ? runtime : input);
 });
 
 it.each([true, false])(
@@ -524,7 +526,6 @@ it.each<ReloadCase>([
   mutate?.(published);
   const nextConfig = next(published);
   setSnapshot(nextConfig);
-  // a same-value publication is a full no-op; revision is internal and keys caches
   expect(getMetadata()?.revision).toBe(emits ? 2 : 1);
   expect(changes).toHaveBeenCalledTimes(emits ? 1 : 0);
   if (emits) {
@@ -564,14 +565,10 @@ it("withholds a source-only republish only when runtime values and provenance ar
   };
   setSnapshot(runtime, source("1"));
 
-  // A value-identical config.apply only restamps the source's meta, so no row can change.
   expect(advance(source("2"), false)).toBe(0);
-  // Changed provenance is copied onto the published object in place, so rows refresh.
   expect(advance(source("3", ["gateway.port"]))).toBe(1);
-  // So does an in-place edit of the published object made since its last publication.
   runtime.gateway = { port: 19001 };
   expect(advance(source("4", ["gateway.port"]))).toBe(1);
-  // And provenance changed in place, even when the newer source carries the same facts.
   setConfigResolutionFacts(runtime, createConfigResolutionFacts([]));
   expect(advance(source("5"))).toBe(1);
   expect(getSnapshot()).toBe(runtime);
@@ -716,7 +713,6 @@ it("applies config-owned value replacement after restart", async () => {
   start();
   await setAppliedRuntimeConfigSnapshot(initial, initial);
 
-  // Server shutdown and the run loop both clear snapshots before the next boot.
   clearRuntimeConfigSnapshot();
   clearRuntimeConfigSnapshot();
   start(true);

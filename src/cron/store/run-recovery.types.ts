@@ -6,7 +6,8 @@ export type CronRunRecoveryInput = {
   storeKey: string;
   nowMs: number;
   cronConfig?: CronConfig;
-  failureRepairTimeoutMs?: number;
+  defaultAgentId?: string;
+  liveReceiptIds?: string[];
 };
 
 export type CronRunRecoveryOutcome = {

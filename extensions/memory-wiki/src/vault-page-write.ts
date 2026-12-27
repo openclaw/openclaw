@@ -8,8 +8,6 @@ import { decodeWikiPageUtf8, parseWikiMarkdown } from "./markdown.js";
 
 type VaultRoot = Awaited<ReturnType<typeof fsRoot>>;
 
-// Atomic replacement can invalidate fs-safe's opened-file identity check.
-// Retry only that race; symlink and path-alias failures remain fatal.
 const isConcurrentRewriteRace = (error: unknown): boolean =>
   error instanceof FsSafeError && error.code === "path-mismatch";
 
@@ -37,7 +35,6 @@ export async function readExistingWikiPage(
   try {
     return await read();
   } catch {
-    // Retry before classifying absence so a transient read cannot erase Notes.
     try {
       return await read();
     } catch (error) {
@@ -78,8 +75,6 @@ export async function writeManagedMarkdownFile(params: {
     () => `# ${params.title}\n`,
   );
   params.signal?.throwIfAborted();
-  // Generated indexes bypass page discovery. Parse existing content here so
-  // managed-block updates cannot rewrite malformed frontmatter.
   parseWikiMarkdown(original);
   const updated = replaceManagedMarkdownBlock({
     original,

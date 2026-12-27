@@ -25,7 +25,6 @@ const handshakeTimeout = WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
 const testTimeout = 4 * handshakeTimeout;
 const rollbackOptions = { durable: true, destinationHardlinks: "reject" as const };
 
-// The child owns an actual Windows handle that permits reads/writes, but not rename/delete.
 const holderScript = `
 $ErrorActionPreference = 'Stop'
 $handle = [IO.File]::Open($env:CONFIG_HOLDER_TARGET, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -66,7 +65,6 @@ async function withNativeSharingViolation<T>(
   lines.once("line", (line) => ready.resolve(Number.parseInt(line, 10)));
   child.stderr.on("data", output.append);
   child.once("error", ready.reject);
-  // Capture close before synchronous publication blocks JS callbacks.
   const completion = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
     (resolve) => {
       child.once("close", (code, closeSignal) => resolve({ code, signal: closeSignal }));
@@ -98,7 +96,6 @@ async function withNativeSharingViolation<T>(
           });
           nativeFailures++;
           fs.writeFileSync(release, "release");
-          // Synchronous publish must wait for the persisted close, not a JS callback.
           const deadline = Date.now() + handshakeTimeout;
           const sleep = new Int32Array(new SharedArrayBuffer(4));
           while (!fs.existsSync(closed)) {
@@ -214,7 +211,6 @@ describe.runIf(process.platform === "win32")("native Windows config fallback eff
           open() {
             if (fault === "parent-directory") {
               observed = identity(f.target);
-              // Windows denies this move while the stage/destination is open.
               fs.renameSync(f.dir, movedParent);
             } else if (fault === "same-byte-file") {
               const raw = fs.readFileSync(f.target, "utf8");

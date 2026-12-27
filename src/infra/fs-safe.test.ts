@@ -1,4 +1,3 @@
-// Tests safe filesystem wrappers and protected file-handle behavior.
 import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -55,7 +54,7 @@ async function aliasRoot() {
 
 async function runSymlinkWriteRace(
   runWrite: (root: Awaited<ReturnType<typeof openRoot>>, relativePath: string) => Promise<void>,
-  seedInsideTarget = true,
+  seedInsideTarget: boolean,
 ): Promise<void> {
   const { root, slot, outside, outsideTarget } = await setupSymlinkWriteRaceFixture({
     seedInsideTarget,
@@ -132,8 +131,9 @@ describe("fs-safe", () => {
 
   it("rejects directories", async () => {
     const dir = await tempDirs.make("openclaw-fs-safe-");
-    await expectRejectCode(readLocalFileSafely({ filePath: dir }), "not-file");
-    const err = await readLocalFileSafely({ filePath: dir }).catch((e: unknown) => e);
+    const read = readLocalFileSafely({ filePath: dir });
+    await expectRejectCode(read, "not-file");
+    const err = await read.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(FsSafeError);
     expect((err as FsSafeError).message).not.toMatch(/EISDIR/i);
   });
@@ -249,9 +249,10 @@ describe("fs-safe", () => {
     await fs.mkdir(path.join(root, "memory"), { recursive: true });
 
     const rootFs = await openRoot(root);
-    await expectRejectCode(rootFs.open("memory"), /invalid-path|not-file/);
+    const open = rootFs.open("memory");
+    await expectRejectCode(open, /invalid-path|not-file/);
 
-    const err = await rootFs.open("memory").catch((e: unknown) => e);
+    const err = await open.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(FsSafeError);
     expect((err as FsSafeError).message).not.toMatch(/EISDIR/i);
   });
@@ -466,7 +467,7 @@ describe("fs-safe", () => {
       });
 
       await withRealpathSymlinkRebindRace({
-        realpathApi: "native-sync",
+        realpathApi: operation === "mkdir" ? "async" : "native-sync",
         shouldFlip: (realpathInput) => realpathInput.endsWith(path.join("slot")),
         symlinkPath: slot,
         symlinkTarget: outside,
@@ -493,8 +494,9 @@ describe("fs-safe", () => {
     const dir = await tempDirs.make("openclaw-fs-safe-");
     const missing = path.join(dir, "missing.txt");
 
-    await expect(readLocalFileSafely({ filePath: missing })).rejects.toBeInstanceOf(FsSafeError);
-    await expectRejectCode(readLocalFileSafely({ filePath: missing }), "not-found");
+    const read = readLocalFileSafely({ filePath: missing });
+    await expect(read).rejects.toBeInstanceOf(FsSafeError);
+    await expectRejectCode(read, "not-found");
   });
 });
 

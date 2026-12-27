@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: google-gemini-3-7-flash
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/88f780305ece8ddd407decca77bbf6b55440e8b3/src/auto-reply/thinking.ts
+      revision: 88f780305ece8ddd407decca77bbf6b55440e8b3
+extends: openclaw/base
+appliesTo:
+  providers: [google]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: medium

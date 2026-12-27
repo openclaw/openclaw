@@ -54,13 +54,12 @@ suite.define(() => {
       await expect
         .poll(() => page.locator('[data-chat-talk-capability="realtime"]').count())
         .toBe(0);
-      // The oversized response completes without navigation; don't wait for one.
       await page
-        .getByRole("button", { name: "Start voice input" })
+        .getByRole("button", { name: "Tap to talk" })
         .click({ noWaitAfter: scenario.status === 200 });
       await waitForWebRtcSdpFetch(page);
 
-      const alert = page.locator('.agent-chat__talk-status[role="alert"]');
+      const alert = page.locator('.agent-chat__composer-alert[role="alert"]');
       await expect.poll(() => alert.textContent()).toContain(scenario.message);
       await captureWebRtcSdpAlertProof(suite, page, scenario.screenshot);
       await expect

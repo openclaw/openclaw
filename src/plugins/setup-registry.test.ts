@@ -3,13 +3,12 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginSetupRegistry } from "./setup-registry.test-support.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   getRegistryJitiMocks,
   resetRegistryJitiMocks,
 } from "./test-helpers/registry-jiti-mocks.js";
 
-// Registry tests script exports at module binding; real setup ownership stays active.
 vi.mock("./plugin-instance-module-loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./plugin-instance-module-loader.js")>();
   const { getCachedPluginModuleLoader } = await import("./plugin-module-loader-cache.js");
@@ -29,7 +28,9 @@ vi.mock("./plugin-instance-module-loader.js", async (importOriginal) => {
   };
 });
 
-const tempDirs: string[] = [];
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-setup-registry", () => {
+  clearPluginSetupRegistryCache();
+});
 const mocks = getRegistryJitiMocks();
 
 type SetupRegistryApi = import("./types.js").OpenClawPluginApi;
@@ -40,10 +41,6 @@ let resolveRegistry: typeof import("./setup-registry.js").resolvePluginSetupRegi
 let resolveProvider: typeof import("./setup-registry.js").resolvePluginSetupProviderCore;
 let resolveBackend: typeof import("./setup-registry.js").resolvePluginSetupCliBackend;
 let runMigrations: typeof import("./setup-registry.js").runPluginSetupConfigMigrations;
-
-function makeTempDir(): string {
-  return makeTrackedTempDir("openclaw-setup-registry", tempDirs);
-}
 
 function fixture(fields: Pick<ManifestRecord, "id"> & Partial<ManifestRecord>) {
   const rootDir = fields.rootDir ?? makeTempDir();
@@ -84,14 +81,8 @@ function contributions(api: SetupRegistryApi, label: string) {
   api.registerAutoEnableProbe(() => label);
 }
 
-afterEach(() => {
-  clearPluginSetupRegistryCache();
-  cleanupTrackedTempDirs(tempDirs);
-});
-
 beforeAll(async () => {
   resetRegistryJitiMocks();
-  // A non-isolated sibling may have cached this owner before these hoisted mocks.
   vi.resetModules();
   ({
     resolvePluginSetupRegistry: resolveRegistry,
@@ -202,7 +193,6 @@ describe("setup registry", () => {
   it("does not load setup-api modules from the current working directory", () => {
     const rootDir = makeTempDir();
     const workspace = makeTempDir();
-    // Match the old fallback's basename, so the shadow would actually be executable.
     const shadow = path.join(workspace, "extensions", path.basename(rootDir));
     fs.mkdirSync(shadow, { recursive: true });
     fs.writeFileSync(
@@ -377,7 +367,7 @@ describe("setup registry", () => {
     },
   );
 
-  it.each([false, true])("isolates registered migration candidates (throws=%s)", (throws) => {
+  it.each([false, true])("isolates registered migration candidates (throws=%s)", async (throws) => {
     setupPlugin({ id: "fixture" });
     registration((api) => {
       api.registerConfigMigration((config) => ({
@@ -397,7 +387,7 @@ describe("setup registry", () => {
       }));
     });
     const config = { plugins: { entries: { fixture: {} } } };
-    const result = runMigrations({ config, env: {} });
+    const result = await runMigrations({ config, env: {} });
 
     expect(result.config.gateway).toEqual({ port: 18789, bind: "loopback" });
     expect(result.changes).toEqual(["first", "last"]);

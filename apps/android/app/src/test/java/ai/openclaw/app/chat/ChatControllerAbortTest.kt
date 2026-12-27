@@ -1,8 +1,8 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
-import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -80,7 +80,7 @@ class ChatControllerAbortTest {
         fixture.abortResponse = { params ->
           // Explicit-owner Gateways resolve a bare key before looking up its run.
           if (params["agentId"]?.jsonPrimitive?.content != "research") {
-            throw GatewayRequestRejected(GatewaySession.ErrorShape("INVALID_REQUEST", "Session has no explicit owner"))
+            throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Session has no explicit owner"))
           }
           stopped += params.getValue("runId").jsonPrimitive.content
           """{"ok":true,"aborted":true}"""
@@ -90,6 +90,69 @@ class ChatControllerAbortTest {
         assertEquals(key, setOf("run-first", "run-second"), stopped)
         assertNull(fixture.controller.errorText.value)
       }
+    }
+
+  @Test
+  fun stopTargetsAdvertisedActivityWithoutAdoptingRemoteRuns() =
+    runTest {
+      for (runId in listOf("run-remote", null)) {
+        val fixture = Fixture(this)
+        fixture.controller.switchSession("thread-1", "research")
+        runCurrent()
+        val advertisedIds = runId?.let { "\"$it\"" }.orEmpty()
+        fixture.controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"patch","session":{"key":"thread-1","agentId":"research","hasActiveRun":true,"activeRunIds":[$advertisedIds]}}""",
+        )
+        assertEquals(1, fixture.controller.selectedActiveRunPresentation.value.count)
+        assertEquals(0, fixture.controller.pendingRunCount.value)
+        fixture.controller.abort()
+        runCurrent()
+        val call = fixture.aborts.single()
+        assertEquals("gateway-test", call.gatewayId)
+        assertEquals("research", call.params["agentId"]?.jsonPrimitive?.content)
+        assertEquals("thread-1", call.params["sessionKey"]?.jsonPrimitive?.content)
+        assertEquals(runId, call.params["runId"]?.jsonPrimitive?.content)
+        assertEquals(0, fixture.controller.pendingRunCount.value)
+      }
+    }
+
+  @Test
+  fun stopUsesTheAdvertisedRunIdForAQueuedSwarmWorker() =
+    runTest {
+      val fixture = Fixture(this)
+      val key = "agent:research:subagent:collector"
+      var localStopsBeforeCollector = emptySet<String>()
+      fixture.gateway.respond("sessions.abort") {
+        localStopsBeforeCollector =
+          fixture.aborts
+            .map {
+              it.params
+                .getValue("runId")
+                .jsonPrimitive.content
+            }.toSet()
+        """{"ok":true,"status":"aborted","abortedRunId":"collector"}"""
+      }
+      fixture.start(this, key)
+      for ((state, id) in listOf("active" to "collector", "historical" to "follow-up")) {
+        fixture.controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"session":{"key":"$key","agentId":"research","swarmGroupId":"batch","subagentRunState":"$state","status":"queued","activeRunIds":["$id"]}}""",
+        )
+        fixture.controller.abort()
+        runCurrent()
+      }
+      assertEquals(setOf("run-first", "run-second"), localStopsBeforeCollector)
+      assertEquals(
+        "follow-up",
+        fixture.aborts
+          .last()
+          .params
+          .getValue("runId")
+          .jsonPrimitive.content,
+      )
+      val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
+      assertEquals(json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"collector"}"""), stop.paramsJson?.let(json::parseToJsonElement))
     }
 
   @Test
@@ -129,7 +192,7 @@ class ChatControllerAbortTest {
     }
 
   @Test
-  fun rejectedStopIsVisibleAndDoesNotDiscardRunsOrSkipRemainingRequests() = assertStopFailure(GatewayRequestRejected(GatewaySession.ErrorShape("INVALID_REQUEST", "unauthorized")))
+  fun rejectedStopIsVisibleAndDoesNotDiscardRunsOrSkipRemainingRequests() = assertStopFailure(GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "unauthorized")))
 
   @Test
   fun unknownStopOutcomeIsVisibleAndDoesNotDiscardRunsOrSkipRemainingRequests() = assertStopFailure(GatewayRequestOutcomeUnknown("Gateway disconnected before response"))

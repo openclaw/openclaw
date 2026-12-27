@@ -146,10 +146,8 @@ it.each(["private", "directory-alias", "large-file-id"] as const)(
     const umask = process.umask();
     try {
       if (mode === "private") {
-        // Windows privacy comes from the DACL; owner-write must survive the umask.
         process.umask(process.platform === "win32" ? 0o077 : 0o777);
       } else if (mode === "directory-alias") {
-        // Model Windows short-alias spelling without replacing the directory identity.
         const nativeRealpath = fs.realpathSync.native;
         vi.spyOn(fs.realpathSync, "native").mockImplementation((...args) => {
           const result = nativeRealpath(...args);
@@ -302,22 +300,18 @@ it.skipIf(process.platform !== "win32")(
           register({ tsconfig: ${JSON.stringify(path.resolve("tsconfig.json"))} });
           const { createManagedHandoffLeaseDatabase } = await import(${JSON.stringify(databaseModule)});
           const target = ${JSON.stringify(databasePath)};
-          const method = workerData.first ? "linkSync" : "openSync";
+          const method = workerData.first ? "linkSync" : "lstatSync";
           const original = fs[method];
           fs[method] = (file, ...args) => {
-            try {
-              const result = original(file, ...args);
-              if (workerData.first && args[0] === target) {
-                parentPort.postMessage("published");
-                Atomics.wait(new Int32Array(workerData.gate), 0, 0);
-              }
-              return result;
-            } catch (error) {
-              if (!workerData.first && file === target + ".lock" && error.code === "EEXIST") {
-                parentPort.postMessage("contended");
-              }
-              throw error;
+            const result = original(file, ...args);
+            if (workerData.first && args[0] === target) {
+              parentPort.postMessage("published");
+              Atomics.wait(new Int32Array(workerData.gate), 0, 0);
+            } else if (!workerData.first && file === target + ".lock" && result.isFile()) {
+              // Observe the holder independently of fs-safe's publication primitive.
+              parentPort.postMessage("contended");
             }
+            return result;
           };
           const owner = workerData.first ? "first" : "second";
           createManagedHandoffLeaseDatabase(target)(true, db =>
@@ -437,7 +431,6 @@ it.each(["9.4 identity-less", "9.6 numeric", "9.6 bridge", "9.7 exact"] as const
     const spawner = store.read(spawnerKey);
     assert(spawner.kind === "current");
 
-    // Model NTFS metadata only; the grant, live rows and candidate admission are real.
     const initialInode = identityLess ? 9007199254740992n : 168040561096346671n;
     let parentInode = initialInode;
     let readError: Error | undefined;
@@ -456,7 +449,6 @@ it.each(["9.4 identity-less", "9.6 numeric", "9.6 bridge", "9.7 exact"] as const
         return stat;
       });
     }
-    // Published v2026.9.6 used numeric lstatSync for both transported identities.
     const numericIdentity = (pathname: string) => {
       const stat = fs.lstatSync(pathname);
       return `${stat.dev}:${stat.ino}`;
@@ -499,7 +491,6 @@ it.each(["9.4 identity-less", "9.6 numeric", "9.6 bridge", "9.7 exact"] as const
     expect(admitted.databaseIdentity.parentIdentity).toMatch(new RegExp(`^\\d+:${initialInode}$`));
     const descendantGrant = makeGrant(admitted.child, admitted.databaseIdentity);
     const resolveDescendant = async () => {
-      // Model the next receiver's parent PID without booting another source runtime.
       const descriptor = Object.getOwnPropertyDescriptor(process, "ppid");
       assert(descriptor);
       Object.defineProperty(process, "ppid", { value: admitted.child.executor.pid });

@@ -8,6 +8,7 @@ import { setSlackRuntime } from "../runtime.js";
 import type { SlackMonitorContext } from "./context.js";
 import { authorizeSlackDirectMessage } from "./dm-auth.js";
 import { slackIngressIdentity } from "./ingress-identity.js";
+import { createMonitorTestContext } from "./monitor-context.test-support.js";
 
 const upsertChannelPairingRequestMock = vi.hoisted(() => vi.fn());
 
@@ -38,6 +39,7 @@ vi.mock("openclaw/plugin-sdk/channel-ingress-runtime", async (importOriginal) =>
 
 function makeAuthorizeCtx(
   params: {
+    cfg?: SlackMonitorContext["cfg"];
     allowFrom?: string[];
     allowNameMatching?: boolean;
     channelsConfig?: Record<string, { users?: string[] }>;
@@ -51,6 +53,7 @@ function makeAuthorizeCtx(
   } = {},
 ) {
   return {
+    cfg: {},
     allowFrom: [],
     accountId: "main",
     dmPolicy: "open",
@@ -283,6 +286,112 @@ describe("authorizeSlackSystemEventSender", () => {
     await expect(authorizeSystemEvent(ctx, request)).resolves.toEqual(expected);
   });
 
+  it("rejects a C-prefixed conversation whose type lookup returned no type", async () => {
+    const result = await authorizeSystemEvent(
+      { ...owner, resolveChannelName: async () => ({}) },
+      { senderId: "U_ATTACKER", channelId: "C0MPDM42" },
+    );
+
+    expect(result).toEqual({
+      allowed: false,
+      reason: "ambiguous-channel-type",
+      channelType: "channel",
+      channelName: undefined,
+    });
+  });
+
+  const named = { "#ops": {} };
+  const unavailable = "channel-metadata-unavailable";
+  const denied = "channel-not-allowed";
+  it.each([
+    ["a name entry could admit the room", { channelsConfig: named }, {}, unavailable],
+    [
+      "a name entry overrides a disabled wildcard",
+      { channelsConfig: { "*": { enabled: false }, "#ops": { enabled: true } } },
+      {},
+      unavailable,
+    ],
+    ["the room has another name", { channelsConfig: named }, { name: "random" }, denied],
+    ["only IDs are listed", { channelsConfig: { C0OTHER: {} } }, {}, denied],
+    [
+      "the room's ID is disabled",
+      { channelsConfig: { ...named, C0ROOM: { enabled: false } } },
+      {},
+      denied,
+    ],
+    [
+      "every name entry is disabled",
+      { channelsConfig: { C0OTHER: {}, "#ops": { enabled: false } } },
+      {},
+      denied,
+    ],
+    [
+      "name entries inherit a disabled wildcard",
+      { channelsConfig: { ...named, "*": { enabled: false } } },
+      {},
+      denied,
+    ],
+    [
+      "the group policy is disabled",
+      { channelsConfig: named, groupPolicy: "disabled" as const },
+      {},
+      denied,
+    ],
+    ["names don't match", { channelsConfig: named, allowNameMatching: false }, {}, denied],
+    ["group DMs are off", { channelsConfig: named }, { channelType: "mpim" }, denied],
+  ])(
+    "separates a missing room name from a final channel denial: %s",
+    async (
+      _case,
+      policy,
+      { name, channelType }: { name?: string; channelType?: string },
+      reason,
+    ) => {
+      const ctx = createMonitorTestContext({ allowNameMatching: true, ...policy });
+      const info = vi.fn(async () => {
+        if (!name) {
+          throw new WebAPIPlatformError({ ok: false, error: "ratelimited" });
+        }
+        return { ok: true, channel: { id: "C0ROOM", name, is_channel: true } };
+      });
+      Object.assign(ctx.app.client, { conversations: { info } });
+      await expect(
+        authorizeSlackSystemEventSender({
+          ctx,
+          channelType,
+          ...interactiveRequest("U_ALLOWED", { channelId: "C0ROOM" }),
+        }),
+      ).resolves.toMatchObject({ allowed: false, reason });
+    },
+  );
+
+  it.each([
+    ["ratelimited", unavailable, unavailable],
+    ["service_unavailable", unavailable, unavailable],
+    ["missing_scope", denied, "ambiguous-channel-type"],
+    ["token_revoked", denied, "ambiguous-channel-type"],
+  ])(
+    "reports the lookup as unavailable only if it can recover: %s",
+    async (error, byName, byId) => {
+      for (const [channelsConfig, reason] of [
+        [named, byName],
+        [{ C0ROOM: {} }, byId],
+      ] as const) {
+        const ctx = createMonitorTestContext({ allowNameMatching: true, channelsConfig });
+        const info = vi.fn(async () => {
+          throw new WebAPIPlatformError({ ok: false, error });
+        });
+        Object.assign(ctx.app.client, { conversations: { info } });
+        await expect(
+          authorizeSlackSystemEventSender({
+            ctx,
+            ...interactiveRequest("U_ALLOWED", { channelId: "C0ROOM" }),
+          }),
+        ).resolves.toMatchObject({ allowed: false, reason });
+      }
+    },
+  );
+
   it("does not use pairing-store allowFrom for MPIM system events", async () => {
     readChannelIngressStoreAllowFromForDmPolicyMock.mockResolvedValue(["U_ATTACKER"]);
     const result = await authorizeSystemEvent(
@@ -393,9 +502,58 @@ describe("authorizeSlackSystemEventSender interactiveEvent", () => {
       { ...deniedChannel, reason: "sender-not-authorized" },
     ],
     [
-      "preserves explicit owner access alongside a wildcard",
-      { allowFrom: ["U_OWNER", "*"], channelsConfig: channelUsers },
+      "does not elevate a DM-allowlisted sender",
+      ownerAndChannel,
       interactiveChannel("U_OWNER"),
+      { ...deniedChannel, reason: "sender-not-authorized" },
+    ],
+    [
+      "preserves configured owner access alongside a wildcard",
+      {
+        cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
+        allowFrom: ["U_OWNER", "*"],
+        channelsConfig: channelUsers,
+      },
+      interactiveChannel("U_OWNER"),
+      allowedChannel,
+    ],
+    [
+      "allows the configured owner without a DM allowlist",
+      {
+        cfg: { commands: { ownerAllowFrom: ["account:slack:main:U_OWNER"] } },
+        channelsConfig: channelUsers,
+      },
+      interactiveChannel("U_OWNER"),
+      allowedChannel,
+    ],
+    [
+      "does not elevate another account's owner",
+      {
+        ...ownerAndChannel,
+        cfg: { commands: { ownerAllowFrom: ["account:slack:other:U_OWNER"] } },
+      },
+      interactiveChannel("U_OWNER"),
+      { ...deniedChannel, reason: "sender-not-authorized" },
+    ],
+    [
+      "does not elevate wildcard owners or ordinary command access",
+      {
+        ...ownerAndChannel,
+        cfg: { commands: { ownerAllowFrom: ["*"], allowFrom: { slack: ["U_OWNER"] } } },
+      },
+      interactiveChannel("U_OWNER"),
+      { ...deniedChannel, reason: "sender-not-authorized" },
+    ],
+    [
+      "allows a channel-listed sender",
+      ownerAndChannel,
+      interactiveChannel("U_ALLOWED"),
+      allowedChannel,
+    ],
+    [
+      "preserves wildcard channel users",
+      { ...owner, channelsConfig: { C1: { users: ["*"] } } },
+      interactiveChannel("U_ANYONE"),
       allowedChannel,
     ],
     [

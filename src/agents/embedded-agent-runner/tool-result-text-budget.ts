@@ -39,8 +39,6 @@ export function getToolResultHistoryTextBudget(messages: AgentMessage[]) {
 }
 
 type ToolResultTextEstimate = { text: string; minimumRawWeight: number; chars: number };
-// Initial model history is writable. Text is the revision; weak block keys own its lifetime.
-// Keep history's default weight separate from the guard's floor without retaining every floor.
 const defaultTextEstimates = new WeakMap<object, ToolResultTextEstimate>();
 const weightedTextEstimates = new WeakMap<object, ToolResultTextEstimate>();
 
@@ -71,6 +69,64 @@ export function isToolResultTextBlock(
   );
 }
 
+export const MIN_KEEP_CHARS = 2_000;
+
+export function resolveEffectiveMinKeepChars(
+  maxChars: number,
+  options: StringCharBudgetOptions & { minKeepChars?: number },
+  suffixFactory: (truncatedChars: number) => string,
+): number {
+  const minKeepChars = options.minKeepChars ?? MIN_KEEP_CHARS;
+  const budgetOptions = { minimumRawWeight: options.minimumRawWeight };
+  const suffixFloor = estimateToolResultTextChars(suffixFactory(1), budgetOptions);
+  return Math.max(0, Math.min(minKeepChars, maxChars - suffixFloor));
+}
+
+export function keepToolResultTextPrefix(
+  blocks: { block: unknown; textChars: number }[],
+  maxChars: number,
+  suffix: (omittedChars: number) => string,
+  options: StringCharBudgetOptions,
+): unknown[] {
+  const rawChars = blocks.reduce(
+    (sum, { block }) => sum + (isToolResultTextBlock(block) ? block.text.length : 0),
+    0,
+  );
+  const noticeBudget = estimateToolResultTextChars(suffix(rawChars), options);
+  let remaining = Math.max(0, maxChars - noticeBudget);
+  let omittedChars = 0;
+  let noticeIndex = -1;
+  const retained = blocks.flatMap(({ block, textChars }, index) => {
+    if (!isToolResultTextBlock(block)) {
+      return [block];
+    }
+    if (omittedChars === 0 && textChars <= remaining) {
+      remaining -= textChars;
+      return [block];
+    }
+    omittedChars += block.text.length;
+    if (noticeIndex === -1) {
+      noticeIndex = index;
+      return [block];
+    }
+    return [];
+  });
+  const notice = sliceToolResultTextToBudget(
+    suffix(omittedChars),
+    Math.min(maxChars, noticeBudget + remaining),
+    options,
+  );
+  const firstOmitted = retained[noticeIndex];
+  if (isToolResultTextBlock(firstOmitted)) {
+    retained[noticeIndex] = {
+      ...firstOmitted,
+      text: notice,
+      ...(typeof firstOmitted.content === "string" ? { content: notice } : {}),
+    };
+  }
+  return retained;
+}
+
 function sliceToolResultTextBudget(
   text: string,
   maxChars: number,
@@ -83,7 +139,6 @@ function sliceToolResultTextBudget(
   }
   let best = "";
   let low = 0;
-  // Every UTF-16 unit costs at least one budget unit, so longer candidates cannot fit.
   let high = Math.min(text.length, budget);
   const additive = [1, 2].includes(Math.max(1, options.minimumRawWeight ?? 1));
   let measuredLength = 0;
@@ -94,9 +149,6 @@ function sliceToolResultTextBudget(
       ? sliceUtf16Safe(text, text.length - midpoint)
       : sliceUtf16Safe(text, 0, midpoint);
     if (additive) {
-      // Safe cuts delimit complete code points, whose integer weights add.
-      // Count only the changed interval; other floors need full measurement
-      // because rounding belongs to each ASCII run.
       const start = Math.min(measuredLength, candidate.length);
       const end = Math.max(measuredLength, candidate.length);
       const delta = fromEnd

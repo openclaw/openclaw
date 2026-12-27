@@ -3,6 +3,7 @@ import { BoardGrantedCapabilities } from "../../../components/board/board-widget
 import { BOARD_SIZE_PRESETS } from "../../../components/board/board-widget-cell-options.ts";
 import { boardWidgetMenuEntries } from "../../../components/board/board-widget-menu.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import type { MenuEntry } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -14,11 +15,9 @@ import {
   sidebarMainPanel,
   toggleSidebarPanelExpanded,
 } from "../sidebar-layout.ts";
-import {
-  chatPaneLayoutModel,
-  ChatPaneLayoutHeaderActions,
-  type ChatPanelMenuContentProps,
-} from "./chat-header-panel-actions.tsx";
+import { ChatPaneLayoutHeaderActions } from "./chat-header-layout-actions.tsx";
+import { chatPaneLayoutModel } from "./chat-header-layout-model.ts";
+import type { ChatPanelMenuContentProps } from "./chat-header-panel-actions.tsx";
 import { useChatQuickActionEntries, type ChatQuickAction } from "./chat-quick-action.tsx";
 
 export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
@@ -26,7 +25,6 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
   const actions = createMemo((): ChatQuickAction[] => {
     const layout = props.sidebarLayout;
     const result: ChatQuickAction[] = [];
-    // The shared mobile host owns expansion without changing the retained desktop layout.
     if (!props.mobile && layout && props.onLayoutChange) {
       const main = sidebarMainPanel(layout);
       const dashboard = layout.columns
@@ -132,7 +130,6 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
     const currentSize = Object.entries(BOARD_SIZE_PRESETS).find(
       ([, size]) => size.w === page.widget.sizeW && size.h === page.widget.sizeH,
     )?.[0];
-    // These are fresh menu projections; widget state and action IDs stay native.
     for (const entry of entries) {
       if (entry.kind === "content" || entry.kind === "group") {
         continue;
@@ -155,7 +152,7 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
       {
         kind: "content",
         id: "resize-heading",
-        content: <div class="board-widget__menu-heading">{t("chat.sidePanel.dashboardSize")}</div>,
+        content: <MenuHeading label={t("chat.sidePanel.dashboardSize")} />,
       },
       {
         kind: "group",
@@ -208,7 +205,7 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
     });
     return () => inputs.onReady(undefined);
   });
-  return inputs.renderItems(items);
+  return null;
 }
 
 export function ChatPaneLayoutMenuContent(inputs: ChatPanelMenuContentProps) {
@@ -264,5 +261,5 @@ export function ChatPaneLayoutMenuContent(inputs: ChatPanelMenuContentProps) {
     });
     return () => inputs.onReady(undefined);
   });
-  return inputs.renderItems(items);
+  return null;
 }

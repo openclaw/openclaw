@@ -346,8 +346,6 @@ async function runSpawnSample(
         `spawn ${mode} settlement invariant failed: ${JSON.stringify({ fanout, settledRuns, outstandingWaits: barrier.outstanding })}`,
       );
     }
-    // Terminal rows can settle before detached cleanup and requester-wake roots.
-    // Drain before reset so leaked work stays visible and cannot reach the next sample.
     const postTeardownActiveRootWork = await drainSpawnSampleActiveWork();
     result = {
       durationMs,
@@ -484,12 +482,10 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     { getSubagentRunsForChildSession, subagentRuns: runs },
     { createSubagentRegistrySweeper },
     { mutateSubagentRuns },
-    { isSameSubagentRunOwner },
   ] = await Promise.all([
     import("../src/agents/subagents/registry/subagent-registry-memory.js"),
     import("../src/agents/subagents/registry/subagent-registry-sweeper.js"),
     import("../src/agents/subagents/registry/subagent-registry-persistence.js"),
-    import("../src/agents/subagents/registry/subagent-run-generation.js"),
   ]);
   const now = Date.now();
   runs.clear();
@@ -504,32 +500,24 @@ async function runSweepSample(childCount: number): Promise<Sample> {
   let sessionEffects = 0;
   let lostContextCompletions = 0;
   let retiredObligations = 0;
+  const unexpectedSessionEffect = () => {
+    sessionEffects += 1;
+    throw new Error("Registry-sweep benchmark attempted session effects");
+  };
   const sweeper = createSubagentRegistrySweeper({
     runs,
-    resumedRuns: new Set(),
+    isTerminalTailActive: () => false,
+    captureChildCleanupSource: unexpectedSessionEffect,
+    countPendingDescendantRuns: unexpectedSessionEffect,
     clearPendingLifecycleError: () => {},
-    clearPendingLifecycleTimeout: () => {},
     sweepPendingLifecycle: () => {},
     completeSubagentRunWithRecovery: async () => {
       lostContextCompletions += 1;
     },
     resumeRequesterSettleWake: () => {},
-    // These synthetic rows suppress session effects and carry no requester delivery obligations.
     resumePendingRequesterSettlements: () => false,
     startSubagentAnnounceCleanupFlow: () => true,
-    completeCleanupBookkeeping: async () => {},
-    isCleanupOwnerCurrent: (entry) =>
-      isSameSubagentRunOwner(runs.get(entry.runId), entry) || !runs.has(entry.runId),
-    isTerminalTailActive: () => false,
-    sessionEffectsHostCurrent: (entry) => entry.execution.suppressSessionEffects !== true,
-    shouldSuppressSessionEffects: async (entry) => entry.execution.suppressSessionEffects === true,
-    discardTerminalDelivery: () => {},
-    shouldEmitEndedHookForRun: () => false,
-    emitSubagentEndedHookForRun: async () => {},
-    callGateway: async () => {
-      sessionEffects += 1;
-      throw new Error("Registry-sweep benchmark attempted Gateway session effects");
-    },
+    callGateway: async () => unexpectedSessionEffect(),
     cleanupCollectorLaunchResources: async () => true,
     runContextEngineSubagentEnded: async () => {
       sessionEffects += 1;
@@ -541,6 +529,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     retireObligations: async () => {
       retiredObligations += 1;
     },
+    detachRequester: async () => {},
     getRunsForChildSession: getSubagentRunsForChildSession,
     getRunsForCollectorGroup: () => [],
     warn: () => {},

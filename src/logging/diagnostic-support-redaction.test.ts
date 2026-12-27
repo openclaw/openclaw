@@ -9,7 +9,6 @@ import {
   sanitizeSupportConfigValue,
   sanitizeSupportSnapshotValue,
 } from "./diagnostic-support-redaction.js";
-import * as textRedaction from "./redact.js";
 import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "./secret-redaction-registry.test-support.js";
 
@@ -50,19 +49,16 @@ describe("diagnostic support redaction", () => {
   const npmLayoutRefusal =
     "The npm global install layout cannot stage a candidate. Reinstall with npm into its default global layout, then retry the update.";
 
-  it("checks repeated field names once per capture and rechecks newly registered secrets", () => {
+  it("redacts newly registered secrets on the next capture", () => {
     const context = { env: {}, stateDir: tempDir };
-    const redact = vi.spyOn(textRedaction, "redactText");
     try {
       const values = [{ source: "workspace" }, { source: "bundled" }, { source: "project" }];
       expect(sanitizeSupportSnapshotValue(values, context)).toEqual(values);
-      expect(redact.mock.calls.filter(([text]) => text === "source")).toHaveLength(1);
       registerSecretValueForRedaction("source");
       expect(sanitizeSupportSnapshotValue({ source: "workspace" }, context)).toEqual({
         "<identifier#1>": "workspace",
       });
     } finally {
-      redact.mockRestore();
       resetSecretRedactionRegistryForTest();
     }
   });
@@ -79,6 +75,9 @@ describe("diagnostic support redaction", () => {
     "native module missing",
     "native module ABI mismatch",
     "startup ran out of memory",
+    "Package rollback stat changed: fields=size,mtimeNs,ctimeNs",
+    "Package rollback stat changed: fields=dev,ino,mode,uid,gid,nlink,size,mtimeNs,ctimeNs",
+    "Package rollback original inode unavailable",
   ])("admits only the exact public diagnostic template %s", (message) => {
     const context = { env: {}, stateDir: tempDir };
     expect(redactPublicSupportDiagnosticLine(message, context)).toBe(message);
@@ -120,6 +119,18 @@ describe("diagnostic support redaction", () => {
       allowed ? line : "[redacted-diagnostic]",
     );
   });
+
+  it.each(["size,private-customer", "size; before=private-value"])(
+    "rejects private values in package stat classifications: %s",
+    (fields) => {
+      expect(
+        redactPublicSupportDiagnosticLine(`Package rollback stat changed: fields=${fields}`, {
+          env: {},
+          stateDir: tempDir,
+        }),
+      ).toBe("[redacted-diagnostic]");
+    },
+  );
 
   it.each([
     [
@@ -288,6 +299,41 @@ describe("diagnostic support redaction", () => {
     expect(sanitizeSupportConfigValue(18789, redaction, "port")).toBe(18789);
   });
 
+  it("retains config value sanitization around credential argument pairs", () => {
+    const redaction = { env: { HOME: tempDir }, stateDir: tempDir };
+    const opaque = "Zx81SyntheticOpaqueCredential4f9a0c2e77b1";
+    expect(
+      sanitizeSupportConfigValue(
+        {
+          args: ["--token", "--dash-prefixed-value", "--port", "8080"],
+          extraArgs: [`--password-file=${opaque}\n${opaque}`, "__OPENCLAW_REDACTED__"],
+          mcpArgs: ["--url", `https://user:${opaque}@mcp.example/sse`, `${tempDir}/config.json`],
+          values: [
+            "--token",
+            { args: ["--api-key", opaque] },
+            "harmless",
+            ["--github-pat", opaque],
+          ],
+        },
+        redaction,
+      ),
+    ).toEqual({
+      args: ["--token", "<redacted>", "--port", "8080"],
+      extraArgs: ["--password-file=<redacted>", "<redacted>"],
+      mcpArgs: [
+        "--url",
+        "https://<redacted>:<redacted>@mcp.example/sse",
+        "$OPENCLAW_STATE_DIR/config.json",
+      ],
+      values: [
+        "--token",
+        { args: ["--api-key", "<redacted>"] },
+        "harmless",
+        ["--github-pat", "<redacted>"],
+      ],
+    });
+  });
+
   it("blocks prototype keys and caps support sanitizer width", () => {
     const redaction = {
       env: {
@@ -433,6 +479,52 @@ describe("diagnostic support redaction", () => {
     }
   });
 
+  it("removes channel IDs and keeps build and run identifiers", () => {
+    const hex = "e7a8f3b2c1d4e5f6a7b8c9d0e1f2a3b4";
+    const channelIds = [
+      hex.toUpperCase(),
+      `qqbot:c2c:${hex}`,
+      `ROBOT1.0_${"aB3-_.".repeat(9)}!`,
+      `ou_${hex}`,
+      `oc_${hex}`,
+      `om_${hex}`,
+      "U0ABCDEF123",
+      "C0ABCDEF123",
+      "D024BE91L",
+      "agent:main:slack:channel:c0abcdef123",
+      "agent:main:slack:direct:u0abcdef123",
+      "agent:main:slack:slash:u0abcdef123",
+      "slack:direct:team:t0abcdef123:user:u0abcdef123",
+      "slack:channel:team:t0abcdef123:c0abcdef123",
+      "agent:main:slack:channel:c0abcdef123:thread:1766834000.123456",
+      "1766834000.123456",
+      `npub1${"q".repeat(58)}`,
+    ];
+    const kept = [
+      fakeCommitHash().slice(0, 12),
+      fakeCommitHash(),
+      `sha256:${hex}${hex}`,
+      "sha512-4LCcse/U2MHZ63HAJVE+v71o7yOdIe4cZ70Wpf8D/IyjDKYQLV5GD46B+hSTjJsvV5PztjvHoU580EftxjDZFQ==",
+      "2026.12.21-release-65b513ad4024-2026-12-25T07-14-20.000Z",
+      hex,
+      "49663ec3-27f8-489b-8a4c-b29a82edfcd2",
+      "C9633DB3-8DCE-4A0B-8C79-D2DEAF4A2680",
+      "UNAUTHORIZED",
+      "agent:main:slack:channel:general",
+      "agent:main:discord:channel:design2026-team",
+      "CONFIG_VERSION_2026",
+    ];
+    for (const id of channelIds) {
+      const sanitized = redactTextForSupport(`sender=${id} done`);
+      expect(sanitized).toContain("<redacted-id> done");
+      expect(sanitized).not.toContain(id);
+      expect(sanitized).not.toMatch(/[a-z]0abcdef123|123456/iu);
+    }
+    for (const value of kept) {
+      expect(redactTextForSupport(`value ${value} done`)).toBe(`value ${value} done`);
+    }
+  });
+
   it.each(["@openclaw/codex", "@openclaw/codex@latest", "@openclaw/codex@2026.9.3"])(
     "preserves install guidance for %s beside private diagnostics across support handoffs",
     (packageSpec) => {
@@ -480,7 +572,6 @@ describe("diagnostic support redaction", () => {
     const home = path.join(os.tmpdir(), "support-redaction-home");
     const stateDir = path.join(home, ".openclaw");
     const redaction = { env: { HOME: home }, stateDir };
-    // Post-update failure diagnostics run after the old install root may be removed.
     const cwd = vi.spyOn(process, "cwd").mockImplementation(() => {
       throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" });
     });

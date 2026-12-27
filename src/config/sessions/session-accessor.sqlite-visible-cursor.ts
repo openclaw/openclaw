@@ -13,15 +13,7 @@ export type VisibleMessageCursor = {
   generation: string;
   lastEventSeq: number;
   lastMessagePosition: number;
-  /**
-   * Present only on reset-window cursors: raw seq of the reset row that opened the
-   * window being drained, or -1 when no reset existed when the cursor was created.
-   */
   resetBoundarySeq?: number;
-  /**
-   * Entry id of that reset row, when it has one. Raw seqs restart after a generation
-   * rotation, so only the id identifies the drained reset across generations.
-   */
   resetBoundaryId?: string;
   sessionId: string;
   version: typeof VISIBLE_MESSAGE_CURSOR_VERSION;
@@ -62,8 +54,6 @@ export function normalizeVisibleDeltaLimits(limits: SessionTranscriptVisibleMess
 }
 
 export function encodeVisibleMessageCursor(cursor: VisibleMessageCursor): string {
-  // Fixed key order keeps stored cursors byte-identical across releases and lets
-  // the parser require exact encoder output.
   const canonical: VisibleMessageCursor = {
     agentId: cursor.agentId,
     generation: cursor.generation,
@@ -92,10 +82,8 @@ export function createVisibleMessageCursor(params: {
   };
 }
 
-/** The latest active-path reset row a reset-window cursor compares against. */
 export type VisibleResetBoundary = { seq: number; event_id?: string } | null;
 
-/** Records the latest reset on a fresh reset-window cursor; -1 when none exists. */
 export function withVisibleResetBoundary(
   cursor: VisibleMessageCursor,
   latest: VisibleResetBoundary,
@@ -107,10 +95,6 @@ export function withVisibleResetBoundary(
   };
 }
 
-/**
- * Compares a reset-window cursor's reset row with the latest one. Raw seqs are
- * comparable only within one generation; across generations only entry ids are.
- */
 export function hasVisibleResetBoundaryChanged(
   cursor: VisibleMessageCursor,
   latest: VisibleResetBoundary,
@@ -122,8 +106,6 @@ export function hasVisibleResetBoundaryChanged(
 }
 
 export function parseVisibleMessageCursor(value: string): VisibleMessageCursor | undefined {
-  // Accept only exact encoder output so aliases and unknown fields cannot resume or be re-emitted.
-  // The caller still revalidates this continuation hint against the current scope and projection.
   if (value.length > 4_096) {
     return undefined;
   }

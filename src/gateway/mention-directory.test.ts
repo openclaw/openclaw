@@ -1,10 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { validateUsersMentionableResult } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { recordSessionParticipant } from "../config/sessions/session-accessor.js";
+import { addSessionMemberInWorker } from "../config/sessions/session-sharing-store.async.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as userProfileReads from "../state/user-profile-reads.js";
 import {
   linkEmail,
+  mergeProfiles,
   setDisplayName,
   setUserProfileRole,
   syncGitHubIdentity,
@@ -18,10 +21,179 @@ import {
   mentionRoles,
 } from "./mention-inbox.test-support.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { soloClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 type MentionFixture = Parameters<Parameters<typeof withInbox>[0]>[0];
+
+it("omits invitation options when an admin mentions a guest creator or guest reader", () => {
+  const cfg = mentionRoles({
+    administrator: { agents: "*", scopes: ["operator.admin"], sessions: { others: "none" } },
+    guest: {
+      agents: "*",
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited", maxInvitedAccess: "send" },
+    },
+  });
+  return withInbox(async (f) => {
+    setUserProfileRole(f.bob.id, "administrator");
+    f.bobClient.connect.scopes = ["operator.admin"];
+    setUserProfileRole(f.alice.id, "guest");
+    setUserProfileRole(f.carol.id, "guest");
+    await addSessionMemberInWorker(
+      { agentId: "main", sessionKey: SESSION_KEY },
+      { identityId: f.carol.id, addedBy: f.alice.id, access: "read" },
+    );
+    const result = await f.call("users.mentionable", { sessionKey: SESSION_KEY }, f.bobClient);
+    if (!result.ok || !validateUsersMentionableResult(result.payload)) {
+      throw new Error("Invalid mention directory response");
+    }
+    expect(result.payload.users.map((user) => user.profileId)).toEqual(
+      expect.arrayContaining([f.alice.id, f.carol.id]),
+    );
+    for (const user of result.payload.users) {
+      expect(user.inviteAccessOptions).toBeUndefined();
+    }
+  }, cfg);
+});
+
+it.each(["view", "suggest"] as const)(
+  "keeps participation choices for a nonmember with %s access across sessions",
+  (others) => {
+    const cfg = mentionRoles({
+      guest: {
+        agents: "*",
+        scopes: ["operator.sessions.read"],
+        sessions: { others, maxInvitedAccess: "send" },
+      },
+    });
+    return withInbox(async (f) => {
+      setUserProfileRole(f.bob.id, "guest");
+      expect(
+        await f.call("users.mentionable", { sessionKey: SESSION_KEY, query: "Bob" }, f.aliceClient),
+      ).toMatchObject({
+        ok: true,
+        payload: {
+          users: [{ profileId: f.bob.id, inviteAccessOptions: ["read", "suggest", "send"] }],
+        },
+      });
+    }, cfg);
+  },
+);
+
+it("ranks only current-chat speakers by sent recency, then silent members and stable directory fallback", async () => {
+  await withInbox(async (f) => {
+    const scope = { agentId: "main", sessionKey: SESSION_KEY };
+    const silent = ensureProfileForEmail("silent@mentions.example.test");
+    const global = ensureProfileForEmail("global@mentions.example.test");
+    setDisplayName(silent.id, "Aaron silent member");
+    setDisplayName(global.id, "Aardvark global ΕΛΕΓΧΟΣ");
+    await addSessionMemberInWorker(scope, { identityId: silent.id, addedBy: f.alice.id });
+    await recordSessionParticipant(scope, {
+      identity: { type: "profile", id: f.alice.id },
+      promptedAt: 10,
+    });
+    await recordSessionParticipant(scope, {
+      identity: { type: "profile", id: f.carol.id },
+      promptedAt: 20,
+    });
+    const other = "agent:main:dashboard:unrelated-chat";
+    await f.setSession({}, other);
+    await recordSessionParticipant(
+      { ...scope, sessionKey: other },
+      { identity: { type: "profile", id: global.id }, promptedAt: 100 },
+    );
+    f.clients.splice(f.clients.indexOf(f.carolClient), 1);
+    const read = async (params: { sessionKey: string; query?: string } | { agentId: string }) => {
+      const response = await f.call("users.mentionable", params, f.bobClient);
+      if (!response.ok || !validateUsersMentionableResult(response.payload)) {
+        throw new Error("Invalid mention directory response");
+      }
+      return response.payload;
+    };
+    const initial = await read({ sessionKey: SESSION_KEY });
+    expect(initial.users.map((user) => user.profileId)).toEqual([
+      f.carol.id,
+      f.alice.id,
+      silent.id,
+      global.id,
+    ]);
+    expect(
+      (await read({ sessionKey: SESSION_KEY, query: "Aardvark" })).users.map(
+        (user) => user.profileId,
+      ),
+    ).toEqual([global.id]);
+    for (const query of ["Σ", "σ", "ς"]) {
+      const { users } = await read({ sessionKey: SESSION_KEY, query });
+      expect(users).toMatchObject([
+        { profileId: global.id, displayName: "Aardvark global ΕΛΕΓΧΟΣ" },
+      ]);
+    }
+    await recordSessionParticipant(scope, {
+      identity: { type: "profile", id: f.alice.id },
+      promptedAt: 30,
+    });
+    expect(
+      (await read({ sessionKey: SESSION_KEY })).users.slice(0, 2).map((user) => user.profileId),
+    ).toEqual([f.alice.id, f.carol.id]);
+    expect((await read({ agentId: "main" })).users.map((user) => user.profileId)).toEqual([
+      f.alice.id,
+      global.id,
+      silent.id,
+      f.carol.id,
+    ]);
+  });
+});
+
+it("retains the newest current-chat contribution after sender profiles merge", async () => {
+  await withInbox(async (f) => {
+    const scope = { agentId: "main", sessionKey: SESSION_KEY };
+    const other = ensureProfileForEmail("other-speaker@mentions.example.test");
+    setDisplayName(other.id, "Other speaker");
+    for (const [profileId, promptedAt] of [
+      [f.alice.id, 10],
+      [other.id, 20],
+      [f.carol.id, 30],
+    ] as const) {
+      await recordSessionParticipant(scope, {
+        identity: { type: "profile", id: profileId },
+        promptedAt,
+      });
+    }
+    mergeProfiles(f.carol.id, f.alice.id);
+    const response = await f.call("users.mentionable", { sessionKey: SESSION_KEY }, f.bobClient);
+    if (!response.ok || !validateUsersMentionableResult(response.payload)) {
+      throw new Error("Invalid mention directory response");
+    }
+    expect(response.payload.users.map((user) => user.profileId)).toEqual([f.alice.id, other.id]);
+  });
+});
+
+it("promotes current-chat speakers before the mention directory limit", async () => {
+  await withInbox(async (f) => {
+    for (let index = 0; index < 101; index += 1) {
+      const profile = ensureProfileForEmail("directory-" + index + "@mentions.example.test");
+      setDisplayName(profile.id, "A directory " + String(index).padStart(3, "0"));
+    }
+    setDisplayName(f.carol.id, "Z recent speaker");
+    f.clients.splice(f.clients.indexOf(f.carolClient), 1);
+    await recordSessionParticipant(
+      { agentId: "main", sessionKey: SESSION_KEY },
+      {
+        identity: { type: "profile", id: f.carol.id },
+        promptedAt: 20,
+      },
+    );
+    const response = await f.call("users.mentionable", { sessionKey: SESSION_KEY }, f.bobClient);
+    if (!response.ok || !validateUsersMentionableResult(response.payload)) {
+      throw new Error("Invalid mention directory response");
+    }
+    expect(response.payload.users).toHaveLength(100);
+    expect(response.payload.users[0]?.profileId).toBe(f.carol.id);
+    expect(response.payload.truncated).toBe(true);
+  });
+});
 
 const directoryParams = (query = "Alice", sessionKey = SESSION_KEY) => ({ sessionKey, query });
 const syncBob = (login: string, accountId = 42, email = "bob@mentions.example.test") =>
@@ -107,10 +279,7 @@ it("propagates a response exception once after directory preparation fails", () 
       .mockRejectedValueOnce(new Error("synthetic directory failure"));
     const responseError = new Error("synthetic response failure");
     const onResponse = vi.fn<GatewayRequestHandlerOptions["respond"]>((ok, _payload, error) => {
-      expect({ ok, error }).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", retryable: true },
-      });
+      expectRpcFailure({ ok, error }, { code: "UNAVAILABLE", retryable: true });
       throw responseError;
     });
     try {
@@ -181,6 +350,41 @@ it("resolves verified handles and optional full names without exposing account d
     });
   }));
 
+it("matches a merged profile's secondary handle beyond the directory snapshot", () =>
+  withInbox(
+    async (f) => {
+      syncBob("bob-dev");
+      syncBob("carol", 43, "carol@mentions.example.test");
+      const exact = (profileId: string) =>
+        f.call("users.mentionable", { sessionKey: SESSION_KEY, profileId }, f.aliceClient);
+      expectUsers(await exact(f.bob.id), [{ profileId: f.bob.id }]);
+      mergeProfiles(f.bob.id, f.carol.id);
+      using snapshot = vi.spyOn(userProfileReads, "readUserProfileDirectory").mockResolvedValue({
+        profiles: [{ id: f.alice.id, logins: [] }],
+        truncated: true,
+      });
+      expect(await searchDirectory(f, "bob-dev")).toMatchObject({ users: [], truncated: true });
+      expectUsers(await exact(f.bob.id), [{ profileId: f.carol.id }]);
+      expect(
+        await f.call(
+          "users.mentionable",
+          { agentId: "main", profileId: f.bob.id, query: "bob-dev" },
+          f.aliceClient,
+        ),
+      ).toMatchObject({
+        ok: true,
+        payload: { users: [{ profileId: f.carol.id, displayName: "Carol" }], truncated: false },
+      });
+      setUserProfileRole(f.carol.id, "blocked");
+      expectUsers(await exact(f.bob.id), []);
+      expectUsers(await exact("missing-person"), []);
+      expect(snapshot).toHaveBeenCalledOnce();
+    },
+    mentionRoles({
+      blocked: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
+    }),
+  ));
+
 it("includes offline people without leaking administrative profile fields or binding raw presence", () =>
   withInbox(async (f) => {
     const offline = ensureProfileForEmail("offline@mentions.example.test");
@@ -192,7 +396,7 @@ it("includes offline people without leaking administrative profile fields or bin
       [offline.id, false],
     ]);
     expect(new Set(users.map((user) => user.displayName)).size).toBe(2);
-    const fields = ["avatarUrl", "displayName", "online", "profileId"];
+    const fields = ["avatarUrl", "displayName", "inviteAccessOptions", "online", "profileId"];
     for (const user of users) {
       expect(Object.keys(user).toSorted()).toEqual(fields);
     }
@@ -275,10 +479,7 @@ it("applies creation and current visibility policy without accepting unavailable
   withInbox(async (f) => {
     const list = (params: Record<string, unknown>) =>
       f.call("users.mentionable", params, f.aliceClient);
-    expect(await list({ agentId: "main" })).toMatchObject({
-      ok: true,
-      payload: { truncated: false },
-    });
+    expectRpcSuccess(await list({ agentId: "main" }), { truncated: false });
     expectUsers(await list({ agentId: "main", visibility: "draft" }), []);
     expect(await list({ agentId: "missing" })).toMatchObject({ ok: false });
     const session = { sessionKey: SESSION_KEY };

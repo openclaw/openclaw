@@ -21,8 +21,6 @@ type ReadTraffic = {
 };
 type TrafficWindow = MockGatewayWindow & { hiddenRunReadTraffic?: ReadTraffic };
 
-// Delay actual mock-Gateway responses so an unawaited per-run producer exposes
-// its whole burst before any acknowledgement can settle.
 function installReadTrafficProbe() {
   const target = window as TrafficWindow;
   const traffic: ReadTraffic = { active: 0, peak: 0, completedTargets: 0, batches: [] };

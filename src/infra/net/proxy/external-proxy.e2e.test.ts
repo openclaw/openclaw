@@ -67,7 +67,6 @@ function createTunnelProxy(seenConnectTargets: string[], tlsTargetPort?: number)
     socket.once("close", () => tunnelSockets.delete(socket));
   }
   const proxy = createServer((req, res) => {
-    // Both scenarios require HTTP to stay direct; only CONNECT may use this proxy.
     seenConnectTargets.push(req.url ?? "");
     res.writeHead(502);
     res.end("unexpected HTTP proxy request");
@@ -220,11 +219,12 @@ describe("SSRF external proxy routing", () => {
     );
 
     expect(child.stderr).toBe("");
-    expect(child.stdout).toContain('"fetch":{"status":218');
-    expect(child.stdout).toContain('"globalFetch":{"status":219');
-    expect(child.stdout).toContain('"nodeHttp":{"status":218');
-    expect(child.stdout).toContain('"explicitAgent":{"status":218');
-    expect(child.stdout).toContain('"body":"from loopback target"');
+    expect(child.stdout).toContain('"fetch":{"status":218,"body":"from loopback target"}');
+    expect(child.stdout).toContain(
+      '"globalFetch":{"status":219,"body":"from global fetch target"}',
+    );
+    expect(child.stdout).toContain('"nodeHttp":{"status":218,"body":"from loopback target"}');
+    expect(child.stdout).toContain('"explicitAgent":{"status":218,"body":"from loopback target"}');
     expect(seenConnectTargets).toEqual(["gateway.example.com:443"]);
   });
 

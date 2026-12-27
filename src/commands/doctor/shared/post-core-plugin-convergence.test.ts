@@ -130,7 +130,7 @@ describe("runPostCorePluginConvergence", () => {
     mocks.smokeCheck.mockResolvedValue({ checked: [], failures: [] });
   });
 
-  function writeBundledPlugin(pluginDir: string, version = "2026.5.20-beta.1") {
+  function writeBundledPlugin(pluginDir: string, version: string) {
     const pluginId = path.basename(pluginDir);
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n", "utf8");
@@ -157,7 +157,6 @@ describe("runPostCorePluginConvergence", () => {
         try {
           beforePersistentApply?.();
         } catch {}
-        // A sibling must still be fenced after the raw one-shot guard resets.
         beforePersistentApply?.();
         laterWrite();
         return peerResult;
@@ -298,34 +297,6 @@ describe("runPostCorePluginConvergence", () => {
     }
   });
 
-  it("prunes stale local bundled plugin shadows from baseline records before repair", async () => {
-    const bundledRoot = makeTempDir();
-    writeBundledPlugin(path.join(bundledRoot, "discord"));
-    const baseline = {
-      discord: {
-        source: "path" as const,
-        installPath: path.join(makeTempDir(), "dist", "extensions", "discord"),
-        version: "2026.5.4-beta.3",
-      },
-      brave: { source: "npm" as const, installPath: "/p/brave" },
-    };
-    mockRepairs({ brave: baseline.brave });
-    const cfg = configured("discord", "brave");
-
-    const result = await converge(cfg, {
-      env: bundledEnv(bundledRoot),
-      baselineInstallRecords: baseline,
-    });
-
-    expect(mocks.repairInstalls.mock.calls[0]?.[0].baselineRecords).toEqual({
-      brave: baseline.brave,
-    });
-    expect(result).toMatchObject({
-      changes: ['Removed stale local bundled plugin install record "discord".'],
-    });
-    expect(result.installRecords).toEqual({ brave: baseline.brave });
-  });
-
   it.each([false, true])("attributes repair diagnostics; consent blocks=%s", async (blocked) => {
     const message = blocked ? "Capability consent required" : "Install failed: ENETUNREACH";
     const unclassified = "Failed to read inventory";
@@ -438,6 +409,91 @@ describe("runPostCorePluginConvergence", () => {
       expect(result.errored).toBe(false);
     },
   );
+
+  it.each([[undefined], [["existing"]]])(
+    "records a new install missing required config as disabled (allow %j)",
+    async (allow) => {
+      const stateDir = makeTempDir();
+      const records: Records = {};
+      for (const pluginId of ["fresh", "ready", "existing"]) {
+        const installPath = writeManagedNpmPlugin({
+          stateDir,
+          packageName: `@fixture/${pluginId}`,
+          pluginId,
+          version: "1.0.0",
+        });
+        writeJson(path.join(installPath, "openclaw.plugin.json"), {
+          id: pluginId,
+          configSchema: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        });
+        records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
+      }
+      mockRepairs(records, { repairedPluginIds: Object.keys(records) });
+      const ready = { enabled: true, config: { token: "fixture" } };
+      const cfg = configured("fresh", "existing");
+      cfg.plugins = { allow, entries: { ...cfg.plugins?.entries, ready } };
+
+      const result = await converge(cfg, {
+        configPersistence: "caller",
+        baselineInstallRecords: { existing: expectDefined(records.existing, "existing record") },
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+        },
+      });
+
+      expect(result.config.plugins).toEqual({
+        allow: allow && [...allow, "fresh"],
+        entries: { fresh: { enabled: false }, existing: { enabled: true }, ready },
+      });
+      expect(result.configChanges).toEqual(['Disabled plugin "fresh" until it is configured.']);
+      expect(result.notices?.map((notice) => notice.message)).toEqual([
+        'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
+      ]);
+    },
+  );
+
+  it("leaves a new install outside the allowlist untouched when it is not active", async () => {
+    const stateDir = makeTempDir();
+    const installPath = writeManagedNpmPlugin({
+      stateDir,
+      packageName: "@fixture/inactive",
+      pluginId: "inactive",
+      version: "1.0.0",
+    });
+    writeJson(path.join(installPath, "openclaw.plugin.json"), {
+      id: "inactive",
+      configSchema: {
+        type: "object",
+        required: ["token"],
+        properties: { token: { type: "string" } },
+      },
+    });
+    mockRepairs(
+      { inactive: { source: "npm", spec: "@fixture/inactive", installPath } },
+      { repairedPluginIds: ["inactive"] },
+    );
+    const plugins = { allow: ["existing"], entries: { inactive: {} } };
+
+    const result = await converge(
+      { plugins },
+      {
+        configPersistence: "caller",
+        baselineInstallRecords: {},
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+        },
+      },
+    );
+
+    expect(result.config.plugins).toEqual(plugins);
+    expect(result.configChanges).toEqual([]);
+  });
 
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();

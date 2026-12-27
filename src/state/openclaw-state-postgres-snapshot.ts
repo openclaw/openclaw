@@ -6,14 +6,13 @@ import { requestBytes } from "./openclaw-state-read-request.js";
 import type { OpenClawStateReadRequest } from "./openclaw-state-read.types.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-/** The existing read worker retains PostgreSQL's exporter until discovery readers drain. */
 export async function openPostgresStateReadSnapshot(
   context: OpenClawStateWorkerContext,
   signal: AbortSignal,
 ) {
   const pool = createStateReadPool(resolveRuntimeProcessEntrypointUrl("stateRead"));
   const ready = createDeferredCore<string>();
-  const release = createDeferredCore();
+  const release = createDeferredCore<boolean>();
   const setup = new AbortController();
   const abortSetup = () => setup.abort(signal.reason);
   signal.addEventListener("abort", abortSetup, { once: true });
@@ -40,16 +39,13 @@ export async function openPostgresStateReadSnapshot(
     diagnosticOperation: "state.snapshot",
     signal: setup.signal,
     async onRequest(value) {
-      // This ID comes directly from PostgreSQL through the private read-worker channel.
       if (typeof value !== "string" || !/^[0-9A-Fa-f-]+$/.test(value)) {
         throw new Error("Invalid PostgreSQL discovery snapshot");
       }
       setup.signal.throwIfAborted();
-      // Once exported, the read scope keeps it alive through cancellation and drainage.
       signal.removeEventListener("abort", abortSetup);
       ready.resolve(value);
-      await release.promise;
-      return { input: null, timeoutMs: 300_000 };
+      return { input: await release.promise, timeoutMs: 300_000 };
     },
   });
   const result = task.result.then((reply) => {
@@ -61,8 +57,8 @@ export async function openPostgresStateReadSnapshot(
     () => ready.reject(new Error("PostgreSQL discovery snapshot closed before admission")),
     ready.reject,
   );
-  const close = async () => {
-    release.resolve();
+  const close = async (readSucceeded: boolean) => {
+    release.resolve(readSucceeded);
     const outcomes = await Promise.allSettled([result]);
     outcomes.push(...(await Promise.allSettled([task.close({ retire: true })])));
     outcomes.push(...(await Promise.allSettled([pool.close()])));
@@ -74,7 +70,7 @@ export async function openPostgresStateReadSnapshot(
   try {
     return { snapshot: await ready.promise, close };
   } catch (error) {
-    await close().catch(() => undefined);
+    await close(false).catch(() => undefined);
     throw error;
   } finally {
     signal.removeEventListener("abort", abortSetup);

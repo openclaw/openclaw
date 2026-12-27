@@ -43,7 +43,7 @@ export async function withAcpResumeSessionAuthorization<T>(
   const assertCurrent = () => {
     ownership.assertCurrent?.();
     if (!current) {
-      throw new Error("ACP resume source authority changed; retry from the current session.");
+      throw new Error("The ACP resume source session changed; retry from the current session.");
     }
   };
   try {
@@ -84,7 +84,6 @@ export async function validateAcpResumeSessionOwnership(
     };
   }
 
-  // Released spawns stored canonical rows under the harness. Read that owner until Doctor migrates it.
   for (const agentId of new Set([params.ownerAgentId, params.runtimeAgentId])) {
     const owner = await readAcpResumeSessionOwner({
       ...params,

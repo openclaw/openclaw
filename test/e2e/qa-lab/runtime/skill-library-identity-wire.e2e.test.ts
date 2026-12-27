@@ -90,7 +90,6 @@ it("isolates identities and publishes optimistic skill revisions", async () => {
         defaultTarget: "workspace",
         canManageWorkspace: true,
       });
-      // Shared-secret connections reuse one durable owner, not separate people.
       const { client: otherOwner } = await connect();
       await expect(list(otherOwner)).resolves.toMatchObject({
         profileId: GATEWAY_OWNER_PROFILE_ID,
@@ -189,7 +188,6 @@ it("isolates identities and publishes optimistic skill revisions", async () => {
           ...(revision ? { revision } : {}),
         });
 
-      // Guessing an existing ID, including its known revision, grants no private access.
       for (const [reader, privateEntry] of [
         [bob, created.entry],
         [alice, bobOwn.entry],
@@ -263,7 +261,6 @@ it("isolates identities and publishes optimistic skill revisions", async () => {
           "FORBIDDEN",
         );
       }
-      // Even the owner cannot self-promote a skill into team ownership on a capped connection.
       await expectLibraryError(mutate(alice, updated.entry, "transfer"), "FORBIDDEN");
       const transferred = await mutate(aliceAdmin, updated.entry, "transfer");
       expect(transferred).toMatchObject({
@@ -297,7 +294,6 @@ it("isolates identities and publishes optimistic skill revisions", async () => {
           offset: 0,
         });
       }
-      // The quota follows the person, including their separate administrator connection.
       for (const client of [alice, aliceAdmin]) {
         await expectLibraryError(begin(client, "over-profile-limit"), "LIMIT");
       }

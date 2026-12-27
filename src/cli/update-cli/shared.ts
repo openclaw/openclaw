@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
@@ -12,10 +11,12 @@ import { resolveBrewOpenClawPath } from "../../infra/brew.js";
 import { hasErrnoCode } from "../../infra/errors.js";
 import { UPDATE_GIT_RETRY_DELAYS_MS, withGitNetworkRetry } from "../../infra/git-network-retry.js";
 import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
-import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import {
+  resolveOpenClawInstallationRootSync,
+  resolveOpenClawPackageRoot,
+} from "../../infra/openclaw-root.js";
 import { readPackageName, readPackageVersion } from "../../infra/package-json.js";
 import { normalizePackageTagInput } from "../../infra/package-tag.js";
-import { parseSemver } from "../../infra/runtime-guard.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
 import { fetchNpmTagVersion } from "../../infra/update-check.js";
@@ -24,8 +25,10 @@ import {
   createGlobalInstallEnv,
   detectGlobalInstallManagerByPresence,
   detectGlobalInstallManagerForRoot,
+  resolveExpectedInstalledVersionFromSpec,
   type GlobalInstallManager,
 } from "../../infra/update-global.js";
+import { describeUnavailableMacosSystemGit } from "../../infra/update-macos-git.js";
 import { cleanupUpdateTemporaryDirectory } from "../../infra/update-maintenance.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
@@ -35,6 +38,7 @@ import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
 import { reportUpdateStepCompletion, runStep } from "../../infra/update-runner-command.js";
 import {
   describeUpdateInstallRoot,
+  looksLikeGitCheckout,
   resolveUnmanagedUpdateInstallReason,
 } from "../../infra/update-runner-install-surface.js";
 import type { UpdateRunResult, UpdateStepProgress } from "../../infra/update-runner-types.js";
@@ -48,50 +52,38 @@ import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../shared/update-outcome.js";
+import type { Trial } from "../../update/store.js";
 import { pathExists } from "../../utils.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../completion-runtime.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { resolveNodeRunner } from "./node-runner.js";
 
 export { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
+export { parseUpdateTimeoutMs } from "../parse-timeout.js";
 export { resolveNodeRunner } from "./node-runner.js";
 
 export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"> & {
-  /** Doctor's accepted source update targets dev without changing the saved channel. */
   sourceUpdate?: { root: string };
-  /** In-process reporting only, after the update owner settles. Never serialized. */
   onResult?: (result: UpdateRunResult) => void;
-  /** Captured before dotenv; only inherited selectors may choose a Node executable. */
   runtimeRecoveryEnv?: NodeJS.ProcessEnv;
-  /** In-process executor only; workers must reacquire authority, never deserialize this. */
-  /** Legacy live context is unsupported; its presence is refusal-only. */
   recovery?: unknown;
   reapplyLocalOverrides?: boolean;
-  /** Internal orchestration context, shared across update phases and child processes. */
   run?: {
     runId: string;
-    /** Immutable original bytes for this invocation; never restoration authority. */
     originalRecoveryCapture?: UpdateRecoveryBaselineRef;
+    captureOriginal?: () => Promise<void>;
     defaultStepTimeoutMs?: number;
-    /** Retain the admitted SQLite writer allowance through finalization. */
     busyTimeoutMs?: number;
     activationTimeoutMs?: number;
-    /** Explicit operator budget, minted once by this invocation’s admission. */
     deadline?: import("../daemon-cli/restart-health-deadline.js").GatewayRestartDeadline;
     env: NodeJS.ProcessEnv;
-    /** Candidate-reported admission checks; execution authority remains installed-owned. */
     candidateAdmissionChecks?: readonly string[];
-    /** Completion routing only; mutation authority remains with the live executor. */
     completionOwner?: "gateway-restart";
-    /** The handoff helper acknowledged the foreground Gateway's closure. */
     gatewayRestartRequired?: true;
-    /** Prepared before replacement; never load the old authority graph after activation. */
     requesterAuthority?: UpdateRequesterAuthority;
-    /** Live local executor only. A child must independently acquire its owner. */
     executorFence?: UpdateRecoveryFence;
-    /** A signal closes forward admission while accepted receipts settle. */
     interrupted?: true;
-    sourceArtifactLock?: import("@openclaw/fs-safe/file-lock").FileLockHandle;
+    nodeOnlyTrial?: Trial;
   };
   acceptCapabilities?: boolean;
   fullIntegrityCheck?: boolean;
@@ -109,7 +101,6 @@ export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"
 
 export type UpdateStatusOptions = Pick<UpdateCommandOptions, "json" | "timeout">;
 
-/** Only package updates hand admission to a privately staged candidate. */
 export function usesCandidateUpdateAdmission(
   opts: Pick<UpdateCommandOptions, "admission" | "dryRun">,
   installKind: "git" | "package" | "unknown",
@@ -121,7 +112,6 @@ export type UpdateFinalizeOptions = Pick<
   UpdateCommandOptions,
   "acceptCapabilities" | "fullIntegrityCheck" | "json" | "channel" | "timeout" | "yes"
 > & {
-  /** Internal external-supervisor handshake; public repair always leaves this false. */
   deferCompletionCache?: boolean;
 };
 
@@ -140,24 +130,7 @@ export function parseUpdateChannel(value?: string) {
   return channel;
 }
 
-/** Parse the shared timeout contract without exiting an owning operation. */
-export function parseUpdateTimeoutMs(
-  timeout?: string,
-  option: "--timeout" | "--drain-timeout" = "--timeout",
-): number | undefined {
-  if (timeout === undefined) {
-    return undefined;
-  }
-  const milliseconds = positiveSecondsToSafeMilliseconds(timeout.trim());
-  if (milliseconds === undefined) {
-    throw new Error(`${option} must be a positive integer (seconds)`);
-  }
-  return milliseconds;
-}
-
 const UPSTREAM_REPOSITORY_URL = "https://github.com/openclaw/openclaw.git";
-// Keep the full commit graph for dev ref switching while deferring historical blobs.
-// A shallow clone would make older or non-default dev targets unreachable.
 const GIT_CLONE_BLOB_FILTER = "--filter=blob:none";
 
 export const DEFAULT_PACKAGE_NAME = "openclaw";
@@ -176,9 +149,11 @@ export async function resolveTargetVersion(
   if (!canResolveRegistryVersionForPackageTarget(tag)) {
     return { version: null };
   }
-  const trimmed = tag.trim();
-  const direct = trimmed.startsWith("v") ? trimmed.slice(1) : trimmed;
-  if (parseSemver(direct)) {
+  const direct = resolveExpectedInstalledVersionFromSpec(
+    DEFAULT_PACKAGE_NAME,
+    `${DEFAULT_PACKAGE_NAME}@${tag}`,
+  );
+  if (direct) {
     return { version: direct };
   }
   return await fetchNpmTagVersion({
@@ -219,16 +194,10 @@ export async function resolveUpdateRoot(context?: { root: string }): Promise<str
   if (context) {
     return path.resolve(context.root);
   }
-  // Preserve the lexical package path from the invoking shim. pnpm 11 package
-  // modules realpath into a shared store, which is not the install owner.
-  const invocationRoot = process.argv[1]
-    ? await resolveOpenClawPackageRoot({ cwd: path.dirname(path.resolve(process.argv[1])) })
-    : null;
-  return (
-    invocationRoot ??
+  const root =
     (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, cwd: process.cwd() })) ??
-    process.cwd()
-  );
+    process.cwd();
+  return resolveOpenClawInstallationRootSync(root, process.argv[1]);
 }
 
 export async function runUpdateStep(
@@ -251,13 +220,6 @@ type GitCheckoutResult = {
   step: UpdateStepResult | null;
 };
 
-type StagedGitCheckout = (
-  root: string,
-  publish: () => Promise<string>,
-  targetRoot: string,
-  storageRoot: string,
-) => Promise<void>;
-
 async function cloneGitCheckoutTransactionally(
   params: Parameters<typeof ensureGitCheckout>[0],
 ): Promise<GitCheckoutResult & { commandResult?: SpawnResult }> {
@@ -270,8 +232,6 @@ async function cloneGitCheckoutTransactionally(
     : path.join(canonicalParentDir, path.basename(params.dir));
   const targetIdentity = preserveDir ? await fs.lstat(targetDir, { bigint: true }) : undefined;
   const stagingParent = preserveDir ? targetDir : canonicalParentDir;
-  // Publication moves only the repository; candidate builds keep their paths
-  // until runtime promotion and cleanup finish on this same filesystem.
   const storageRoot = await fs.mkdtemp(path.join(stagingParent, ".openclaw-clone-"));
   const storageIdentity = await fs.lstat(storageRoot, { bigint: true });
   const stagingDir = path.join(storageRoot, "repository");
@@ -280,9 +240,7 @@ async function cloneGitCheckoutTransactionally(
       if (await ownsDirectory(storageRoot, storageIdentity)) {
         await fs.rmdir(storageRoot);
       }
-    } catch {
-      // Retain nonempty or replaced storage; cleanup must not hide the allocation error.
-    }
+    } catch {}
     throw error;
   });
   const stagingIdentity = await fs.lstat(stagingDir, { bigint: true });
@@ -298,7 +256,6 @@ async function cloneGitCheckoutTransactionally(
   ) {
     try {
       const current = await fs.lstat(directory, { bigint: true });
-      // Unknown Windows identities cannot authorize publication or recursive cleanup.
       return (
         current.isDirectory() &&
         current.ino !== 0n &&
@@ -331,78 +288,70 @@ async function cloneGitCheckoutTransactionally(
       return;
     }
 
-    const publish = async (): Promise<string> => {
-      if (
-        !(await ownsDirectory(storageRoot, storageIdentity)) ||
-        !(await ownsDirectory(stagingDir, stagingIdentity)) ||
-        (targetIdentity && !(await ownsDirectory(targetDir, targetIdentity)))
-      ) {
-        throw new Error(
-          `The clone destination or staging directory changed before publication: ${targetDir}. The replacement was left unchanged; choose an empty OPENCLAW_GIT_DIR and retry.`,
-        );
-      }
-      const destinationAppeared = () =>
-        new Error(
-          `OPENCLAW_GIT_DIR appeared while cloning: ${params.dir}. The existing path was left unchanged; move it or choose another OPENCLAW_GIT_DIR, then retry.`,
-        );
-      if (!preserveDir) {
-        try {
-          await fs.lstat(targetDir);
-        } catch (error) {
-          if (!hasErrnoCode(error, "ENOENT")) {
-            throw error;
-          }
-          await fs.rename(stagingDir, targetDir);
-          published = true;
-          return targetDir;
-        }
-        throw destinationAppeared();
-      }
-
-      const destinationEntries = await fs.readdir(targetDir);
-      if (destinationEntries.length !== 1 || destinationEntries[0] !== path.basename(storageRoot)) {
-        throw destinationAppeared();
-      }
-
-      const entries = (await fs.readdir(stagingDir)).toSorted((a, b) =>
-        a === ".git" ? 1 : b === ".git" ? -1 : 0,
+    if (
+      !(await ownsDirectory(storageRoot, storageIdentity)) ||
+      !(await ownsDirectory(stagingDir, stagingIdentity)) ||
+      (targetIdentity && !(await ownsDirectory(targetDir, targetIdentity)))
+    ) {
+      throw new Error(
+        `The clone destination or staging directory changed before publication: ${targetDir}. The replacement was left unchanged; choose an empty OPENCLAW_GIT_DIR and retry.`,
       );
-      const moved: string[] = [];
-      let publishError: { value: unknown } | undefined;
-      try {
-        for (const entry of entries) {
-          await fs.rename(path.join(stagingDir, entry), path.join(targetDir, entry));
-          moved.push(entry);
-        }
-      } catch (error) {
-        publishError = { value: error };
-      }
-      if (publishError) {
-        const rollbackErrors: unknown[] = [];
-        for (const entry of moved.toReversed()) {
-          try {
-            await fs.rename(path.join(targetDir, entry), path.join(stagingDir, entry));
-          } catch (rollbackError) {
-            rollbackErrors.push(rollbackError);
-          }
-        }
-        if (rollbackErrors.length > 0) {
-          cleanupStaging = false;
-          throw new AggregateError(
-            [publishError.value, ...rollbackErrors],
-            `Could not publish or fully roll back the cloned checkout at ${targetDir}; recovery files remain at ${stagingDir}`,
-          );
-        }
-        throw publishError.value;
-      }
-      published = true;
-      return targetDir;
-    };
-    if (params.useStagedCheckout) {
-      await params.useStagedCheckout(stagingDir, publish, targetDir, storageRoot);
-    } else {
-      await publish();
     }
+    const destinationAppeared = () =>
+      new Error(
+        `OPENCLAW_GIT_DIR appeared while cloning: ${params.dir}. The existing path was left unchanged; move it or choose another OPENCLAW_GIT_DIR, then retry.`,
+      );
+    if (!preserveDir) {
+      try {
+        await fs.lstat(targetDir);
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
+        }
+        await fs.rename(stagingDir, targetDir);
+        published = true;
+        return;
+      }
+      throw destinationAppeared();
+    }
+
+    const destinationEntries = await fs.readdir(targetDir);
+    if (destinationEntries.length !== 1 || destinationEntries[0] !== path.basename(storageRoot)) {
+      throw destinationAppeared();
+    }
+
+    const entries = (await fs.readdir(stagingDir)).toSorted((a, b) =>
+      a === ".git" ? 1 : b === ".git" ? -1 : 0,
+    );
+    const moved: string[] = [];
+    let publishError: { value: unknown } | undefined;
+    try {
+      for (const entry of entries) {
+        await fs.rename(path.join(stagingDir, entry), path.join(targetDir, entry));
+        moved.push(entry);
+      }
+    } catch (error) {
+      publishError = { value: error };
+    }
+    if (publishError) {
+      const rollbackErrors: unknown[] = [];
+      for (const entry of moved.toReversed()) {
+        try {
+          await fs.rename(path.join(targetDir, entry), path.join(stagingDir, entry));
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError);
+        }
+      }
+      if (rollbackErrors.length > 0) {
+        cleanupStaging = false;
+        throw new AggregateError(
+          [publishError.value, ...rollbackErrors],
+          `Could not publish or fully roll back the cloned checkout at ${targetDir}; recovery files remain at ${stagingDir}`,
+        );
+      }
+      throw publishError.value;
+    }
+    published = true;
   };
   let operationFailure: { error: unknown } | undefined;
   try {
@@ -414,10 +363,7 @@ async function cloneGitCheckoutTransactionally(
     }
   }
   let cleanupFailure: { error: unknown } | undefined;
-  // The container does not confer ownership of a replaced repository child.
-  // Only completed publication permits that child to be absent at cleanup.
   if (cleanupStaging) {
-    // Ordinary diagnostic failures do not replace publication or the operation error.
     try {
       await cleanupUpdateTemporaryDirectory({
         directory: storageRoot,
@@ -436,7 +382,6 @@ async function cloneGitCheckoutTransactionally(
             if (hasCommandProcessCleanupError(error)) {
               throw error;
             }
-            // Settled diagnostic failures leave the operation outcome unchanged.
           }
         },
       });
@@ -469,9 +414,9 @@ export async function ensureGitCheckout(params: {
   timeoutMs: number;
   progress?: UpdateStepProgress;
   env?: NodeJS.ProcessEnv;
-  useStagedCheckout?: StagedGitCheckout;
   assertCurrent?: () => void;
 }): Promise<GitCheckoutResult> {
+  await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(params.dir);
   const gitEnv = params.env ?? (await createGlobalInstallEnv());
   const dirExists = await pathExists(params.dir);
   if (!dirExists || !(await isGitCheckout(params.dir))) {
@@ -481,8 +426,6 @@ export async function ensureGitCheckout(params: {
         `OPENCLAW_GIT_DIR points at a non-git directory: ${params.dir}. Set OPENCLAW_GIT_DIR to an empty folder or an openclaw checkout.`,
       );
     }
-    // Each attempt settles its transaction and disposes partial artifacts before
-    // retry admission. An uncertain cleanup retains its warning and stops retries.
     const result = await withGitNetworkRetry(
       "clone",
       {
@@ -496,7 +439,6 @@ export async function ensureGitCheckout(params: {
           env: gitEnv,
           timeoutMs: timeoutMs ?? params.timeoutMs,
         });
-        // Classify native stderr before the step's diagnostic tail truncates it.
         return {
           ...commandResult,
           checkout,
@@ -525,7 +467,6 @@ export async function ensureGitCheckout(params: {
   return { checkoutDir: await fs.realpath(params.dir), step: null };
 }
 
-/** Inspect installation ownership without package-manager discovery or cache writes. */
 export async function assertGlobalUpdateOwner(
   params: Parameters<typeof resolveGlobalManager>[0],
 ): Promise<void> {
@@ -539,6 +480,27 @@ export async function assertGlobalUpdateOwner(
       "This OpenClaw installation is managed by Homebrew. To update OpenClaw, run:\n\n  brew upgrade openclaw-cli\n\nThen restart the gateway:\n\n  openclaw gateway restart",
       { failureFacts: [] },
     );
+  }
+}
+
+export async function assertMacosGitForUnownedCheckout(
+  { root, timeoutMs }: { root: string; timeoutMs: number },
+  options: { hasPackageOwner?: boolean; missingGit?: string } = {},
+): Promise<void> {
+  if (process.platform !== "darwin" || !(await looksLikeGitCheckout(root))) {
+    return;
+  }
+  const missing =
+    options.missingGit ??
+    (await describeUnavailableMacosSystemGit(runCommandWithTimeout, { cwd: root, timeoutMs }));
+  if (
+    missing &&
+    !(
+      options.hasPackageOwner ??
+      Boolean(await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, timeoutMs))
+    )
+  ) {
+    throw new UpdatePreMutationError("git-version-unsupported", missing);
   }
 }
 
@@ -559,6 +521,7 @@ export async function resolveGlobalManager(params: {
       diagnostics,
     );
     if (!detected) {
+      await assertMacosGitForUnownedCheckout(params, { hasPackageOwner: false });
       const reason = resolveUnmanagedUpdateInstallReason();
       const failure = createUpdatePreflightFailure(
         "installation-unclassified",
@@ -582,12 +545,12 @@ const COMPLETION_CACHE_WRITE_TIMEOUT_MS = 30_000;
 const COMPLETION_CACHE_MANUAL_REFRESH_HINT =
   "Shell tab-completion may be stale; refresh manually with: openclaw completion --write-state";
 
-/** Best-effort refresh of shell completion state after a successful update. */
 export async function tryWriteCompletionCache(
   root: string,
   jsonMode: boolean,
   timeoutMs = COMPLETION_CACHE_WRITE_TIMEOUT_MS,
   nodeRunner = resolveNodeRunner(),
+  onFailure?: (reason: string) => void,
 ): Promise<"completed" | "failed" | "skipped"> {
   const binPath = fileURLToPath(resolveExternalPackageRuntimeEntrypointUrl("cliLauncher", root));
   const standalone = isStandaloneRuntimeExecutable(nodeRunner);
@@ -623,6 +586,7 @@ export async function tryWriteCompletionCache(
     }
     failure = String(error);
   }
+  onFailure?.(`Completion cache update failed${failure ? `: ${failure}` : ""}`);
   if (!jsonMode) {
     defaultRuntime.log(
       theme.warn(
@@ -638,6 +602,7 @@ export async function requestUpdateDowngradeConfirmation(params: {
   currentVersion: string | null;
   targetVersion: string | null;
   tag: string;
+  signal?: AbortSignal;
 }): Promise<"confirmed" | "cancelled" | "confirmation-required"> {
   if (!process.stdin.isTTY || params.json) {
     return "confirmation-required";
@@ -647,7 +612,11 @@ export async function requestUpdateDowngradeConfirmation(params: {
     await import("../../../packages/terminal-core/src/prompt-style.js");
   const targetLabel = params.targetVersion ?? `${params.tag} (unknown)`;
   const message = `Downgrading from ${params.currentVersion} to ${targetLabel} can break configuration. Continue?`;
-  const ok = await confirm({ message: stylePromptMessage(message), initialValue: false });
+  const ok = await confirm({
+    message: stylePromptMessage(message),
+    initialValue: false,
+    signal: params.signal,
+  });
   return isCancel(ok) || !ok ? "cancelled" : "confirmed";
 }
 

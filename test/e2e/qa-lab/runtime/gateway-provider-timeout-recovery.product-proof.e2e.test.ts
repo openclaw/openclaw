@@ -35,7 +35,6 @@ type ProviderProof = {
 };
 
 function writeProgress(phase: string): void {
-  // E2E runs suppress console output. The worker fd reaches the runner's silence watchdog.
   writeSync(2, `${JSON.stringify({ phase })}\n`);
 }
 
@@ -47,7 +46,6 @@ async function startControlledProvider() {
     bindError: "controlled provider did not bind a loopback port",
     onRequest: async (request, response) => {
       for await (const chunk of request) {
-        // Consume the real provider request before holding its response open.
         void chunk;
       }
       proof.requestStartedAt = Date.now();
@@ -99,8 +97,6 @@ describe.runIf(process.env.OPENCLAW_PROVIDER_TIMEOUT_RECOVERY_PROOF === "1")(
       }
     });
 
-    // Vitest gives fixture hooks their own bounded budget; the unchanged test
-    // deadline starts only after Gateway bootstrap has completed.
     beforeAll(async () => {
       writeProgress("fixture-bootstrap-started");
       provider = await startControlledProvider();
@@ -109,7 +105,6 @@ describe.runIf(process.env.OPENCLAW_PROVIDER_TIMEOUT_RECOVERY_PROOF === "1")(
       cleanups.push(() => stopQaGatewayFixture(gatewayOwner));
       gateway = await gatewayOwner.start({
         repoRoot: process.cwd(),
-        initializeCurrentRuntimeState: true,
         command: {
           executablePath: process.execPath,
           argsPrefix: ["--import", "tsx", "src/entry.ts"],

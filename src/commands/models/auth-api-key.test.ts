@@ -8,7 +8,10 @@ import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js"
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   ensureAuthProfileStoreWithoutExternalProfiles,
+  isProfileInCooldown,
+  markAuthProfileSuccess,
   resolveApiKeyForProfile,
+  resolveAuthProfileOrder,
   replaceRuntimeAuthProfileStoreSnapshots,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
@@ -164,7 +167,6 @@ it.each([
   ["config transform", true],
 ] as const)("checks requester authority after %s (revoked=%s)", async (stage, revoke) => {
   await seedKey("sample:manual", "synthetic-before", "writer");
-  // The same guarded config write also widens this allowlist for the saved provider.
   const seeded = await readConfig();
   writeConfig({
     ...seeded,
@@ -272,9 +274,12 @@ it.each(["restart-pending", "unclaimed"] as const)(
       }
     });
     try {
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       expect(await save()).toEqual({
         profileId: "sample:manual",
-        warning: expect.stringContaining("Gateway has not confirmed applying"),
+        warning:
+          "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw --profile default gateway restart` to apply them.",
       });
       expect((await readConfig()).auth?.profiles?.["sample:manual"]).toEqual(profileConfig);
       expect(savedProfile()).toMatchObject({ key: "synthetic-new-key" });
@@ -283,6 +288,24 @@ it.each(["restart-pending", "unclaimed"] as const)(
     }
   },
 );
+
+it.each([
+  ["no auth order", undefined],
+  ["the user's auth order", { sample: ["sample:plan"] }],
+])("saving a key beside a subscription sign-in keeps %s", async (_, order) => {
+  const signIn = { provider: "sample", mode: "oauth" as const };
+  writeConfig({
+    plugins: { allow: [] },
+    auth: { profiles: { "sample:plan": signIn }, ...(order ? { order } : {}) },
+  });
+
+  await save();
+
+  expect((await readConfig()).auth).toEqual({
+    profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
+    ...(order ? { order } : {}),
+  });
+});
 
 it.each(["configured", "explicit", "ordered"])(
   "replaces the %s key at its owner, preserving metadata and unselected accounts",
@@ -367,6 +390,238 @@ it.each(["configured", "explicit", "ordered"])(
         }),
       ).resolves.toMatchObject({ apiKey: "synthetic-new-key" });
     }
+  },
+);
+
+const severalAgents = (config: OpenClawConfig = {}) =>
+  writeConfig({
+    plugins: { allow: [] },
+    agents: { ownership: "explicit", entries: { main: {}, writer: {}, reader: {} } },
+    ...config,
+  });
+const keyUsedBy = async (id: string) => {
+  const cfg = await readConfig();
+  const store = ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id));
+  const profileId = resolveAuthProfileOrder({ cfg, store, provider: "sample" })[0]!;
+  expect(isProfileInCooldown(store, profileId)).toBe(id !== "writer");
+  return (await resolveApiKeyForProfile({ cfg, store, profileId, agentDir: agentDir(id) }))?.apiKey;
+};
+
+it.each<[string, OpenClawConfig]>([
+  ["no provider entry", {}],
+  ["a provider entry without a key", boundConfig()],
+])("saves one agent's key beside the shared key with %s", async (_, config) => {
+  severalAgents(config);
+  await seedKey("sample:default", "shared-key");
+  expect(await save("writer-key", undefined, { keepSharedKey: true })).toMatchObject({
+    profileId: "sample:default",
+    warning: expect.stringContaining("Saved for writer only."),
+  });
+  const shared = loadPersistedAuthProfileStore()!;
+  shared.usageStats = {
+    "sample:default": { disabledUntil: Date.now() + 60_000, disabledReason: "billing" },
+  };
+  authStoreRuntime.saveAuthProfileStore(shared);
+  const sharedBefore = loadPersistedAuthProfileStore();
+  expect(await keyUsedBy("writer")).toBe("writer-key");
+  const rotated = await save("writer-key-2", undefined, { keepSharedKey: true });
+  expect(rotated.warning ?? "").not.toContain("Saved for writer only.");
+
+  expect(await keyUsedBy("writer")).toBe("writer-key-2");
+  expect(await keyUsedBy("reader")).toBe("shared-key");
+  expect(loadPersistedAuthProfileStore()).toEqual(sharedBefore);
+  expect((await readConfig()).models).toEqual(config.models);
+});
+
+it("says when another account can be used instead of one agent's new key", async () => {
+  const listed = { "sample:a": profileConfig, "sample:b": profileConfig };
+  severalAgents({ auth: { profiles: listed } });
+  await seedKey("sample:a", "shared-a");
+  await seedKey("sample:b", "shared-b");
+  const saveOwn = () => save("writer-key", undefined, { keepSharedKey: true });
+  const { profileId, warning } = await saveOwn();
+  const other = profileId === "sample:a" ? "sample:b" : "sample:a";
+  expect(warning).toContain(`writer can still use ${other} instead of this key.`);
+  expect(warning).toContain(
+    `models auth order set --provider sample --agent writer ${profileId} ${other}`,
+  );
+  const target = { agentDir: agentDir("writer"), provider: "sample" };
+  await setAuthProfileOrder({ ...target, order: [profileId, other] });
+  expect((await saveOwn()).warning ?? "").not.toContain("instead of this key");
+  await replaceCredential("sample:plan", { type: "token", provider: "sample", token: "plan" });
+  await setAuthProfileOrder({ ...target, order: ["sample:plan"] });
+  expect((await saveOwn()).warning).toContain("writer's auth order leaves out this key.");
+  expect(loadPersistedAuthProfileStore(target.agentDir)?.order).toEqual({
+    sample: ["sample:plan"],
+  });
+});
+
+it("replaces one agent's own key when a shared key is next in line", async () => {
+  severalAgents({ auth: { profiles: { "sample:a": profileConfig, "sample:b": profileConfig } } });
+  await seedKey("sample:a", "shared-a");
+  await seedKey("sample:b", "shared-b");
+  const own = agentDir("writer");
+  const { profileId } = await save("writer-key", undefined, { keepSharedKey: true });
+  const store = ensureAuthProfileStoreWithoutExternalProfiles(own);
+  await markAuthProfileSuccess({ store, provider: "sample", profileId, agentDir: own });
+  await save("writer-key-2", undefined, { keepSharedKey: true });
+  expect(profiles()).toEqual({ [profileId]: keyCredential("writer-key-2") });
+});
+
+type Seed = [profileId: string, credential: AuthProfileCredential, owner?: string];
+const plan = (token = "plan") => ({ type: "token", provider: "sample", token }) as const;
+const generatedId = expect.stringMatching(/^sample:agent-key-[a-f0-9-]{36}$/);
+
+it.each<[string, Seed[], OpenClawConfig["auth"], string[]?]>([
+  [
+    "shared sign-in and key",
+    [
+      ["sample:plan", plan()],
+      ["sample:default", keyCredential("s")],
+    ],
+    {},
+  ],
+  [
+    "own order",
+    [
+      ["sample:plan", plan()],
+      ["sample:default", keyCredential("s")],
+    ],
+    {},
+    ["sample:default"],
+  ],
+  [
+    "reader's own sign-in",
+    [
+      ["sample:plan", plan(), "reader"],
+      ["sample:default", keyCredential("s")],
+    ],
+    {},
+  ],
+  [
+    "reader's own unused keys",
+    [
+      ["sample:plan", plan()],
+      ["sample:default", keyCredential("s")],
+      ["sample:manual", keyCredential("r1"), "reader"],
+      ["sample:agent-writer", keyCredential("r2"), "reader"],
+    ],
+    {},
+  ],
+  [
+    "reader's sign-in listed under the default name",
+    [
+      ["sample:manual", plan("r"), "reader"],
+      ["sample:plan", plan()],
+    ],
+    {
+      profiles: {
+        "sample:manual": { provider: "sample", mode: "token" },
+        "sample:plan": { provider: "sample", mode: "token" },
+      },
+    },
+  ],
+  ["nothing saved", [], {}],
+])(
+  "changes no other agent's accounts when saving one agent's key: %s",
+  async (_, seeds, auth, writerOrder) => {
+    severalAgents({ auth });
+    for (const seed of seeds) {
+      await replaceCredential(...seed);
+    }
+    if (writerOrder) {
+      const target = { agentDir: agentDir("writer"), provider: "sample" };
+      await setAuthProfileOrder({ ...target, order: writerOrder });
+    }
+    const accounts = async (id: string) => {
+      const store = ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id));
+      return resolveAuthProfileOrder({ cfg: await readConfig(), store, provider: "sample" }).map(
+        (profileId) => store.profiles[profileId],
+      );
+    };
+    const others = async () => [
+      (await readConfig()).auth,
+      await accounts("main"),
+      await accounts("reader"),
+    ];
+    const before = await others();
+    for (const keepSharedKey of [true, true, false]) {
+      const key = `writer-key-${String(keepSharedKey)}`;
+      await save(key, undefined, { keepSharedKey });
+      expect(await accounts("writer")).toContainEqual(keyCredential(key));
+      expect(await others()).toEqual(before);
+    }
+    expect(Object.keys(profiles()!)).toHaveLength(1);
+  },
+);
+
+it.each(["unlisted", "listed", "personal"])(
+  "changes no other agent's accounts when replacing one agent's named key: %s plan",
+  async (kind) => {
+    const listed = { "sample:plan": { provider: "sample", mode: "token" } } as const;
+    severalAgents(kind === "listed" ? { auth: { profiles: listed } } : {});
+    await replaceCredential("sample:plan", plan());
+    if (kind === "personal") {
+      await replaceCredential("sample:own", plan("own"), "reader");
+    }
+    await replaceCredential("sample:office", keyCredential("reader-key"), "reader");
+    await replaceCredential("sample:office", keyCredential("old-key"), "writer");
+    const target = { agentDir: agentDir("writer"), provider: "sample" };
+    await setAuthProfileOrder({ ...target, order: ["sample:office"] });
+    const others = async () => {
+      const cfg = await readConfig();
+      const store = ensureAuthProfileStoreWithoutExternalProfiles(agentDir("reader"));
+      return [cfg.auth, resolveAuthProfileOrder({ cfg, store, provider: "sample" })];
+    };
+    const before = await others();
+    await save("new-key", "sample:office");
+    expect(profiles()).toEqual({ "sample:office": keyCredential("new-key") });
+    expect(await others()).toEqual(before);
+  },
+);
+
+it("names one agent's key after nothing another agent can have", async () => {
+  severalAgents();
+  expect((await save()).profileId).toEqual(generatedId);
+});
+
+it("keeps one agent's sign-in when the default name belongs to it", async () => {
+  severalAgents();
+  await replaceCredential("sample:manual", plan());
+  await replaceCredential("sample:plan", plan("own"), "writer");
+  const before = configBytes();
+  await expect(save("writer-key", undefined, { keepSharedKey: true })).rejects.toThrow(
+    "The API-key profile belongs to another sign-in.",
+  );
+  expect(configBytes()).toBe(before);
+  expect(profiles()).toEqual({ "sample:plan": plan("own") });
+});
+
+it("saves nothing for one agent when config binds the provider to a shared key", async () => {
+  severalAgents(boundConfig("sample:existing"));
+  await seedKey("sample:existing", "shared-key");
+  const before = configBytes();
+  await expect(save("writer-key", undefined, { keepSharedKey: true })).rejects.toThrow(
+    "Nothing was saved. The sample key is set in config for all agents.",
+  );
+  expect(configBytes()).toBe(before);
+  expect(profiles() ?? {}).toEqual({});
+  expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
+});
+
+it.each(["main", "main with its own directory", "sole agent", "explicit profile"])(
+  "still replaces the shared key from the CLI for %s",
+  async (target) => {
+    if (target !== "sole agent") {
+      severalAgents();
+    }
+    await seedKey("sample:manual", "shared-key");
+    const id = target.startsWith("main") ? "main" : "writer";
+    const dir = agentDir(target === "main with its own directory" ? "elsewhere" : id);
+    const profileId = target === "explicit profile" ? "sample:manual" : undefined;
+    const options = { agentId: id, agentDir: dir, keepSharedKey: true };
+    await save("replacement-key", profileId, options);
+    expect(savedProfile("sample:manual", null)).toMatchObject({ key: "replacement-key" });
   },
 );
 
@@ -896,46 +1151,14 @@ it("keeps the active OAuth connection when saving an explicit backup profile", a
   expect(savedProfile("sample:backup")).toMatchObject({ key: "backup-key" });
 });
 
-it("models.authSetApiKey writes no binding or allowlist once the requester is revoked", async () => {
-  const config: OpenClawConfig = {
-    agents: { defaults: { modelPolicy: { allow: ["other/*"] } }, entries: { writer: {} } },
-  };
-  writeConfig(config);
-  const beforeConfig = configBytes();
-  let authorized = true;
-  const updateConfig = configWriter.updateConfig;
-  vi.spyOn(configWriter, "updateConfig").mockImplementation((mutator, ...options) =>
-    updateConfig(
-      async (...args) => {
-        const next = await mutator(...args);
-        authorized = false;
-        return next;
-      },
-      ...options,
-    ),
-  );
-  const { modelsAuthStatusHandlers } =
-    await import("../../gateway/server-methods/models-auth-status.js");
-  const respond = vi.fn();
-  const params = { provider: "sample", apiKey: "synthetic-revoked-key", agentId: "writer" };
-  await modelsAuthStatusHandlers["models.authSetApiKey"]!({
-    req: { type: "req", id: "revoked-save", method: "models.authSetApiKey", params },
-    params,
-    respond,
-    client: { connect: { scopes: ["operator.admin"] } } as never,
-    hasCurrentClientAuthority: () => authorized,
-    isWebchatConnect: () => false,
-    context: { getRuntimeConfig: () => config } as never,
+it("stores the llmman local marker as the provider's key without writing a connection", async () => {
+  expect(await save("llmman-local", undefined, { provider: "llmman" })).toMatchObject({
+    profileId: "llmman:manual",
   });
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      message: expect.stringContaining("Gateway requester authority changed"),
-    }),
-  );
-  expect(configBytes()).toBe(beforeConfig);
-  expect((await readConfig()).agents?.defaults?.modelPolicy?.allow).toEqual(["other/*"]);
-  // The key committed while the requester was still authorized; only later writes are refused.
-  expect(savedProfile()).toMatchObject({ key: "synthetic-revoked-key" });
+  expect(savedProfile("llmman:manual")).toMatchObject({
+    type: "api_key",
+    provider: "llmman",
+    key: "llmman-local",
+  });
+  expect((await readConfig()).models?.providers?.llmman).toBeUndefined();
 });

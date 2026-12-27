@@ -11,7 +11,7 @@ on:
       runner_label:
         description: "Runner for Windows/WSL probes and headless CI"
         required: false
-        default: "blacksmith-16vcpu-windows-2025"
+        default: "windows-2025"
         type: choice
         options:
           - blacksmith-16vcpu-windows-2025
@@ -20,7 +20,7 @@ on:
       keepalive_minutes:
         description: "Minutes to keep the Windows runner alive for SSH inspection"
         required: false
-        default: "20"
+        default: "0"
         type: string
       require_wsl2:
         description: "Fail the run when WSL2 is unavailable"
@@ -70,7 +70,7 @@ on:
       startup_node_version:
         description: "Exact Node version for installed package probes"
         required: false
-        default: "26.12.1"
+        default: "26.15.1"
         type: string
       installed_startup_cpu_diagnostic:
         description: "Capture one established CPU profile after a fresh prime instead of a timing cohort"
@@ -538,7 +538,7 @@ jobs:
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: restore
-          node-version: ${{ inputs.windows_ci_replay != '' && env.OPENCLAW_WINDOWS_REPLAY_NODE_VERSION || inputs.installed_startup_package != '' && inputs.startup_node_version || '24.22.1' }}
+          node-version: ${{ inputs.windows_ci_replay != '' && env.OPENCLAW_WINDOWS_REPLAY_NODE_VERSION || inputs.installed_startup_package != '' && inputs.startup_node_version || '24.24.0' }}
 
       - &windows_versions
         name: Runtime versions
@@ -899,7 +899,7 @@ jobs:
           KEEPALIVE_MINUTES: ${{ inputs.keepalive_minutes }}
         run: |
           $ErrorActionPreference = "Stop"
-          $minutes = 20
+          $minutes = 0
           if ($env:KEEPALIVE_MINUTES -match '^\d+$') {
             $minutes = [int]$env:KEEPALIVE_MINUTES
           }

@@ -19,7 +19,6 @@ function isAuthorityRetired(error: unknown): boolean {
   return record(error)?.code === "MCP_AUTHORIZATION_RETIRED";
 }
 
-/** Holds no credential state: observations and lifetime identity belong to native credential owners. */
 export class McpEventsSourceAuthority {
   constructor(
     private readonly prepareSource: NonNullable<

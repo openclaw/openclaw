@@ -23,7 +23,13 @@ const handlers = resolveGlobalSingleton(
 export function runWithMcpElicitationHandler<T>(handler: McpElicitationHandler, run: () => T): T {
   return handlers.run(handler, run);
 }
-/** Capture the current tool caller for harness-native, out-of-band requests. */
+const urlPresenters = resolveGlobalSingleton(
+  Symbol.for("openclaw.mcpElicitationUrlPresenter"),
+  () => new AsyncLocalStorage<(url: string) => void>(),
+);
+export function runWithMcpUrlPresenter<T>(present: (url: string) => void, run: () => T): T {
+  return urlPresenters.run(present, run);
+}
 export function captureMcpClientElicitation() {
   const handler = handlers.getStore();
   if (!handler) {
@@ -36,7 +42,6 @@ export function captureMcpClientElicitation() {
   };
 }
 
-/** Transport adapter only: the shared structured-input compiler owns form semantics. */
 export function createMcpClientElicitationHandler(params: {
   sessionKey: string;
   agentId?: string;
@@ -44,6 +49,7 @@ export function createMcpClientElicitationHandler(params: {
   gatewayCall?:
     | import("./harness/gateway-question-dispatch.js").AgentHarnessQuestionGatewayCall
     | import("./harness/gateway-question-dispatch.js").AgentQuestionDispatcher;
+  delivery?: import("./harness/user-input-bridge.js").RunAgentHarnessGatewayQuestionParams["delivery"];
   prepareResourceContext?: (request: {
     requestId: string | number;
     snapshot: Record<string, unknown>;
@@ -110,12 +116,24 @@ export function createMcpClientElicitationHandler(params: {
       if (input.kind === "unsupported") {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, input.message);
       }
+      const [first] = !rich && input.plan.kind === "form" ? input.plan.fields : [];
+      if (first && input.plan.kind === "form" && typeof value.message === "string") {
+        first.question = {
+          ...first.question,
+          question: `${input.plan.intro}\n\n${first.question.question}`,
+        };
+      }
+      const presentUrl = urlPresenters.getStore();
+      if (input.plan.kind === "url" && input.plan.question.url && presentUrl) {
+        presentUrl(input.plan.question.url);
+        return { action: "cancel" };
+      }
       const result = await runStructuredInput({
         input,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         timeoutMs: MCP_ELICITATION_TIMEOUT_MS,
-        delivery: {},
+        delivery: params.delivery ?? {},
         gatewayCall: params.gatewayCall,
         signal: request.signal,
         isActive: () => assertionSucceeds(() => params.assertCurrent()),

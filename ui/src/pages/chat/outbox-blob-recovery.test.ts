@@ -1,15 +1,16 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatQueueItem, ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
-  readChatOutboxRecovery as readRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   readStoredOutboxStore as readStore,
@@ -18,6 +19,7 @@ import {
   storedChatOutboxScopeKey,
   writeStoredOutboxStore as writeStore,
 } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatAttachmentDataUrl as attachmentDataUrl } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -140,6 +142,7 @@ function clearOutbox(host: Host) {
   writeStore(sessionStorage, ownedTarget, store);
 }
 async function settleCleanup(cleanup: MockInstance<typeof payloadStore.removeOutboxPayloads>) {
+  await vi.dynamicImportSettled();
   await Promise.all(
     cleanup.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
   );
@@ -151,10 +154,7 @@ beforeEach(() => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   installOutboxBrowserStorage();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("stores attachment payloads without secure-context-only browser APIs", async () => {
   vi.stubGlobal("crypto", {
@@ -186,8 +186,8 @@ it("does not settle payload preparation under a pending connected recovery owner
   );
   const started = createDeferred();
   const release = createDeferred();
-  const read = payloadStore.readOutboxPayload;
-  vi.spyOn(payloadStore, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+  const read = payloadRead.readOutboxPayload;
+  vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
     const value = await read(...args);
     started.resolve();
     await release.promise;
@@ -208,11 +208,10 @@ it("does not settle payload preparation under a pending connected recovery owner
 it("hydrates queued attachment bytes after offline reload before a new hello", async () => {
   const host = hostFor();
   const original = await prepare(host, "offline-blob");
-  const reloaded = {
-    ...host,
+  const reloaded = Object.assign(makeChatHost(), host, {
     connected: false,
     client: new GatewayBrowserClient({ url: gatewayUrl, offlineRecoveryScope: "principal-a" }),
-  };
+  });
   await expectBytes(reloaded, original);
   reloaded.client.retireOfflineRecoveryScope();
   await expectUnavailable(reloaded, original, "unavailable");
@@ -252,10 +251,11 @@ it.each(["agent:main:topic", "global"])(
     expect(restored.sendRunId).toBeUndefined();
     expect(restored.sessionId).toBeUndefined();
     await expectBytes(host, restored);
+    await settleCleanup(cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     clearOutbox(host);
-    expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
     await settleCleanup(cleanup);
+    expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
     await expectUnavailable(host, restored, "missing");
   },
 );
@@ -280,10 +280,12 @@ it("keeps source Blob bytes across quota migration and explicit transfer failure
   expect(restoreRecovery(host, entry, destination)).toBe("storage-failed");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   await expectBytes(host, item);
+  await settleCleanup(cleanup);
   expect(cleanup).not.toHaveBeenCalled();
   write.mockRestore();
   expect(restoreRecovery(host, entry, destination)).toBe("restored");
   await expectBytes(host, item);
+  await settleCleanup(cleanup);
   expect(cleanup).not.toHaveBeenCalled();
 });
 
@@ -296,7 +298,6 @@ it.each(["failed-write", "failed-remove"])(
     const unrelated = await prepare(host, "destination-only", host.sessionKey);
     seed([item], "global", 4);
     if (failure.endsWith("write")) {
-      // A retained row makes source retirement write instead of remove the bucket.
       const store = readStore(sessionStorage, target);
       store.sessions[storedChatOutboxScopeKey({ sessionKey: "agent:main:other" })] = {
         draft: "unrelated legacy draft",
@@ -339,7 +340,6 @@ it.each(["failed-write", "failed-remove"])(
     expect(Object.values(committed.recovery).flatMap((row) => row.session.queue ?? [])).toEqual(
       entry.session.queue,
     );
-    // Unrelated retirement must not collect bytes owned by either inert staging copy.
     committed.sessions[destinationKey] = { updatedAt: 10, queue: [unrelated] };
     writeStore(sessionStorage, ownedTarget, committed);
     clearOutbox(host);
@@ -352,7 +352,6 @@ it.each(["failed-write", "failed-remove"])(
     const foreignDestination = destinationFor(foreign, scope);
     expect(restoreRecovery(foreign, entry, foreignDestination)).toBe("conflict");
 
-    // Another failed recovery/deletion must preserve the same source bytes too.
     expect(restoreRecovery(host, entry, capture())).toBe("storage-failed");
     clearOutbox(host);
     await settleCleanup(cleanup);
@@ -362,7 +361,6 @@ it.each(["failed-write", "failed-remove"])(
 
     retirement.mockRestore();
 
-    // Once source retirement succeeds, the destination is the last owner.
     expect(restoreRecovery(host, entry, capture())).toBe("restored");
     expectEmptyRecovery(host);
     await expectBytes(host, item);
@@ -397,6 +395,7 @@ it("partitions a mixed-principal v3 bucket while retaining foreign recovery acro
   expect(restoreRecovery(b, ownedA, destination)).toBe("conflict");
   expect(restoreRecovery(a, ownedA, destination)).toBe("restored");
   clearOutbox(a);
+  await settleCleanup(cleanup);
   expect(cleanup).toHaveBeenCalledWith([first.attachmentPayload]);
   expect(cleanup).toHaveBeenCalledTimes(1);
   await expectBytes(b, second);
@@ -417,7 +416,6 @@ it.each(["failed-remove", "deferred-legacy", "unreadable-legacy"])(
     const item = await prepare(host, "retire", "agent:main:topic");
     seed([item], "agent:main:topic");
     const store = readStore(sessionStorage, target);
-    // Exercise removal rather than receipt-bearing writes as well as deferred sources.
     delete store.legacyReceipts;
     writeStore(sessionStorage, target, store);
     const cleanup = vi.spyOn(payloadStore, "removeOutboxPayloads");
@@ -443,6 +441,7 @@ it.each(["failed-remove", "deferred-legacy", "unreadable-legacy"])(
     } else {
       writeStore(sessionStorage, target, store);
     }
+    await settleCleanup(cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     await expectBytes(host, item);
   },

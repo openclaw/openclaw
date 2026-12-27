@@ -1,7 +1,7 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createCanonicalAgentConfigFixture, withEnv } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   listEnabledTelegramAccounts,
   listTelegramAccountIds,
@@ -30,6 +30,77 @@ const binding = (accountId: string, agentId = "primary", channel = "telegram") =
 });
 
 describe("resolveTelegramAccount", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["account", "channel"] as const)(
+    "does not fall back from a denied env ref when the %s is disabled",
+    (scope) => {
+      vi.stubEnv("TELEGRAM_SHARED_TEST_TOKEN", "denied-token");
+      vi.stubEnv("TELEGRAM_BOT_TOKEN", "ambient-token");
+      const cfg = telegramConfig(
+        {
+          enabled: scope !== "channel",
+          botToken: "root-token",
+          defaultAccount: "default",
+          accounts: {
+            default: { botToken: "default-token" },
+            work: {
+              enabled: scope !== "account",
+              botToken: { source: "env", provider: "retired", id: "TELEGRAM_SHARED_TEST_TOKEN" },
+            },
+          },
+        },
+        { secrets: { providers: { retired: { source: "env", allowlist: ["OTHER_TOKEN"] } } } },
+      );
+
+      expect(resolveTelegramAccount({ cfg, accountId: "work" })).toMatchObject({
+        accountId: "work",
+        enabled: false,
+        token: "",
+        tokenSource: "none",
+        tokenStatus: "missing",
+      });
+    },
+  );
+
+  it("does not fall back to ambient credentials from an inherited denied env ref", () => {
+    vi.stubEnv("TELEGRAM_SHARED_TEST_TOKEN", "denied-token");
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "ambient-token");
+    const cfg = telegramConfig(
+      {
+        botToken: { source: "env", provider: "retired", id: "TELEGRAM_SHARED_TEST_TOKEN" },
+        accounts: { default: { enabled: false }, work: { botToken: "work-token" } },
+      },
+      { secrets: { providers: { retired: { source: "env", allowlist: ["OTHER_TOKEN"] } } } },
+    );
+
+    expect(resolveTelegramAccount({ cfg, accountId: "default" })).toMatchObject({
+      accountId: "default",
+      enabled: false,
+      token: "",
+      tokenSource: "none",
+      tokenStatus: "missing",
+    });
+  });
+
+  it("still rejects a denied env ref on an enabled account", () => {
+    vi.stubEnv("TELEGRAM_SHARED_TEST_TOKEN", "denied-token");
+    const cfg = telegramConfig(
+      {
+        accounts: {
+          work: {
+            botToken: { source: "env", provider: "retired", id: "TELEGRAM_SHARED_TEST_TOKEN" },
+          },
+        },
+      },
+      { secrets: { providers: { retired: { source: "env", allowlist: ["OTHER_TOKEN"] } } } },
+    );
+
+    expect(() => resolveTelegramAccount({ cfg, accountId: "work" })).toThrow(
+      /not allowlisted in secrets\.providers\.retired\.allowlist/,
+    );
+  });
+
   it.each([
     [undefined, undefined, "work", "tok-work", "config"],
     [undefined, "default", "default", "", "none"],
@@ -67,6 +138,45 @@ describe("resolveTelegramAccount", () => {
     const accounts = listEnabledTelegramAccounts(cfg);
 
     expect(accounts).toMatchObject([{ accountId: "work", token: "tok-work" }]);
+  });
+
+  it("does not resolve a disabled account's unresolved SecretRef token", () => {
+    const cfg = {
+      channels: {
+        telegram: {
+          accounts: {
+            disabled: {
+              enabled: false,
+              botToken: { source: "exec", provider: "vault", id: "telegram/disabled" },
+            },
+            work: { botToken: "tok-work" },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    const account = resolveTelegramAccount({ cfg, accountId: "disabled" });
+
+    expect(account.accountId).toBe("disabled");
+    expect(account.enabled).toBe(false);
+    expect(account.token).toBe("");
+    expect(account.tokenSource).toBe("none");
+  });
+
+  it("still fails closed on an enabled account's unresolved SecretRef token", () => {
+    const cfg = {
+      channels: {
+        telegram: {
+          accounts: {
+            work: { botToken: { source: "exec", provider: "vault", id: "telegram/work" } },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    expect(() => resolveTelegramAccount({ cfg, accountId: "work" })).toThrow(
+      /channels\.telegram\.accounts\.work\.botToken: unresolved SecretRef/i,
+    );
   });
 
   it("preserves normalized agent-bound accounts and default-agent selection", () => {

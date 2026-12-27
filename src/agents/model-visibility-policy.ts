@@ -1,12 +1,12 @@
-/**
- * Builds model visibility policies while retaining configured automatic fallbacks.
- */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
+import { hasSessionAutoModelSelection } from "../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
+import type { ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import {
   createModelVisibilityPolicyWithFallbacks,
@@ -19,8 +19,7 @@ export const RUNTIME_MODEL_VISIBILITY_NORMALIZATION = {
   allowPluginNormalization: true,
 } as const;
 
-/** Model refs agent settings select; the per-model metadata map is not a visibility source. */
-function resolveAdditionalConfiguredModelRefs(params: {
+export function resolveAdditionalConfiguredModelRefs(params: {
   cfg: OpenClawConfig;
   agentId?: string;
 }): string[] {
@@ -51,12 +50,51 @@ export function createModelVisibilityPolicy(
     ...params,
     fallbackModels: resolveConfiguredModelFallbacks(params),
     additionalConfiguredModelRefs: resolveAdditionalConfiguredModelRefs(params),
-    // Model visibility is used by lightweight status/list paths. Keep plugin
-    // manifest normalization opt-in so those paths do not load plugin runtime
-    // metadata unless a caller explicitly needs it.
     allowManifestNormalization: params.allowManifestNormalization ?? false,
     allowPluginNormalization: params.allowPluginNormalization ?? false,
   });
+}
+
+export function needsSelectionCatalog(
+  visibility: ModelVisibilityPolicy,
+  primary: ModelRef | undefined,
+) {
+  return (
+    !visibility.allowAny &&
+    visibility.hasProviderWildcards &&
+    (!primary || !visibility.allowsByWildcard(primary))
+  );
+}
+
+export function allowsStoredModelOverride(
+  visibility: ModelVisibilityPolicy,
+  model: ModelRef,
+  directEntry: Parameters<typeof hasSessionAutoModelSelection>[0],
+) {
+  return (
+    visibility.allows(model) ||
+    (hasSessionAutoModelSelection(directEntry) &&
+      directEntry?.modelOverride?.trim() === model.model &&
+      (!directEntry.providerOverride?.trim() ||
+        normalizeProviderId(directEntry.providerOverride) === normalizeProviderId(model.provider)))
+  );
+}
+
+export function resolveStoredModelReset(params: {
+  visibility: ModelVisibilityPolicy;
+  model: ModelRef;
+  entry?: Parameters<typeof hasSessionAutoModelSelection>[0];
+  locked?: boolean;
+  stale?: boolean;
+  authoritative: boolean;
+}): "keep" | "defer" | "reset" {
+  if (
+    params.locked ||
+    (!params.stale && allowsStoredModelOverride(params.visibility, params.model, params.entry))
+  ) {
+    return "keep";
+  }
+  return params.stale || params.authoritative ? "reset" : "defer";
 }
 
 export type { ModelVisibilityPolicy };

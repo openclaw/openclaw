@@ -1,5 +1,3 @@
-// Structural validation of untrusted statements (from Discovery, the mailbox or a peer).
-// Validation happens once here; verify.ts then trusts the shape.
 import {
   isClawId,
   isEd25519PublicKey,
@@ -8,18 +6,23 @@ import {
   isRandomId,
   isSha256Hex,
 } from "../keys.js";
+import { checkVersion, SUPPORTED_STATEMENT_VERSIONS, type StatementVersion } from "../version.js";
 import {
-  MEMBER_ROLES,
+  MAX_NODE_DISPLAY_NAME,
+  MAX_NODE_PLATFORM,
+  MAX_NODE_SURFACE_ITEMS,
+  MAX_NODE_SURFACE_NAME,
   MEMBERSHIP_OPS,
   OWNER_CAPABILITIES,
   REVOCATION_KINDS,
   ROOT_EPOCH,
   STATEMENT_TYPES,
+  type MemberRole,
+  type NodeDescription,
   type SignedStatement,
   type StatementType,
 } from "./types.js";
 
-/** Thrown internally when a value does not match the schema. */
 class SchemaError extends Error {}
 
 type Check = (value: unknown, path: string) => void;
@@ -42,10 +45,8 @@ function predicate(test: (value: unknown) => boolean, message: string): Check {
   };
 }
 
-// A UTF-16 surrogate without its pair: JCS (and UTF-8) cannot encode it.
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-// True for a string of well-formed Unicode text no longer than MAX_TEXT.
 function isText(v: unknown): v is string {
   return typeof v === "string" && v.length <= MAX_TEXT && !LONE_SURROGATE_RE.test(v);
 }
@@ -68,6 +69,20 @@ const rootEpoch: Check = predicate((v) => v === ROOT_EPOCH, `expected ${ROOT_EPO
 const nonNegative: Check = predicate(
   (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0,
   "expected integer >= 0",
+);
+const versionList: Check = predicate(
+  (v) =>
+    Array.isArray(v) &&
+    v.length > 0 &&
+    v.length <= MAX_LIST &&
+    v.every(
+      (item, index) =>
+        typeof item === "number" &&
+        Number.isSafeInteger(item) &&
+        item >= 1 &&
+        (index === 0 || item > v[index - 1]),
+    ),
+  "expected ascending list of versions",
 );
 const clawId: Check = predicate(isClawId, "expected claw id (32 lowercase hex)");
 const randomId: Check = predicate(isRandomId, "expected id (32 lowercase hex)");
@@ -95,10 +110,9 @@ function nullable(check: Check): Check {
   };
 }
 
-// A list of unique items, each passing `check`.
-function list(check: Check, minLength = 0): Check {
+function list(check: Check, minLength = 0, maxLength = MAX_LIST): Check {
   return (value, path) => {
-    if (!Array.isArray(value) || value.length < minLength || value.length > MAX_LIST) {
+    if (!Array.isArray(value) || value.length < minLength || value.length > maxLength) {
       fail(path, "expected list");
     }
     value.forEach((item, index) => check(item, `${path}[${index}]`));
@@ -108,7 +122,14 @@ function list(check: Check, minLength = 0): Check {
   };
 }
 
-// An object with exactly these members. Unknown members are rejected in v1-draft.
+const OPTIONAL = new WeakSet<Check>();
+
+function optional(check: Check): Check {
+  const wrapped: Check = (value, path) => check(value, path);
+  OPTIONAL.add(wrapped);
+  return wrapped;
+}
+
 function object(shape: Record<string, Check>): Check {
   return (value, path) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -123,6 +144,9 @@ function object(shape: Record<string, Check>): Check {
     }
     for (const [key, check] of Object.entries(shape)) {
       if (!Object.hasOwn(record, key)) {
+        if (OPTIONAL.has(check)) {
+          continue;
+        }
         fail(`${path}.${key}`, "missing field");
       }
       check(record[key], `${path}.${key}`);
@@ -130,12 +154,10 @@ function object(shape: Record<string, Check>): Check {
   };
 }
 
-// Picks the member schema by the value of a discriminator field.
 function tagged(field: string, variants: Record<string, Check>): Check {
   return (value, path) => {
     // SAFETY: optional member read; primitives and null yield undefined or a non-string tag.
     const tag = (value as Record<string, unknown> | null)?.[field];
-    // Own members only: a tag such as "__proto__" or "constructor" must not select a validator.
     const check =
       typeof tag === "string" && Object.hasOwn(variants, tag) ? variants[tag] : undefined;
     if (!check) {
@@ -145,7 +167,39 @@ function tagged(field: string, variants: Record<string, Check>): Check {
   };
 }
 
-const role = oneOf(MEMBER_ROLES);
+// oxlint-disable-next-line no-control-regex
+const NODE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+const nodeText = (max: number): Check =>
+  predicate(
+    (v) => isText(v) && v.length > 0 && v.length <= max && !NODE_CONTROL_RE.test(v),
+    `expected non-empty text of at most ${max} UTF-16 code units without control characters`,
+  );
+const nodeDescription = object({
+  display_name: nodeText(MAX_NODE_DISPLAY_NAME),
+  platform: nodeText(MAX_NODE_PLATFORM),
+  commands: list(nodeText(MAX_NODE_SURFACE_NAME), 0, MAX_NODE_SURFACE_ITEMS),
+  caps: list(nodeText(MAX_NODE_SURFACE_NAME), 0, MAX_NODE_SURFACE_ITEMS),
+});
+export function isMemberRole(value: unknown): value is MemberRole {
+  return typeof value === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(value);
+}
+
+const role = predicate(
+  isMemberRole,
+  "expected role name: 1-64 lowercase ASCII letters, digits, - or _, starting with a letter",
+);
+
+export function isNodeDescription(value: unknown): value is NodeDescription {
+  try {
+    nodeDescription(value, "$");
+    return true;
+  } catch (error) {
+    if (error instanceof SchemaError) {
+      return false;
+    }
+    throw error;
+  }
+}
 const ownerDeviceCertBody = object({
   device_pub: ed25519Key,
   peer_keys: list(irohKey),
@@ -157,10 +211,9 @@ const ownerDeviceCertBody = object({
   root_epoch: rootEpoch,
 });
 
-// Envelope check for one statement type.
-function envelope(type: StatementType, body: Check): Check {
+function envelope(type: StatementType, version: StatementVersion, body: Check): Check {
   return object({
-    v: predicate((v) => v === 1, "expected 1"),
+    v: predicate((v) => v === version, `expected ${version}`),
     type: oneOf([type]),
     body,
     signer: ed25519Key,
@@ -172,7 +225,7 @@ function envelope(type: StatementType, body: Check): Check {
   });
 }
 
-const BODIES: Record<StatementType, Check> = {
+const V1_BODIES: Record<StatementType, Check> = {
   OwnerDeviceCert: ownerDeviceCertBody,
   ServerBinding: object({
     claw_id: clawId,
@@ -197,6 +250,22 @@ const BODIES: Record<StatementType, Check> = {
     single_use: bool,
     secret_hash: sha256Hex,
   }),
+  NodeInviteCap: object({
+    claw_id: clawId,
+    invite_id: randomId,
+    label: text,
+    created_at: seconds,
+    expires_at: seconds,
+    secret_hash: sha256Hex,
+  }),
+  NodeRedemption: object({
+    description: nodeDescription,
+    claw_id: clawId,
+    invite_id: randomId,
+    peer_key: irohKey,
+    proof: sha256Hex,
+    requested_at: seconds,
+  }),
   MembershipChange: object({
     claw_id: clawId,
     seq: positive,
@@ -208,18 +277,40 @@ const BODIES: Record<StatementType, Check> = {
         peer_keys: list(irohKey, 1),
         invite_id: nullable(randomId),
       }),
+      set_member_recovery_kit: object({
+        op: oneOf(["set_member_recovery_kit"]),
+        account_id: nonEmptyText,
+        device_pub: nullable(ed25519Key),
+      }),
+      add_member_device: object({
+        op: oneOf(["add_member_device"]),
+        account_id: nonEmptyText,
+        peer_key: irohKey,
+        device_pub: ed25519Key,
+        label: text,
+      }),
+      add_node: object({
+        op: oneOf(["add_node"]),
+        peer_key: irohKey,
+        label: text,
+        invite_id: randomId,
+      }),
+      remove_node: object({ op: oneOf(["remove_node"]), peer_key: irohKey }),
       remove: object({ op: oneOf(["remove"]), account_id: nonEmptyText }),
       set_role: object({ op: oneOf(["set_role"]), account_id: nonEmptyText, role }),
       revoke_device: object({ op: oneOf(["revoke_device"]), peer_key: irohKey }),
       add_owner_device: object({
         op: oneOf(["add_owner_device"]),
-        cert: (value, path) => envelope("OwnerDeviceCert", ownerDeviceCertBody)(value, path),
+        cert: (value, path) => envelope("OwnerDeviceCert", 1, ownerDeviceCertBody)(value, path),
+        node: optional(object({ peer_key: irohKey, label: text, description: nodeDescription })),
       }),
       deny_invite: object({ op: oneOf(["deny_invite"]), invite_id: randomId }),
     } satisfies Record<(typeof MEMBERSHIP_OPS)[number], Check>),
     issued_at: seconds,
   }),
   Revocation: object({
+    claw_id: clawId,
+    seq: nonNegative,
     target_fp: keyFp,
     target_kind: oneOf(REVOCATION_KINDS),
     reason: text,
@@ -232,10 +323,13 @@ const BODIES: Record<StatementType, Check> = {
     binding_seq: positive,
     owner_devices: list(object({ device_pub: ed25519Key, caps: list(oneOf(OWNER_CAPABILITIES)) })),
     owner_peer_keys: list(irohKey),
+    node_peer_keys: list(irohKey),
     members: list(object({ account_id: nonEmptyText, role, peer_keys: list(irohKey) })),
+    protocols: object({ statement: versionList, descriptor: versionList }),
     issued_at: seconds,
   }),
   InviteRedemption: object({
+    label: text,
     claw_id: clawId,
     invite_id: randomId,
     account_id: nonEmptyText,
@@ -244,21 +338,40 @@ const BODIES: Record<StatementType, Check> = {
     proof: sha256Hex,
     requested_at: seconds,
   }),
+  RootReset: object({
+    claw_id: clawId,
+    new_root_pub: ed25519Key,
+    binding_seq: positive,
+    issued_at: seconds,
+  }),
+  ClawUnlink: object({
+    claw_id: clawId,
+    binding_seq: positive,
+  }),
 };
 
-/** Result of {@link parseStatement}. */
+const BODIES: Record<StatementVersion, Record<StatementType, Check>> = { 1: V1_BODIES };
+
 export type ParseResult<T extends StatementType> =
   | { ok: true; statement: SignedStatement<T> }
-  | { ok: false; code: "malformed"; detail: string };
+  | { ok: false; code: "malformed" | "unsupported_version"; detail: string };
 
-/**
- * Validates an untrusted value as a signed statement, optionally of an expected type.
- * Only checks shape; signatures and authority are checked by verify.ts.
- */
 export function parseStatement<T extends StatementType = StatementType>(
   value: unknown,
   expectedType?: T,
 ): ParseResult<T> {
+  // SAFETY: optional member read; primitives and null yield undefined.
+  const version = checkVersion((value as { v?: unknown } | null)?.v, SUPPORTED_STATEMENT_VERSIONS);
+  if (version.kind === "malformed") {
+    return { ok: false, code: "malformed", detail: "$.v: expected envelope version" };
+  }
+  if (version.kind === "unsupported") {
+    return {
+      ok: false,
+      code: "unsupported_version",
+      detail: `$.v: envelope version ${version.version} is not supported`,
+    };
+  }
   // SAFETY: optional member read; primitives and null yield undefined or a non-string type.
   const type = (value as { type?: unknown } | null)?.type;
   // SAFETY: widening a literal tuple to its element supertype only for the membership test.
@@ -271,7 +384,7 @@ export function parseStatement<T extends StatementType = StatementType>(
   // SAFETY: `type` was checked against STATEMENT_TYPES above.
   const statementType = type as StatementType;
   try {
-    envelope(statementType, BODIES[statementType])(value, "$");
+    envelope(statementType, version.version, BODIES[version.version][statementType])(value, "$");
   } catch (error) {
     if (error instanceof SchemaError) {
       return { ok: false, code: "malformed", detail: error.message };

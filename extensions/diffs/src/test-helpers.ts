@@ -73,7 +73,10 @@ export function registerDiffsForTest(params: {
   )?.[0].handler;
   assert.ok(handler, "Diffs must register its viewer route");
   const service = registerService.mock.calls[0]?.[0];
-  assert.ok(service && service.apiVersion !== 2, "Diffs must register its cleanup service");
+  assert.ok(
+    service && service.apiVersion !== 2 && service.apiVersion !== 3,
+    "Diffs must register its cleanup service",
+  );
   return {
     handler,
     tool(context: OpenClawPluginToolContext = {}) {
@@ -136,8 +139,6 @@ export async function ensureCuratedViewerRuntimeForTests(): Promise<void> {
     return;
   }
 
-  // The curated runtime is generated output. Source tests that serve viewer
-  // assets need a clean-checkout fixture before the normal build hook runs.
   await execFileAsync(
     process.execPath,
     ["--import", "tsx", "scripts/build-diffs-viewer-runtime.mts", "curated"],

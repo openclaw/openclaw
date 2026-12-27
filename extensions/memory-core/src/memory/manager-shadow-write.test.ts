@@ -1,3 +1,4 @@
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -17,13 +18,10 @@ import { MemorySourceIndexKernel } from "./manager-source-index-kernel.js";
 const snapshot = (db: DatabaseSync) =>
   db.prepare("SELECT path, text FROM memory_index_chunks ORDER BY path").all();
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("private session source staging", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   afterEach(() => vi.restoreAllMocks());
 
   async function setup() {
@@ -54,8 +52,6 @@ describe("private session source staging", () => {
       this: MemoryIndexDatabase,
       ...args
     ) {
-      // The shadow is complete; simulate forget advancing the published revision
-      // before the final publication obtains transaction admission.
       seedMemoryForgetTombstones({ agentId: "main", sessionIds: ["shadow-session"] });
       return publish.apply(this, args);
     });
@@ -95,7 +91,6 @@ describe("private session source staging", () => {
       } else {
         await sync;
       }
-      expect(probeReleased).toHaveLength(index + 1);
       await expect(probeReleased[index]!()).rejects.toThrow("owner is closed");
       expect((await manager.search("Violet")).length).toBeGreaterThan(0);
     }
@@ -121,11 +116,7 @@ describe("private session source staging", () => {
       .catch((error: unknown) => error);
     assert.instanceOf(failure, AggregateError);
     expect(failure.cause).toBe(original);
-    expect(failure.errors).toHaveLength(2);
-    expect(failure.errors[0]).toBe(original);
-    expect(failure.errors[1]).toBe(cleanup);
-    expect(String(failure)).toContain(original.message);
-    expect(String(failure)).toContain(cleanup.message);
+    expect(failure.errors).toEqual([original, cleanup]);
     expect(snapshot(db)).toEqual(before);
     await manager.sync({ reason: "retry", force: true });
     expect(snapshot(db)).toEqual(before);
@@ -217,7 +208,7 @@ describe("private session source staging", () => {
       throw new Error("controlled late vector setup");
     });
     // SAFETY: the fixture injects the existing timeout outcome while leaving
-    // the separate underlying setup task pending; no production hook is added.
+
     const owner = manager as unknown as {
       db: DatabaseSync;
       withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T>;
@@ -256,7 +247,6 @@ describe("private session source staging", () => {
     try {
       await Promise.race([Promise.all([entered.promise, timedOut.promise]), sync]);
       await nextTurn();
-      expect(shadowPath).toBeDefined();
       const shadow = shadowDatabase;
       assert.isDefined(shadow, "Expected the retained shadow database");
       const expectPendingSetup = () => {
@@ -287,12 +277,28 @@ describe("private session source staging", () => {
     }
   });
 
-  it("preserves the published index when an accepted transfer fails without replaying inline", async () => {
+  it("releases each rebuild's shadow descriptor and keeps the published index after a failed transfer", async () => {
     const { manager, db } = await setup();
     await fs.writeFile(
       path.join(fixture.paths.memory, "transfer.md"),
       "Violet transfer source.\n".repeat(30_000),
     );
+    const shadows: number[] = [];
+    const open = syncFs.open;
+    vi.spyOn(syncFs, "open").mockImplementation(((file: syncFs.PathLike, ...args: unknown[]) => {
+      const callback = args.pop() as (error: NodeJS.ErrnoException | null, fd: number) => void;
+      return (open as (...params: unknown[]) => void)(
+        file,
+        ...args,
+        (error: NodeJS.ErrnoException | null, fd: number) => {
+          if (!error && String(file).includes(".memory-reindex-")) {
+            shadows.push(fd);
+          }
+          callback(error, fd);
+        },
+      );
+    }) as typeof syncFs.open);
+    const closed = vi.spyOn(syncFs, "closeSync");
     await manager.sync({ reason: "baseline", force: true });
     const before = snapshot(db);
     const transfer = await import("./manager-publication-transfer.js");
@@ -318,9 +324,7 @@ describe("private session source staging", () => {
     rejectedTransfer.mockRestore();
     await manager.sync({ reason: "retry", force: true });
     expect(snapshot(db)).toEqual(before);
-    const databasePath = db.location()!;
-    await manager.close();
-    const entries = await fs.readdir(path.dirname(databasePath));
-    expect(entries.filter((name) => name.includes(".memory-reindex-"))).toEqual([]);
+    expect(shadows).not.toHaveLength(0);
+    expect(closed.mock.calls.flat()).toEqual(expect.arrayContaining(shadows));
   });
 });

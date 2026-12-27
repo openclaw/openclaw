@@ -102,7 +102,6 @@ export function createDiscordOpusPlaybackStream(input: Readable | string): Reada
   ffmpeg.once("close", (code, signal) => {
     ffmpegClosed = true;
     if (code && code !== 0) {
-      // A byte cap can end inside a code point; omit that partial suffix instead of emitting U+FFFD.
       const stderrText = new StringDecoder("utf8").write(stderr.subarray(0, stderrBytes)).trim();
       const suffix = stderrText ? `: ${stderrText}` : "";
       opusStream.destroy(new Error(`ffmpeg exited with code ${code}${suffix}`));
@@ -113,11 +112,8 @@ export function createDiscordOpusPlaybackStream(input: Readable | string): Reada
     }
   });
 
-  // Both readable child pipes need listeners; an unhandled stream error terminates Node.
   for (const readable of [ffmpeg.stdout, ffmpeg.stderr]) {
     readable.on("error", (err) => {
-      // A broken output pipe cannot drain usefully; force termination so a
-      // blocked ffmpeg process cannot outlive the failed playback stream.
       killFfmpeg("SIGKILL");
       opusStream.destroy(err);
     });
@@ -160,8 +156,6 @@ export class DiscordOpusEncodeStream extends Duplex {
   }
 
   override _construct(done: StreamCallback): void {
-    // Node defers writes and destruction until construction settles, so a late
-    // encoder is released by _destroy without processing cancelled playback.
     void createLibopusEncoder({
       application: Application.Audio,
       channels: CHANNELS,
@@ -213,7 +207,6 @@ export class DiscordOpusEncodeStream extends Duplex {
           pending.offset += copied;
           this.#partialBytes += copied;
           if (this.#partialBytes < DISCORD_OPUS_FRAME_BYTES) {
-            // Own incomplete frames before releasing the caller's write buffer.
             this.#pending = undefined;
             pending.done();
             this.#flushRequestedPartialFrame();
@@ -270,7 +263,6 @@ export class DiscordOpusEncodeStream extends Duplex {
   }
 
   flushPartialFrame(): boolean {
-    // Never insert padding ahead of PCM that is still waiting to be encoded.
     if (this.destroyed || this.#pending || this.#partialBytes === 0) {
       return false;
     }
@@ -310,7 +302,7 @@ export class DiscordOpusEncodeStream extends Duplex {
 export async function decodeOpusStreamChunks(
   stream: Readable,
   params: OpusDecodeCallbacks & {
-    onChunk: (pcm48kStereo: Buffer, packet: Buffer) => void | Promise<void>;
+    onChunk: (pcm48kStereo: Buffer<ArrayBuffer>, packet: Buffer) => void | Promise<void>;
   },
 ): Promise<void> {
   let decoder: LibopusDecoder;
@@ -333,6 +325,9 @@ export async function decodeOpusStreamChunks(
       }
       const decoded = decoder.decode(chunk, { maxFrameSize: DISCORD_OPUS_MAX_DECODE_FRAME_SIZE });
       if (decoded.length > 0) {
+        if (!(decoded.buffer instanceof ArrayBuffer)) {
+          throw new Error("Discord voice decoder must return transferable PCM storage");
+        }
         await params.onChunk(
           Buffer.from(decoded.buffer, decoded.byteOffset, decoded.byteLength),
           chunk,
@@ -357,30 +352,19 @@ export function createDiscordPcmToRealtimeConverter() {
       const input = trailingFrame.length > 0 ? Buffer.concat([trailingFrame, pcm]) : pcm;
       const completeBytes = input.length - (input.length % 4);
       trailingFrame = Buffer.from(input.subarray(completeBytes));
-      const mono = Buffer.alloc(completeBytes / 2);
+      const source = new DataView(input.buffer, input.byteOffset, completeBytes);
+      const mono = new DataView(new ArrayBuffer(completeBytes / 2));
       for (let offset = 0; offset < completeBytes; offset += 4) {
-        mono.writeInt16LE(
-          Math.round((input.readInt16LE(offset) + input.readInt16LE(offset + 2)) / 2),
-          offset / 2,
-        );
+        const sum = source.getInt16(offset, true) + source.getInt16(offset + 2, true);
+        mono.setInt16(offset / 2, Math.round(sum / 2), true);
       }
-      return resampler.process(mono);
+      return resampler.process(Buffer.from(mono.buffer));
     },
     flush(): Buffer {
       trailingFrame = Buffer.alloc(0);
       return resampler.flush();
     },
   };
-}
-
-function duplicateMonoChannels(mono: Buffer): Buffer {
-  const stereo = Buffer.alloc(mono.length * 2);
-  for (let offset = 0; offset < mono.length; offset += 2) {
-    const sample = mono.readInt16LE(offset);
-    stereo.writeInt16LE(sample, offset * 2);
-    stereo.writeInt16LE(sample, offset * 2 + 2);
-  }
-  return stereo;
 }
 
 export function createRealtimePcmToDiscordConverter() {
@@ -392,7 +376,14 @@ export function createRealtimePcmToDiscordConverter() {
   const takeOutput = (pcm: Buffer): Buffer => {
     const skippedBytes = Math.min(replayBytes, pcm.length);
     replayBytes -= skippedBytes;
-    return duplicateMonoChannels(pcm.subarray(skippedBytes));
+    const mono = pcm.subarray(skippedBytes);
+    const stereo = new DataView(new ArrayBuffer(mono.length * 2));
+    const source = new DataView(mono.buffer, mono.byteOffset, mono.byteLength);
+    for (let offset = 0; offset < mono.length; offset += 2) {
+      const sample = source.getUint16(offset, true);
+      stereo.setUint32(offset * 2, sample | (sample << 16), true);
+    }
+    return Buffer.from(stereo.buffer);
   };
   return {
     process(pcm: Buffer): Buffer {
@@ -400,7 +391,6 @@ export function createRealtimePcmToDiscordConverter() {
       const completeBytes = input.length - (input.length % 2);
       const completePcm = input.subarray(0, completeBytes);
       trailingByte = Buffer.from(input.subarray(completeBytes));
-      // The fixed 2x conversion needs 15 preceding samples; keep 32 for replay.
       history = Buffer.concat([history, completePcm.subarray(-64)]).subarray(-64);
       return takeOutput(resampler.process(completePcm));
     },
@@ -408,8 +398,6 @@ export function createRealtimePcmToDiscordConverter() {
       if (flushed) {
         return Buffer.alloc(0);
       }
-      // Only a real playback gap permits right-edge approximation. Re-seeding
-      // retains the filter history without exposing a transport policy in the SDK.
       const output = takeOutput(resampler.flush());
       resampler = createStreamingPcmResampler(24_000, SAMPLE_RATE);
       replayBytes = history.length * 2 - resampler.process(history).length;
@@ -427,7 +415,6 @@ export function createRealtimePcmToDiscordConverter() {
 export async function writeVoiceWavFile(
   chunks: readonly Buffer[],
 ): Promise<{ path: string; cleanup: () => Promise<void> }> {
-  // Snapshot borrowed PCM before workspace creation can suspend the receive owner.
   const wav = buildWavBuffer(chunks);
   const workspace = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),

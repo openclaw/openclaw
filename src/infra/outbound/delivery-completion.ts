@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { resolveMessageReceiptPrimaryId } from "../../channels/message/receipt.js";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  resolveMessageReceiptPrimaryId,
+  resolveReceiptSourceId,
+} from "../../channels/message/receipt.js";
 import {
   ConversationDeliveryMissingError,
   markConversationDeliveryQueued,
@@ -43,6 +47,8 @@ import {
 import { formatErrorMessage } from "../errors.js";
 import { isGatewayExternallySupervised } from "../gateway-supervision.js";
 import { wrapSqliteWorkerError } from "../sqlite-worker-contract.js";
+import { resolveSystemEventQueueKey } from "../system-event-ownership.js";
+import { enqueueSystemEvent } from "../system-events.js";
 import {
   countPhysicalOutboundSends,
   type OutboundDeliveryBatch as DeliveryEvidenceBatch,
@@ -51,13 +57,14 @@ import {
 import {
   captureDeliveryPlacementEvidence,
   deliveryPlacementMatchesContext,
+  resolveDeliveryPlacementEvidence,
+  isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
 import type { DurableDeliveryCompletion } from "./delivery-queue-types.js";
 
 const log = createSubsystemLogger("outbound/delivery-completion");
 
-/** In-process locator captured before delivery preparation; never queue payload data. */
 export type ConversationDeliveryTarget = Pick<
   PreparedConversationRegistryScope,
   "agentId" | "databaseAgentId" | "storePath"
@@ -121,7 +128,6 @@ async function conversationResult(
       resolveConversationDeliveryScope(completion, stateDir, stateContext, target),
     );
   } catch (error) {
-    // Full session deletion can retire the owner before its shared queue settles.
     if (error instanceof ConversationDeliveryMissingError) {
       return { state: "stale" };
     }
@@ -155,7 +161,6 @@ export async function settlePendingFinalDelivery(
     stateContext?: DeliveryQueueStateContext;
     identifiedResult?: OutboundDeliveryResult;
     batch?: DeliveryEvidenceBatch;
-    /** Delivery has settled; durable queue owners must retain their receipt until ACK. */
     clearAfterSettled?: true;
   } = {},
 ): Promise<DurableDeliveryCompletionResult> {
@@ -218,8 +223,6 @@ export async function settlePendingFinalDelivery(
     let outcome;
     try {
       outcome = await runSessionActorCommand(actor, live, async (snapshot) => {
-        // Only receipt evidence needs a captured route/version. State-only custody
-        // changes validate atomically in deliverySettled without a preparatory read.
         const current = snapshot ?? (options.identifiedResult ? await actor.read(live) : undefined);
         return actor.deliverySettled(
           {
@@ -233,7 +236,6 @@ export async function settlePendingFinalDelivery(
         );
       });
     } catch (error) {
-      // No command was accepted if its read's live authorization refused.
       if (refused) {
         return;
       }
@@ -260,7 +262,68 @@ export async function settlePendingFinalDelivery(
   return { state: settled };
 }
 
-/** Keep contradictions until every physical send has been checked against captured routing. */
+export function resolveConfirmedDeliveryEvidence(
+  batch: DeliveryEvidenceBatch,
+  destination: Parameters<typeof deliveryPlacementMatchesContext>[1],
+): { canonicalTo?: string } | undefined {
+  if (batch.payloadCount <= 0 || batch.payloadOutcomes.length !== batch.payloadCount) {
+    return undefined;
+  }
+  const indices = new Set<number>();
+  let sent = false;
+  let canonicalTo: string | undefined;
+  for (const outcome of batch.payloadOutcomes) {
+    if (
+      !Number.isInteger(outcome.index) ||
+      outcome.index < 0 ||
+      outcome.index >= batch.payloadCount ||
+      indices.has(outcome.index)
+    ) {
+      return undefined;
+    }
+    indices.add(outcome.index);
+    if (outcome.status === "suppressed") {
+      if (
+        outcome.reason === "adapter_returned_no_send" ||
+        outcome.reason === "adapter_returned_no_identity"
+      ) {
+        return undefined;
+      }
+      continue;
+    }
+    if (
+      outcome.status !== "sent" ||
+      outcome.incompleteReason ||
+      outcome.results.length === 0 ||
+      (!outcome.reportedPlacement &&
+        !outcome.results.every((result) =>
+          isConcreteDeliveryMessageId(resolveReceiptSourceId(result)),
+        ))
+    ) {
+      return undefined;
+    }
+    const placements = outcome.reportedPlacement
+      ? [outcome.reportedPlacement]
+      : outcome.results.map((result) =>
+          captureDeliveryPlacementEvidence(result, destination.channel),
+        );
+    for (const placement of placements) {
+      const proof = resolveDeliveryPlacementEvidence(placement, destination);
+      if (
+        !proof ||
+        (canonicalTo !== undefined &&
+          proof.canonicalTo !== undefined &&
+          canonicalTo !== proof.canonicalTo)
+      ) {
+        return undefined;
+      }
+      canonicalTo ??= proof.canonicalTo;
+    }
+    sent = true;
+  }
+  return sent ? (canonicalTo !== undefined ? { canonicalTo } : {}) : undefined;
+}
+
 function resolvePendingFinalResultEvidence(
   options: { identifiedResult?: OutboundDeliveryResult; batch?: DeliveryEvidenceBatch },
   context: DeliveryContext | undefined,
@@ -314,11 +377,6 @@ function readPlatformMessageId(result: OutboundDeliveryResult): string | undefin
   return receiptId ?? (result.messageId.trim() || undefined);
 }
 
-/**
- * A plugin notice has no owner record to update; its owner is the posting plugin, which must
- * still be loaded and enabled in this process. The returned check reads the live registry on
- * each call, so recovery can repeat it synchronously right before transport I/O.
- */
 export async function preparePluginNoticeOwnerCheck(pluginId: string): Promise<() => void> {
   const [{ getActivePluginRegistry }, { isPluginRecordActive }] = await Promise.all([
     import("../../plugins/runtime.js"),
@@ -346,7 +404,6 @@ async function pluginNoticeOwnerState(
   }
 }
 
-/** Records queue ownership before either the live sender or recovery crosses platform I/O. */
 export async function markDurableDeliveryQueued(
   completion: DurableDeliveryCompletion,
   queueId: string,
@@ -359,9 +416,7 @@ export async function markDurableDeliveryQueued(
     return await pluginNoticeOwnerState(completion);
   }
   return completion.kind === "pending-final"
-    ? // The reply dispatcher may have claimed direct custody ("queued") before the
-      // durable enqueue; both states still belong to this send attempt.
-      await settlePendingFinalDelivery(
+    ? await settlePendingFinalDelivery(
         completion,
         "queued",
         expectedPendingFinalState ? ["prepared", "queued"] : undefined,
@@ -376,7 +431,6 @@ export async function markDurableDeliveryQueued(
       );
 }
 
-/** Finalizes owner state from identified platform evidence before queue acknowledgement. */
 export async function completeDurableDelivery(
   completion: DurableDeliveryCompletion,
   result: OutboundDeliveryResult,
@@ -393,7 +447,6 @@ type DurableDeliveryTerminalEvidence =
   | { rejectionError: string }
   | { platformSendStarted: boolean };
 
-/** Settles the completion owner from the final evidence held by its lifecycle owner. */
 export async function settleDurableDelivery(
   completion: DurableDeliveryCompletion,
   evidence: DurableDeliveryTerminalEvidence,
@@ -401,8 +454,6 @@ export async function settleDurableDelivery(
   stateContext?: DeliveryQueueStateContext,
   target?: ConversationDeliveryTarget,
 ): Promise<DurableDeliveryCompletionResult> {
-  // Proven no-send rejections suppress a pending final without owing an
-  // uncertainty notice; conversation delivery retains the explicit rejection.
   const state =
     "result" in evidence
       ? "delivered"
@@ -410,40 +461,48 @@ export async function settleDurableDelivery(
         ? "unknown"
         : "suppressed";
   if (completion.kind === "plugin-notice") {
-    // The posting plugin keeps no delivery record; the queue row is the only state.
     return { state };
   }
-  return completion.kind === "pending-final"
-    ? await settlePendingFinalDelivery(completion, state, undefined, {
-        stateDir,
-        stateContext,
-        ...("result" in evidence
-          ? { identifiedResult: evidence.result, batch: evidence.batch }
-          : {}),
-      })
-    : conversationResult(
-        completion,
-        (scope) => {
-          if ("result" in evidence) {
-            return markConversationDeliverySent(
-              scope,
-              completion.operationId,
-              readPlatformMessageId(evidence.result),
-            );
-          }
-          if ("rejectionError" in evidence) {
-            return markConversationDeliveryRejected(
-              scope,
-              completion.operationId,
-              evidence.rejectionError,
-            );
-          }
-          return evidence.platformSendStarted
-            ? markConversationDeliveryUnknown(scope, completion.operationId)
-            : markConversationDeliverySuppressed(scope, completion.operationId);
+  if (completion.kind === "pending-final") {
+    const settled = await settlePendingFinalDelivery(completion, state, undefined, {
+      stateDir,
+      stateContext,
+      ...("result" in evidence ? { identifiedResult: evidence.result, batch: evidence.batch } : {}),
+    });
+    if ("rejectionError" in evidence && settled.state === "suppressed") {
+      enqueueSystemEvent(
+        `Your previous reply was not delivered: ${truncateUtf16Safe(evidence.rejectionError, 500)}`,
+        {
+          sessionKey: resolveSystemEventQueueKey(completion.sessionKey, completion.agentId),
+          contextKey: `pending-final-rejected:${completion.intentId}`,
         },
-        stateDir,
-        stateContext,
-        target,
       );
+    }
+    return settled;
+  }
+  return conversationResult(
+    completion,
+    (scope) => {
+      if ("result" in evidence) {
+        return markConversationDeliverySent(
+          scope,
+          completion.operationId,
+          readPlatformMessageId(evidence.result),
+        );
+      }
+      if ("rejectionError" in evidence) {
+        return markConversationDeliveryRejected(
+          scope,
+          completion.operationId,
+          evidence.rejectionError,
+        );
+      }
+      return evidence.platformSendStarted
+        ? markConversationDeliveryUnknown(scope, completion.operationId)
+        : markConversationDeliverySuppressed(scope, completion.operationId);
+    },
+    stateDir,
+    stateContext,
+    target,
+  );
 }

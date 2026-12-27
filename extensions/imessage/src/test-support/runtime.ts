@@ -11,7 +11,6 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterAll, vi } from "vitest";
 import { setIMessageRuntime } from "../runtime.js";
 
-// Vitest runs afterAll hooks in reverse order, so databases close before directory removal.
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 afterAll(async () => {
@@ -89,7 +88,7 @@ function installRuntime(
           }) as PluginRuntime["state"]["openKeyedStoreV2"],
       openSyncKeyedStore: failStores ? failStore : createIMessagePluginStateSyncStoreForTest,
     },
-    channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
+    channel: createPluginRuntimeMock().channel,
   } as PluginRuntime);
   if (failStores) {
     return;
@@ -113,14 +112,12 @@ export async function loadFreshIMessageReplyCacheForTest(options?: {
   reuseDatabase?: boolean;
 }): Promise<typeof import("../monitor-reply-cache.js")> {
   if (options?.reuseDatabase && !options.preservePersistentState) {
-    // Clear through the real worker boundary while retaining its prepared database.
     for (const clear of reusedStoreCleanups.values()) {
       await clear();
     }
   } else if (!options?.preservePersistentState) {
     const { closeOpenClawStateDatabaseAsync } =
       await import("openclaw/plugin-sdk/sqlite-runtime-testing");
-    // Drain worker-only stores before rotating the fixture state directory.
     await closeOpenClawStateDatabaseAsync();
     stateRuntime.closeOpenClawStateDatabaseForTest();
     imessageTestEnv = createIMessageTestEnv();
@@ -130,7 +127,6 @@ export async function loadFreshIMessageReplyCacheForTest(options?: {
   }
   stateRuntime.resetPluginStateStoreForTests({ closeDatabase: !options?.reuseDatabase });
   vi.resetModules();
-  // Store factories and their lazy worker admissions must share one module generation.
   stateRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
   const { setIMessageRuntime: setFreshIMessageRuntime } = await import("../runtime.js");
   installRuntime(setFreshIMessageRuntime, { reuseDatabase: options?.reuseDatabase });

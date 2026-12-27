@@ -7,6 +7,7 @@ import { decodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
   BrokerNativeResourceCloseError,
+  SPAWN_BROKER_STARTUP_TIMEOUT_MS,
   spawnBrokerStartupNowMs,
   type BrokerResourceAttachment,
   type BrokerResourceRequest,
@@ -14,13 +15,13 @@ import {
 } from "./resource-protocol.js";
 import { createBrokerResourceSocket } from "./resource-socket.js";
 
-/** This attachment moves messages; its socket's lifetime is not native resource custody. */
 export function attachBrokerNativeResource(
   attachment: BrokerResourceAttachment,
   target: MessagePort,
   observe: (response: BrokerResourceResponse) => void,
   fail: (error: Error) => void,
 ) {
+  let disposed = false;
   const initialized = createDeferredCore();
   void initialized.promise.catch(() => {});
   let transport: ReturnType<typeof createBrokerResourceSocket> | undefined;
@@ -28,6 +29,7 @@ export function attachBrokerNativeResource(
   let closeSequence = 0;
   let ready = false;
   let initializedOwner = false;
+  let dispatched = false;
   let closed = false;
   let failure: Error | undefined;
   let transportLost = false;
@@ -105,22 +107,22 @@ export function attachBrokerNativeResource(
         );
       }
     } else if (response.type === "resource-failed") {
-      // A failed factory or operation still has a broker-owned close obligation.
       recordFailure(
         toErrorObject(decodeNativeWorkerFailure(response.error), "Native resource failed"),
       );
     }
   };
-  const start = () => {
-    if (failure || closed) {
+  const start = (replaced = false) => {
+    if (disposed || failure || closed) {
       return;
     }
+    const opened = spawnBrokerStartupNowMs();
+    let replaceOnClose = false;
     let candidate: Socket;
     try {
       candidate = connect(attachment.endpoint);
+      candidate.unref();
     } catch (error) {
-      // An invalid endpoint throws before any socket exists. Report it like an asynchronous
-      // connection failure, after the caller has installed this attachment's owner.
       queueMicrotask(() => lose(toErrorObject(error, "Native resource attachment failed")));
       return;
     }
@@ -132,7 +134,11 @@ export function attachBrokerNativeResource(
     transport = createBrokerResourceSocket(candidate, {
       message: receive,
       close(error) {
-        if (closed || transportLost) {
+        if (disposed || closed || transportLost) {
+          return;
+        }
+        if (replaceOnClose) {
+          start(true);
           return;
         }
         if (
@@ -141,15 +147,32 @@ export function attachBrokerNativeResource(
           attachment.startupDeadline !== undefined &&
           spawnBrokerStartupNowMs() < attachment.startupDeadline
         ) {
-          // The same spawn owner's startup deadline bounds a not-yet-listening endpoint.
-          retryTimer = setTimeout(start, 10);
+          retryTimer = setTimeout(() => start(replaced), 10);
           return;
         }
         lose(error ?? connectionError ?? new Error("Native resource attachment lost"));
       },
     });
     candidate.once("connect", () => {
+      if (disposed || failure || closed) {
+        return;
+      }
+      const now = spawnBrokerStartupNowMs();
+      if (attachment.startupDeadline !== undefined && now >= attachment.startupDeadline) {
+        lose(new Error("Spawn broker readiness deadline exceeded"));
+        return;
+      }
+      if (now - opened >= SPAWN_BROKER_STARTUP_TIMEOUT_MS) {
+        if (replaced) {
+          lose(new Error("Native resource attach window expired before dispatch"));
+        } else {
+          replaceOnClose = true;
+          candidate.destroy();
+        }
+        return;
+      }
       connected = true;
+      dispatched = true;
       void transmit({ type: "resource-attach", attachment }).catch((error: unknown) =>
         lose(toErrorObject(error, "Native resource attachment failed")),
       );
@@ -178,7 +201,6 @@ export function attachBrokerNativeResource(
       lose(cause);
     }
   };
-  // Keep the target's original port queue until the factory has installed its real receiver.
   void initialized.promise.then(
     () => {
       target.on("message", (value: unknown) => {
@@ -186,10 +208,14 @@ export function attachBrokerNativeResource(
           (error: unknown) => failDelivery(error, "Native resource input delivery failed"),
         );
       });
+      target.unref();
     },
     () => {},
   );
   return {
+    get dispatched() {
+      return dispatched;
+    },
     ownerMessage(value: unknown, sequence: number) {
       void initialized.promise
         .then(() => transmit({ type: "resource-owner", id: attachment.id, sequence, value }, true))
@@ -227,6 +253,7 @@ export function attachBrokerNativeResource(
       await pending.completion.promise;
     },
     dispose() {
+      disposed = true;
       clearTimeout(retryTimer);
       clearTimeout(startupTimer);
       transport?.close();

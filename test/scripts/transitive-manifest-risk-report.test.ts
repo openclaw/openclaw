@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import YAML from "yaml";
 import {
   createTransitiveManifestRiskReport,
   fetchNpmManifest,
@@ -111,24 +113,37 @@ describe("transitive-manifest-risk-report", () => {
     );
   });
 
-  it("groups manifest and dependency evidence in Markdown", async () => {
-    const names = ["openclaw/plugin-sdk/llm", "aaa-package", "recent-package"];
+  it("exempts controlled packages while retaining cooldowns for third-party and similarly named packages", async () => {
+    const workspace: { minimumReleaseAge: number; minimumReleaseAgeExclude: string[] } = YAML.parse(
+      readFileSync(new URL("../../pnpm-workspace.yaml", import.meta.url), "utf8"),
+    );
+    const internal = [
+      "@clawdbot/lobster",
+      "@openclaw/example",
+      "acpx",
+      "clawpdf",
+      "libopus-wasm",
+      "openclaw",
+      "rastermill",
+    ];
+    const external = ["@clawdbot/other", "acpx-other", "zod"];
     const report = await createTransitiveManifestRiskReport({
-      packageVersions: names.map((packageName) => ({ packageName, version: "1.0.0" })),
-      ...releaseAge,
-      minimumReleaseAgeExclude: ["recent-package@1.0.0"],
-      manifestLoader: async ({ packageName }) => ({
-        publishedAt: packageName === "recent-package" ? publishedAt : "2026-04-01T00:00:00Z",
-        manifest: { dependencies: { [`${packageName}-dependency`]: "^1.0.0" } },
-      }),
+      packageVersions: [...internal, ...external].map((packageName) => ({
+        packageName,
+        version: "1.0.0",
+      })),
+      now,
+      minimumReleaseAgeMinutes: workspace.minimumReleaseAge,
+      minimumReleaseAgeExclude: workspace.minimumReleaseAgeExclude,
+      manifestLoader: async () => ({ publishedAt, manifest: {} }),
     });
-    const markdown = renderTransitiveManifestRiskMarkdownReport(report);
-    for (const name of names) {
-      expect(markdown).toContain(`\`${name}@1.0.0\`: 1 manifest finding`);
-      expect(markdown).toContain(`\`${name}-dependency\`: 1 declarations`);
-    }
-    expect(markdown).toContain("The complete reported signal list is available in the JSON report");
+
+    expect(report.workspaceExcludedFindings.map(({ packageName }) => packageName)).toEqual(
+      internal.toSorted(),
+    );
+    expect(report.findings.map(({ packageName }) => packageName)).toEqual(external.toSorted());
   });
+
   it("fetches full npm packuments for the requested manifest version", async () => {
     const versionManifest = {
       dependencies: { exact: "1.2.3" },

@@ -1,4 +1,3 @@
-// Invite links, the invite proof key and redemption proofs (owner-key spec section 6.3).
 import {
   base64urlToBytes,
   bytesToBase64url,
@@ -25,41 +24,30 @@ import {
   type VerifyResult,
 } from "./statements/verify.js";
 
-/** Link secret length (bytes). The secret travels only in the URL fragment. */
 export const INVITE_SECRET_BYTES = 32;
-/** A pending redemption expires after this long without an owner decision (spec open question 6). */
 export const PENDING_REDEMPTION_TTL_SECONDS = 7 * 86400;
+export const MAX_INVITE_LIFETIME_SECONDS = 7 * 86400;
 
 const PROOF_DOMAIN = "openclaw/invite-proof/v1\0";
 
-/** What the invite link fragment carries. */
 export type InviteLink = { invite_id: string; secret: Bytes; root_fp: KeyFingerprint };
 
-/** Generates an invite id and link secret. */
 export function generateInviteSecret(): { invite_id: string; secret: Bytes } {
   return { invite_id: bytesToHex(randomBytes(16)), secret: randomBytes(INVITE_SECRET_BYTES) };
 }
 
-/**
- * The proof key the Gateway stores for an invite: HKDF(secret, "openclaw/invite/v1", "proof-key").
- * The owner device registers it directly at the Gateway with the InviteCap; the cap's
- * `secret_hash` is SHA-256 of it. Discovery sees neither.
- */
 export async function deriveInviteProofKey(secret: Uint8Array): Promise<Bytes> {
   return hkdfSha256(secret, "openclaw/invite/v1", "proof-key", 32);
 }
 
-/** `secret_hash` for an InviteCap: hex SHA-256 of the proof key. */
 export async function inviteSecretHash(proofKey: Uint8Array): Promise<string> {
   return bytesToHex(await sha256(proofKey));
 }
 
-/** Builds `https://<host>/join#i=<invite_id>.<secret>&r=<fp hex>`. The fragment never reaches a server. */
 export function buildInviteLink(host: string, link: InviteLink): string {
   return `https://${host}/join#i=${link.invite_id}.${bytesToBase64url(link.secret)}&r=${link.root_fp.slice(3)}`;
 }
 
-/** Parses the fragment of an invite link (with or without the leading `#`). */
 export function parseInviteFragment(fragment: string): InviteLink | null {
   const params = new URLSearchParams(fragment.replace(/^#/, ""));
   const [inviteId, secretText] = (params.get("i") ?? "").split(".");
@@ -77,7 +65,6 @@ export function parseInviteFragment(fragment: string): InviteLink | null {
   }
 }
 
-/** Fields covered by a redemption proof. */
 export type RedemptionProofParts = {
   claw_id: string;
   invite_id: string;
@@ -86,7 +73,6 @@ export type RedemptionProofParts = {
   peer_key: IrohEndpointKey;
 };
 
-/** proof = hex HMAC-SHA-256(proof key, "openclaw/invite-proof/v1\0" || JCS(parts)). */
 export async function computeRedemptionProof(
   proofKey: Uint8Array,
   parts: RedemptionProofParts,
@@ -96,14 +82,8 @@ export async function computeRedemptionProof(
   );
 }
 
-/** The identity OpenClaw ID asserts for the redeeming account (audience check only). */
 export type AssertedIdentity = { account_id: string; email: string | null };
 
-/**
- * Gateway-side check of an InviteRedemption: self-signature by D_I, the invite matches,
- * it is unexpired, the HMAC proof is right under the stored proof key, and the asserted
- * identity matches the audience. Success means "record as pending", never "admit".
- */
 export async function verifyInviteRedemption(
   redemption: SignedStatement<"InviteRedemption">,
   invite: InviteCapBody,

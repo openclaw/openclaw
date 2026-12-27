@@ -20,7 +20,6 @@ type Scope = {
 };
 const scopes = new AsyncLocalStorage<Map<string, Scope>>();
 
-/** A read borrows the existing lifetime; it never creates mutation custody. */
 export async function withSystemdServiceReadBinding<T>(
   env: GatewayServiceEnv,
   create: () => Promise<SystemdServiceReadBinding | undefined>,
@@ -66,10 +65,6 @@ export async function withSystemdServiceReadBinding<T>(
   }
 }
 
-/** Serialize native effects and original-file capture using the shipped file-lock
- * owner. This lock does not attest a stopped gateway or replace native identity
- * inspection; stopped-state capture additionally holds the gateway coordinator.
- */
 export async function withGatewayServiceOperationLock<T>(
   env: GatewayServiceEnv,
   operation: (assertCurrent: () => void) => Promise<T>,
@@ -86,8 +81,6 @@ export async function withGatewayServiceOperationLock<T>(
     if (!scope.active) {
       throw new Error("Native service operation ownership has closed.");
     }
-    // A reservation can arise inside this interval. Holding the file lock
-    // remains exclusion, not permission for ordinary service mutations.
     assertResourceUnborrowed(file);
   };
   if (parent?.active) {
@@ -117,9 +110,6 @@ export async function withGatewayServiceOperationLock<T>(
     {
       retries: { retries: 120, factor: 1.1, minTimeout: 25, maxTimeout: 250 },
       stale: 30_000,
-      // Reacquire only a definitely retired process, never from age alone. The
-      // provider pins the stale bytes/inode and rechecks custody before unlink.
-      // This restores client exclusion, not evidence that native work completed.
       staleRecovery: "remove-if-definitely-stale",
       assertResourceUnborrowed,
     },
@@ -133,9 +123,6 @@ export async function withGatewayServiceOperationLock<T>(
           }),
         ]);
         const failures: unknown[] = [];
-        // Only admitted work still pending when the outer callback settles is
-        // ours to join. Preserve its failures rather than reporting a completed
-        // native interval after a detached effect failed.
         while (scope.pending.size) {
           for (const result of await Promise.allSettled(scope.pending)) {
             if (result.status === "rejected") {
@@ -143,7 +130,6 @@ export async function withGatewayServiceOperationLock<T>(
             }
           }
         }
-        // Close admission atomically with the final empty-pending observation.
         scope.active = false;
         try {
           const binding = await scope.systemdRead;

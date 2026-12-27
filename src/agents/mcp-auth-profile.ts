@@ -1,6 +1,3 @@
-/**
- * Auth-profile backed bearer injection for remote MCP servers.
- */
 import crypto from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { filterStringRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -19,7 +16,6 @@ type McpAuthProfileOptions = {
   agentDir?: string;
 };
 
-/** Returns the refresh-capable auth profile selected for one MCP server. */
 export function resolveMcpAuthProfileId(rawServer: unknown): string | undefined {
   if (!isRecord(rawServer) || rawServer.auth !== "oauth" || !isRecord(rawServer.oauth)) {
     return undefined;
@@ -27,7 +23,6 @@ export function resolveMcpAuthProfileId(rawServer: unknown): string | undefined 
   return normalizeOptionalString(rawServer.oauth.authProfileId);
 }
 
-/** Returns whether a server needs an OpenClaw-managed bearer projected externally. */
 export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   if (!isRecord(rawServer) || rawServer.auth !== "oauth") {
     return false;
@@ -35,7 +30,6 @@ export function requiresMcpBearerProjection(rawServer: unknown): boolean {
   return Boolean(resolveMcpAuthProfileId(rawServer) || typeof rawServer.url === "string");
 }
 
-// Keep profile discovery on credential demand; never memoize the store or bearer.
 const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
   () => import("./mcp-auth-profile.runtime.js"),
   (runtime) => runtime.resolveMcpAuthProfileBearerToken,
@@ -46,6 +40,7 @@ async function resolveMcpBearerToken(params: {
   server: BundleMcpServerConfig;
   cfg?: OpenClawConfig;
   agentDir?: string;
+  signal?: AbortSignal;
 }): Promise<string | undefined> {
   const authProfileId = resolveMcpAuthProfileId(params.server);
   if (authProfileId) {
@@ -54,6 +49,7 @@ async function resolveMcpBearerToken(params: {
       profileId: authProfileId,
       cfg: params.cfg,
       agentDir: params.agentDir,
+      signal: params.signal,
     });
   }
   if (params.server.auth !== "oauth") {
@@ -71,10 +67,10 @@ async function resolveMcpBearerToken(params: {
     identity: operatorMcpOAuthIdentity(params.serverName, resolved.url),
     config: resolved.oauth,
     fetchFn: buildMcpOAuthAuthorizationFetch(resolved),
+    signal: params.signal,
   });
 }
 
-/** Wraps HTTP MCP fetch with same-origin, refreshed bearer injection. */
 export function withMcpAuthProfileBearer(
   params: {
     fetchFn: FetchLike;
@@ -112,7 +108,6 @@ function buildTokenEnvVarName(serverName: string): string {
   return `OPENCLAW_MCP_AUTH_${hash.toUpperCase()}_TOKEN`;
 }
 
-/** Resolves OAuth-backed MCP servers into bearer headers for external runtimes. */
 export async function resolveMcpBearerBundleConfig(
   params: {
     config: BundleMcpConfig;
@@ -120,6 +115,7 @@ export async function resolveMcpBearerBundleConfig(
     tokenProjection?: "env" | "literal";
     omitUnavailableOAuthServers?: boolean;
     onServerUnavailable?: (serverName: string, error: unknown) => void;
+    signal?: AbortSignal;
   } & McpAuthProfileOptions,
 ): Promise<{ config: BundleMcpConfig; env?: Record<string, string> }> {
   let nextServers: Record<string, BundleMcpServerConfig> | undefined;
@@ -128,15 +124,21 @@ export async function resolveMcpBearerBundleConfig(
 
   for (const [serverName, server] of Object.entries(params.config.mcpServers)) {
     let token: string | undefined;
+    params.signal?.throwIfAborted();
     try {
       token = await resolveMcpBearerToken({
         serverName,
         server,
         cfg: params.cfg,
         agentDir: params.agentDir,
+        signal: params.signal,
       });
     } catch (error) {
-      if (!params.omitUnavailableOAuthServers || !requiresMcpBearerProjection(server)) {
+      if (
+        params.signal?.aborted ||
+        !params.omitUnavailableOAuthServers ||
+        !requiresMcpBearerProjection(server)
+      ) {
         throw error;
       }
       nextServers ??= { ...params.config.mcpServers };
@@ -161,13 +163,12 @@ export async function resolveMcpBearerBundleConfig(
     const headers = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
     nextServers ??= { ...params.config.mcpServers };
     const { auth: _auth, oauth: _oauth, ...externalServer } = server;
-    nextServers[serverName] = {
-      ...externalServer,
-      headers: {
-        ...headers,
-        Authorization: authorization,
-      },
-    };
+    Object.defineProperty(nextServers, serverName, {
+      value: { ...externalServer, headers: { ...headers, Authorization: authorization } },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   return {

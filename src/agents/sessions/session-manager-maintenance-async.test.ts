@@ -351,7 +351,6 @@ it.each(["append", "identity", "label", "leaf"] as const)(
 it("branches a large selected path and rebuilds its new session projection", async () => {
   const { manager } = await openSession("branch-source-v1");
   await appendUser(manager, "selected");
-  // Exceed inline projection rebuilding without thousands of fixture writes.
   const selected = await manager.appendCustomEntryAsync("retained", {
     bytes: "x".repeat(4 * 1024 * 1024),
   });

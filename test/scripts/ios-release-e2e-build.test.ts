@@ -127,6 +127,16 @@ describe("retained iOS qualification native build", () => {
     expect(options.build).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a lone test-run file before admitting native products", async () => {
+    const { options, write } = fixture();
+    options.build.mockImplementation(async () => {
+      write("OpenClawUITests_iphonesimulator.xctestrun", "test configuration only");
+    });
+    await expect(prepareIOSReleaseNativeBuild(options)).rejects.toThrow(
+      "native-build-products-incomplete",
+    );
+  });
+
   it("does not admit a failed build or overwrite its incomplete directory", async () => {
     const { options, write } = fixture();
     options.build.mockImplementation(async () => {

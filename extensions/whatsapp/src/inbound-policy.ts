@@ -13,18 +13,11 @@ import { resolveWhatsAppAccount } from "./accounts.js";
 import { getSelfIdentity, getSenderIdentity } from "./identity.js";
 import { resolveWhatsAppGroupConversationId } from "./inbound/group-conversation.js";
 import type { AdmittedWebInboundMessage } from "./inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "./phone-identity.js";
 import { getWhatsAppRuntime } from "./runtime.js";
 import { isSelfChatMode } from "./targets-runtime.js";
 
 type ResolvedWhatsAppInboundPolicy = ReturnType<typeof resolveWhatsAppInboundPolicy>;
-
-function normalizeWhatsAppIngressPhone(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  return normalizeE164(trimmed);
-}
 
 export function resolveWhatsAppInboundPolicy(params: {
   cfg: OpenClawConfig;
@@ -92,7 +85,7 @@ export async function resolveWhatsAppIngressAccess(params: {
     accountId: params.policy.account.accountId,
     identity: {
       key: "whatsapp-sender-phone",
-      kind: "phone",
+      authentication: "verified",
       normalize: normalizeWhatsAppIngressPhone,
       sensitivity: "pii",
       entryIdPrefix: "whatsapp-entry",
@@ -111,7 +104,6 @@ export async function resolveWhatsAppIngressAccess(params: {
       groupAllowFromFallbackToAllowFrom: false,
     },
     providerMissingFallbackApplied: params.policy.providerMissingFallbackApplied,
-    // Keep implicit self access direct-only; groups reuse this list for command ownership.
     allowFrom:
       !params.isGroup &&
       params.policy.account.selfChatMode !== false &&

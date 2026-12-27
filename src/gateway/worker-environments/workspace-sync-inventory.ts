@@ -6,6 +6,7 @@ import { gitReadOnlyEnvironment } from "../../infra/git-exec.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { STAGED_INPUT_GIT_PATHSPEC } from "../../media/staged-inputs.js";
+import { idleIoPriorityArgv } from "../../process/idle-io-priority.js";
 import { killProcessTree } from "../../process/kill-tree.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { spawnProcessToFile } from "../../process/spawn-to-file.js";
@@ -16,7 +17,6 @@ import { workspaceInventoryError } from "./workspace-inventory-error.js";
 const STDERR_LIMIT = 4_096;
 const COMMAND_KILL_GRACE_MS = 300;
 
-/** Exact rsync exemptions, prepared once without walking input file contents. */
 export async function readWorkspaceStagedInputDirectories(rootDir: string): Promise<string[]> {
   return await runGitWorkerOperation(
     { type: "workspace.inventory.staged-directories", input: { rootDir } },
@@ -85,6 +85,7 @@ export async function runWorkspaceInventoryCommandToFile(params: {
   timeoutMs: number;
   maxOutputBytes?: number;
   baseEnv?: NodeJS.ProcessEnv;
+  idleIoPriority?: boolean;
 }): Promise<void> {
   const [command, ...args] = params.argv;
   if (!command) {
@@ -103,12 +104,13 @@ export async function runWorkspaceInventoryCommandToFile(params: {
     input = params.inputPath ? await fs.open(params.inputPath, "r") : undefined;
     params.signal.throwIfAborted();
     const env = params.baseEnv ?? workerSshCommandOptions({ timeoutMs: params.timeoutMs }).baseEnv;
+    const argv = idleIoPriorityArgv(params.argv, params.idleIoPriority);
     const { child, output } = await withGitProcessOperation(
       "workspace.inventory",
       () =>
         spawnProcessToFile(
-          command,
-          args,
+          argv[0]!,
+          argv.slice(1),
           {
             env: command === "git" ? gitReadOnlyEnvironment(args, env) : env,
             stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
@@ -161,8 +163,6 @@ export async function runWorkspaceInventoryCommandToFile(params: {
         } else {
           child.kill("SIGTERM");
         }
-        // A descendant can retain stderr even after the direct child exits. Bound
-        // shutdown so placement replacement cannot wait forever on that pipe.
         terminationTimer = setTimeout(() => {
           if (typeof pid === "number" && pid > 0) {
             killProcessTree(pid, { force: true, detached: process.platform !== "win32" });
@@ -184,7 +184,6 @@ export async function runWorkspaceInventoryCommandToFile(params: {
           const source = input.createReadStream({ autoClose: false });
           child.once("close", () => source.destroy());
           inputWrite = pipeline(source, child.stdin!).catch((error: unknown) => {
-            // Early stdin closure belongs to the child's exit outcome.
             if (
               !hasNodeErrorCode(error, "EPIPE") &&
               !hasNodeErrorCode(error, "ERR_STREAM_PREMATURE_CLOSE")
@@ -198,7 +197,6 @@ export async function runWorkspaceInventoryCommandToFile(params: {
       child.once("error", (error) => finish({ code: null, error }));
       child.once("close", (code) => finish({ code }));
       abort = () => {
-        // Record interruption before pipes drain; a late abort must not hide a failed exit.
         abortedCommand =
           !terminationStarted && child.exitCode === null && child.signalCode === null;
         terminate();
@@ -245,8 +243,6 @@ export async function settleWorkspaceInventoryCommands(
   commands: Promise<void>[],
   signal: AbortSignal,
 ): Promise<void> {
-  // Join every scratch-file writer before cleanup, preserving independent failures
-  // ahead of cancellation so Move cannot mistake failed preflight for a clean Stop.
   for (const result of await Promise.allSettled(commands)) {
     if (result.status === "rejected" && (!signal.aborted || result.reason !== signal.reason)) {
       throw result.reason;

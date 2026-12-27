@@ -1,8 +1,8 @@
-/** Resolves SecretRef assignments atomically by owning runtime surface. */
 import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
 import { toErrorObject } from "../infra/errors.js";
+import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { secretRefKey } from "./ref-contract.js";
 import {
@@ -35,7 +35,6 @@ import { getActiveSecretsRuntimeSnapshotState } from "./runtime-state.js";
 
 type SecretResolutionOptions = Parameters<typeof resolveSecretRefValues>[1];
 
-/** Classifies whether an unresolved owner has an unchanged active SecretRef snapshot. */
 export function classifySecretOwnerDegradationState(params: {
   ownerKind: DegradedSecretOwner["ownerKind"];
   ownerId: string;
@@ -137,7 +136,6 @@ function assignmentOwnerContractDigest(assignments: SecretAssignment[]): string 
   );
 }
 
-/** Captures every typed owner/ref relationship for later reload classification. */
 export function listSecretAssignmentOwners(
   assignments: SecretAssignment[],
   resolvedValues: ReadonlyMap<string, unknown>,
@@ -279,8 +277,6 @@ function associateAssignmentFailureOwners(
         ? ("auth-store" as const)
         : ("config" as const);
     const ownerKey = `${source}\0${owner.ownerKind}\0${owner.ownerId}`;
-    // Current assignments are authoritative. Retain active co-owners only for runtime surfaces
-    // that strict assignment validation prevented this preparation from reaching.
     if (ownerKeys.has(ownerKey) || collectedOwnerKeys.has(ownerKey)) {
       return [];
     }
@@ -335,7 +331,6 @@ function associateAssignmentFailureOwners(
   associateSecretResolutionErrorOwners(error, [...owners, ...activeCoOwners]);
 }
 
-/** Emits the canonical warning for one isolated runtime secret owner. */
 export function warnDegradedSecretOwner(
   context: ResolverContext,
   owner: DegradedSecretOwner,
@@ -345,7 +340,11 @@ export function warnDegradedSecretOwner(
     path: owner.paths[0]!,
     message: `Secret owner ${owner.ownerKind}:${owner.ownerId} is ${
       owner.degradationState === "stale" ? "using last-known-good" : "configured-unavailable"
-    }; paths: ${owner.paths.join(", ")}; reason: ${owner.reason}.`,
+    }; paths: ${owner.paths.join(", ")}; reason: ${owner.reason}.${
+      resolveUpdateRehearsalRoot(context.env)
+        ? " Update rehearsal leaves this owner cold; credential availability is not verified."
+        : ""
+    }`,
   });
 }
 
@@ -372,8 +371,6 @@ function assignmentMatchesResolutionFailure(assignment: SecretAssignment, error:
   if (!isSecretResolutionError(error)) {
     return false;
   }
-  // Provider failures affect every ref under that exact source/provider pair. Ref failures
-  // additionally require the id, so equal ids under sibling providers never share attribution.
   if (assignment.ref.source !== error.source || assignment.ref.provider !== error.provider) {
     return false;
   }
@@ -413,7 +410,8 @@ export async function resolveAndApplySecretAssignments(params: {
   allowOwnerIsolation?: boolean;
   forceColdRefKeys?: ReadonlySet<string>;
 }): Promise<{ degradedOwners: DegradedSecretOwner[]; resolvedValues: Map<string, unknown> }> {
-  if (!params.allowOwnerIsolation) {
+  const rehearsal = resolveUpdateRehearsalRoot(params.context.env) !== undefined;
+  if (!(params.allowOwnerIsolation ?? rehearsal)) {
     return {
       degradedOwners: [],
       resolvedValues: await resolveStrictAssignments(params),
@@ -488,8 +486,6 @@ export async function resolveAndApplySecretAssignments(params: {
     )
     .flat();
   if (readyAssignments.length > 0) {
-    // Validate the whole ready set so owners sharing one invalid ref are all reported.
-    // Failure association filters by validated owner keys; unrelated owners stay healthy.
     try {
       applyResolvedAssignments({ assignments: readyAssignments, resolved: resolution.resolved });
       for (const assignment of readyAssignments) {
@@ -506,14 +502,16 @@ export async function resolveAndApplySecretAssignments(params: {
     const failure = failedOwners.get(assignments);
     if (failure) {
       const owner = assignments[0]!;
-      let degradationState = classifySecretOwnerDegradationState({
-        ownerKind: owner.ownerKind as Exclude<typeof owner.ownerKind, "unknown">,
-        ownerId: owner.ownerId,
-        refs: assignments.map((assignment) => assignment.ref),
-        config: params.options.config,
-        contractDigest: assignmentOwnerContractDigest(assignments),
-        forceColdRefKeys: params.forceColdRefKeys,
-      });
+      let degradationState = rehearsal
+        ? ("cold" as const)
+        : classifySecretOwnerDegradationState({
+            ownerKind: owner.ownerKind as Exclude<typeof owner.ownerKind, "unknown">,
+            ownerId: owner.ownerId,
+            refs: assignments.map((assignment) => assignment.ref),
+            config: params.options.config,
+            contractDigest: assignmentOwnerContractDigest(assignments),
+            forceColdRefKeys: params.forceColdRefKeys,
+          });
       if (failure.refFailureReason === "resolved secret value is a redaction placeholder") {
         degradationState = "cold";
       }
@@ -541,8 +539,6 @@ export async function resolveAndApplySecretAssignments(params: {
         } else if (assignment.applyUnavailable) {
           assignment.applyUnavailable();
         } else {
-          // Canonicalize shorthand refs so runtime consumers can distinguish an unavailable ref
-          // from a successfully resolved literal that happens to look like `${ENV_VAR}`.
           assignment.apply({ ...assignment.ref });
         }
       }

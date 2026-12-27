@@ -15,7 +15,6 @@ export type GatewaySshRoute = {
   hostKeyPolicy?: "strict" | "openssh";
 };
 
-/** Resolve the forwarded Gateway port independently of the local tunnel port. */
 export function resolveGatewaySshRemotePort(
   config: OpenClawConfig,
   gatewayUrl = config.gateway?.remote?.url,
@@ -25,8 +24,6 @@ export function resolveGatewaySshRemotePort(
   }
   const url = gatewayUrl?.trim();
   if (url && URL.canParse(url)) {
-    // A non-default scheme preserves explicit :80/:443 that WHATWG strips
-    // from ws/wss URLs; a missing port still falls back to gateway.port.
     const port = new URL(url.replace(/^wss?:/iu, "openclaw-ssh:")).port;
     if (port) {
       return Number(port);
@@ -35,7 +32,6 @@ export function resolveGatewaySshRemotePort(
   return resolveGatewayPort(config);
 }
 
-/** Keep a retained SSH route on the same service when its URL spelling changes. */
 export function preserveGatewaySshRemotePort(
   config: OpenClawConfig,
   nextUrl: string | undefined,
@@ -49,7 +45,6 @@ export function preserveGatewaySshRemotePort(
   return remotePort === resolveGatewaySshRemotePort(config, nextUrl) ? {} : { remotePort };
 }
 
-/** Select credential ownership independently of an SSH tunnel's reusable local port. */
 export function resolveGatewayDeviceAuthRoute(params: {
   config: OpenClawConfig;
   url: string;
@@ -88,8 +83,6 @@ export function resolveGatewayDeviceAuthRoute(params: {
   const sshRoute = params.sshRoute ?? configuredSshRoute;
   if (sshRoute) {
     const sshTunnel = { ...sshRoute, target: sshRoute.target.trim() };
-    // Match native selected-route ownership. The client must own this SSH
-    // transport; the selected alias alone does not authenticate a local listener.
     const route = `${sshTunnel.target}:gateway-port:${sshTunnel.remotePort}`;
     return {
       deviceAuthScope: `remote:ssh:${createHash("sha256").update(route).digest("hex")}`,
@@ -109,7 +102,6 @@ export function resolveGatewayDeviceAuthRoute(params: {
   return { deviceAuthScope, bound: false };
 }
 
-/** Resolved gateway target plus redacted display text for diagnostics. */
 export type GatewayConnectionDetails = {
   url: string;
   urlSource: string;
@@ -118,7 +110,6 @@ export type GatewayConnectionDetails = {
   message: string;
 };
 
-/** Project raw transport details into the credential-safe CLI/report shape. */
 export function projectGatewayConnectionDetailsForDiagnostics(
   details: GatewayConnectionDetails,
 ): GatewayConnectionDetails {
@@ -129,12 +120,15 @@ export function projectGatewayConnectionDetailsForDiagnostics(
   };
 }
 
-/** Redact one Gateway URL before it crosses an operator-visible diagnostic boundary. */
 export function projectGatewayUrlForDiagnostics(url: string): string {
   return redactSensitiveUrlLikeString(url);
 }
 
-/** Build gateway target details and reject unsafe remote plaintext websocket URLs. */
+export const GATEWAY_PAIRING_APPROVAL_HINT =
+  "On the Gateway host, run `openclaw devices approve --latest` to preview the pending request. " +
+  "Review the preview, then run the printed `openclaw devices approve <requestId>` command to approve it. " +
+  "Or approve it in that Gateway's Control UI (Settings -> Devices). Then retry.";
+
 export function buildGatewayConnectionDetailsWithResolvers(
   options: {
     config?: OpenClawConfig;
@@ -209,7 +203,7 @@ export function buildGatewayConnectionDetailsWithResolvers(
         "Fix: Use wss:// for remote gateway URLs.",
         "Safe remote access defaults:",
         "- keep gateway.bind=loopback and use an SSH tunnel (ssh -N -L 18789:127.0.0.1:18789 user@gateway-host)",
-        "- or use Tailscale Serve/Funnel for HTTPS remote access",
+        "- or use Tailscale Serve for HTTPS remote access",
         allowPrivateWs
           ? undefined
           : "Break-glass (trusted private networks only): set OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1",

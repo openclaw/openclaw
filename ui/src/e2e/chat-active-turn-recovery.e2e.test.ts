@@ -9,6 +9,7 @@ import {
 import { sessionsUsageResponse } from "../test-helpers/sessions-usage-response.ts";
 import { composer, newChatPage, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import { requireString } from "./chat-flow.test-support.ts";
+import { chatControls } from "./chat-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { openHomeFullPage } from "./sidebar-navigation.test-support.ts";
 
@@ -25,9 +26,9 @@ const recoveryTool = {
   arguments: { path: "README.md" },
 };
 const sessionKey = "agent:main:main";
-const stopButton = (page: Page) => page.getByRole("button", { name: "Stop", exact: true });
+const stopButton = (page: Page) => chatControls(page).stop;
 const threadText = (page: Page, text: string) =>
-  page.locator(".chat-thread-inner").getByText(text, { exact: true });
+  chatControls(page).pane.locator(".chat-thread-inner").getByText(text, { exact: true });
 const toolData = (phase = "start") => ({
   toolCallId: recoveryTool.id,
   name: recoveryTool.name,
@@ -53,7 +54,7 @@ type ActiveRunSnapshotOptions = {
   events?: unknown[];
   messages?: unknown[];
   persistedToolCall?: boolean;
-  sessionAbortable?: boolean;
+  embedded?: boolean;
   startedAt?: number;
 };
 
@@ -90,7 +91,6 @@ function activeRunSnapshot(
       runId,
       text: streamText,
       startedAt: opts?.startedAt,
-      ...(opts?.sessionAbortable ? { sessionAbortable: true } : {}),
       events: opts?.events ?? [toolEvent(runId)],
     },
     messages: opts?.messages ?? [
@@ -100,7 +100,7 @@ function activeRunSnapshot(
         : []),
     ],
     sessionId: info.sessionId,
-    sessionInfo: opts?.sessionAbortable ? abortableInfo : info,
+    sessionInfo: opts?.embedded ? abortableInfo : info,
     thinkingLevel: null,
   };
 }
@@ -131,7 +131,7 @@ async function installRecoverySnapshot(
 
 async function assertActiveTurnVisible(page: Page, streamText: string): Promise<void> {
   await expect(threadText(page, streamText)).toHaveCount(1, { timeout: 10_000 });
-  await page.locator(".chat-tool-row--running").waitFor({ timeout: 10_000 });
+  await chatControls(page).pane.locator(".chat-tool-row--running").waitFor({ timeout: 10_000 });
   await stopButton(page).waitFor({ timeout: 10_000 });
   await expect(
     page.getByText(
@@ -142,22 +142,23 @@ async function assertActiveTurnVisible(page: Page, streamText: string): Promise<
 }
 
 async function hasWorkingClockFrom(page: Page, startedAt: number) {
-  return page.locator(".chat-working-indicator openclaw-elapsed-time").evaluateAll(
-    (elements, start) =>
-      elements.some((element) => {
-        const text = element.textContent?.trim() ?? "";
-        if (!/^(?:\d+m ?)?(?:\d+s)?$/.test(text) || !text) {
-          return false;
-        }
-        const displayedMs = [...text.matchAll(/(\d+)([ms])/g)].reduce(
-          (sum, match) => sum + Number(match[1]) * (match[2] === "m" ? 60_000 : 1_000),
-          0,
-        );
-        // Allow one polling tick plus the compact label's second rounding.
-        return Math.abs(Date.now() - start - displayedMs) <= 2_000;
-      }),
-    startedAt,
-  );
+  return chatControls(page)
+    .pane.locator(".chat-working-indicator openclaw-elapsed-time")
+    .evaluateAll(
+      (elements, start) =>
+        elements.some((element) => {
+          const text = element.textContent?.trim() ?? "";
+          if (!/^(?:\d+m ?)?(?:\d+s)?$/.test(text) || !text) {
+            return false;
+          }
+          const displayedMs = [...text.matchAll(/(\d+)([ms])/g)].reduce(
+            (sum, match) => sum + Number(match[1]) * (match[2] === "m" ? 60_000 : 1_000),
+            0,
+          );
+          return Math.abs(Date.now() - start - displayedMs) <= 2_000;
+        }),
+      startedAt,
+    );
 }
 
 async function waitForGatewayConnected(page: Page): Promise<void> {
@@ -183,6 +184,7 @@ async function recoverTurn(mode: "navigation" | "reconnect" | "reload") {
   const { page, gateway } = await openActiveTurn(
     mode === "navigation" ? { methodResponses: { "sessions.usage": sessionsUsageResponse() } } : {},
   );
+  const { pane } = chatControls(page);
   const title = mode.charAt(0).toUpperCase() + mode.slice(1);
   const prompt = `${mode} active turn`;
   const streamText = `${title} progress is still running.`;
@@ -198,7 +200,7 @@ async function recoverTurn(mode: "navigation" | "reconnect" | "reload") {
     sessionKey,
     state: "delta",
   });
-  await page.locator(".chat-text").getByText(streamText, { exact: true }).waitFor();
+  await pane.locator(".chat-text").getByText(streamText, { exact: true }).waitFor();
   await gateway.emitGatewayEvent("agent", toolEvent(runId));
   await assertActiveTurnVisible(page, streamText);
   const startedAt = Date.now() - 10 * 60_000;
@@ -234,7 +236,7 @@ async function recoverTurn(mode: "navigation" | "reconnect" | "reload") {
     expect(await hasWorkingClockFrom(page, startedAt)).toBe(true);
   }
   await expect(
-    page.locator(".chat-working-indicator openclaw-elapsed-time").filter({ hasText: "10m" }),
+    pane.locator(".chat-working-indicator openclaw-elapsed-time").filter({ hasText: "10m" }),
   ).not.toHaveCount(0);
   await gateway.emitGatewayEvent(
     "agent",
@@ -245,11 +247,11 @@ async function recoverTurn(mode: "navigation" | "reconnect" | "reload") {
       1_200,
     ),
   );
-  await expect(page.locator(".chat-tool-row--running")).toHaveCount(0);
-  await expect(page.locator(".chat-tool-row")).toHaveCount(1);
+  await expect(pane.locator(".chat-tool-row--running")).toHaveCount(0);
+  await expect(pane.locator(".chat-tool-row")).toHaveCount(1);
   const finalText = `${title} delivery complete.`;
   await gateway.emitChatFinal({ runId, text: finalText });
-  const visibleFinal = page.getByRole("paragraph").filter({ hasText: finalText });
+  const visibleFinal = pane.getByRole("paragraph").filter({ hasText: finalText });
   await expect(visibleFinal).toHaveCount(1, { timeout: 10_000 });
   await expect(visibleFinal).toBeVisible();
   await expect(stopButton(page)).toHaveCount(0);
@@ -259,12 +261,13 @@ async function assertSteeredRecoveryOrder(
   page: Page,
   texts: Record<"original" | "beforeSteer" | "steer" | "afterSteer" | "latest", string>,
 ): Promise<void> {
-  const thread = page.locator(".chat-thread");
+  const { pane } = chatControls(page);
+  const thread = pane.locator(".chat-thread");
   await assertActiveTurnVisible(page, texts.afterSteer);
   for (const text of [texts.original, texts.beforeSteer, texts.steer]) {
     await expect(thread.getByText(text, { exact: true })).toHaveCount(1, { timeout: 10_000 });
   }
-  await expect(page.locator(".chat-working-indicator")).toHaveCount(1, { timeout: 10_000 });
+  await expect(pane.locator(".chat-working-indicator")).toHaveCount(1, { timeout: 10_000 });
   await expect(thread.locator(".chat-text").filter({ hasText: texts.latest })).toHaveText(
     texts.latest,
   );
@@ -303,10 +306,9 @@ suite.define(() => {
     async (active) => {
       const { page, gateway } = await openActiveTurn({
         deferredMethods: ["chat.send"],
-        // Keep terminal-triggered history behind the held startup recovery.
         heldMethods: ["chat.history"],
       });
-      const pane = page.locator("openclaw-chat-pane");
+      const { pane } = chatControls(page);
       const readPane = () =>
         pane.evaluate((element) => {
           const state = (element as HTMLElement & { state: ChatPageHost }).state;
@@ -328,7 +330,6 @@ suite.define(() => {
       const prompt = "Keep my reconnect prompt before its answer.";
       const reply = "This durable answer arrived before history recovery.";
       const runId = await sendPrompt(page, gateway, prompt);
-      // This scenario commits the user below while disconnected, after acceptance.
       await gateway.resolveDeferred("chat.send", { runId, status: "started" });
       await expect.poll(readPane).toMatchObject({
         runId,
@@ -358,8 +359,6 @@ suite.define(() => {
         pendingInputs: { items: [], total: 0 },
         inFlightRun: { runId, text: "", events: [] },
       };
-      // Contract fixture: the user is saved and published while disconnected.
-      // Reconnect subscriptions do not replay it; startup must restore its history.
       await gateway.setHistoryMessages([user]);
       await gateway.emitGatewayEvent("session.message", {
         sessionKey: selectedSessionKey,
@@ -421,7 +420,7 @@ suite.define(() => {
         queue: [],
         messageCount: initial.messageCount + 2,
       });
-      const thread = page.locator(".chat-thread-inner");
+      const thread = pane.locator(".chat-thread-inner");
       const assertOrder = async () => {
         await expect(thread.getByText(prompt, { exact: true })).toHaveCount(1);
         await expect(thread.getByText(reply, { exact: true })).toHaveCount(1);
@@ -432,7 +431,7 @@ suite.define(() => {
         }
         expect(promptBounds.y).toBeLessThan(replyBounds.y);
       };
-      await expect(page.locator('[data-entry-id="reconnect-assistant"]')).toHaveCount(1);
+      await expect(pane.locator('[data-entry-id="reconnect-assistant"]')).toHaveCount(1);
       await assertOrder();
 
       await gateway.resolveDeferred("chat.startup", completeHistory);
@@ -444,13 +443,13 @@ suite.define(() => {
     },
   );
 
-  it("routes recovered embedded-run Stop through the session owner", async () => {
+  it("stops the session after recovering an embedded run", async () => {
     const { page, gateway } = await openActiveTurn();
     const runId = "run-embedded-reload";
     await installRecoverySnapshot(
       gateway,
       activeRunSnapshot(runId, "channel turn", "", {
-        sessionAbortable: true,
+        embedded: true,
         startedAt: Date.now() - 10 * 60_000,
       }),
     );
@@ -459,7 +458,7 @@ suite.define(() => {
     await stopButton(page).click();
 
     const abortRequest = await gateway.waitForRequest("sessions.abort");
-    expect(abortRequest.params).toMatchObject({ key: "agent:main:main", runId });
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
   });
 

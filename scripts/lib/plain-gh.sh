@@ -23,7 +23,7 @@ resolve_plain_gh_bin() {
     return 1
   fi
 
-  # PATH owns routing and guarded delegation; plain only normalizes output.
+
   type -P gh 2>/dev/null
 }
 

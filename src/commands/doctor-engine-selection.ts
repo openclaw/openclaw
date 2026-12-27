@@ -1,29 +1,42 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { hasFlag } from "../cli/argv.js";
+import { formatConfigSourceRepairHint } from "../cli/config-recovery-hints.js";
 import { isDoctorMachineOutput } from "../cli/doctor-output-mode.js";
+import { ExpectedCliError, throwExpectedCliError } from "../cli/expected-cli-error.js";
+import { npxSetupHint } from "../cli/install-completeness.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatInvalidConfigDetails } from "../config/io.invalid-config.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { withConfigWriteLock } from "../config/write-lock.js";
 import { showDoctorIntro, showDoctorOutro } from "../flows/doctor-health-startup.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
 import { prepareDoctorConfigRecovery } from "./doctor-config-preflight-legacy-config.js";
 import { formatDoctorLintFailure } from "./doctor-lint-output.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 
-/** Recovery may repair file bytes; an unresolved target must never reach stateful Doctor. */
+function requestsConfigRecovery(argv: string[]): boolean {
+  return (
+    !hasFlag(argv, "--lint") &&
+    !hasFlag(argv, "--json") &&
+    ["--fix", "--repair", "--yes"].some((flag) => hasFlag(argv, flag))
+  );
+}
+
 export async function prepareDoctorEngineSelection(params: {
   argv: string[];
   snapshot: ConfigFileSnapshot;
   readSnapshot: () => Promise<ConfigFileSnapshot>;
 }): Promise<ConfigFileSnapshot> {
-  const enabled =
-    !hasFlag(params.argv, "--lint") &&
-    !hasFlag(params.argv, "--json") &&
-    ["--fix", "--repair", "--yes"].some((flag) => hasFlag(params.argv, flag));
-  if (!enabled) {
+  if (!requestsConfigRecovery(params.argv)) {
     return params.snapshot;
+  }
+  if (!isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+    const hint = await npxSetupHint(import.meta.url);
+    if (hint) {
+      throwExpectedCliError(`Doctor left the config file unchanged.\n${hint}`);
+    }
   }
   return runWithLocalStateOwner({
     method: "doctor.config.recover",
@@ -53,15 +66,27 @@ export async function prepareDoctorEngineSelection(params: {
   });
 }
 
-/** Report uninspected storage truthfully, without entering bootstrap, maintenance or plugins. */
 export function reportDoctorUnresolvedEngine(
   snapshot: ConfigFileSnapshot,
   argv: string[],
   error?: unknown,
 ): void {
-  const unparseable = snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
-  const message = unparseable
-    ? "unknown: config could not be parsed; fix config (or run `openclaw doctor --fix`), then rerun"
+  process.exitCode = 2;
+  const machineOutput = isDoctorMachineOutput({ argv, stdoutIsTTY: process.stdout.isTTY });
+  // Admission refusals already explain how to proceed. A config repair hint
+  // would send the user back through the same blocked command.
+  if (error instanceof ExpectedCliError) {
+    if (machineOutput) {
+      writeRuntimeJson(defaultRuntime, formatDoctorLintFailure(error));
+    } else if (!error.humanOutputWritten) {
+      note(sanitizeDoctorNote(error.humanOutput), "Doctor blocked");
+    }
+    return;
+  }
+  const recoveryFailed = !error && requestsConfigRecovery(argv);
+  const sourceHint = formatConfigSourceRepairHint(snapshot, recoveryFailed);
+  const message = sourceHint
+    ? "Unknown. Fix the config file, then run Doctor again."
     : "unknown: database target could not be resolved; fix database settings or credentials, then rerun";
   const sections = ["Shared state", "Agent state", "Sessions", "Credentials", "Cron"];
   const details = sanitizeDoctorNote(
@@ -69,12 +94,12 @@ export function reportDoctorUnresolvedEngine(
       .filter(Boolean)
       .join("\n"),
   );
-  const nextStep = unparseable
-    ? "Run `openclaw config validate` to inspect the parse error."
+  const nextStep = sourceHint
+    ? recoveryFailed
+      ? `Doctor cannot repair this file automatically. It remains unchanged. ${sourceHint}`
+      : sourceHint
     : "Fix database settings or supply the referenced credentials, then rerun `openclaw doctor`.";
   const lint = hasFlag(argv, "--lint");
-  process.exitCode = 2;
-  const machineOutput = isDoctorMachineOutput({ argv, stdoutIsTTY: process.stdout.isTTY });
   if (lint || machineOutput) {
     const failure = new Error([message, details, nextStep].filter(Boolean).join("\n"));
     if (machineOutput) {
@@ -87,8 +112,8 @@ export function reportDoctorUnresolvedEngine(
   showDoctorIntro("OpenClaw doctor");
   note(
     [
-      unparseable
-        ? "Config invalid; doctor will run with best-effort config."
+      sourceHint
+        ? "Doctor can’t check your settings until you fix the config file."
         : "Config recovered; the database target remains unresolved.",
       snapshot.path,
       details,

@@ -62,7 +62,6 @@ export function assertRequiredWorkerSessionCreateCurrent(
   assertRequiredWorkerSelection(config, params);
 }
 
-/** An automatic empty checkout may never replace an already accepted workspace. */
 export function requiredWorkerWorkspaceReuseError(
   automaticEmptyWorkspace: boolean,
   existingTargetEntry: SessionEntry | undefined,

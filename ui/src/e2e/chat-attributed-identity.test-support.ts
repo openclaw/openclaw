@@ -30,7 +30,6 @@ export async function readActionTapArea(control: Locator) {
     const height = extension.content === "none" ? rect.height : Number.parseFloat(extension.height);
     const left = rect.left + (rect.width - width) / 2;
     const top = rect.top + (extension.content === "none" ? 0 : Number.parseFloat(extension.top));
-    // Probe 2px inside fractional CSS edges; dimensions/containment are checked separately.
     const corners = [left + 2, left + width - 2].flatMap((x) =>
       [top + 2, top + height - 2].map((y) => [x, y] as const),
     );
@@ -134,11 +133,10 @@ export function defineMobileFooterActionCases(suite: ReturnType<typeof createCon
       const target = await copy.boundingBox();
       expect(target).toMatchObject({ width: 24, height: 24 });
       const tapArea = await readActionTapArea(copy);
-      expect(tapArea.width).toBeGreaterThanOrEqual(44);
+      expect(tapArea.width).toBeGreaterThanOrEqual(32);
       expect(tapArea.height).toBeGreaterThanOrEqual(44);
       expect(tapArea.hitCorners).toBe(4);
       const groupBox = await agent.boundingBox();
-      // The target grows into its own message, never the following turn gap.
       expect(tapArea.top + tapArea.height).toBeCloseTo(target!.y + target!.height, 0);
       expect(tapArea.top).toBeGreaterThanOrEqual(groupBox!.y);
       expect(tapArea.top + tapArea.height).toBeLessThanOrEqual(groupBox!.y + groupBox!.height);

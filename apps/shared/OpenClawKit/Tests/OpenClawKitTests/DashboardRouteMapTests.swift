@@ -6,21 +6,18 @@ struct DashboardRouteMapTests {
     @Test func `route constants match Control UI paths`() {
         #expect(DashboardRouteMap.settingsPath == "/settings")
         #expect(DashboardRouteMap.appearanceSettingsPath == "/settings/appearance")
-        #expect(DashboardRouteMap.deviceSettingsPath == "/settings/device")
-        #expect(DashboardRouteMap.devicePermissionsSettingsPath == "/settings/device/permissions")
-        #expect(DashboardRouteMap.channelsSettingsPath == "/settings/channels")
-        #expect(DashboardRouteMap.skillsPagePath == "/skills")
         #expect(DashboardRouteMap.cronJobsPagePath == "/automations")
         #expect(DashboardRouteMap.sessionsPagePath == "/sessions")
+        #expect(DashboardRouteMap.systemsPagePath == "/systems")
         #expect(DashboardRouteMap.devicesSettingsPath == "/settings/devices")
     }
 
     @Test(arguments: [
-        DashboardRouteMap.channelsSettingsPath,
-        DashboardRouteMap.skillsPagePath, DashboardRouteMap.cronJobsPagePath,
+        DashboardRouteMap.cronJobsPagePath,
         DashboardRouteMap.activityPagePath, DashboardRouteMap.workboardPagePath,
         DashboardRouteMap.skillWorkshopPagePath, DashboardRouteMap.devicesSettingsPath,
-        DashboardRouteMap.dreamingPagePath, DashboardRouteMap.usagePagePath,
+        "/settings/memory/dreams", DashboardRouteMap.usagePagePath,
+        DashboardRouteMap.systemsPagePath,
     ])
     func `same-app path validation accepts rooted paths`(_ path: String) {
         #expect(DashboardRouteMap.isValidSameAppPath(path))
@@ -41,22 +38,20 @@ struct DashboardRouteMapTests {
     @Test func `Dashboard URL appends route and preserves token fragment`() throws {
         let baseURL = try #require(URL(string: "http://127.0.0.1:18789/control/#token=test-token"))
         let url = try #require(DashboardRouteMap.dashboardURL(
-            byAppendingSameAppPath: DashboardRouteMap.channelsSettingsPath,
+            byAppendingSameAppPath: DashboardRouteMap.devicesSettingsPath,
             to: baseURL))
 
-        #expect(url.absoluteString == "http://127.0.0.1:18789/control/settings/channels#token=test-token")
+        #expect(url.absoluteString == "http://127.0.0.1:18789/control/settings/devices#token=test-token")
     }
 
     @Test(arguments: [
         DashboardRouteMap.settingsPath,
         DashboardRouteMap.appearanceSettingsPath,
-        DashboardRouteMap.deviceSettingsPath,
-        DashboardRouteMap.devicePermissionsSettingsPath,
         DashboardRouteMap.activityPagePath,
         DashboardRouteMap.workboardPagePath,
         DashboardRouteMap.skillWorkshopPagePath,
         DashboardRouteMap.devicesSettingsPath,
-        DashboardRouteMap.dreamingPagePath,
+        "/settings/memory/dreams",
         DashboardRouteMap.usagePagePath,
         DashboardRouteMap.cronJobsPagePath,
     ])

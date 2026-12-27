@@ -1,30 +1,28 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { resolveDaemonInstallBlockMessage } from "../cli/daemon-cli/shared.js";
+import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
+import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
+import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { isSystemdUserServiceAvailable } from "../daemon/systemd.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-/** A service pointing into an npx, dlx, or temporary directory breaks when that copy is evicted. */
-async function runsFromDisposableInstall(): Promise<boolean> {
-  const realpath = (target: string) => fs.realpath(target).catch(() => path.resolve(target));
-  const entrypoint = await realpath(process.argv[1] ?? "");
-  const segments = entrypoint.split(path.sep);
-  return (
-    segments.includes("_npx") ||
-    segments.includes("dlx") ||
-    entrypoint.startsWith(`${await realpath(os.tmpdir())}${path.sep}`)
-  );
+export async function resolveOnboardingContainerBlock() {
+  const signal = getAsyncWorkSignal();
+  const block = await resolveContainerHostServiceBlock({
+    service: "gateway",
+    wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
+    isInstalled: () => isGatewayServiceInstalled(resolveGatewayService(), { env: process.env }),
+  });
+  signal?.throwIfAborted();
+  return block;
 }
 
-/** Whether this host can keep the managed service; otherwise onboarding stays in the foreground. */
 export async function canOfferGatewayServiceForOnboarding(): Promise<boolean> {
-  if (
-    resolveDaemonInstallBlockMessage("gateway") ||
-    resolveGatewayService().unsupportedReason ||
-    (await runsFromDisposableInstall())
-  ) {
+  if (resolveDaemonInstallBlockMessage("gateway") || resolveGatewayService().unsupportedReason) {
     return false;
   }
-  return process.platform !== "linux" || (await isSystemdUserServiceAvailable());
+  return (
+    process.platform !== "linux" ||
+    ((await isSystemdUserServiceAvailable()) && !(await resolveOnboardingContainerBlock()))
+  );
 }

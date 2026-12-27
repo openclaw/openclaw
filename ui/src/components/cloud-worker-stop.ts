@@ -1,10 +1,17 @@
 import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/src/schema/session-placement-state.js";
 import type { GatewaySessionRow } from "../api/types.ts";
 
+function sessionStopCopyKey(placement: GatewaySessionRow["placement"]) {
+  return placement?.state === "active" && placement.runner?.kind !== "device"
+    ? "sessionsView.stopCloudWorker"
+    : "sessionsView.stopWorker";
+}
+
 export type CloudWorkerStopAction = {
   method: "sessions.reclaim";
   requiredScope: "operator.write";
   blocksActiveRun: boolean;
+  copyKey: ReturnType<typeof sessionStopCopyKey>;
 };
 
 export function resolveCloudWorkerStopAction(
@@ -21,5 +28,6 @@ export function resolveCloudWorkerStopAction(
     method: "sessions.reclaim",
     requiredScope: "operator.write",
     blocksActiveRun: placement.state === "active",
+    copyKey: sessionStopCopyKey(placement),
   };
 }

@@ -83,7 +83,6 @@ it.each([1440, 1366, 768, 390])(
     const { panel, main, content, hero, sidebar } = geometry();
     await expect.poll(() => main.contains(panel)).toBe(true);
     const columns = getComputedStyle(content).gridTemplateColumns.split(/\s+/u);
-    // One column lays the main column's sections out directly in the content grid.
     const column = columns.length === 2 ? main : content;
     await expect
       .poll(() =>
@@ -110,6 +109,10 @@ it.each([1440, 1366, 768, 390])(
     expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
     for (const row of panel.querySelectorAll<HTMLElement>("button")) {
       expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+      const a = row.getBoundingClientRect(),
+        b = panel.getBoundingClientRect();
+      expect(Math.abs(a.x + a.width / 2 - b.x - b.width / 2)).toBeLessThanOrEqual(1);
+      expect(["start", "left"]).toContain(getComputedStyle(row).textAlign);
     }
   },
 );

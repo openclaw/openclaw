@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { cloneAuthProfileStore } from "./clone.js";
 import type { AuthProfileStore, RuntimeAuthProfileStore } from "./types.js";
@@ -62,7 +63,6 @@ export function removeRuntimeExternalProfileReferences(params: {
   return next;
 }
 
-/** Shared persistence and snapshots never retain a turn's selected personal account. */
 export function removePersonalAuthProfileReferences(store: AuthProfileStore): AuthProfileStore {
   const runtimeStore: RuntimeAuthProfileStore = store;
   const profileIds = new Set(
@@ -79,11 +79,9 @@ export function removePersonalAuthProfileReferences(store: AuthProfileStore): Au
   return removeRuntimeExternalProfileReferences({ store, profileIds });
 }
 
-/** Carries lifecycle-owned external profiles across a durable-store refresh. */
 export function mergeRuntimeExternalProfileReferences(params: {
   next: AuthProfileStore;
   existing: AuthProfileStore;
-  /** An external lookup retains state for every surviving overlay, including refreshed rows. */
   externalRefresh?: boolean;
 }): AuthProfileStore {
   const runtimeExternalProfileIds = new Set(params.existing.runtimeExternalProfileIds ?? []);
@@ -91,8 +89,6 @@ export function mergeRuntimeExternalProfileReferences(params: {
   if (!externalRefresh && params.next.runtimeExternalProfileIdsAuthoritative === true) {
     return params.next;
   }
-  // A completed empty lookup is still authoritative; durable refreshes must
-  // not turn it back into an unknown external-profile set.
   if (
     runtimeExternalProfileIds.size === 0 &&
     params.existing.runtimeExternalProfileIdsAuthoritative !== true
@@ -169,5 +165,5 @@ export function mergeRuntimeExternalProfileReferences(params: {
       : undefined;
   merged.runtimeExternalProfileIdsAuthoritative =
     params.existing.runtimeExternalProfileIdsAuthoritative === true ? true : undefined;
-  return merged;
+  return omitUndefinedFields(merged);
 }

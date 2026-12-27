@@ -20,7 +20,6 @@ const native = vi.hoisted(() => ({
   systemctl: vi.fn<typeof import("../daemon/systemd-exec.js").execSystemctl>(),
   open: vi.fn<typeof import("../daemon/systemd-peer-native.js").openSystemdBroker>(),
 }));
-// The manager identity fixture runs Doctor outside its synthetic Gateway's service.
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
   inspectServiceProcessMembershipSync: () => "outside",
@@ -103,7 +102,6 @@ async function repair(scenario: Scenario) {
   await fsp.writeFile(fixtureUnit, "[Service]\nUser=root\n");
   const access = fsp.access;
   const readFile = fsp.readFile;
-  // Scope discovery and the native command reader see one synthetic system unit.
   vi.spyOn(fsp, "access").mockImplementation((file, mode) =>
     access(file === unitFile ? fixtureUnit : file, mode),
   );
@@ -111,7 +109,6 @@ async function repair(scenario: Scenario) {
     readFile(file === unitFile ? fixtureUnit : file, options),
   );
   let running = true;
-  // The synthetic Gateway must not be this test process or one of its ancestors.
   const ancestors = getSelfAndAncestorPidsSync();
   let pid = 12345;
   while (ancestors.has(pid)) {
@@ -213,7 +210,6 @@ async function repair(scenario: Scenario) {
       return nativeExit("LoadState=loaded\nTimeoutStopUSec=330s\n");
     }
     if (action !== "is-enabled") {
-      // A missing pinned identity must fail visibly if it reaches unbound activation.
       effects.push(action);
       stopped ||= action === "stop";
       running = action !== "stop";
@@ -305,7 +301,7 @@ it("Doctor restores and verifies native ownership after inspection fails", async
     running: true,
   });
   expect(waitForGatewayHealthyRestart).toHaveBeenCalledOnce();
-  expect(result.logs).toContain("Gateway restarted and verified after Doctor repair.");
+  expect(result.logs).toContain("Gateway restarted and verified after Doctor maintenance.");
   expect(result.logs.join("\n")).toContain("restoration inspection was inconclusive");
 });
 

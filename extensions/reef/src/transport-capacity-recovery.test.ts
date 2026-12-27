@@ -103,7 +103,6 @@ describe("Reef capacity-parked delivery recovery (production connection path)", 
     await stores.delivered.confirm("occupied-2");
     const inbox = await connect();
 
-    // Both entries reach ingress, but capacity blocks confirmation and cursor progress.
     await inbox.drain();
     expect(onIngress).toHaveBeenCalledTimes(2);
     expect(relay.acknowledge).not.toHaveBeenCalled();
@@ -135,7 +134,6 @@ describe("Reef capacity-parked delivery recovery (production connection path)", 
     expect(relay.acknowledge).not.toHaveBeenCalled();
     expect(persisted).toEqual([]);
 
-    // The persisted replay survives a restart; absent confirmation allows one redispatch.
     raw.delete("occupied");
     await (await connect(createRuntime(stores.stateDir))).drain();
     expect(onIngress).toHaveBeenCalledTimes(2);

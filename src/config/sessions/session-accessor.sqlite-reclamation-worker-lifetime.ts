@@ -81,11 +81,11 @@ type MutationRunParams<Result> = {
   validationOwner?: SqliteMutationWorkerValidationOwner;
   diagnostics?: SqliteSessionReclamationDiagnostics;
   withWriteAdmission: SqliteWorkerWriteAdmission<Result>;
+  onResultReceived?: (result: Result) => void;
 };
 const log = createSubsystemLogger("session-sqlite");
 const memoryPressure = channel("openclaw.memory.critical");
 
-/** Retains only the admitted connection; each caller owns its plan, claim and commit gate. */
 export class SqliteReclamationWorker {
   private transport?: SqliteMutationWorkerTransport;
   private workerThreadId?: number;
@@ -136,7 +136,6 @@ export class SqliteReclamationWorker {
       this.unregisterAgent();
       throw error;
     }
-    // Failed exit cleanup retains custody for explicit retries without restarting the event loop.
     process.once("beforeExit", this.beforeExit);
   }
 
@@ -182,7 +181,6 @@ export class SqliteReclamationWorker {
       this.active = undefined;
       if (!this.revoked) {
         this.transport?.channel.unref();
-        // The Worker pins its agent database and lease until it retires.
         this.idle = runInDetachedAsyncContext(() =>
           setTimeout(this.onIdle, resolveAgentDatabaseIdleHandleTtlMs()),
         );
@@ -247,7 +245,6 @@ export class SqliteReclamationWorker {
         expectedSource: params.expectedSource,
       }),
     });
-    // The native opener already checked the expected file and returned its lease.
     return {
       source,
       validation,
@@ -358,6 +355,7 @@ export class SqliteReclamationWorker {
             exitCode = code;
           },
           withWriteAdmission: params.withWriteAdmission,
+          onResultReceived: params.onResultReceived,
           validationOwner: params.validationOwner,
           validationPath: this.options.path,
           readOpeningValidation: params.readOpeningValidation,
@@ -412,7 +410,6 @@ export class SqliteReclamationWorker {
 
   private start(): Promise<SqliteMutationWorkerTransport> {
     const selection = getDatabaseEngineSelection();
-    // A reusable transport owns its context; only the selected engine crosses from its opener.
     const start = async (): Promise<SqliteMutationWorkerTransport> => {
       const transport: SqliteMutationWorkerTransport = this.execution
         ? await startCanonicalValidationTask(this.execution, this.options)
@@ -441,18 +438,15 @@ export class SqliteReclamationWorker {
       }
       worker.on("message", (message: SqliteReclamationWorkerMessage) => {
         if (message.type === "checkpoint") {
-          // Checkpoint hints are best effort; native settlement and commit authority are separate.
           publishSqliteWalCheckpointObservation(this.options.path, message.snapshot);
         } else if (message.type === "closed") {
           this.cleanup = message;
         } else if (message.type === "lease") {
           try {
-            // First creation binds the captured path admission; replacement still revokes it.
             publishOpenClawStateDatabaseWorkerAdmission(this.stateContext.admission);
           } catch (error) {
             this.failure ??= toStringifiedError(error);
           }
-          // Keep the native owner's exact receipt for crash cleanup.
           this.lease = message.receipt;
           if (this.failure) {
             this.requestTermination(transport);
@@ -492,7 +486,6 @@ export class SqliteReclamationWorker {
           resolve();
         });
       });
-      // Only ordinary retained Workers use pressure retirement; validation scopes own their close.
       if (this.onRetired) {
         memoryPressure.subscribe(this.onMemoryPressure);
       }
@@ -554,7 +547,6 @@ export class SqliteReclamationWorker {
                   await terminateSqliteMutationWorker(transport);
                   throw error;
                 } finally {
-                  // Checkpoint and native close retain admission even if dispatch fails.
                   await this.ended;
                 }
               },
@@ -566,8 +558,6 @@ export class SqliteReclamationWorker {
           "session-reclamation.close",
         );
       }
-      // A settled close released the lease even when the request failed.
-      // Task rejection alone cannot prove native stop for exact orphan-lease cleanup.
       if (transport && this.lease && !this.cleanup?.settled) {
         const stopped = terminateSqliteMutationWorker(transport);
         await stopped;

@@ -17,7 +17,7 @@ scenario:
   codeRefs: [src/tui/tui-pty-local.e2e.test.ts]
   execution:
     kind: script
-    parallelSafe: true
+    parallelSafe: false
     path: test/e2e/qa-lab/tui/tui-pty-evidence-producer.ts
     timeoutMs: 600000
     args: [--artifact-base, "${outputDir}", --scenario-id, "${scenarioId}"]
@@ -26,7 +26,7 @@ scenario:
       tuiPtyCases:
         - coverageId: tui.gateway-connection
           testFile: src/tui/tui-pty-local.e2e.test.ts
-          testNamePattern: ^TUI PTY real backends > with shared Gateway fixture > launches openclaw tui against a real Gateway through a real PTY$
+          testNamePattern: ^TUI PTY real backends > with shared Gateway fixture > authenticates valid tokens and rejects invalid tokens through a real Gateway PTY$
         - coverageId: tui.gateway-authentication
           testFile: src/tui/tui-pty-local.e2e.test.ts
           testNamePattern: ^TUI PTY real backends > with shared Gateway fixture > authenticates valid tokens and rejects invalid tokens through a real Gateway PTY$

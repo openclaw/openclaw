@@ -1,12 +1,15 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readSessionMcpStoreOwner } from "../config/sessions/session-mcp-store-admission.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   hasAgentRunContextExecutionOwner,
   listAgentRunsForSession,
 } from "../infra/agent-run-registry.js";
+import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import { createSessionMcpRuntimeManagerInstall } from "./agent-bundle-mcp-manager-install.js";
 import {
@@ -14,6 +17,8 @@ import {
   type SessionMcpRuntimeManagerOpts,
   type SessionMcpConfigPublication,
 } from "./agent-bundle-mcp-manager-lifecycle.js";
+import { runWithSessionMcpToolCallAuthority } from "./agent-bundle-mcp-request-context.js";
+import { createMcpRunView } from "./agent-bundle-mcp-run-view.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
 import {
@@ -22,7 +27,6 @@ import {
   type CreateSessionMcpRuntime,
 } from "./agent-bundle-mcp-runtime-shared.js";
 import type {
-  McpToolCatalog,
   SessionMcpRuntime,
   SessionMcpRuntimeLease,
   SessionMcpRuntimeManager,
@@ -37,13 +41,13 @@ import { resetMcpStartupBackoff } from "./mcp-startup-backoff.js";
 type RuntimeAcquisitionParams = Parameters<SessionMcpRuntimeManager["acquire"]>[0];
 type PreparedAcquisitionParams = RuntimeAcquisitionParams & {
   requester?: { runtimeKey: string; senderId: string };
+  recordOwnedResource: () => void;
 };
 
 const sessionMcpRuntimeLoader = createLazyImportLoader(
   () => import("./agent-bundle-mcp-runtime.js"),
 );
 
-// Peeking and retiring sessions need the manager, not its transport implementation.
 const createSessionMcpRuntimeLazy: CreateSessionMcpRuntime = async (params) => {
   const runtime = await sessionMcpRuntimeLoader.load();
   return runtime.createSessionMcpRuntime(params);
@@ -74,7 +78,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
     scope: "full" | "requester",
     acquire: (params: PreparedAcquisitionParams) => Promise<T>,
   ) =>
-    async function current(params: RuntimeAcquisitionParams): Promise<T> {
+    async function current({ storeAdmission, ...params }: RuntimeAcquisitionParams): Promise<T> {
       const senderId = normalizeOptionalString(params.requesterSenderId);
       const requester = senderId
         ? {
@@ -92,7 +96,12 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
       const priorDisposal = store.disposalInFlight;
       const priorSessionWork = store.runtimeWorkChains.get(params.sessionId);
       const publication = store.configReload;
+      const settleClaim = store.storeClaims.begin(
+        params.sessionId,
+        readSessionMcpStoreOwner(storeAdmission, params),
+      );
       let acquired: T | undefined;
+      let ownsResource = false;
       try {
         return await lifecycle.runExclusiveOnRuntimeKeys(runtimeKeys, async () => {
           await Promise.all([priorDisposal, priorSessionWork].filter((work) => work !== undefined));
@@ -101,6 +110,9 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
           acquired = await acquire({
             ...params,
             requester,
+            recordOwnedResource() {
+              ownsResource = true;
+            },
             ...(reload && reload !== publication
               ? { cfg: reload.cfg, manifestRegistry: reload.manifestRegistry }
               : {}),
@@ -113,12 +125,29 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         acquired = undefined;
         throw error;
       } finally {
-        // Retirement may wait for this queue; complete it only after leaving it.
+        settleClaim(ownsResource);
         if (!acquired) {
           await manager.completeDeferredRetirement(params.sessionId);
         }
       }
     };
+  const captureClosingRuntimes = (runtimeKeys: readonly string[]) => {
+    const receipts = runtimeKeys.flatMap((key) => store.pendingDisposals.get(key) ?? []);
+    if (!receipts.length) {
+      return undefined;
+    }
+    const pending = Promise.allSettled(
+      new Set(receipts.flatMap((receipt) => [...receipt.pending])),
+    );
+    const failure = receipts.find((receipt) => receipt.failure)?.failure;
+    return async () => {
+      const outcomes = await pending;
+      const rejected = failure ?? outcomes.find((outcome) => outcome.status === "rejected");
+      if (rejected) {
+        throw rejected.reason;
+      }
+    };
+  };
   const createUnavailableRuntime = (
     params: RuntimeAcquisitionParams,
     error: SessionMcpRuntimeCapacityError,
@@ -184,7 +213,6 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
   ) => {
     const fullConfig = loadSessionMcpConfig({ ...params, logDiagnostics: false });
     const partition = partitionMcpServersByConnectionScope(fullConfig.loaded.mcpServers);
-    // Full-set names stay stable when only some requester connections resolve.
     const { safeServerNamesByServer } = fullConfig;
     const requester = params.requester;
     const advertisedCatalogConfigFingerprint = JSON.stringify([
@@ -202,8 +230,9 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
             safeServerNamesByServer,
           }).fingerprint,
     ]);
-    // Static admissions can be projections; requester discovery owns this binding.
     if (scope === "requester" || (requester && partition.requesterScopedServerNames.length > 0)) {
+      const preparesCatalog =
+        requester !== undefined && partition.requesterScopedServerNames.length > 0;
       catalogs.reconcileAdvertisedScopedCatalogConfig(
         {
           sessionId: params.sessionId,
@@ -213,8 +242,11 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
           agentDir: params.agentDir,
           configFingerprint: advertisedCatalogConfigFingerprint,
         },
-        requester !== undefined && partition.requesterScopedServerNames.length > 0,
+        preparesCatalog,
       );
+      if (preparesCatalog) {
+        params.recordOwnedResource();
+      }
     }
     return {
       advertisedCatalogConfigFingerprint,
@@ -222,9 +254,19 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
       ...partition,
       safeServerNamesByServer,
       requester,
-      acquireRequester: () =>
-        requester
-          ? materializeRequesterScopedRuntime({
+      acquireRequester: async () => {
+        if (!requester) {
+          return undefined;
+        }
+        const assertCurrent = params.assertRequesterCurrent;
+        try {
+          assertCurrent?.();
+        } catch {
+          return undefined;
+        }
+        const lease = await withGuardedFetchRequestAuthority(assertCurrent, () =>
+          runWithSessionMcpToolCallAuthority(assertCurrent, () =>
+            materializeRequesterScopedRuntime({
               ...params,
               configReloadAtAdmission,
               mcpServers: fullConfig.loaded.mcpServers,
@@ -234,12 +276,21 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
               safeServerNamesByServer,
               requesterSenderId: requester.senderId,
               runtimeKey: requester.runtimeKey,
-            })
-          : undefined,
+            }),
+          ),
+        );
+        try {
+          assertCurrent?.();
+          return lease;
+        } catch (error) {
+          lease?.releaseLease();
+          throw error;
+        }
+      },
     };
   };
   const materializeRequesterScopedRuntime = async (
-    params: RuntimeAcquisitionParams & {
+    params: PreparedAcquisitionParams & {
       configReloadAtAdmission?: SessionMcpConfigPublication;
       mcpServers: Record<string, BundleMcpServerConfig>;
       oauthRequesterServerNames: readonly string[];
@@ -275,7 +326,6 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
       onCapacityRefusal(error, requesterConnect) {
         return Object.assign(createUnavailableRuntime(params, error, params.runtimeKey), {
           requesterScope,
-          // This facade has no revocation owner; retain sign-in schemas, never callbacks.
           requesterConnect: requesterConnect && {
             ...requesterConnect,
             createExecute: () => undefined,
@@ -340,7 +390,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         const requesterLease = requester ? await acquireRequester() : undefined;
         if (requesterLease) {
           leases.push(requesterLease);
-          parts.push(requesterLease.runtime);
+          parts.push(createMcpRunView(requesterLease.runtime, params.assertRequesterCurrent));
         }
         return {
           runtime:
@@ -371,8 +421,6 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
     }),
     acquireRequesterScoped: acquireCurrent("requester", async (params) => {
       const configReloadAtAdmission = store.configReload;
-      // Anonymous turns own no requester runtime; reconcile first so a cached
-      // catalog cannot survive a senderless harness turn.
       const {
         advertisedCatalogConfigFingerprint,
         requesterScopedServerNames,
@@ -414,25 +462,55 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
       }
       const expectedRuntimes = new Map<string, SessionMcpRuntime>();
       const catalogsAreCurrent = catalogs.captureSession(sessionId);
-      for (const key of lifecycle.runtimeKeysForSessionId(sessionId)) {
+      const runtimeKeys = lifecycle.runtimeKeysForSessionId(sessionId);
+      for (const key of runtimeKeys) {
         const runtime = store.runtimesBySessionId.get(key);
         if (runtime) {
           expectedRuntimes.set(key, runtime);
         }
       }
       if (expectedRuntimes.size === 0 && !catalogsAreCurrent) {
-        return undefined;
+        const closing = captureClosingRuntimes(runtimeKeys);
+        return (
+          closing && {
+            sessionId,
+            async retire(assertCurrent: () => void) {
+              assertCurrent();
+              try {
+                await closing();
+              } finally {
+                assertCurrent();
+              }
+            },
+          }
+        );
       }
       return {
         sessionId,
         retire: (assertCurrent: () => void) =>
           lifecycle.disposeManagedRuntimes(sessionId, {
             expectedRuntimes,
-            catalogsAreCurrent,
+            captureIsCurrent: catalogsAreCurrent,
             assertCurrent,
             preserveActiveLeases: true,
             preserveRequiredRetirement: store.requiredRetirementSessionIds.has(sessionId),
           }),
+      };
+    },
+    captureStoreRetirement(sessionId) {
+      const release = store.storeClaims.capture(sessionId);
+      if (!release) {
+        return undefined;
+      }
+      const closing = captureClosingRuntimes(lifecycle.runtimeKeysForSessionId(sessionId));
+      return async (source) => {
+        if (release(source)) {
+          try {
+            await closing?.();
+          } finally {
+            await manager.completeDeferredRetirement(sessionId);
+          }
+        }
       };
     },
     disposeSession: lifecycle.disposeManagedRuntimes,
@@ -461,9 +539,9 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         return false;
       }
       const deferred = store.deferredRetirementSessionIds.has(sessionId);
-      // A late acquisition can settle after its last idle-sweep owner stopped.
       const unmaintained = !deferred && store.scheduler.signal.aborted;
-      if (!deferred && !unmaintained) {
+      const released = !deferred && !unmaintained ? store.storeClaims.ready(sessionId) : undefined;
+      if (!deferred && !unmaintained && !released) {
         for (const runtimeKey of lifecycle.runtimeKeysForSessionId(sessionId)) {
           const current = store.runtimesBySessionId.get(runtimeKey);
           if (current && sessionMcpRuntimeOwners.get(current)?.hasServers() === false) {
@@ -486,16 +564,15 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         .map((runtimeKey) => store.runtimeWorkChains.get(runtimeKey))
         .filter((work) => work !== undefined);
       if (pendingWork.length > 0) {
-        // Acquisition can clear ordinary intent or take a replacement lease.
-        // Recheck after success or failure; neither may strand required retirement.
         await Promise.allSettled(pendingWork);
         return await manager.completeDeferredRetirement(sessionId, runtime);
       }
-      // Retirement belongs to the session. Reuse clears ordinary intent; required
-      // intent survives replacement and completes when its last transferred lease releases.
       await lifecycle.disposeManagedRuntimes(sessionId, {
         preserveRequiredRetirement: store.requiredRetirementSessionIds.has(sessionId),
         requireStoppedScheduler: unmaintained,
+        captureIsCurrent:
+          released &&
+          (() => released() && lifecycle.totalActiveLeasesForSessionId(sessionId) === 0),
       });
       return !unmaintained || lifecycle.runtimeKeysForSessionId(sessionId).length === 0;
     },
@@ -506,7 +583,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         pluginGeneration:
           (store.configReload?.pluginGeneration ?? 0) + (reload.reloadPlugins ? 1 : 0),
       };
-      catalogs.clear();
+      catalogs.clear("sessions");
       lifecycle.pruneSessionBookkeeping();
       for (const runtime of store.runtimesBySessionId.values()) {
         const slot = store.runtimeSlots.get(runtime);
@@ -515,7 +592,6 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         }
       }
       lifecycle.ensureIdleSweepTimer();
-      // In-flight creation checks this publication before it can expose its runtime.
       await Promise.all(
         [...store.runtimesBySessionId].map(async ([runtimeKey, runtime]) => {
           const owner = sessionMcpRuntimeOwners.get(runtime);

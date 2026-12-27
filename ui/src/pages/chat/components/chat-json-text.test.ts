@@ -12,14 +12,18 @@ import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { ChatToolOutput } from "./chat-tool-output-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-// Keep these as literal source text: parsing expected values would repeat the
-// rounding and duplicate-key loss that the display must not introduce.
 const jsonSources = [
   {
     name: "object lexemes, duplicate keys, escapes and whitespace",
     text: '{\r\n\t"id":9007199254740993,"overflow":1e400,"decimal":0.1234567890123456789,"zero":-0,\r\n\t"state":"before","state":"after","nested":{"text":"  **stars** before\u2028between\u2029after  ","escaped":"\\u0061","quoted":"say \\"hello\\"","slash":"\\/","backslash":"\\\\"}\r\n}',
+    lexemes:
+      '"id" 9007199254740993 "overflow" 1e400 "decimal" 0.1234567890123456789 "zero" -0 "state" "before" "state" "after" "nested" "text" "  **stars** before\u2028between\u2029after  " "escaped" "\\u0061" "quoted" "say \\"hello\\"" "slash" "\\/" "backslash" "\\\\"',
   },
-  { name: "array lexemes", text: "[9007199254740993,1e400,0.1234567890123456789,-0]" },
+  {
+    name: "array lexemes",
+    text: "[9007199254740993,1e400,0.1234567890123456789,-0,null,{ },[]]",
+    lexemes: "9007199254740993 1e400 0.1234567890123456789 -0 null { } []",
+  },
 ];
 
 const containers: HTMLElement[] = [];
@@ -57,13 +61,23 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
     return container;
   }
 
-  it.each<{ name: string; text: string; fenced: boolean; tree: boolean; size?: number }>([
-    ...(role === "assistant" ? jsonSources : jsonSources.slice(0, 1)).map(({ name, text }) => ({
-      name,
-      text,
-      fenced: false,
-      tree: true,
-    })),
+  it.each<{
+    name: string;
+    text: string;
+    fenced: boolean;
+    tree: boolean;
+    size?: number;
+    lexemes?: string;
+  }>([
+    ...(role === "assistant" ? jsonSources : jsonSources.slice(0, 1)).map(
+      ({ name, text, lexemes }) => ({
+        name,
+        text,
+        lexemes,
+        fenced: false,
+        tree: true,
+      }),
+    ),
     ...[20_000, 20_001].map((size) => ({
       name: `${size}-character boundary`,
       size,
@@ -94,7 +108,7 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
     if (!fenced) {
       if (role === "user") {
         expect(copy).toBeNull();
-        expect(container.querySelector(".code-block-wrapper")).toBeNull();
+        expect(container.querySelector(".code-block-wrapper")).not.toBeNull();
       } else {
         expect(copy).not.toBeNull();
         expect(readMarkdownCodeBlockCopyText(copy!)).toBe(text);
@@ -102,6 +116,12 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
     }
     if (role === "assistant" && tree) {
       expect(container.querySelectorAll(".code-block-json-tree")).toHaveLength(1);
+      if (scenario.lexemes) {
+        const parts = container.querySelectorAll(
+          ".code-block-json-key, [class^='code-block-json-value--']",
+        );
+        expect([...parts].map((part) => part.textContent).join(" ")).toBe(scenario.lexemes);
+      }
       expect(container.querySelector('[data-json-mode="tree"]')?.getAttribute("aria-pressed")).toBe(
         "true",
       );
@@ -111,7 +131,10 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
       expect(container.querySelector(".code-block-viewport pre code")?.textContent).toBe(displayed);
     } else {
       expect(container.querySelector(".code-block-json-tree, .code-block-json-mode")).toBeNull();
-      if (role !== "assistant") {
+      if (role === "user") {
+        expect(container.querySelectorAll(".code-block-wrap")).toHaveLength(1);
+        expect(container.querySelector(".code-block-expand")).toBeNull();
+      } else if (role === "toolResult") {
         expect(container.querySelector(".code-block-wrap, .code-block-expand")).toBeNull();
       }
     }
@@ -125,6 +148,7 @@ describe.each(["user", "assistant", "toolResult"])("%s JSON message text", (role
 
   it.each([
     { text: '{"count": }', streaming: false },
+    { text: '{"count": 1,}', streaming: false },
     ...(role === "assistant" ? [{ text: "[9007199254740993,1e400,-0]", streaming: true }] : []),
   ])("keeps non-tree output literal: $text (streaming=$streaming)", async ({ text, streaming }) => {
     const container = await renderMessage(text, streaming);
@@ -170,7 +194,7 @@ describe("tool JSON details", () => {
     return panel;
   }
 
-  it.each([
+  it.each<{ name: string; text: string; size?: number }>([
     jsonSources[0]!,
     {
       name: "oversized JSON",
@@ -181,7 +205,7 @@ describe("tool JSON details", () => {
     { name: "invalid JSON", text: '{"count": }' },
   ])("preserves $name after opening tool details", async (scenario) => {
     const { text } = scenario;
-    if ("size" in scenario) {
+    if (scenario.size !== undefined) {
       expect(text).toHaveLength(scenario.size);
     }
     const panel = await openToolDetails(text);
@@ -264,9 +288,10 @@ describe("JSON group DOM retention", () => {
     expect(code.textContent).toBe(text);
     expect(
       container.querySelector(
-        ".code-block-json-tree, .code-block-json-mode, .code-block-copy, .code-block-wrap, .code-block-expand",
+        ".code-block-json-tree, .code-block-json-mode, .code-block-copy, .code-block-expand",
       ),
     ).toBeNull();
+    expect(container.querySelectorAll(".code-block-wrap")).toHaveLength(1);
     toggle.click();
     expect(onToggleUserMessageExpanded).toHaveBeenCalledWith("user-message:user-message");
     expanded = true;
@@ -301,7 +326,9 @@ describe("JSON group DOM retention", () => {
       expectElement(nested!, ":scope > summary", HTMLElement).click();
       expect(nested?.open).toBe(false);
     } else {
-      expect(container.querySelector(".chat-text button, .chat-text details")).toBeNull();
+      expect(container.querySelectorAll(".chat-text button")).toHaveLength(1);
+      expect(container.querySelector(".code-block-wrap")).not.toBeNull();
+      expect(container.querySelector(".chat-text details")).toBeNull();
     }
     renderJsonMessageGroup(container, message, role, { showToolCalls: false });
     expect(container.querySelector(".chat-text pre code")).toBe(code);
@@ -313,7 +340,7 @@ describe("JSON group DOM retention", () => {
       expect(nested?.open).toBe(false);
       expect(container.querySelector(".code-block-viewport pre code")).toBe(code);
     } else {
-      expect(container.querySelector(".code-block-wrapper")).toBeNull();
+      expect(container.querySelector(".code-block-wrapper")).not.toBeNull();
     }
   });
 });

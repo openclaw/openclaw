@@ -66,7 +66,6 @@ it.each(["desktop", "unrelated"] as const)(
       },
       baseDir,
     );
-    // Seed the legacy hint directly: current requests keep upgrades interactive.
     await withDevices(baseDir, (devices) => {
       const legacy = expectDefined(devices[nodeId]?.pendingNodeSurface, "legacy pending surface");
       legacy.silent = true;

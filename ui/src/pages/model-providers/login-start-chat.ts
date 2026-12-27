@@ -3,13 +3,66 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
+
+export async function openModelProviderChat(params: {
+  context: ApplicationContext;
+  agentId: string;
+  model: string;
+  agentRuntime?: string;
+  firstRun: boolean;
+  isCurrent: () => boolean;
+  onCreated?: () => void;
+  signal?: AbortSignal;
+}): Promise<string | null> {
+  const { context, agentId } = params;
+  const modelSelection = {
+    model: params.model,
+    ...(params.agentRuntime ? { agentRuntime: params.agentRuntime } : {}),
+  };
+  if (params.firstRun) {
+    const welcome = await firstRunChatTarget(context);
+    if (!params.isCurrent()) {
+      return null;
+    }
+    if (welcome) {
+      try {
+        await context.sessions.patch(welcome.sessionKey, modelSelection, {
+          agentId: welcome.agentId,
+          canDispatch: params.isCurrent,
+        });
+      } catch (error) {
+        return params.isCurrent() ? formatUiError(error, t("modelProviders.requestFailed")) : null;
+      }
+      if (!params.isCurrent()) {
+        return null;
+      }
+      params.onCreated?.();
+      context.navigate("chat", welcome.options);
+      return null;
+    }
+  }
+  const key = await context.sessions.create(
+    { agentId, ...modelSelection },
+    params.signal ? { signal: params.signal } : undefined,
+  );
+  if (params.isCurrent()) {
+    if (!key) {
+      return context.sessions.state.error ?? t("modelProviders.requestFailed");
+    }
+    params.onCreated?.();
+    openPreferredApplicationSession(context, key, agentId);
+  }
+  return null;
+}
 
 export function createModelProviderStartChat(options: {
   getScope: () => {
     context: ApplicationContext;
     agentId: string | null;
     connectionEpoch: number;
+    firstRun: boolean;
   };
   getGeneration: () => number;
   getModel: () => ModelCatalogEntry | undefined;
@@ -35,13 +88,11 @@ export function createModelProviderStartChat(options: {
     const generation = options.getGeneration();
     const client = context.gateway.snapshot.client;
     const request = new AbortController();
-    const isCurrentOwner = () =>
-      generation === options.getGeneration() &&
-      options.getScope().context.gateway.snapshot.client === client;
     const isCurrent = () => {
       const current = options.getScope();
       return (
-        isCurrentOwner() &&
+        generation === options.getGeneration() &&
+        current.context.gateway.snapshot.client === client &&
         current.connectionEpoch === scope.connectionEpoch &&
         current.agentId === agentId
       );
@@ -57,22 +108,18 @@ export function createModelProviderStartChat(options: {
     ): Promise<void> {
       try {
         const agentRuntime = selectableRuntimeId(selectedModel.agentRuntime);
-        const key = await context.sessions.create(
-          {
-            agentId: selectedAgentId,
-            model: `${selectedModel.provider}/${selectedModel.id}`,
-            ...(agentRuntime ? { agentRuntime } : {}),
-          },
-          { signal: request.signal },
-        );
-        if (!isCurrentOwner()) {
-          return;
-        }
-        if (key) {
-          options.onCreated();
-          openPreferredApplicationSession(context, key, selectedAgentId);
-        } else {
-          options.onError(context.sessions.state.error ?? t("modelProviders.requestFailed"));
+        const error = await openModelProviderChat({
+          context,
+          agentId: selectedAgentId,
+          model: `${selectedModel.provider}/${selectedModel.id}`,
+          ...(agentRuntime ? { agentRuntime } : {}),
+          firstRun: scope.firstRun,
+          isCurrent,
+          onCreated: options.onCreated,
+          signal: request.signal,
+        });
+        if (error) {
+          options.onError(error);
         }
       } catch (error) {
         if (generation === options.getGeneration()) {

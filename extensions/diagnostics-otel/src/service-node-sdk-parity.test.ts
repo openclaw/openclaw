@@ -1,14 +1,13 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
-import { type Tracer, trace, TraceFlags } from "@opentelemetry/api";
+import { type Tracer, TraceFlags } from "@opentelemetry/api";
 import { resourceFromAttributes } from "@opentelemetry/resources";
-import { NodeSDK } from "@opentelemetry/sdk-node";
 import {
-  BasicTracerProvider,
+  TracerProvider,
   InMemorySpanExporter,
   type ReadableSpan,
   SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 import { beforeEach, expect, test } from "vitest";
+import { resolveTraceOptions } from "./service-trace-options.js";
 import { installRealOtelSdkTestHarness } from "./service.real-sdk.test-support.js";
 import { clearOtelGlobals } from "./service.test-helpers.js";
 
@@ -28,32 +27,17 @@ const ENV_KEYS = [
 installRealOtelSdkTestHarness({ env: ENV_KEYS });
 beforeEach(() => clearOtelGlobals());
 
-async function capturePrivateProviderSpans(emit: (tracer: Tracer) => void) {
+async function capturePrivateProviderSpans(emit: (tracer: Tracer) => void, sampleRate?: number) {
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({
+  const provider = new TracerProvider({
     resource: resourceFromAttributes({}),
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+    ...resolveTraceOptions(sampleRate),
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
   });
   emit(provider.getTracer("openclaw-private-provider-parity"));
   await provider.forceFlush();
   const spans = [...exporter.getFinishedSpans()];
   await provider.shutdown();
-  return spans;
-}
-
-async function captureNodeSdkSpans(emit: (tracer: Tracer) => void) {
-  const exporter = new InMemorySpanExporter();
-  const sdk = new NodeSDK({
-    autoDetectResources: false,
-    resource: resourceFromAttributes({}),
-    spanProcessor: new SimpleSpanProcessor(exporter),
-  });
-  sdk.start();
-  emit(trace.getTracer("openclaw-node-sdk-parity"));
-  await nextTurn();
-  const spans = [...exporter.getFinishedSpans()];
-  await sdk.shutdown();
-  clearOtelGlobals();
   return spans;
 }
 
@@ -72,7 +56,7 @@ const SAMPLER_CASES: ReadonlyArray<[string | undefined, number, string?]> = [
 ];
 
 test.each(SAMPLER_CASES)(
-  "matches NodeSDK sampler %s (expected=%s, ratio=%s)",
+  "applies private-provider sampler %s (expected=%s, ratio=%s)",
   async (sampler, expected, arg) => {
     if (sampler !== undefined) {
       process.env.OTEL_TRACES_SAMPLER = sampler;
@@ -81,10 +65,28 @@ test.each(SAMPLER_CASES)(
       process.env.OTEL_TRACES_SAMPLER_ARG = arg;
     }
     const emit = (tracer: Tracer) => tracer.startSpan("sampler-probe").end();
-    expect(await captureNodeSdkSpans(emit)).toHaveLength(expected);
     expect(await capturePrivateProviderSpans(emit)).toHaveLength(expected);
   },
 );
+
+test("a configured rate takes precedence over the process sampler", async () => {
+  process.env.OTEL_TRACES_SAMPLER = "always_on";
+  expect(
+    await capturePrivateProviderSpans((tracer) => tracer.startSpan("override").end(), 0),
+  ).toHaveLength(0);
+});
+
+test("uses general attribute limits until a span-specific value overrides them", async () => {
+  process.env.OTEL_ATTRIBUTE_COUNT_LIMIT = "1";
+  process.env.OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT = "2";
+  const emit = (tracer: Tracer) =>
+    tracer.startSpan("attributes", { attributes: { first: "abcd", second: "efgh" } }).end();
+  expect((await capturePrivateProviderSpans(emit))[0]?.attributes).toEqual({ first: "ab" });
+  process.env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT = "3";
+  expect((await capturePrivateProviderSpans(emit))[0]?.attributes).toEqual({ first: "abc" });
+  process.env.OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT = "0";
+  expect((await capturePrivateProviderSpans(emit))[0]?.attributes).toEqual({});
+});
 
 function emitLimitProbe(tracer: Tracer): void {
   const attributes = { first: "abcdef", second: "ghijkl" };
@@ -112,7 +114,7 @@ function spanLimitShape(span: ReadableSpan) {
   };
 }
 
-test("matches NodeSDK behavior for all six OTEL_SPAN_* limit variables", async () => {
+test("applies all six OTEL_SPAN_* limit variables to private-provider spans", async () => {
   process.env.OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT = "1";
   process.env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT = "3";
   process.env.OTEL_SPAN_EVENT_COUNT_LIMIT = "1";
@@ -120,10 +122,9 @@ test("matches NodeSDK behavior for all six OTEL_SPAN_* limit variables", async (
   process.env.OTEL_SPAN_ATTRIBUTE_PER_EVENT_COUNT_LIMIT = "1";
   process.env.OTEL_SPAN_ATTRIBUTE_PER_LINK_COUNT_LIMIT = "1";
 
-  const [nodeSdkSpan] = await captureNodeSdkSpans(emitLimitProbe);
   const [privateProviderSpan] = await capturePrivateProviderSpans(emitLimitProbe);
-  if (!nodeSdkSpan || !privateProviderSpan) {
-    throw new Error("expected both providers to export the limit probe");
+  if (!privateProviderSpan) {
+    throw new Error("expected the private provider to export the limit probe");
   }
   const expectedShape = {
     attributes: { first: "abc" },
@@ -131,6 +132,5 @@ test("matches NodeSDK behavior for all six OTEL_SPAN_* limit variables", async (
     links: [{ first: "abc" }],
   };
 
-  expect(spanLimitShape(nodeSdkSpan)).toEqual(expectedShape);
   expect(spanLimitShape(privateProviderSpan)).toEqual(expectedShape);
 });

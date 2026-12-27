@@ -1,5 +1,3 @@
-// SQLite uses captured row owners so recovery does not require a restored
-// published runtime to export an engine-aware sentinel method.
 export const MANAGED_HANDOFF_SENTINEL_SOURCE = String.raw`
 let sentinelRequestId = 0;
 let pendingSentinel;

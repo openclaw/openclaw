@@ -12,17 +12,16 @@ export type OnExitRunOptions = {
 };
 
 export type ManualRunOptions = {
+  manualRun?: boolean;
   event?: CronEventAdmission;
   onEventTransferred?: (receipt: CronRunReceiptHandle) => void;
   onExit?: OnExitRunOptions;
   runId?: string;
-  /** Revalidates the caller before preflight effects and the durable request. */
   commitGuard?: () => void;
   scheduleOwnershipAtMs?: number;
   payload?: CronPayload;
   delivery?: CronServiceRunOptions["delivery"];
   terminalTracker?: { emitted: boolean };
-  evaluateTrigger?: boolean;
   streamBatch?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;

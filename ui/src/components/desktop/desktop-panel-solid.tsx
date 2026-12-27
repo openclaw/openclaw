@@ -4,12 +4,13 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import { handleCopyButton } from "../copy-button-state.ts";
 import { createDesktopFullscreen, type DesktopFullscreen } from "../desktop-fullscreen.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
-import { Icon } from "../solid/icon.tsx";
-import { StrokeIcon } from "../solid/stroke-icon.tsx";
+import { IconButton } from "../solid/icon-button.tsx";
 import "../tooltip.ts";
+import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { createDesktopAppLauncher } from "./desktop-app-launcher.ts";
 import { DesktopAudioControl, DesktopAudioNotice } from "./desktop-audio-view.tsx";
 import { createDesktopAudio } from "./desktop-audio.ts";
@@ -40,7 +41,6 @@ import desktopStyles from "./desktop-panel.css?inline";
 
 type Methods = { handleToggleRequest(event: Event): void };
 type DesktopPanelElement = SolidBridgeElement<DesktopPanelInputs, Methods>;
-// Preserve the native host's source and dock intent through context remounts.
 const owners = new WeakMap<HTMLElement, DesktopPanelOwner>();
 const ownerFor = (host: DesktopPanelElement) => {
   let owner = owners.get(host);
@@ -77,7 +77,11 @@ export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
         <style>{`${dockStyles}\n${sessionPanelRailStyles}\n${desktopStyles}`}</style>
         {inputs.available &&
           (inputs.documentMode || inputs.embedded || state.read().dockLayout.open) && (
-            <DesktopPresentation view={state.read().view} presentation={inputs.presentation} />
+            <DesktopPresentation
+              view={state.read().view}
+              presentation={inputs.presentation}
+              client={inputs.client}
+            />
           )}
       </>
     );
@@ -133,20 +137,15 @@ function FullscreenButton(props: { controller: DesktopFullscreen }) {
           : "desktop.fullscreenUnavailable",
     );
   return (
-    <openclaw-tooltip prop:content={label()}>
-      <button
-        class="bp-icon desktop-fullscreen-button"
-        type="button"
-        aria-label={label()}
-        aria-pressed={props.controller.active() ? "true" : "false"}
-        aria-disabled={props.controller.supported() ? "false" : "true"}
-        onClick={(event) => void props.controller.toggle(event.currentTarget)}
-      >
-        <span class="desktop-fullscreen-icon" aria-hidden="true">
-          <Icon name={props.controller.active() ? "minimize" : "maximize"} />
-        </span>
-      </button>
-    </openclaw-tooltip>
+    <IconButton
+      size={28}
+      class="rail-header__action bp-icon desktop-fullscreen-button"
+      label={label()}
+      icon={props.controller.active() ? "minimize" : "maximize"}
+      pressed={props.controller.active()}
+      aria-disabled={props.controller.supported() ? "false" : "true"}
+      onClick={(event) => void props.controller.toggle(event.currentTarget)}
+    />
   );
 }
 
@@ -189,7 +188,6 @@ function PictureInPictureButton(props: {
   );
 }
 
-/** Only the notice is replaced on failure; the live desktop and controls stay mounted. */
 function DesktopActionNotice(props: {
   outcome?: { result: Promise<void> };
   pending?: boolean;
@@ -214,21 +212,25 @@ function DesktopActionNotice(props: {
   );
 }
 
-/** Compose the document and dock views without owning connection state. */
 function DesktopPresentation(props: {
   view: DesktopPanelOwner["view"];
   presentation?: DesktopPanelPresentationContext | null;
+  client: DesktopPanelInputs["client"];
 }) {
   const platform = createMemo(() =>
     props.view.documentMode ? undefined : props.presentation?.platform,
   );
   const desktop = createMemo(() => platform() === "desktop");
+  let reconnectButton: HTMLButtonElement | undefined;
   const content = {
     get state(): DesktopPanelState {
       return props.view.content.state === "picker" &&
         props.view.content.loading &&
         props.view.content.automaticSource &&
-        props.view.content.hasTarget
+        props.view.content.hasTarget &&
+        (!props.view.content.picker.automatic ||
+          props.view.content.picker.knownTarget ||
+          Boolean(props.view.startup))
         ? "connecting"
         : props.view.content.state;
     },
@@ -278,6 +280,7 @@ function DesktopPresentation(props: {
       return (
         <DesktopPicker
           {...props.view.content.picker}
+          client={props.client}
           loading={props.view.content.loading}
           presentation={platform()}
           openWindowHref={desktop() ? props.presentation?.openWindowHref : undefined}
@@ -306,6 +309,9 @@ function DesktopPresentation(props: {
       return (
         <DesktopPanelRecovery
           {...props.view.content.recovery}
+          reconnectRef={(button) => {
+            reconnectButton = button;
+          }}
           inventoryError={props.view.content.state === "inventory-error"}
           presentation={platform()}
         />
@@ -319,6 +325,24 @@ function DesktopPresentation(props: {
       documentMode={props.view.documentMode}
     />
   );
+  const clipboardControl = () => (
+    <Show when={props.view.clipboardText} keyed>
+      {(text) => {
+        let label!: HTMLSpanElement;
+        return (
+          <button
+            type="button"
+            class="desktop-toolbar-action"
+            onClick={(event) =>
+              void handleCopyButton(event, text, t("desktop.copyToMyComputer"), { label })
+            }
+          >
+            <span ref={(element) => (label = element)}>{t("desktop.copyToMyComputer")}</span>
+          </button>
+        );
+      }}
+    </Show>
+  );
   const audioControl = () => (
     <DesktopAudioControl
       state={props.view.audio.state()}
@@ -329,14 +353,12 @@ function DesktopPresentation(props: {
   );
   const openWindow = () => {
     const target = props.view.focusTarget();
-    // Read the current target at click time; workspace pop-outs never take input.
     openDesktopFocus(
       target.basePath,
       target.source,
       target.workspaceControls ? false : target.control,
     );
   };
-  // Stable options identity; getters consume current owner facts without remounting the viewer.
   const rail = {
     get platform(): "desktop" | "mobile" {
       return platform() ?? "desktop";
@@ -391,7 +413,23 @@ function DesktopPresentation(props: {
         props.view.content.state === "connecting" && props.view.content.transition !== "connecting"
       );
     },
+    onMenuDisconnect: (focusDocument: Document | null) => {
+      reconnectButton = undefined;
+      props.view.onDisconnect();
+      if (!focusDocument) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (
+          focusDocument.activeElement === focusDocument.body &&
+          reconnectButton?.checkVisibility({ visibilityProperty: true })
+        ) {
+          reconnectButton.focus({ preventScroll: true });
+        }
+      });
+    },
     onFullscreen: (button: HTMLButtonElement) => void props.view.fullscreenMode.toggle(button),
+    clipboardControl,
     audioControl: () =>
       (!props.view.fullscreenMode.active() ||
         (props.view.audio.state() !== "unavailable" &&
@@ -424,6 +462,9 @@ function DesktopPresentation(props: {
     get pictureInPictureControl() {
       return pictureInPictureControl();
     },
+    get clipboardControl() {
+      return clipboardControl();
+    },
     get audioControl() {
       return audioControl();
     },
@@ -437,6 +478,7 @@ function DesktopPresentation(props: {
           controlling={props.view.controlling}
           sizing={props.view.sizing}
           keyboard={props.view.mobileKeyboard}
+          clipboardControl={clipboardControl()}
           pictureInPictureControl={pictureInPictureControl()}
           audioControl={audioControl()}
           onControlToggle={props.view.onControlToggle}

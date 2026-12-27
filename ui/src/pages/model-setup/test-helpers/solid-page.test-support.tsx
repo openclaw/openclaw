@@ -29,17 +29,18 @@ export function createPage(context: ApplicationContext): TestModelSetupPage {
   let dispose: (() => void) | undefined;
   for (const key of [
     "routeData",
-    "embedded",
+    "discoveryOpen",
     "agentLabel",
     "credentialChoices",
     "onClose",
   ] as const) {
     Object.defineProperty(root, key, {
       get: () => props[key],
-      set: (value) =>
+      set: (value) => {
         setProps((draft) => {
           Object.assign(draft, { [key]: value });
-        }),
+        });
+      },
     });
   }
   Object.defineProperty(root, "updateComplete", {

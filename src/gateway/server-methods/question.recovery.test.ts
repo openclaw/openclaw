@@ -171,7 +171,7 @@ async function call(
   method: string,
   params: Record<string, unknown>,
   trusted = true,
-  requestAuthority: Pick<GatewayRequestHandlerOptions, "signal" | "hasCurrentClientAuthority"> = {},
+  requestAuthority: Pick<GatewayRequestHandlerOptions, "signal"> = {},
 ) {
   const responses: Parameters<RespondFn>[] = [];
   const cfg = {};
@@ -247,9 +247,7 @@ it("keeps an accepted one-hour question alive through default diagnostic recover
     await expect(answer).resolves.toMatchObject({ status: "answered", answers });
     await vi.advanceTimersByTimeAsync(30_000);
     expect(abort).not.toHaveBeenCalled();
-    // Resolution is real progress, but a tool that stays hung is still recovered.
     await vi.advanceTimersByTimeAsync(900_000);
-    // Diagnostic callbacks may only observe recovery already started by the owner timer.
     await operation.ownerSettlement;
     await Promise.all(recovery.mock.results.map((result) => result.value));
     expect(abort).toHaveBeenCalledTimes(1);
@@ -289,8 +287,6 @@ it("keeps a replacement alive when a heartbeat expires its pending question", as
         recoverStuckSession: recovery,
         emitMemorySample: () => {
           if (Date.now() === heartbeatAtMs) {
-            // Synchronous sampling crosses expiry before its timer can run;
-            // this does not depend on equal-deadline timer ordering.
             vi.setSystemTime(heartbeatAtMs + 100);
           }
           return {
@@ -336,7 +332,6 @@ it("keeps resumed question work alive when attention reporting settles the quest
         event.sessionKey === ref.sessionKey &&
         event.ageMs === 900_000
       ) {
-        // Attention events can settle a question after the heartbeat captured its generation.
         manager.cancel(id);
       }
     });
@@ -363,8 +358,6 @@ it("does not expire a stopped RPC observer's question before its expiry callback
   const waiting = observer.track(() => call("question.waitAnswer", { id }, false));
   try {
     observer.beginClose();
-    // The clock can pass expiry while its timer is still queued. Observation
-    // cleanup must not turn that queued deadline into a question decision.
     vi.setSystemTime(Date.now() + 101);
     await expect(waiting).resolves.toEqual([true, { status: "pending" }, undefined]);
     await observer.drain();
@@ -377,52 +370,40 @@ it("does not expire a stopped RPC observer's question before its expiry callback
   }
 });
 
-it.each(["signal", "current client"] as const)(
-  "denies a stopped observer's local response when its %s authority closes",
-  async (source) => {
-    const id = await request(false, 100);
-    const events: string[] = [];
-    onBroadcast = (event) => events.push(event);
-    const observer = new AsyncWorkScope();
-    const controller = new AbortController();
-    let current = true;
-    const registered = vi.spyOn(manager, "waitAnswer");
-    const waiting = observer.track(() =>
-      call("question.waitAnswer", { id }, false, {
-        signal: controller.signal,
-        hasCurrentClientAuthority: () => current,
-      }),
-    );
-    const result = Promise.allSettled([waiting]);
-    try {
-      expect(registered).toHaveBeenCalledExactlyOnceWith(id, undefined, undefined);
-      observer.beginClose();
-      if (source === "signal") {
-        controller.abort(new Error("Question request source closed"));
-      } else {
-        current = false;
-      }
-      vi.setSystemTime(Date.now() + 101);
-      expect((await result)[0]).toMatchObject({
-        status: "rejected",
-        reason: {
-          message:
-            source === "signal"
-              ? "Question request source closed"
-              : "Gateway requester authority changed",
-        },
-      });
-      await observer.drain();
-      expect(manager.observe(id)?.record.status).toBe("pending");
-      expect(events).toEqual([]);
-    } finally {
-      observer.beginClose();
-      await result;
-      await observer.drain();
-      registered.mockRestore();
-    }
-  },
-);
+it("denies a stopped observer's local response when its signal closes", async () => {
+  const id = await request(false, 100);
+  const events: string[] = [];
+  onBroadcast = (event) => events.push(event);
+  const observer = new AsyncWorkScope();
+  const controller = new AbortController();
+  const registered = vi.spyOn(manager, "waitAnswer");
+  const waiting = observer.track(() =>
+    call("question.waitAnswer", { id }, false, {
+      signal: controller.signal,
+    }),
+  );
+  const result = Promise.allSettled([waiting]);
+  try {
+    expect(registered).toHaveBeenCalledExactlyOnceWith(id, undefined, undefined);
+    observer.beginClose();
+    controller.abort(new Error("Question request source closed"));
+    vi.setSystemTime(Date.now() + 101);
+    expect((await result)[0]).toMatchObject({
+      status: "rejected",
+      reason: {
+        message: "Question request source closed",
+      },
+    });
+    await observer.drain();
+    expect(manager.observe(id)?.record.status).toBe("pending");
+    expect(events).toEqual([]);
+  } finally {
+    observer.beginClose();
+    await result;
+    await observer.drain();
+    registered.mockRestore();
+  }
+});
 
 it("does not let operator questions or public diagnostic text suppress unrelated run recovery", async () => {
   const id = await request(false);
@@ -541,8 +522,6 @@ it.each(["pending", "requester-inactive"] as const)(
     });
     startQuestionTool("queued-call");
     await waitForDiagnosticEventsDrained();
-    // Queue an actually eligible captured stop before the question arrives. Do not
-    // ask diagnostics to override the runtime wait merely to exercise this race.
     vi.setSystemTime(Date.now() + 930_000);
     preRecoveryWait.close();
     expect(operation.watchdog.decide().action).toBe("stop");
@@ -561,7 +540,6 @@ it.each(["pending", "requester-inactive"] as const)(
       expect.objectContaining({ kind: "human_question" }),
     );
     if (terminal === "requester-inactive") {
-      // Worker placement or turn capability can close while the local run claim survives.
       requesterActive = false;
       manager.cancelClosedAuthorities();
     }

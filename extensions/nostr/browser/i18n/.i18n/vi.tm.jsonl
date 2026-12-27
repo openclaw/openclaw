@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"vi"}
+["channels.nostr.hideAdvanced","Hide advanced","Ẩn tùy chọn nâng cao","2026-11-29T03:17:17.044Z"]
+["channels.nostr.importFromRelays","Import from relays","Nhập từ máy chủ chuyển tiếp","2026-11-29T03:17:17.044Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:17:17.044Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","Không thể xác nhận liệu OpenClaw đã nhập hồ sơ hay chưa.","2026-11-29T03:17:17.044Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Có quá nhiều lần cập nhật hồ sơ. Hãy đợi một phút trước khi thử lại.","2026-11-29T03:17:17.044Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","Không thể xác nhận liệu OpenClaw đã lưu hồ sơ hay chưa.","2026-11-29T03:17:17.044Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","Không thể lưu hồ sơ. Hãy kiểm tra các trường trong hồ sơ.","2026-11-29T03:17:17.044Z"]
+["channels.nostr.publicKey","Public key","Khóa công khai","2026-11-29T03:17:17.044Z"]
+["channels.nostr.saveAndPublish","Save and publish","Lưu và công bố","2026-11-29T03:17:17.044Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Thiết lập Nostr để thêm hoặc chỉnh sửa hồ sơ.","2026-11-15T22:14:53.735Z"]
+["channels.nostr.showAdvanced","Show advanced","Hiện tùy chọn nâng cao","2026-11-29T03:17:17.044Z"]

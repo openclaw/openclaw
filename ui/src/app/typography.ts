@@ -59,8 +59,6 @@ const THEME_TYPEFACES = {
   custom: { ui: "system", chat: "system" },
 } satisfies Record<ThemeName, TypefacePair>;
 
-// The wire contract owns storable overrides; browser and profile inputs must
-// reject the same unknown values rather than turning them into CSS families.
 export function normalizeTypefaceOverride(value: unknown): TypefaceId | undefined {
   return UI_APPEARANCE_TYPEFACE_VALUES.find((face) => face === value);
 }
@@ -74,8 +72,6 @@ export function resolveTypefaces(
   return { ui: ui ?? defaults.ui, chat: chat ?? defaults.chat };
 }
 
-// Load faces only when selected or previewed; retain them so switching slots
-// or reopening specimens never replaces an already loaded stylesheet.
 export function loadTypefaceStylesheet(face: TypefaceId): HTMLLinkElement | undefined {
   const id = `openclaw-typeface-${face}`;
   const asset = TYPEFACES[face].asset;
@@ -115,9 +111,6 @@ export function syncTypefaceStylesheets(faces: TypefacePair): void {
   }
   loadTypefaceStylesheet(faces.ui);
   loadTypefaceStylesheet(faces.chat);
-  // base.css --mono names JetBrains Mono for every theme's code spans, but only
-  // the @font-face declaration here makes that true; the woff2 itself downloads
-  // lazily on the first rendered code glyph, so this costs one small stylesheet.
   loadTypefaceStylesheet("jetbrains-mono");
 }
 
@@ -135,17 +128,5 @@ export function applyTypefaceOverrides(ui?: TypefaceId, chat?: TypefaceId): void
     } else {
       document.documentElement.style.removeProperty(property);
     }
-  }
-}
-
-/* Serif hairlines at chat size need macOS stem darkening; the app-wide
-   `antialiased` smoothing (base.css body) thins them into gray smear, so serif
-   chat faces opt chat prose back into `auto` (.chat-text consumes the
-   variable). Sans and mono faces keep the inherited app default. */
-export function applyChatFontSmoothing(chat: TypefaceId): void {
-  if (TYPEFACE_METADATA[chat].kind === "serif") {
-    document.documentElement.style.setProperty("--chat-font-smoothing", "auto");
-  } else {
-    document.documentElement.style.removeProperty("--chat-font-smoothing");
   }
 }

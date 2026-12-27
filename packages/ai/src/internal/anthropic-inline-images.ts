@@ -5,8 +5,6 @@ import { getAiTransportHost } from "../host.js";
 const ANTHROPIC_IMAGE_MEDIA_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;
 export type AnthropicImageMediaType = (typeof ANTHROPIC_IMAGE_MEDIA_TYPES)[number];
 const ANTHROPIC_IMAGE_MEDIA_TYPE_SET = new Set<string>(ANTHROPIC_IMAGE_MEDIA_TYPES);
-// Resource-safety ceiling above Anthropic's direct request envelope; route-specific
-// API limits remain provider policy rather than a shared payload-conversion rule.
 const ANTHROPIC_INLINE_IMAGES_DECODE_SAFETY_BYTES = 64 * 1024 * 1024;
 
 export type AnthropicInlineImageBudget = { totalBytes: number };
@@ -44,7 +42,6 @@ export async function normalizeAnthropicInlineContent(
   if (!content.some((block) => block.type === "image")) {
     return content.filter((block): block is TextContent => block.type === "text");
   }
-  measureInlineImagesWithinBudget(content, budget);
   const normalized: Array<TextContent | ImageContent> = [];
   for (const block of content) {
     if (block.type !== "image") {

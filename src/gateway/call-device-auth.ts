@@ -2,6 +2,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { readMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import {
   loadDeviceAuthToken,
   loadDeviceAuthTokenReadOnly,
@@ -16,6 +17,7 @@ import type { DeviceIdentity } from "../infra/device-identity.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import type { resolveGatewayAuth } from "./auth-resolve.js";
 import type { GatewayClientOptions } from "./client.js";
+import { projectGatewayUrlForDiagnostics } from "./connection-details.js";
 import { isLoopbackGatewayUrl } from "./net.js";
 
 export type GatewayCallDeviceAuthOptions = Pick<
@@ -30,9 +32,7 @@ export type GatewayCallDeviceAuthOptions = Pick<
 > & {
   useStoredDeviceAuth?: boolean;
   requireLocalBackendSharedAuth?: boolean;
-  /** Reuse local auth-none authority without opening device storage for ordinary CLI RPCs. */
   allowLocalBackendAuthNone?: boolean;
-  /** CLI storage selection is lazy until authentication needs a local identity. */
   beforeDeviceIdentityLoad?: () => Promise<void>;
 };
 
@@ -68,9 +68,6 @@ export class GatewayLocalBackendSharedAuthUnavailableError extends Error {
   }
 }
 
-// Readiness and maintenance are the same local-control trust boundary. Shared
-// secrets/auth-none keep their local contracts; other modes reuse only a paired
-// identity from the service's state directory, without pairing or state writes.
 export async function resolveReadOnlyLocalGatewayAuth(params: {
   auth?: { token?: string; password?: string };
   authNone: boolean;
@@ -151,8 +148,6 @@ export async function resolveGatewayCallDeviceAuth(params: {
   const clientName = clientOptions.clientName ?? GATEWAY_CLIENT_NAMES.CLI;
   const allowAuthNone =
     clientOptions.requireLocalBackendSharedAuth === true && params.authMode === "none";
-  // Inactive ambient credentials must not turn an auth-none CLI call device-less.
-  // Omit identity only when the Gateway will actually authenticate the supplied secret.
   const hasSharedSecretAuth =
     (params.authMode === "token" && Boolean(params.token)) ||
     (params.authMode === "password" && Boolean(params.password));
@@ -214,4 +209,20 @@ export async function loadStoredOperatorDeviceAuthToken(
   } catch {
     return null;
   }
+}
+
+export function withEdgeAuthPairingHint(
+  error: Error,
+  edgeAuthHeaders: Readonly<Record<string, string>> | undefined,
+  deviceIdentity: DeviceIdentity | null,
+  explicitUrl: string | undefined,
+): Error {
+  const details = "details" in error ? error.details : undefined;
+  if (edgeAuthHeaders && !deviceIdentity && readMissingScopeErrorDetails(details)) {
+    const tui = explicitUrl
+      ? `openclaw tui --url ${projectGatewayUrlForDiagnostics(explicitUrl)}`
+      : "openclaw tui";
+    error.message = `${error.message}\nFix: this device is not paired with this Gateway yet. Run \`${tui}\` once to pair this device, approve the request in that Gateway's Control UI (Settings -> Devices), then retry.`;
+  }
+  return error;
 }

@@ -1,6 +1,3 @@
-// Guest branch coverage belongs to fs-safe's guest-filesystem, boundary,
-// publication, and recovery suites. Keep OpenClaw launcher composition and
-// the unmatched fault-injection regressions here.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -62,7 +59,6 @@ const FORCED_COPY_FAILURE_MUTATION_PYTHON = GUEST_FILESYSTEM_PYTHON.replace(
 
 function injectCreatePublicationRace(lines: string[]): string {
   const publication = "        rename_no_replace(staging_fd, temp_name, parent_fd, basename)";
-  // A changed guest fragment must fail loudly instead of silently dropping the race.
   expect(GUEST_FILESYSTEM_PYTHON).toContain(publication);
   return GUEST_FILESYSTEM_PYTHON.replace(publication, [...lines, publication].join("\n"));
 }

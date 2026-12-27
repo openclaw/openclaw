@@ -1,4 +1,4 @@
-import type { ProviderConfig } from "@github/copilot-sdk";
+import type { NamedProviderConfig, ProviderModelConfig } from "@microsoft/copilot-sdk";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth";
 import { isBlockedHostnameOrIp } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
@@ -46,12 +46,11 @@ const CREDENTIAL_QUERY_PARAM_NAMES = new Set([
 ]);
 const QUERY_PARAM_NAME_SEPARATOR_RE = /[\p{C}\p{Z}\u115F\u1160\u3164\uFFA0+]/gu;
 
-type CopilotProviderMode = "github-copilot" | "byok";
-
 export type CopilotModelProviderInput = {
   api?: string;
   id: string;
   provider: string;
+  params?: Record<string, unknown>;
   baseUrl?: string;
   azureApiVersion?: string;
   headers?: Record<string, string | null | undefined>;
@@ -65,18 +64,16 @@ export type CopilotModelProviderInput = {
   maxTokens?: number;
 };
 
-export type ResolvedCopilotProvider = {
-  mode: CopilotProviderMode;
-  provider?: ProviderConfig;
-  authProfileId?: string;
-  authProfileVersion?: string;
-};
+export type ResolvedCopilotProvider =
+  | { mode: "github-copilot"; provider?: never; authProfileVersion?: never }
+  | {
+      mode: "byok";
+      provider: NamedProviderConfig;
+      model: ProviderModelConfig;
+      authProfileId: string;
+      authProfileVersion: string;
+    };
 
-/**
- * Maps OpenClaw's prepared model facts into the Copilot SDK's session-level
- * provider contract. The SDK owns the wire request; OpenClaw only supplies
- * the already-resolved endpoint, model, headers, and credential.
- */
 export function resolveCopilotProvider(params: {
   model: CopilotModelProviderInput;
   resolvedApiKey?: string;
@@ -102,12 +99,11 @@ export function resolveCopilotProvider(params: {
   const requestAuthMode = normalizeOptionalString(params.model.requestAuthMode)?.toLowerCase();
   const usePreparedRequestAuth =
     requestAuthMode !== undefined && requestAuthMode !== "provider-default";
-  const providerConfig: ProviderConfig = {
+  const providerConfig: NamedProviderConfig = {
+    name: "openclaw",
     type: provider.type,
     ...(provider.wireApi ? { wireApi: provider.wireApi } : {}),
     baseUrl: provider.baseUrl,
-    modelId: params.model.id,
-    wireModel: params.model.id,
     ...(resolvedApiKey && !usePreparedRequestAuth
       ? params.model.authHeader
         ? { bearerToken: resolvedApiKey }
@@ -115,6 +111,12 @@ export function resolveCopilotProvider(params: {
       : {}),
     ...(headers ? { headers } : {}),
     ...(provider.azure ? { azure: provider.azure } : {}),
+  };
+  const model: ProviderModelConfig = {
+    id: params.model.id,
+    provider: providerConfig.name,
+    modelId: params.model.id,
+    wireModel: params.model.id,
     ...((params.model.contextTokens ?? params.model.contextWindow)
       ? { maxPromptTokens: params.model.contextTokens ?? params.model.contextWindow }
       : {}),
@@ -139,6 +141,7 @@ export function resolveCopilotProvider(params: {
   return {
     mode: "byok",
     provider: providerConfig,
+    model,
     authProfileId,
     authProfileVersion,
   };
@@ -230,10 +233,10 @@ function resolveProviderType(
   baseUrl: string,
   azureApiVersion: string | undefined,
 ): {
-  type: NonNullable<ProviderConfig["type"]>;
-  wireApi?: NonNullable<ProviderConfig["wireApi"]>;
+  type: NonNullable<NamedProviderConfig["type"]>;
+  wireApi?: NonNullable<NamedProviderConfig["wireApi"]>;
   baseUrl: string;
-  azure?: NonNullable<ProviderConfig["azure"]>;
+  azure?: NonNullable<NamedProviderConfig["azure"]>;
 } {
   switch (api) {
     case "anthropic-messages":

@@ -1,11 +1,18 @@
 import { spawnSync } from "node:child_process";
-// Check Openclaw Package Tarball tests cover check openclaw package tarball script behavior.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { Header, type HeaderData, Pax } from "tar";
+import { extractSync, Header, type HeaderData, Pax } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import { LOCAL_BUILD_METADATA_DIST_PATHS } from "../../scripts/lib/local-build-metadata-paths.mts";
 import {
@@ -13,6 +20,7 @@ import {
   PACKAGE_LIFECYCLE_MARKER_CONTRACT_RELATIVE_PATH,
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { portableExtractionPathKey } from "../../scripts/lib/portable-extraction-path.mts";
 import { WORKSPACE_TEMPLATE_PACK_PATHS } from "../../scripts/lib/workspace-bootstrap-smoke.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -54,12 +62,12 @@ function writeCraftedTarball(
       ...data,
     };
     if (pax) {
-      blocks.push(new Pax({ ...headerData, ...pax }).encode());
+      blocks.push(Buffer.from(new Pax({ ...headerData, ...pax }).encode()));
     }
     const header = new Header(headerData);
     const headerBlock = Buffer.alloc(512);
     if (header.encode(headerBlock) && !pax) {
-      blocks.push(new Pax(headerData).encode());
+      blocks.push(Buffer.from(new Pax(headerData).encode()));
     }
     blocks.push(headerBlock, contents);
     const padding = contents.length % 512;
@@ -223,6 +231,16 @@ describe("check-openclaw-package-tarball", () => {
     );
   });
 
+  it("rejects a tarball that exceeds the decompression ratio bound", () => {
+    checkCraftedTarball(
+      [
+        { path: "package/package.json", type: "File", body: '{"name":"openclaw"}\n' },
+        { path: "package/bomb", type: "File", body: Buffer.alloc(8 * 1024 * 1024) },
+      ],
+      "package tarball exceeds the 1000:1 decompression ratio limit",
+    );
+  });
+
   it("accepts a real pnpm-produced package", () => {
     withTarball(
       ["dist/index.js"],
@@ -358,68 +376,34 @@ syncBuiltinESMExports();
     });
   });
 
+  function unsafePath(name: string, path: string) {
+    return { name, entry: { path }, error: `unsafe tar entry path: ${path}` };
+  }
+
   it.each([
-    {
-      name: "absolute path",
-      entries: [{ path: "/package/package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: /package/package.json",
-    },
-    {
-      name: "drive-relative path",
-      entries: [{ path: "C:package/package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: C:package/package.json",
-    },
-    {
-      name: "backslash path",
-      entries: [{ path: "package\\package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: package\\package.json",
-    },
+    unsafePath("absolute path", "/package/package.json"),
+    unsafePath("drive-relative path", "C:package/package.json"),
+    unsafePath("backslash path", "package\\package.json"),
     {
       name: "PAX backslash path",
-      entries: [
-        {
-          path: "package/package.json",
-          type: "File" as const,
-          body: "{}\n",
-          pax: { path: "package\\package.json" },
-        },
-      ],
+      entry: { path: "package/package.json", pax: { path: "package\\package.json" } },
       error: "unsafe tar entry path: package\\package.json",
     },
     {
       name: "PAX final path outside package root",
-      entries: [
-        {
-          path: `package/${"prefix".repeat(16)}/placeholder`,
-          type: "File" as const,
-          body: "{}\n",
-          pax: { path: "evil" },
-        },
-      ],
+      entry: { path: `package/${"prefix".repeat(16)}/placeholder`, pax: { path: "evil" } },
       error: "tar entry is outside package/: evil",
     },
-    {
-      name: "empty path segment",
-      entries: [{ path: "package//package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: package//package.json",
-    },
-    {
-      name: "dot segment",
-      entries: [{ path: "package/./package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: package/./package.json",
-    },
-    {
-      name: "dotdot segment",
-      entries: [{ path: "package/../package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: package/../package.json",
-    },
+    unsafePath("empty path segment", "package//package.json"),
+    unsafePath("dot segment", "package/./package.json"),
+    unsafePath("dotdot segment", "package/../package.json"),
     {
       name: "outside package root",
-      entries: [{ path: "other/package.json", type: "File" as const, body: "{}\n" }],
+      entry: { path: "other/package.json" },
       error: "tar entry is outside package/: other/package.json",
     },
-  ])("rejects crafted archive $name", ({ entries, error }) => {
-    checkCraftedTarball(entries, error);
+  ])("rejects crafted archive $name", ({ entry, error }) => {
+    checkCraftedTarball([{ ...entry, type: "File", body: "{}\n" }], error);
   });
 
   it.each([
@@ -433,27 +417,29 @@ syncBuiltinESMExports();
     );
   });
 
+  const manifest = { path: "package/package.json", type: "File" as const, body: "{}\n" };
+  const linkError = "unsupported tar entry type File: package/package.json";
+
   it("rejects final PAX link metadata on regular files", () => {
-    checkCraftedTarball(
-      [
-        {
-          path: "package/package.json",
-          type: "File",
-          body: "{}\n",
-          pax: { linkpath: "package/target" },
-        },
-      ],
-      "unsupported tar entry type File: package/package.json",
-    );
+    checkCraftedTarball([{ ...manifest, pax: { linkpath: "package/target" } }], linkError);
   });
+
+  it("rejects a ustar linkname field on regular files", () => {
+    checkCraftedTarball([{ ...manifest, linkpath: "package/target" }], linkError);
+  });
+
+  function collisionEntries(first: string, second: string) {
+    return [
+      manifest,
+      { path: first, type: "File" as const, body: "one\n" },
+      { path: second, type: "File" as const, body: "two\n" },
+    ];
+  }
 
   it.each([
     {
       name: "multiple manifests",
-      entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-      ],
+      entries: [manifest, manifest],
       error: [
         "package tarball contains duplicate paths: package/package.json",
         "package tarball must contain exactly one regular package/package.json (found 2)",
@@ -462,7 +448,7 @@ syncBuiltinESMExports();
     {
       name: "file-directory conflict",
       entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
+        manifest,
         { path: "package/dist", type: "File" as const, body: "not a directory\n" },
         { path: "package/dist/", type: "Directory" as const },
       ],
@@ -471,7 +457,7 @@ syncBuiltinESMExports();
     {
       name: "portable file-ancestor conflict",
       entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
+        manifest,
         { path: "package/FOO", type: "File" as const, body: "not a directory\n" },
         { path: "package/foo/bar", type: "File" as const, body: "export {};\n" },
       ],
@@ -479,31 +465,29 @@ syncBuiltinESMExports();
     },
     {
       name: "portable case collision",
-      entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-        { path: "package/README.md", type: "File" as const, body: "one\n" },
-        { path: "package/readme.md", type: "File" as const, body: "two\n" },
-      ],
+      entries: collisionEntries("package/README.md", "package/readme.md"),
       error:
         "package tarball contains portable path collision: package/README.md, package/readme.md",
     },
     {
       name: "portable NFC collision",
-      entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-        { path: "package/caf\u00e9.txt", type: "File" as const, body: "one\n" },
-        { path: "package/cafe\u0301.txt", type: "File" as const, body: "two\n" },
-      ],
+      entries: collisionEntries("package/caf\u00e9.txt", "package/cafe\u0301.txt"),
       error: "package tarball contains portable path collision:",
     },
     {
       name: "Windows encoded-character collision",
-      entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-        { path: "package/a:b", type: "File" as const, body: "one\n" },
-        { path: "package/a\uF03Ab", type: "File" as const, body: "two\n" },
-      ],
+      entries: collisionEntries("package/a:b", "package/a\uF03Ab"),
       error: "package tarball contains portable path collision: package/a:b, package/a\uF03Ab",
+    },
+    {
+      name: "Windows pipe collision",
+      entries: collisionEntries("package/a|b", "package/a\uF07Cb"),
+      error: "package tarball contains portable path collision: package/a|b, package/a\uF07Cb",
+    },
+    {
+      name: "Windows question-mark collision",
+      entries: collisionEntries("package/a?b", "package/a\uF03Fb"),
+      error: "package tarball contains portable path collision: package/a?b, package/a\uF03Fb",
     },
     {
       name: "manifest directory",
@@ -512,6 +496,27 @@ syncBuiltinESMExports();
     },
   ])("rejects crafted archive with $name", ({ entries, error }) => {
     checkCraftedTarball(entries, error);
+  });
+
+  it.each([
+    "package/reserved|pipe.txt",
+    "package/reserved<less.txt",
+    "package/reserved>greater.txt",
+    "package/reserved?question.txt",
+    "package/reserved:colon.txt",
+    "package/caf\u00e9.txt",
+    "package/cafe\u0301.txt",
+  ])("matches tar 8's Windows extraction mapping for %s", (name) => {
+    const root = tempDirs.make("openclaw-package-tarball-winchars-");
+    const tarball = join(root, "crafted.tgz");
+    writeCraftedTarball(tarball, [{ path: name, type: "File", body: "x" }]);
+    const extractedRoot = join(root, "extracted");
+    mkdirSync(extractedRoot);
+    extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
+    const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
+      file.replaceAll(sep, "/").normalize("NFC").toLowerCase(),
+    );
+    expect(extractedKeys).toEqual([portableExtractionPathKey(name)]);
   });
 
   it("rejects private QA inventory entries omitted from package tarballs", () => {
@@ -711,46 +716,34 @@ syncBuiltinESMExports();
     });
   });
 
-  it("rejects missing static assets declared by packaged extension metadata", () => {
+  function extensionWithAsset(output: string) {
+    return JSON.stringify({
+      name: "@openclaw/example",
+      openclaw: {
+        build: { staticAssets: [{ source: "./assets/runtime.js", output }] },
+      },
+    });
+  }
+
+  function checkInvalidExtension(contents: string, stderr: string[]) {
     const extensionManifest = "dist/extensions/example/package.json";
     checkTarball({
       inventory: ["dist/index.js", extensionManifest],
-      files: {
-        "dist/index.js": "export {};\n",
-        [extensionManifest]: JSON.stringify({
-          name: "@openclaw/example",
-          openclaw: {
-            build: {
-              staticAssets: [
-                {
-                  source: "./assets/runtime.js",
-                  output: "assets/runtime.js",
-                },
-              ],
-            },
-          },
-        }),
-      },
+      files: { "dist/index.js": "export {};\n", [extensionManifest]: contents },
       options: { postinstall: true },
       status: "nonzero",
-      stderr: [
-        "declared static extension asset is missing: dist/extensions/example/assets/runtime.js",
-      ],
+      stderr,
     });
+  }
+
+  it("rejects missing static assets declared by packaged extension metadata", () => {
+    checkInvalidExtension(extensionWithAsset("assets/runtime.js"), [
+      "declared static extension asset is missing: dist/extensions/example/assets/runtime.js",
+    ]);
   });
 
   it("fails closed for malformed packaged extension metadata", () => {
-    const extensionManifest = "dist/extensions/example/package.json";
-    checkTarball({
-      inventory: ["dist/index.js", extensionManifest],
-      files: {
-        "dist/index.js": "export {};\n",
-        [extensionManifest]: "{\n",
-      },
-      options: { postinstall: true },
-      status: "nonzero",
-      stderr: ["unreadable packaged extension asset metadata:"],
-    });
+    checkInvalidExtension("{\n", ["unreadable packaged extension asset metadata:"]);
   });
 
   it.each([
@@ -759,48 +752,10 @@ syncBuiltinESMExports();
     "C:\\assets\\runtime.js",
     "\\\\server\\share\\runtime.js",
   ])("fails closed for invalid packaged extension asset output %s", (output) => {
-    const extensionManifest = "dist/extensions/example/package.json";
-    checkTarball({
-      inventory: ["dist/index.js", extensionManifest],
-      files: {
-        "dist/index.js": "export {};\n",
-        [extensionManifest]: JSON.stringify({
-          name: "@openclaw/example",
-          openclaw: {
-            build: {
-              staticAssets: [
-                {
-                  source: "./assets/runtime.js",
-                  output,
-                },
-              ],
-            },
-          },
-        }),
-      },
-      options: { postinstall: true },
-      status: "nonzero",
-      stderr: [
-        "unreadable packaged extension asset metadata:",
-        "extension example static asset output must be a package-relative path",
-      ],
-    });
-  });
-
-  it("accepts package-less extension roots without metadata-declared assets", () => {
-    const extensionRuntime = "dist/extensions/example/runtime.js";
-    const extensionManifest = "dist/extensions/example/openclaw.plugin.json";
-    checkTarball({
-      inventory: ["dist/index.js", extensionRuntime, extensionManifest],
-      files: {
-        "dist/index.js": "export {};\n",
-        [extensionRuntime]: "export {};\n",
-        [extensionManifest]: '{"id":"example"}\n',
-      },
-      options: { postinstall: true },
-      status: 0,
-      successText: true,
-    });
+    checkInvalidExtension(extensionWithAsset(output), [
+      "unreadable packaged extension asset metadata:",
+      "extension example static asset output must be a package-relative path",
+    ]);
   });
 
   it("rejects local package export targets missing from the tarball", () => {
@@ -1043,6 +998,18 @@ syncBuiltinESMExports();
     },
   );
 
+  const bundledExampleOptions = {
+    packageJson: {
+      files: ["dist"],
+      dependencies: { example: "1.0.0" },
+      bundleDependencies: ["example"],
+    },
+  };
+  const strictBundledAi = {
+    version: "2026.6.11",
+    options: BUNDLED_AI_PACKAGE_OPTIONS,
+    strict: true,
+  };
   const bundledRuntimeCases: NamedTarballCheck[] = [
     ...[
       { bundledPeer: false, optional: false },
@@ -1098,15 +1065,25 @@ syncBuiltinESMExports();
           '{"name":"example","version":"1.0.0","dependencies":{"transitive":"1.0.0"}}\n',
         "node_modules/transitive/package.json": '{"name":"transitive","version":"1.0.0"}\n',
       },
-      options: {
-        packageJson: {
-          files: ["dist"],
-          dependencies: { example: "1.0.0" },
-          bundleDependencies: ["example"],
-        },
-      },
+      options: bundledExampleOptions,
       status: 0,
       successText: true,
+    },
+    {
+      name: "rejects a bundled content inventory that does not match the packed files",
+      inventory: ["dist/bundled-content-inventory.json", "dist/index.js"],
+      files: {
+        "dist/index.js": "export {};\n",
+        "dist/bundled-content-inventory.json": JSON.stringify([
+          { path: "node_modules/example/package.json", sha256: "0".repeat(64) },
+        ]),
+        "node_modules/example/package.json": '{"name":"example","version":"1.0.0"}\n',
+      },
+      options: bundledExampleOptions,
+      status: "nonzero",
+      stderr: [
+        "dist/bundled-content-inventory.json does not match packed node_modules/example/package.json",
+      ],
     },
     {
       name: "rejects an undeclared package nested inside a bundled dependency",
@@ -1116,16 +1093,27 @@ syncBuiltinESMExports();
         "node_modules/example/node_modules/extra/package.json":
           '{"name":"extra","version":"1.0.0"}\n',
       },
-      options: {
-        packageJson: {
-          files: ["dist"],
-          dependencies: { example: "1.0.0" },
-          bundleDependencies: ["example"],
-        },
-      },
+      options: bundledExampleOptions,
       status: "nonzero",
       stderr: [
         "package tarball contains npm-excluded entries: node_modules/example/node_modules/extra/package.json",
+      ],
+    },
+    {
+      name: "accepts registry Ciao when Bonjour imports its package root",
+      files: { "dist/index.js": 'export const load = () => import("@homebridge/ciao");\n' },
+      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.3.12" } } },
+      status: 0,
+    },
+    {
+      name: "rejects registry Ciao when Bonjour imports its patched native entry",
+      files: {
+        "dist/index.js": 'export const load = () => import("@homebridge/ciao/native.js");\n',
+      },
+      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.3.12" } } },
+      status: "nonzero",
+      stderr: [
+        "package.json dependencies.@homebridge/ciao must be listed in bundleDependencies because its patched runtime must not be replaced by the registry package",
       ],
     },
     {
@@ -1152,9 +1140,7 @@ syncBuiltinESMExports();
         "dist/index.js": "export {};\n",
         "node_modules/@openclaw/ai/package.json": AI_RUNTIME_PACKAGE_JSON,
       },
-      version: "2026.6.11",
-      options: BUNDLED_AI_PACKAGE_OPTIONS,
-      strict: true,
+      ...strictBundledAi,
       status: "nonzero",
       stderr: [
         "bundled @openclaw/ai is missing required runtime entry dist/index.mjs",
@@ -1165,9 +1151,7 @@ syncBuiltinESMExports();
     {
       name: "accepts private workspace dependencies when their runtime is bundled",
       files: AI_RUNTIME_FILES,
-      version: "2026.6.11",
-      options: BUNDLED_AI_PACKAGE_OPTIONS,
-      strict: true,
+      ...strictBundledAi,
       status: 0,
       successText: true,
     },
@@ -1191,7 +1175,7 @@ syncBuiltinESMExports();
       status: 0,
       successText: true,
     },
-    ...["internal/tool-schema"].map((missingEntry): NamedTarballCheck => ({
+    ...["internal/tool-schema", "internal/env-api-keys"].map((missingEntry): NamedTarballCheck => ({
       name: `rejects a missing required bundled AI runtime entry (${missingEntry})`,
       files: {
         "dist/index.js": "export {};\n",
@@ -1202,7 +1186,7 @@ syncBuiltinESMExports();
           "export {};\n",
         "node_modules/@openclaw/ai/dist/internal/runtime.mjs": "export {};\n",
         ...Object.fromEntries(
-          ["providers", "internal/tool-schema"]
+          ["providers", "internal/tool-schema", "internal/env-api-keys"]
             .filter((entry) => entry !== missingEntry)
             .map((entry) => [`node_modules/@openclaw/ai/dist/${entry}.mjs`, "export {};\n"]),
         ),
@@ -1227,9 +1211,7 @@ syncBuiltinESMExports();
           },
         }),
       },
-      version: "2026.6.11",
-      options: BUNDLED_AI_PACKAGE_OPTIONS,
-      strict: true,
+      ...strictBundledAi,
       status: "nonzero",
       stderr: ["bundled @openclaw/ai runtime specifier @openclaw/ai/providers is not resolvable"],
     },
@@ -1239,9 +1221,7 @@ syncBuiltinESMExports();
         ...AI_RUNTIME_FILES,
         "node_modules/@openclaw/ai/dist/internal/runtime.mjs": 'export * from "./missing.mjs";\n',
       },
-      version: "2026.6.11",
-      options: BUNDLED_AI_PACKAGE_OPTIONS,
-      strict: true,
+      ...strictBundledAi,
       status: "nonzero",
       stderr: [
         "bundled @openclaw/ai dist/internal/runtime.mjs imports missing dist/internal/missing.mjs",

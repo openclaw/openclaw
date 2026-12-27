@@ -1,5 +1,3 @@
-// SQLite trajectory runtime store owns session-scoped runtime event rows.
-
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   resolveSqliteReadScope,
@@ -22,16 +20,21 @@ import { withSqliteDatabaseWriteScope } from "../infra/sqlite-database-admission
 import { assertSqliteJsonlReadBudget } from "../infra/sqlite-jsonl-budget.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
 import {
+  hasTrajectoryArchiveState,
+  recordTrajectoryArchiveActivity,
+} from "./runtime-archive.sqlite.js";
+import { readTrajectoryLogRows } from "./runtime-log.js";
+import {
   prepareTrajectoryPayload,
   readTrajectoryPayload,
   readTrajectoryStorageEncoding,
 } from "./runtime-payload.js";
-import { captureTrajectoryRuntimeRetentionMutation } from "./runtime-retention.sqlite.js";
 import type {
   SqliteTrajectoryRuntimeAppend,
   SqliteTrajectoryRuntimeReadScope,
@@ -47,7 +50,7 @@ export type {
 
 type SqliteTrajectoryRuntimeDatabase = Pick<
   OpenClawAgentKyselyDatabase,
-  "trajectory_runtime_events"
+  "trajectory_runtime_events" | "session_windows"
 >;
 
 const TRAJECTORY_RUNTIME_INSERT_BATCH_SIZE = 32;
@@ -69,7 +72,6 @@ type TrajectoryRuntimeAppendResult = {
 type TrajectoryRuntimeWriter = (
   label: string,
   write: (database: OpenClawAgentDatabase) => TrajectoryRuntimeAppendResult,
-  /** Present only when write executes one terminal INSERT with no post-statement work. */
   receipt?: TrajectoryRuntimeAppendResult["receipt"],
 ) => TrajectoryRuntimeAppendResult;
 
@@ -93,28 +95,29 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
   );
   let retainedBytes = 0;
   let expiredThroughIndex = -1;
+  const postgres = isPostgresSqlConnection(sourceDatabase.db);
   for (const [index, row] of rows.toReversed().entries()) {
     const rowBytes = (row.event_utf8_bytes ?? Buffer.byteLength(row.event_json, "utf8")) + 1;
-    if (!(retainedBytes + rowBytes <= maxRuntimeBytes)) {
+    if (retainedBytes + rowBytes > maxRuntimeBytes) {
       expiredThroughIndex = rows.length - index - 1;
       break;
     }
     retainedBytes += rowBytes;
   }
-  const postgres = isPostgresSqlConnection(sourceDatabase.db);
-  const preparedRetention = postgres
-    ? undefined
-    : captureTrajectoryRuntimeRetentionMutation(sourceDatabase.db);
+  const trackArchive =
+    !postgres &&
+    rows.some((row) => row.run_id !== null) &&
+    hasTrajectoryArchiveState(sourceDatabase.db);
   const known = input.windowFacts;
   if (
     !postgres &&
+    !trackArchive &&
     known &&
     rows.length > 0 &&
     rows.length <= TRAJECTORY_RUNTIME_INSERT_BATCH_SIZE &&
     !input.discardPrevious &&
     expiredThroughIndex < 0 &&
-    known.retainedBytes + retainedBytes <= maxRuntimeBytes &&
-    !preparedRetention
+    known.retainedBytes + retainedBytes <= maxRuntimeBytes
   ) {
     for (const [index, row] of rows.entries()) {
       row.seq = known.nextSeq + index;
@@ -144,11 +147,7 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
     );
   }
   return write("trajectory.runtime.append", (database) =>
-    // Runtime event rows do not change session entries or transcript projections.
     withSqliteDatabaseWriteScope(database.db, [], () => {
-      const publishRetention = postgres
-        ? captureTrajectoryRuntimeRetentionMutation(database.db)
-        : preparedRetention;
       const db = getTrajectoryKysely(database.db);
       const window = prepareSqliteTrajectoryRuntimeWindow(database, sessionId, {
         maxRuntimeBytes,
@@ -169,6 +168,37 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
             .values(rows.slice(index, index + TRAJECTORY_RUNTIME_INSERT_BATCH_SIZE)),
         );
       }
+      if (trackArchive) {
+        const observedAt = Date.now();
+        const activities = new Map<
+          string,
+          { tail: (typeof rows)[number]; marker?: { type: string; at: number } }
+        >();
+        for (const [index, row] of rows.entries()) {
+          if (row.run_id === null) {
+            continue;
+          }
+          const type = input.events[index]!.type;
+          const marker =
+            type === "session.started" || type === "session.ended"
+              ? { type, at: row.created_at }
+              : activities.get(row.run_id)?.marker;
+          activities.set(row.run_id, { tail: row, marker });
+        }
+        for (const [runId, { tail, marker }] of activities) {
+          recordTrajectoryArchiveActivity(
+            database.db,
+            {
+              session_id: sessionId,
+              run_id: runId,
+              seq: tail.seq,
+              created_at: marker?.at ?? tail.created_at,
+            },
+            marker?.type,
+            observedAt,
+          );
+        }
+      }
       if (window.removeThroughSeq !== undefined) {
         executeSqliteQuerySync(
           database.db,
@@ -178,14 +208,13 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
             .where("seq", "<=", window.removeThroughSeq),
         );
       }
-      publishRetention?.(sessionId);
       return {
         database,
         receipt: {
           kind: "trajectory-runtime-append" as const,
           sessionId,
           windowFacts: {
-            nextSeq: window.removeThroughSeq === seq - 1 ? 0 : seq,
+            nextSeq: window.retainedBytes === 0 ? 0 : seq,
             retainedBytes: window.retainedBytes,
           },
         },
@@ -194,7 +223,6 @@ export function appendSqliteTrajectoryRuntimeEventsWithWriter(
   );
 }
 
-/** Loads runtime trajectory events from per-agent SQLite rows in storage order. */
 export async function loadSqliteTrajectoryRuntimeEvents(
   scope: SqliteTrajectoryRuntimeReadScope & { sessionActor?: SessionActorStorageBinding },
 ): Promise<TrajectoryEvent[]> {
@@ -229,7 +257,6 @@ export async function loadSqliteTrajectoryRuntimeEvents(
   );
 }
 
-/** Loads runtime trajectory event rows with storage seqs for follow/export cursors. */
 export function loadSqliteTrajectoryRuntimeEventRowsSync(
   scope: SqliteTrajectoryRuntimeReadScope & {
     sessionActor?: SessionActorStorageBinding;
@@ -262,6 +289,22 @@ export function loadSqliteTrajectoryRuntimeEventRowsSync(
   const read = withOpenClawAgentDatabaseReadOnly(
     (database) => {
       const db = getTrajectoryKysely(database.db);
+      if (!isPostgresSqlConnection(database.db)) {
+        const logged = readTrajectoryLogRows(
+          readOpenClawAgentDatabaseIdentity(database).canonicalPath,
+          scope,
+        );
+        if (logged) {
+          const owner = executeSqliteQueryTakeFirstSync(
+            database.db,
+            db
+              .selectFrom("session_windows")
+              .select("session_id")
+              .where("session_id", "=", scope.sessionId),
+          );
+          return owner ? logged : [];
+        }
+      }
       const tailEvents =
         scope.tailEvents !== undefined && Number.isFinite(scope.tailEvents)
           ? Math.max(0, Math.floor(scope.tailEvents))
@@ -273,8 +316,6 @@ export function loadSqliteTrajectoryRuntimeEventRowsSync(
         .$if(afterSeq !== undefined && Number.isFinite(afterSeq), (query) =>
           query.where("seq", ">", Math.floor(afterSeq!)),
         );
-      // Budget checks and payload reads must share one snapshot so a concurrent
-      // writer cannot cross the budget between admission and materialization.
       return runSqliteReadSnapshotSync(
         database.db,
         () => {
@@ -358,7 +399,41 @@ function prepareSqliteTrajectoryRuntimeWindow(
     windowFacts?: TrajectoryRuntimeWindowFacts;
   },
 ) {
-  const known = input.windowFacts;
+  const db = getTrajectoryKysely(database.db);
+  const events = db.selectFrom("trajectory_runtime_events").where("session_id", "=", sessionId);
+  const utf8 = readTrajectoryStorageEncoding(database.db) === "UTF-8";
+  let known = input.windowFacts;
+  if (!known && utf8 && !input.discardPrevious && input.expiredThroughIndex < 0) {
+    const window = executeSqliteQueryTakeFirstSync(
+      database.db,
+      db.selectNoFrom([
+        events.select((row) => row.fn.max<number>("seq").as("seq")).as("lastSeq"),
+        events
+          .select((row) =>
+            row
+              .cast<number>(
+                row.fn.sum(
+                  row(
+                    row.fn.coalesce(
+                      "event_utf8_bytes",
+                      row.fn<number>("octet_length", ["event_json"]),
+                    ),
+                    "+",
+                    1,
+                  ),
+                ),
+                "bigint",
+              )
+              .as("bytes"),
+          )
+          .as("bytes"),
+      ]),
+    )!;
+    known = {
+      nextSeq: sqliteNumber(window.lastSeq ?? -1) + 1,
+      retainedBytes: sqliteNumber(window.bytes ?? 0),
+    };
+  }
   if (
     known &&
     (input.discardPrevious ||
@@ -380,16 +455,11 @@ function prepareSqliteTrajectoryRuntimeWindow(
           : input.retainedBytes,
     };
   }
-  const db = getTrajectoryKysely(database.db);
-  const utf8 = readTrajectoryStorageEncoding(database.db) === "UTF-8";
   const rows = iterateSqliteQuerySync(
     database.db,
-    db
-      .selectFrom("trajectory_runtime_events")
+    events
       .select("seq")
       .select((eb) => {
-        // octet_length reads stored byte sizes without loading overflow pages. Only
-        // UTF-8 stores match the capture budget; preserve text decoding for UTF-16.
         return [
           (utf8
             ? eb.fn.coalesce("event_utf8_bytes", eb.fn<number>("octet_length", ["event_json"]))
@@ -398,14 +468,11 @@ function prepareSqliteTrajectoryRuntimeWindow(
           utf8 ? eb.val(null).as("event_json") : eb.ref("event_json").as("event_json"),
         ];
       })
-      .where("session_id", "=", sessionId)
       .orderBy("seq", known ? "asc" : "desc"),
   );
   let nextSeq = known?.nextSeq;
   let retainedBytes = input.retainedBytes + (known?.retainedBytes ?? 0);
   let removeThroughSeq: number | undefined;
-  // Committed window facts let overflow read only the prefix it expires. A cold
-  // window still reads backward to recover its sequence and retained suffix.
   for (const row of rows) {
     nextSeq ??= sqliteNumber(row.seq) + 1;
     if (input.discardPrevious || input.expiredThroughIndex >= 0) {
@@ -432,7 +499,6 @@ function prepareSqliteTrajectoryRuntimeWindow(
   if (input.expiredThroughIndex >= 0) {
     removeThroughSeq = nextSeq + input.expiredThroughIndex;
   } else if (input.discardPrevious) {
-    // An evicted queued prefix also expires every row preceding this batch.
     removeThroughSeq = nextSeq - 1;
   }
   return { nextSeq, removeThroughSeq, retainedBytes };
