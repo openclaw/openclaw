@@ -749,6 +749,8 @@ describe("Google plan grounding", () => {
     [undefined, "gemini-4-hydrogen"],
     ["gemini-3.6-flash", "gemini-4-hydrogen"],
     ["gemini-4-neon", "gemini-4-neon"],
+    ["gemini-4-helium", "gemini-helium"],
+    ["gemini-4", "gemini-4-carbon"],
   ])("searches over the plan with configured model %s", async (model, expected) => {
     const fetch = installGeminiFetch(response);
     const tool = createGeminiTool(

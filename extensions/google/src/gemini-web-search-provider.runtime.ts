@@ -36,6 +36,7 @@ import type { WebSearchProviderToolDefinition } from "openclaw/plugin-sdk/provid
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
+import { normalizeGoogleModelId } from "../model-id.js";
 import { GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
 import { executeGeminiPlanSearch } from "./gemini-web-search-plan.js";
 import { normalizeGoogleApiBaseUrl } from "./google-api-base-url.js";
@@ -256,6 +257,8 @@ export async function executeGeminiSearch(
     message: `count must be an integer from 1 to ${MAX_SEARCH_COUNT}.`,
   });
   const planAuth = auth?.mode === "oauth" ? auth : undefined;
+  const configuredModel = normalizeOptionalString(geminiConfig?.model);
+  let model: string;
   if (planAuth) {
     const unsupported = buildUnsupportedSearchFilterResponse(
       {
@@ -268,13 +271,14 @@ export async function executeGeminiSearch(
     if (unsupported) {
       return unsupported;
     }
+    const planModel = configuredModel && normalizeGoogleModelId(configuredModel);
+    model =
+      planModel && GOOGLE_PLAN_MODEL_IDS.has(planModel)
+        ? planModel
+        : DEFAULT_GEMINI_PLAN_WEB_SEARCH_MODEL;
+  } else {
+    model = configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL;
   }
-  const configuredModel = normalizeOptionalString(geminiConfig?.model);
-  const model = planAuth
-    ? configuredModel && GOOGLE_PLAN_MODEL_IDS.has(configuredModel)
-      ? configuredModel
-      : DEFAULT_GEMINI_PLAN_WEB_SEARCH_MODEL
-    : (configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL);
   const baseUrl = normalizeGoogleApiBaseUrl(
     normalizeOptionalString(geminiConfig?.baseUrl) ??
       normalizeOptionalString(geminiConfig?.providerBaseUrl),
