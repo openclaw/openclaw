@@ -8,10 +8,12 @@ import {
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import { readSessionTranscriptVisibleMessageDeltaCore } from "./session-accessor.sqlite-active-events.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readTranscriptRawDelta } from "./session-accessor.sqlite-delta.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
+import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
@@ -170,6 +172,19 @@ function replayHistory(side: Side, sessionId: string) {
   } catch (error) {
     return String(error).replaceAll(side.database.path, "store");
   }
+}
+
+function readContexts(side: Side, sessionId: string) {
+  const scope = transcriptScope(process.env, sessionId, side.database.path);
+  return [1, 3, 200].map((maxEvents) => {
+    const limits = { maxEvents, maxBytes: 1_000_000 };
+    const {
+      version: _version,
+      transcriptMutationAt: _changedAt,
+      ...active
+    } = readSessionTranscriptBoundedActiveContextCore(scope, limits);
+    return { active, model: readSessionTranscriptModelContext(scope, undefined, limits).events };
+  });
 }
 
 const steps = {
@@ -391,6 +406,7 @@ async function compareHistories(
       }
       expect(actual, context).toEqual(wanted);
       expect(replayHistory(shared, id), context).toEqual(replayHistory(copied, id));
+      expect(readContexts(shared, id), context).toEqual(readContexts(copied, id));
     };
     const check = () => {
       for (const id of sessions) {

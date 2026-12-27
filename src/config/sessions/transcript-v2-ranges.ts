@@ -1,7 +1,9 @@
+import type { Compilable, Kysely } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
@@ -62,6 +64,67 @@ function readRanges(database: EngineConnection, sessionId: string): TranscriptRa
       .where("session_id", "=", sessionId)
       .orderBy("first_seq"),
   ).rows;
+}
+
+/** Consecutive history stored by one chat, as inclusive sequences or active positions. */
+type TranscriptStretch = { ownerId: string; first: number; last: number };
+
+function readStretches(
+  database: EngineConnection,
+  sessionId: string,
+  by: "sequence" | "position",
+): TranscriptStretch[] {
+  const stretches: TranscriptStretch[] = [];
+  let next = 0;
+  const own = (last: number) => {
+    if (next <= last) {
+      stretches.push({ ownerId: sessionId, first: next, last });
+    }
+  };
+  const ranges = mayShareTranscript(database, sessionId) ? readRanges(database, sessionId) : [];
+  for (const range of ranges) {
+    const first = by === "sequence" ? range.first_seq : range.first_active;
+    const last = by === "sequence" ? range.end_seq - 1 : range.last_active;
+    if (first === null || last === null) {
+      continue;
+    }
+    own(first - 1);
+    stretches.push({ ownerId: range.owner_id, first, last });
+    next = last + 1;
+  }
+  own(Number.MAX_SAFE_INTEGER);
+  return stretches;
+}
+
+/**
+ * Reads a chat's stored rows in order, one stretch at a time, so a caller that needs only the first
+ * or last few never sorts a whole fork. Each query must stay within its stretch's owner and bounds.
+ */
+export function* readTranscriptInOrder<Database, Row>(
+  database: EngineConnection,
+  sessionId: string,
+  order: { by: "sequence" | "position"; descending?: boolean; limit?: number },
+  select: (
+    db: Kysely<Database>,
+    stretch: TranscriptStretch,
+  ) => Compilable<Row> & { limit(count: number): Compilable<Row> },
+): Generator<Row> {
+  const db = getNodeSqliteKysely<Database>(database);
+  const stretches = readStretches(database, sessionId, order.by);
+  let remaining = order.limit ?? Number.POSITIVE_INFINITY;
+  for (const stretch of order.descending ? stretches.toReversed() : stretches) {
+    const query = select(db, stretch);
+    for (const row of iterateSqliteQuerySync(
+      database,
+      Number.isFinite(remaining) ? query.limit(remaining) : query,
+    )) {
+      yield row;
+      remaining -= 1;
+    }
+    if (remaining <= 0) {
+      return;
+    }
+  }
 }
 
 function copyEventRows(

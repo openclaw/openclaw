@@ -1,13 +1,17 @@
 import { expect, it } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { copySqliteSessionGenerationRows } from "./session-accessor.sqlite-generation-copy.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
+import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
@@ -211,6 +215,57 @@ it("rewrites a shared message with logical conflict detection and releases only 
     appendSharedFork(database, parent.sessionId, nextFork, nextEvents[0]!, nextEvents.length - 1);
     expect(await loadTranscriptEvents(nextFork)).toEqual(nextEvents);
     expect(await loadTranscriptEvents(parent)).toEqual([events[0], changed, events[2]]);
+  }));
+
+it("reads a fork's newest messages without sorting it or walking its parent's later ones", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    const child = transcriptScope(parent.env, "child", database.path);
+    const message = (index: number, prefix = "m") =>
+      messageEvent(prefix + String(index), index > 1 ? "m" + String(index - 1) : null, {
+        role: index % 2 ? "user" : "assistant",
+        content: prefix + String(index),
+      });
+    const history = Array.from({ length: 40 }, (_, index) => message(index + 1));
+    append(database, parent, [initialEvents(parent.sessionId)[0]!, ...history], {
+      transcriptStorage: "v2",
+    });
+    appendSharedFork(database, parent.sessionId, child, initialEvents(child.sessionId)[0]!, 6);
+    append(database, child, [message(7, "own")]);
+
+    const reads: Array<[string, readonly unknown[]]> = [];
+    const observer = observeSqliteReadSql(
+      requireNodeSqlite().StatementSync.prototype,
+      (sql, bindings) => reads.push([sql, bindings]),
+    );
+    const limits = { maxEvents: 3, maxBytes: 100_000 };
+    const newest = [history[4], history[5], message(7, "own")];
+    try {
+      expect(readSessionTranscriptBoundedActiveContextCore(child, limits)).toMatchObject({
+        events: [{ type: "session", id: child.sessionId }, ...newest],
+        truncated: true,
+      });
+      expect(readSessionTranscriptModelContext(child, undefined, limits).events).toHaveLength(4);
+    } finally {
+      observer.restore();
+    }
+    const plans = reads
+      .filter(([sql]) =>
+        /order by "(?:seq|active"\."active_position)" (?:asc|desc) limit \?$/u.test(sql),
+      )
+      .map(([sql, bindings]) =>
+        database.db
+          .prepare("EXPLAIN QUERY PLAN " + sql)
+          .all(...(bindings as string[]))
+          .map((row) => String(row.detail))
+          .join("\n"),
+      );
+    expect(plans.length).toBeGreaterThanOrEqual(3);
+    expect(plans.filter((plan) => plan.includes("USE TEMP B-TREE FOR ORDER BY"))).toEqual([]);
+    const walks = plans.filter((plan) => plan.includes("active_position"));
+    expect(walks.length).toBeGreaterThan(0);
+    for (const plan of walks) {
+      expect(plan).toContain("active_position>? AND active_position<?");
+    }
   }));
 
 it.each(["middle", "tail"] as const)("rejects a V2 history with a missing %s", (missing) =>

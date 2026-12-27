@@ -53,7 +53,7 @@ import {
 import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
 import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 
-type ActiveTranscriptDatabase = Pick<
+export type ActiveTranscriptDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_transcript_active_events"
   | "session_transcript_active_event_facts"
@@ -234,8 +234,11 @@ export function selectActiveTranscriptEventRows(
     .whereRef("event.seq", "=", "active.event_seq");
 }
 
-export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptReadDatabase, "db">) {
-  return getActiveTranscriptKysely(database)
+export function selectActiveTranscriptMetadataRows(
+  database: Pick<TranscriptReadDatabase, "db">,
+  db = getActiveTranscriptKysely(database),
+) {
+  return db
     .selectFrom("session_transcript_active_events as active")
     .leftJoin("session_transcript_active_event_facts as facts", (join) =>
       join

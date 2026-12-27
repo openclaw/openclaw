@@ -93,6 +93,7 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
+import { readTranscriptInOrder } from "./transcript-v2-ranges.js";
 import { transcriptRowOwnerSql } from "./transcript-v2-reads.js";
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
@@ -574,26 +575,32 @@ function withTranscriptContextSnapshot<T>(
           if (through) {
             assertSessionTranscriptContextAnchorInDatabase(database, resolved, through);
           }
-          const transcriptRows = db
-            .selectFrom("transcript_events")
-            .where("session_id", "=", resolved.sessionId)
-            .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
-            .$if(through !== undefined, (query) => query.where("seq", "<=", through!.rawSeq));
-          const header = executeSqliteQueryTakeFirstSync(
+          const selectRows = (source: typeof db, sessionId: string) =>
+            source
+              .selectFrom("transcript_events")
+              .where("session_id", "=", sessionId)
+              .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
+              .$if(through !== undefined, (query) => query.where("seq", "<=", through!.rawSeq));
+          const transcriptRows = selectRows(db, resolved.sessionId);
+          const [header] = readTranscriptInOrder(
             database.db,
-            transcriptRows
-              .select(transcriptEventJsonSql(database.db).as("event_json"))
-              .select(
-                transcriptPredicateSql(database.db, "navigation_valid").as("navigation_valid"),
-              )
-              .where((eb) =>
-                eb.or([
-                  eb(transcriptPredicateSql(database.db, "navigation_type"), "=", "session"),
-                  eb(transcriptPredicateSql(database.db, "navigation_valid"), "=", 0),
-                ]),
-              )
-              .orderBy("seq", "asc")
-              .limit(1),
+            resolved.sessionId,
+            { by: "sequence", limit: 1 },
+            (stored: typeof db, { ownerId, first, last }) =>
+              selectRows(stored, ownerId)
+                .where("seq", ">=", first)
+                .where("seq", "<=", last)
+                .select(transcriptEventJsonSql(database.db).as("event_json"))
+                .select(
+                  transcriptPredicateSql(database.db, "navigation_valid").as("navigation_valid"),
+                )
+                .where((eb) =>
+                  eb.or([
+                    eb(transcriptPredicateSql(database.db, "navigation_type"), "=", "session"),
+                    eb(transcriptPredicateSql(database.db, "navigation_valid"), "=", 0),
+                  ]),
+                )
+                .orderBy("seq", "asc"),
           );
           assertTranscriptNavigationValid(header?.navigation_valid);
           function* readRows(
