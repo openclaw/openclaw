@@ -2283,18 +2283,23 @@ jobs:
           response_file="$(mktemp)"
           trap 'rm -f "$response_file"' EXIT
           read_plugin_metadata() {
-            local attempt remaining error status delay
+            local operation="$1" attempt remaining error status delay
+            shift
             for attempt in 1 2 3; do
               remaining=$((deadline - SECONDS))
-              (( remaining > 0 )) || {
-                echo "Plugin npm preflight evidence read exceeded the FRV deadline." >&2
-                return 1
-              }
-              if error="$(timeout "$remaining" gh api -X GET "$@" 2>&1 >"$response_file")"; then
+              if (( remaining <= 0 )); then
+                status=124
+              elif error="$(timeout "$remaining" gh api -X GET "$@" 2>&1 >"$response_file")"; then
                 cat "$response_file"
                 return
               else
                 status=$?
+              fi
+              # GNU timeout can stop a read before gh writes any diagnostic.
+              if (( status == 124 )); then
+                echo "::error::Plugin npm preflight ${operation} exceeded the FRV deadline. Inspect the original run with pnpm frv status --run ${GITHUB_RUN_ID} --json" >&2
+                echo "For an eligible parent, preview recovery with pnpm frv continue --failed --dry-run --run ${GITHUB_RUN_ID}" >&2
+                return "$status"
               fi
               printf '%s\n' "$error" >&2
               delay=$((attempt * 10))
@@ -2308,7 +2313,7 @@ jobs:
           expected_title="Plugin NPM Artifact Preflight [${NPM_DIST_TAG}] ${TARGET_SHA} (${DISPATCH_ID})"
           run_id="$DISPATCH_RUN_ID"
           if [[ -z "$run_id" ]]; then
-            matches="$({ read_plugin_metadata --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/plugin-npm-release.yml/runs?event=workflow_dispatch&branch=${CHILD_WORKFLOW_REF}&per_page=100" || exit; } | jq -s --arg title "$expected_title" '[.[].workflow_runs[] | select(.display_title == $title) | .id] | unique')"
+            matches="$({ read_plugin_metadata "run lookup" --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/plugin-npm-release.yml/runs?event=workflow_dispatch&branch=${CHILD_WORKFLOW_REF}&per_page=100" || exit; } | jq -s --arg title "$expected_title" '[.[].workflow_runs[] | select(.display_title == $title) | .id] | unique')"
             [[ "$(jq 'length' <<< "$matches")" == 1 ]] || {
               echo "Expected one exact plugin npm preflight for ${DISPATCH_ID}." >&2
               exit 1
@@ -2317,7 +2322,7 @@ jobs:
           fi
 
           while :; do
-            run_json="$(read_plugin_metadata "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
+            run_json="$(read_plugin_metadata "run status for ${run_id}" "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
             jq -e \
               --arg repository "$GITHUB_REPOSITORY" \
               --arg branch "$CHILD_WORKFLOW_REF" \
@@ -2342,7 +2347,7 @@ jobs:
 
           run_attempt="$(jq -r .run_attempt <<< "$run_json")"
           artifact_name="plugin-npm-prepared-${TARGET_SHA}-${run_id}-${run_attempt}"
-          artifacts="$({ read_plugin_metadata --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" || exit; } | jq -s '{artifacts: [.[].artifacts[]] | unique_by(.id)}')"
+          artifacts="$({ read_plugin_metadata "artifact list for run ${run_id}" --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" || exit; } | jq -s '{artifacts: [.[].artifacts[]] | unique_by(.id)}')"
           artifact="$(jq -ce --arg name "$artifact_name" '[.artifacts[] | select(.name == $name and .expired == false)] | if length == 1 then .[0] else error("expected one live prepared plugin npm artifact") end' <<< "$artifacts")"
           descriptor="$(
             jq -cn \

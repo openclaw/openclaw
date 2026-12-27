@@ -220,6 +220,7 @@ describe("plugin npm preflight evidence", () => {
     writeExecutable(join(cwd, "timeout"), [
       "#!/bin/sh",
       '[ "$1" -gt 0 ] && [ "$1" -le 8400 ] || exit 2',
+      'if [ "$MODE" = deadline ] && [ -s calls ]; then echo timeout >> calls; exit 124; fi',
       "shift",
       'exec "$@"',
     ]);
@@ -258,6 +259,7 @@ describe("plugin npm preflight evidence", () => {
         PATH: `${cwd}:${process.env.PATH}`,
         MODE: mode,
         GITHUB_OUTPUT: output,
+        GITHUB_RUN_ID: "101",
         GITHUB_REPOSITORY: "owner/repo",
         CHILD_WORKFLOW_REF: "main",
         PARENT_WORKFLOW_SHA: parent,
@@ -270,6 +272,7 @@ describe("plugin npm preflight evidence", () => {
     });
     return {
       status: result.status,
+      stderr: result.stderr,
       calls: readFileSync(join(cwd, "calls"), "utf8").trim().split("\n"),
       outputs: readWorkflowOutputs(output),
     };
@@ -296,6 +299,16 @@ describe("plugin npm preflight evidence", () => {
       runAttempt: 2,
       artifactId: 91,
     });
+  });
+
+  it("explains a silent artifact read timeout without retrying or sealing a descriptor", () => {
+    const result = resolveDescriptor("deadline");
+    expect(result.status).toBe(124);
+    expect(result.calls).toEqual(["poll", "timeout"]);
+    expect(result.stderr).toContain("artifact list for run 42 exceeded the FRV deadline");
+    expect(result.stderr).toContain("pnpm frv status --run 101 --json");
+    expect(result.stderr).toContain("pnpm frv continue --failed --dry-run --run 101");
+    expect(result.outputs).toEqual({});
   });
 
   it.each([
