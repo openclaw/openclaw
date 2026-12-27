@@ -95,6 +95,7 @@ it.each(["present", "missing", "failed"] as const)(
       expect(store.lookup).toHaveBeenCalledOnce();
     }
     if (metadata === "failed") {
+      expect(await cache.lookup("k")).toBe(false);
       expect(logError).toHaveBeenCalledExactlyOnceWith(error);
       await cache.register("later", { at: 1_000_001 });
       expect(store.register).toHaveBeenCalledOnce();

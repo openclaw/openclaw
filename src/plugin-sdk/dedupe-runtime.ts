@@ -71,7 +71,6 @@ export function createPersistentDedupeCache<TRecord>(params: {
       let record: TRecord | undefined;
       try {
         record = await store.lookup(key);
-        failureReported = false;
         if (record === undefined) {
           return false;
         }
@@ -96,6 +95,7 @@ export function createPersistentDedupeCache<TRecord>(params: {
         reportFailure(error);
         return false;
       }
+      failureReported = false;
       const recordedAt = params.persistent.readTimestamp?.(record);
       if (recordedAt !== undefined && params.ttlMs > 0 && Date.now() - recordedAt >= params.ttlMs) {
         return false;
