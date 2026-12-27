@@ -1,3 +1,4 @@
+import { runOwnedAgentCleanup } from "../agents/run-cleanup-timeout.js";
 import {
   getSandboxBackendCapabilities,
   requireSandboxBackendFactory,
@@ -6,18 +7,25 @@ import {
 import { waitForLocalBackgroundWork } from "../cli/local-state-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runPluginHostLifecycleCleanup } from "../plugins/host-hook-cleanup.js";
-import { createInstalledPluginIndexScopeLookup } from "../plugins/installed-plugin-index-scope-lookup.js";
 import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { buildPluginRuntimeLoadOptions } from "../plugins/runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
+import {
+  getActiveGatewayRootWorkCount,
+  waitForGatewayRootWorkIdle,
+} from "../process/gateway-work-admission.js";
+
+const log = createSubsystemLogger("agent/exec");
 
 export async function withAgentExecSandboxBackend<T>(
   params: {
     config: OpenClawConfig;
     workspaceDir: string;
     backend: string;
+    sessionId: string;
     temporaryState: boolean;
     signal: AbortSignal;
     onCleanupError: (error: unknown) => void;
@@ -28,21 +36,18 @@ export async function withAgentExecSandboxBackend<T>(
   const context = resolvePluginRuntimeLoadContext({
     config: params.config,
     workspaceDir: params.workspaceDir,
+    onlyPluginIds: [params.backend],
   });
-  const metadata = context.metadataSnapshot;
-  const pluginId = metadata
-    ? createInstalledPluginIndexScopeLookup(metadata.index).normalizePluginId(params.backend)
-    : params.backend;
-  const owner = metadata?.byPluginId.get(pluginId);
+  const owner = context.metadataSnapshot?.byPluginId.get(params.backend);
   if (!owner || owner.origin === "workspace") {
     throw new Error(
-      `Sandbox backend "${params.backend}" requires an installed operator plugin with the same ID.`,
+      `Sandbox backend "${params.backend}" requires an installed operator plugin with the exact same manifest ID.`,
     );
   }
   return withOneShotSandboxBackendFactories(async () => {
     const acquired = await acquirePluginRegistryForInspection(
       buildPluginRuntimeLoadOptions(context, {
-        onlyPluginIds: [pluginId],
+        onlyPluginIds: [owner.id],
         runtimeSideEffects: true,
         preferBuiltPluginArtifacts: true,
         throwOnLoadError: true,
@@ -65,6 +70,7 @@ export async function withAgentExecSandboxBackend<T>(
         "Sandbox backend cleanup failed",
       );
     });
+    let settled = true;
     try {
       params.signal.throwIfAborted();
       requireSandboxBackendFactory(params.backend);
@@ -76,10 +82,31 @@ export async function withAgentExecSandboxBackend<T>(
           `Sandbox backend "${params.backend}" requires persistent runtime state. Pass --state-dir with an existing directory.`,
         );
       }
-      lifetime.defer(() => waitForLocalBackgroundWork(params.signal));
-      return await invoke();
+      try {
+        return await invoke();
+      } finally {
+        await waitForLocalBackgroundWork(params.signal).catch(params.onCleanupError);
+        // Let admitted work settle while plugin hooks still see this invocation's state.
+        // An expired grace retains ownership and prevents hooks from running in restored operator state.
+        if (params.signal.aborted && getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
+          await runOwnedAgentCleanup({
+            runId: params.sessionId,
+            sessionId: params.sessionId,
+            oneShotCliRun: true,
+            settlement: "required",
+            step: "sandbox background work",
+            cleanup: () => waitForGatewayRootWorkIdle({}),
+            log,
+          }).catch((error: unknown) => {
+            settled = false;
+            params.onCleanupError(error);
+          });
+        }
+      }
     } finally {
-      await lifetime.disposeAsync().catch(params.onCleanupError);
+      if (settled) {
+        await lifetime.disposeAsync().catch(params.onCleanupError);
+      }
     }
   });
 }

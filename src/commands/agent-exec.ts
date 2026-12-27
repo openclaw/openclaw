@@ -291,6 +291,7 @@ export async function agentExecCommand(
           config: runConfig,
           workspaceDir: cwd,
           backend,
+          sessionId,
           temporaryState: Boolean(temporaryStateDir),
           signal: abortSignal,
           onCleanupError: (error) => {
@@ -430,12 +431,18 @@ export async function agentExecCommand(
       cleanupError ??= error;
     }
   }
+  const receivedSignal = signalBridge?.getReceivedSignal();
   if (cleanupError) {
     recordAgentCleanupFailure();
     const cleanupFailure = new Error(
       `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
-        (sandboxCleanupError && temporaryStateDir ? ` Retained state: ${temporaryStateDir}` : ""),
+        ((sandboxCleanupError || receivedSignal) && temporaryStateDir
+          ? ` Retained state: ${temporaryStateDir}`
+          : ""),
     );
+    if (!commandResult.envelope.ok || receivedSignal) {
+      runtime.error(cleanupFailure.message);
+    }
     if (commandResult.envelope.ok) {
       commandResult = resultForEnvelope({
         ...commandResult.envelope,
@@ -443,12 +450,9 @@ export async function agentExecCommand(
         status: "error",
         error: { message: cleanupFailure.message, kind: "cleanup" },
       });
-    } else {
-      runtime.error(cleanupFailure.message);
     }
   }
 
-  const receivedSignal = signalBridge?.getReceivedSignal();
   signalBridge?.dispose();
   if (receivedSignal) {
     runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });

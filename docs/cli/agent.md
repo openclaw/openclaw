@@ -158,7 +158,7 @@ Existing workspace files such as `AGENTS.md` are still read. To skip them, set [
 
 ### State
 
-For a plugin sandbox, set `agents.defaults.sandbox.backend` or the agent's sandbox backend to the plugin's installed and enabled manifest ID. MXC runs each command in a disposable process container and supports temporary state. For a backend that retains a container or provider lease, pass `--state-dir` so later commands can manage the runtime.
+To sandbox one-shot runs with MXC, set the agent's sandbox configuration to `{ "mode": "all", "backend": "mxc" }` and install and enable the plugin. The backend must exactly match its manifest ID, including capitalization. MXC runs each command in a disposable process container and supports temporary state. For a backend that retains a container or provider lease, pass `--state-dir` so later commands can manage the runtime.
 
 `--state-dir` must exist and is never deleted. Exec refuses to start while a Gateway or another local run uses it; run `openclaw gateway stop` first.
 

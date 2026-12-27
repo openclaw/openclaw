@@ -56,6 +56,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       record("activated");
       const unregister = registerSandboxBackend("${id}", {
         capabilities: api.pluginConfig?.durable ? {} : {runtimeLifetime: "command"},
+        ...(api.pluginConfig?.durable ? { reserveRuntimeId() { record("reserved"); return "fixture"; } } : {}),
         factory: async ({cfg}) => {
         record("provisioned " + cfg.workspaceAccess);
         const unavailable = () => { throw new Error("The fixture provides no command access."); };
@@ -105,7 +106,9 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
             requests.length,
           );
         })
-        .catch((error: Error) => res.destroy(error));
+        .catch((error: unknown) =>
+          res.destroy(error instanceof Error ? error : new Error("Invalid fixture request")),
+        );
     },
     async (url) => {
       const provider = buildFakeProvider("openai-completions", url);
@@ -159,8 +162,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           (error: unknown) => error,
         );
         expect(failure).toMatchObject({ code: 1, stdout: expect.any(String) });
-        const { stdout } = failure as { stdout: string };
-        return JSON.parse(stdout);
+        return JSON.parse((failure as { stdout: string }).stdout);
       }
       const override = (cfg: unknown) => ["--config-override", JSON.stringify(cfg)];
       for (const [policy, message] of [
@@ -187,10 +189,25 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       expect(durableEvents.slice(events.length)).toBe("activated\nreleased\n");
       expect(requests).toEqual([[]]);
       expect(
+        await declined(
+          "--state-dir",
+          persistent,
+          ...override({
+            agents: { defaults: { sandbox: { backend: id.toLowerCase() } } },
+            plugins: { entries: { [id]: { config: { durable: true } } } },
+          }),
+        ),
+      ).toMatchObject({ error: { message: expect.stringContaining("exact same manifest ID") } });
+      expect(await fs.readFile(receipt, "utf8")).toBe(durableEvents);
+      expect(requests).toEqual([[]]);
+      expect(
         JSON.parse(
           (await review("--state-dir", persistent, ...pluginConfig({ durable: true }))).stdout,
         ),
       ).toMatchObject({ status: "ok" });
+      expect((await fs.readFile(receipt, "utf8")).slice(durableEvents.length)).toContain(
+        "reserved\nprovisioned none\n",
+      );
       const inspectRetained = async (dir: string) => {
         const env = { OPENCLAW_STATE_DIR: dir };
         const registry = await readRegistry({ path: resolveOpenClawStateSqlitePath(env), env });
