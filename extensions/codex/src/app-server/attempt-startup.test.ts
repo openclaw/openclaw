@@ -856,13 +856,14 @@ describe("startCodexAttemptThread", () => {
     result.releaseSharedClientLease();
   });
 
+  const perRpcTimeoutPluginConfig = {
+    ...pluginConfig,
+    appServer: { command: "codex", requestTimeoutMs: 1_000 },
+    computerUse: { enabled: true, marketplaceDiscoveryTimeoutMs: 1 },
+  } satisfies CodexPluginConfig;
+
   it("clears the shared app-server when a startup RPC times out", async () => {
     vi.useFakeTimers();
-    const perRpcTimeoutPluginConfig = {
-      ...pluginConfig,
-      appServer: { command: "codex", requestTimeoutMs: 1_000 },
-      computerUse: { enabled: true, marketplaceDiscoveryTimeoutMs: 1 },
-    } satisfies CodexPluginConfig;
     const { harness, run } = startThreadWithHarness(5_000, new AbortController().signal, {
       pluginConfig: perRpcTimeoutPluginConfig,
     });
@@ -879,4 +880,48 @@ describe("startCodexAttemptThread", () => {
     expect((cause as Error).message).toBe("plugin/list timed out");
     expect(harness.process.stdin.destroyed).toBe(true);
   });
+
+  it.each(["aborted", "timed_out", "rejected"] as const)(
+    "joins the existing client exit wait when startup is %s during RPC timeout cleanup",
+    async (reason) => {
+      vi.useFakeTimers();
+      const stop = new AbortController();
+      const harness = createAttemptClientHarness({ autoEmitExit: false });
+      const originalClose = harness.client.closeAndWait.bind(harness.client);
+      const close = vi.spyOn(harness.client, "closeAndWait");
+      const failure = new Error("exit wait rejected");
+      if (reason === "rejected") {
+        close.mockImplementationOnce(async () => {
+          await originalClose();
+          throw failure;
+        });
+      }
+      const { run, startSpy } = startThreadWithHarness(1_500, stop.signal, {
+        harness,
+        pluginConfig: perRpcTimeoutPluginConfig,
+      });
+      const settled = vi.fn();
+      const outcome = readError(run).finally(settled);
+      try {
+        await answerInitialize(harness);
+        await waitForRequest(harness, "plugin/list");
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(close).toHaveBeenCalledOnce();
+        if (reason !== "timed_out") {
+          stop.abort();
+        }
+        await vi.advanceTimersByTimeAsync(500);
+        expect(settled).not.toHaveBeenCalled();
+      } finally {
+        harness.emitExit();
+      }
+      if (reason === "rejected") {
+        expect(await outcome).toBe(failure);
+      } else {
+        expect(isCodexAppServerStartupError(await outcome, reason)).toBe(true);
+      }
+      expect(close).toHaveBeenCalledOnce();
+      expect(startSpy).toHaveBeenCalledOnce();
+    },
+  );
 });
