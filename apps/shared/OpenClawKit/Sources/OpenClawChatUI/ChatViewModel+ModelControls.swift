@@ -90,7 +90,9 @@ extension OpenClawChatViewModel {
         self.loadModelFavoritesIfNeeded()
         if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
             self.modelChoices = cached
-            self.syncSelectedModel()
+            if self.inFlightSettingsPatchCountsByTarget[target] == nil {
+                self.syncSelectedModel()
+            }
             self.syncThinkingLevelOptions()
         }
         do {
