@@ -1,0 +1,49 @@
+import type { SkillSnapshot } from "../../skills/types.js";
+import type { SandboxContext } from "./types.js";
+
+export function* selectedInstalledSkills(snapshot?: SkillSnapshot) {
+  for (const skill of snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? []) {
+    if (
+      ![
+        "openclaw-managed",
+        "openclaw-library",
+        "openclaw-bundled",
+        "agents-skills-personal",
+      ].includes(skill.source) ||
+      skill.disableModelInvocation ||
+      skill.fileHost === "workspace"
+    ) {
+      continue;
+    }
+    const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
+    if (source?.fileHost !== "workspace") {
+      yield { name: skill.name, sourceFile: source?.filePath ?? skill.filePath };
+    }
+  }
+}
+
+export async function attestInstalledSkills(sandbox: SandboxContext, snapshot?: SkillSnapshot) {
+  const attested: NonNullable<SandboxContext["attestedSkills"]> = [];
+  const backend = sandbox.backend;
+  if (!backend?.attestInstalledSkill || !sandbox.skillUsagePaths?.length) {
+    return attested;
+  }
+  for (const { name, sourceFile } of selectedInstalledSkills(snapshot)) {
+    const usage = sandbox.skillUsagePaths.find(
+      (entry) =>
+        entry.skillName === name && (entry.sourceFilePath ?? entry.skillFile) === sourceFile,
+    );
+    if (!usage) {
+      continue;
+    }
+    const attestation = await backend.attestInstalledSkill({
+      sourceFile,
+      synchronizedSourceFile: usage.skillFile,
+      materializedFile: usage.readPath,
+    });
+    if (attestation) {
+      attested.push({ name, sourceFile, ...attestation });
+    }
+  }
+  return attested;
+}

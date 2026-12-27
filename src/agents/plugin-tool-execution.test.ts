@@ -10,6 +10,7 @@ import { resolveSandboxSkillRuntimeInputs } from "./embedded-agent-runner/sandbo
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
 import { createSandboxFsBridge } from "./sandbox/fs-bridge.js";
+import { attestInstalledSkills } from "./sandbox/installed-skills.js";
 import { bindLocalSandboxWorkspace } from "./sandbox/local-workspace.js";
 import { createRemoteShellSandboxBackend } from "./sandbox/remote-shell-backend.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
@@ -150,6 +151,30 @@ it("retains selected installation identity after sandbox prompt remapping and bu
   }
   snapshot.skills[0]!.source!.fileHost = "workspace";
   expect(installedRoots(prepared.skillsSnapshot)).toEqual({});
+});
+
+it("checks a native attestation before launching a command for the selected source", async () => {
+  const { sandbox, snapshot, capabilities, installedRoots, finalize } = sandboxFixture();
+  const assertCommand = vi.fn().mockRejectedValue(new Error("Installation changed"));
+  const attest = vi.fn(async () => ({ containerRoot: "/native/skill", assertCommand }));
+  sandbox.backend!.capabilities = {};
+  sandbox.backend!.attestInstalledSkill = attest;
+  sandbox.attestedSkills = await attestInstalledSkills(sandbox, snapshot);
+  expect(attest).toHaveBeenCalledExactlyOnceWith({
+    sourceFile: snapshot.skills[0]!.source!.filePath,
+    synchronizedSourceFile: sandbox.skillUsagePaths![0]!.skillFile,
+    materializedFile: sandbox.skillUsagePaths![0]!.readPath,
+  });
+  expect(installedRoots()).toEqual({ autoreview: "/native/skill" });
+  await expect(capabilities().sandbox!.run({ argv: ["installed-helper"] })).rejects.toThrow(
+    "Installation changed",
+  );
+  expect(run).not.toHaveBeenCalled();
+  expect(finalize).toHaveBeenCalledOnce();
+  snapshot.skills[0]!.source!.fileHost = "workspace";
+  expect(installedRoots()).toEqual({});
+  expect(await attestInstalledSkills(sandbox, snapshot)).toEqual([]);
+  expect(attest).toHaveBeenCalledOnce();
 });
 
 it("withholds protected installations on the SSH backend's mutable upload view", async () => {

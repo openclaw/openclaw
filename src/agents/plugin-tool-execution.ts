@@ -14,6 +14,7 @@ import {
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
+import { selectedInstalledSkills } from "./sandbox/installed-skills.js";
 import { prepareSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
 import { shellEscape } from "./sandbox/remote-shell-command.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -47,31 +48,22 @@ export function preparePluginToolExecutionCapabilities(params: {
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
     : null;
   const installedSkillRoots: Record<string, string> = {};
-  if (sandbox && backend?.capabilities?.readOnlyResourceMounts) {
-    const snapshot = params.skillsSnapshot;
-    for (const skill of snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? []) {
-      if (
-        ![
-          "openclaw-managed",
-          "openclaw-library",
-          "openclaw-bundled",
-          "agents-skills-personal",
-        ].includes(skill.source) ||
-        skill.disableModelInvocation ||
-        skill.fileHost === "workspace"
-      ) {
-        continue;
-      }
-      const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
-      if (source?.fileHost === "workspace") {
-        continue;
-      }
-      const selectedSourceFile = source?.filePath ?? skill.filePath;
-      const root = sandbox.fsPreparation?.protectedSkills.find(
-        (entry) => entry.name === skill.name && entry.sourceFile === selectedSourceFile,
-      )?.containerRoot;
+  const attestedSkills = sandbox?.attestedSkills;
+  const assertInstalledSkills: NonNullable<typeof attestedSkills>[number]["assertCommand"][] = [];
+  const mountedSkills = backend?.capabilities?.readOnlyResourceMounts
+    ? sandbox?.fsPreparation?.protectedSkills
+    : undefined;
+  if (attestedSkills?.length || mountedSkills?.length) {
+    for (const { name, sourceFile } of selectedInstalledSkills(params.skillsSnapshot)) {
+      const matches = (entry: { name: string; sourceFile: string }) =>
+        entry.name === name && entry.sourceFile === sourceFile;
+      const attestation = attestedSkills?.find(matches);
+      const root = attestation?.containerRoot ?? mountedSkills?.find(matches)?.containerRoot;
       if (root) {
-        installedSkillRoots[skill.name] = root;
+        installedSkillRoots[name] = root;
+      }
+      if (attestation) {
+        assertInstalledSkills.push(attestation.assertCommand);
       }
     }
   }
@@ -241,10 +233,16 @@ export function preparePluginToolExecutionCapabilities(params: {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
-              if (spec.launch) {
+              const prepareCommand = async () => {
                 await spec.prepareCurrent?.();
+                for (const assertInstallation of assertInstalledSkills) {
+                  await assertInstallation(spec);
+                }
                 assertCurrent();
                 spec.assertCurrent?.();
+              };
+              if (spec.launch) {
+                await prepareCommand();
                 const remote = await spec.launch(combined);
                 resources.defer(() => remote.dispose());
                 const output = { stdout: "", stderr: "" };
@@ -294,9 +292,7 @@ export function preparePluginToolExecutionCapabilities(params: {
               if (input !== undefined && spec.stdinMode !== "pipe-open") {
                 throw new Error("This sandbox backend does not support piped command input.");
               }
-              await spec.prepareCurrent?.();
-              assertCurrent();
-              spec.assertCurrent?.();
+              await prepareCommand();
               const result = await runCommandWithTimeout(spec.argv, {
                 executionIntent: "agent-tool",
                 executionScopeKey: params.sessionKey,

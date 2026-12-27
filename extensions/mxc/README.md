@@ -227,6 +227,11 @@ command execution, MXC fails closed before launch when `workspaceAccess: "rw"`
 or a configured read-write path overlaps a protected skill root, because
 ProcessContainer cannot safely enforce the nested read-only grant.
 
+Plugins can discover a synchronized installation under a session- or agent-scoped read-only
+MXC workspace. MXC checks both the source and the synchronized directory against its effective
+writable paths before each plugin command bound to the installation. A workspace-owned skill or a synchronized directory containing
+links is withheld. Auto Review continues to require a POSIX guest.
+
 Run the TUI as that agent:
 
 ```powershell

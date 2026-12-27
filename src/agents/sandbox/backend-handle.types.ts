@@ -16,6 +16,11 @@ export type SandboxBackendExecSpec = {
 
 export type SandboxBackendWorkdirValidation = "host" | "backend";
 
+export type SandboxInstalledSkillAttestation = {
+  containerRoot: string;
+  assertCommand: (spec: SandboxBackendExecSpec) => Promise<void>;
+};
+
 export type SandboxBackendWorkdirValidator = (workdir: string) => Promise<string | null>;
 export type SandboxBackendPreparedWorkdirDiscarder = (workdir: string) => void;
 
@@ -67,6 +72,11 @@ export type SandboxBackendHandle = {
     browser?: boolean;
     readOnlyResourceMounts?: boolean;
   };
+  attestInstalledSkill?: (installation: {
+    sourceFile: string;
+    synchronizedSourceFile: string;
+    materializedFile: string;
+  }) => Promise<SandboxInstalledSkillAttestation | null>;
   buildExecSpec(params: {
     command: string;
     argv?: readonly string[];

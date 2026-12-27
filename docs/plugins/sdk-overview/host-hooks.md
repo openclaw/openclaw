@@ -226,6 +226,17 @@ bridges, and remote-shell execution. Register a backend with
 `registerSandboxBackend(id, { factory, manager, resolveWorkdir })`, and dispose the
 registration when the plugin stops.
 
+### Expose a protected skill installation
+
+A backend handle can implement `attestInstalledSkill({ sourceFile, synchronizedSourceFile, materializedFile })`.
+The Gateway calls it for a skill that matched the turn's trusted installation and completed synchronization.
+Return `{ containerRoot, assertCommand }` only when the existing command policy protects the installation and its
+original source from writable aliases. Return `null` when that protection cannot be established.
+The Gateway exposes the directory through `sandbox.installedSkillRoots` and calls `assertCommand(spec)`
+before launching a plugin command bound to the installation. Reject the command if its effective policy
+or the installation's identity no longer matches. Attachment delivery still requires the separate
+`readOnlyResourceMounts` capability.
+
 ### Reserve a runtime ID
 
 A backend that allocates external resources can provide `reserveRuntimeId(params)`.

@@ -1,0 +1,113 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { expect, it } from "vitest";
+import mxc from "../../extensions/mxc/index.js";
+import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
+import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-tool-execution.js";
+import {
+  acquireOwner,
+  createConfig,
+} from "../../src/agents/sandbox/context-custody.test-support.js";
+import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
+import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
+import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
+import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
+import { writeSkill } from "../../src/skills/test-support/e2e-test-helpers.js";
+import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
+
+const state = useSandboxRegistryState("mxc-protected-skill-");
+
+it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
+  "exposes only a protected installed skill through Windows MXC",
+  async () => {
+    expect(process.platform).toBe("win32");
+    await using resources = new AsyncDisposableStack();
+    const previousConfigDir = CONFIG_DIR;
+    resources.defer(async () => {
+      await closeSkillsWatchers(true);
+      pinConfigDir({ OPENCLAW_STATE_DIR: previousConfigDir });
+    });
+    expect(pinConfigDir()).toBe(state.root);
+    resources.use(acquireOwner(state.root));
+    mxc.register(
+      createTestPluginApi({
+        id: "mxc",
+        registerRuntimeLifecycle: (lifecycle) =>
+          resources.defer(() => lifecycle.cleanup?.({ reason: "disable" })),
+      }),
+    );
+
+    const name = "protected-probe";
+    const workspace = path.join(state.root, "agent");
+    const install = path.join(state.root, "skills", name);
+    await fs.mkdir(workspace);
+    await writeSkill({ dir: install, name, description: "Read an installed marker" });
+    const projectOnly = "project-probe";
+    await writeSkill({
+      dir: path.join(workspace, "skills", projectOnly),
+      name: projectOnly,
+      description: "Workspace skill",
+    });
+    await fs.writeFile(path.join(install, "marker.txt"), "readonly fixture");
+    const program = "protected-probe.exe";
+    const fixture = fileURLToPath(new URL("../fixtures/mxc-protected-skill.rs", import.meta.url));
+    const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+    await promisify(execFile)("rustc", [
+      fixture,
+      "--target",
+      `${arch}-pc-windows-msvc`,
+      "-o",
+      path.join(install, program),
+    ]);
+    const config = createConfig(
+      {
+        backend: "mxc",
+        scope: "session",
+        workspaceAccess: "none",
+        workspaceRoot: path.join(state.root, "guests"),
+      },
+      { skills: { load: { watch: false } } },
+    );
+    const skillsSnapshot = await buildSkillSnapshot(workspace, {
+      config,
+      skillFilter: [name, projectOnly],
+    });
+    const sandbox = await resolveSandboxContext({
+      config,
+      workspaceDir: workspace,
+      sessionKey: "agent:probe:protected",
+      skillsSnapshot,
+    });
+    expect(sandbox).not.toBeNull();
+    if (!sandbox) {
+      throw new Error("MXC sandbox was not created");
+    }
+    try {
+      expect(sandbox.backend?.capabilities?.readOnlyResourceMounts).toBeUndefined();
+      const prepared = resolveSandboxSkillRuntimeInputs({
+        sandbox,
+        skillsAnchorWorkspace: workspace,
+        skillsSnapshot,
+      });
+      const command = preparePluginToolExecutionCapabilities({
+        sandbox,
+        skillsSnapshot: prepared.skillsSnapshot,
+      })(() => {}).sandbox!;
+      expect(command.installedSkillRoots).not.toHaveProperty(projectOnly);
+      const directory = command.installedSkillRoots[name];
+      expect(directory).toBe(await fs.realpath(path.join(sandbox.workspaceDir, "skills", name)));
+      const marker = path.join(directory!, "marker.txt");
+      const result = await command.run({ argv: [path.join(directory!, program), marker] });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("readonly fixture");
+      expect(await fs.readFile(marker, "utf8")).toBe("readonly fixture");
+    } finally {
+      sandbox[Symbol.dispose]?.();
+    }
+  },
+  120_000,
+);

@@ -2,7 +2,11 @@ import type { SchemaContract } from "../../../packages/gateway-protocol/src/sche
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { SandboxDockerSettings } from "../../config/types.sandbox.js";
 import type { SkillEligibilityContext, SkillUsagePath } from "../../skills/types.js";
-import type { SandboxBackendHandle, SandboxBackendId } from "./backend-handle.types.js";
+import type {
+  SandboxBackendHandle,
+  SandboxBackendId,
+  SandboxInstalledSkillAttestation,
+} from "./backend-handle.types.js";
 import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js";
 
 export type LocalWorkspacePausePhase =
@@ -131,6 +135,7 @@ export type SandboxBrowserContext = {
 
 export type SandboxContext = {
   fsPreparation?: SandboxFsPreparation;
+  attestedSkills?: Array<SandboxInstalledSkillAttestation & { name: string; sourceFile: string }>;
   [Symbol.dispose]?: () => void;
   enabled: boolean;
   required?: true;

@@ -42,6 +42,7 @@ import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
+import { attestInstalledSkills } from "./installed-skills.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
 import {
   resolveSandboxRuntimeStatus,
@@ -435,6 +436,13 @@ async function resolveSandboxContextWithAuthority(
 
           if (!backend.createFsBridge || backend.capabilities?.readOnlyResourceMounts) {
             sandboxContext.fsPreparation = await prepareSandboxFsContext(sandboxContext);
+            ownedParams.assertCurrent?.();
+            localWorkspace?.assertCurrent();
+          } else if (backend.attestInstalledSkill && resolvedCfg.scope !== "shared") {
+            sandboxContext.attestedSkills = await attestInstalledSkills(
+              sandboxContext,
+              ownedParams.skillsSnapshot,
+            );
             ownedParams.assertCurrent?.();
             localWorkspace?.assertCurrent();
           }

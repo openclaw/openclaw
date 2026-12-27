@@ -17,6 +17,10 @@ import {
 import { resolveMxcBinaryPath } from "./binary-resolver.js";
 import type { MxcConfig } from "./config.js";
 import { MxcFsBridge } from "./fs-bridge.js";
+import {
+  createMxcInstalledSkillAttestation,
+  type MxcFilesystemPolicy,
+} from "./installed-skills.js";
 import { normalizeMxcPathForComparison } from "./path-comparison.js";
 import { resolveMxcLauncherPath } from "./plugin-root.js";
 import {
@@ -116,7 +120,7 @@ function buildMxcContainerConfig(params: {
   workdir: string;
   workspace: MxcWorkspaceContext;
   env: Record<string, string>;
-}): ContainerConfig {
+}): ContainerConfig & { filesystem: MxcFilesystemPolicy } {
   const networkAllowed = params.config.network === "default";
   const readwritePathSpecs: FilesystemPathSpec[] = [];
   const readonlyPathSpecs: FilesystemPathSpec[] = [];
@@ -433,6 +437,13 @@ export function createMxcSandboxBackendHandle(params: {
   workspaceAccess?: SandboxContext["workspaceAccess"];
 }): SandboxBackendHandle {
   const baseline = loadSandboxBaselinePolicy({ policyPaths: params.config.mxcPolicyPaths });
+  const workspace = resolveMxcWorkspaceContext(params);
+  const installedSkills = createMxcInstalledSkillAttestation(
+    workspace.workspaceDir,
+    workspace.agentWorkspaceDir,
+    workspace.workspaceAccess !== "rw",
+    baseline.configuredPaths.readwritePaths.map((entry) => entry.path),
+  );
 
   return {
     id: "mxc",
@@ -451,13 +462,13 @@ export function createMxcSandboxBackendHandle(params: {
       }
     },
     capabilities: {},
+    attestInstalledSkill: installedSkills.attest,
 
     async buildExecSpec({ command, argv, workdir, env, usePty, stdin }) {
       const effectiveWorkdir = resolveWorkdirInsideWorkspace(
         params.workdir,
         workdir ?? params.workdir,
       );
-      const workspace = resolveMxcWorkspaceContext(params);
       const runtimeWorkdir = resolveMxcRuntimeWorkdir(workspace, effectiveWorkdir);
       const baselineContext = resolveCurrentBaselineContext();
       const sandboxTempDir = createSandboxTempDir(baselineContext.hostEnv);
@@ -480,6 +491,7 @@ export function createMxcSandboxBackendHandle(params: {
           usePty,
           sandboxTempDir,
         );
+        installedSkills.recordCommandPolicy(payloadFile, payload.filesystem);
 
         return {
           argv: [
@@ -515,7 +527,6 @@ export function createMxcSandboxBackendHandle(params: {
         timeoutSecondsConfigured: true,
       };
       const effectiveWorkdir = path.resolve(params.workdir);
-      const workspace = resolveMxcWorkspaceContext(params);
       const runtimeWorkdir = resolveMxcRuntimeWorkdir(workspace, effectiveWorkdir);
       const baselineContext = resolveCurrentBaselineContext();
       const sandboxTempDir = createSandboxTempDir(baselineContext.hostEnv);
