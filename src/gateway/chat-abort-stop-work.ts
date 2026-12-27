@@ -138,12 +138,22 @@ async function stopOperatorWork(
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
-  const runs = registered.filter(
+  const owned = registered.filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
+  const runs = owned.filter(([, entry]) => !isEnqueuedRpcSource(entry));
+  for (const [, entry] of owned) {
+    if (isEnqueuedRpcSource(entry)) {
+      if (entry.input.injection) {
+        entry.input.injection.withdrawal.abort();
+      } else {
+        entry.input.steer = undefined;
+        entry.input.steerNow = undefined;
+      }
+    }
+  }
   const direct = [
     ...new Set(
       captureSessionControllerStopCandidates({

@@ -533,6 +533,7 @@ export type SessionControllerInput = {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
+    readonly withdrawal: AbortController;
     admitted?: boolean;
     accepted?: boolean;
   };
