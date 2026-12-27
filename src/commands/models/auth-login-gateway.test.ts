@@ -9,6 +9,7 @@ import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
+import { resolveAllowlistBlockedProviderHint } from "./auth-context.js";
 import { readGatewayLoginParams, runGatewayLoginWizard } from "./auth-login-gateway.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
 
@@ -17,6 +18,8 @@ const gatewayMocks = vi.hoisted(() => ({
   callGateway: vi.fn(),
   isImplicitLocalGatewayTarget: vi.fn(),
 }));
+// mock-isolation: Supply the allowlist diagnostic without loading the real manifest snapshot.
+vi.mock("./auth-context.js", () => ({ resolveAllowlistBlockedProviderHint: vi.fn() }));
 vi.mock("../../gateway/call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/call.js")>()),
   callGateway: gatewayMocks.callGateway,
@@ -111,6 +114,27 @@ it("maps normalized API-key method and agent to the exact plugin choice", async 
     agentId: "writer",
   });
   expect(prompts.select).not.toHaveBeenCalled();
+});
+
+it("names the allowlist blocker when gateway preflight finds no declared choice", async () => {
+  vi.mocked(resolveManifestDeclaredProviderAuthChoices).mockReturnValueOnce([]);
+  vi.mocked(resolveAllowlistBlockedProviderHint).mockReturnValueOnce(
+    'Provider "github-copilot" is installed but blocked by `plugins.allow`. Add "copilot" to `plugins.allow` to enable sign-in.',
+  );
+  await expect(
+    readGatewayLoginParams(
+      { provider: "github-copilot", method: "device" },
+      "login",
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/installed but blocked by `plugins\.allow`/);
+  expect(resolveAllowlistBlockedProviderHint).toHaveBeenCalledWith({
+    provider: "github-copilot",
+    config: expect.any(Object),
+    workspaceDir: "",
+    method: "device",
+    mode: "gateway",
+  });
 });
 
 it("offers searchable sign-in choices in label order across plugin discovery groups", async () => {

@@ -61,6 +61,7 @@ import { offerSavedAuthProfileName } from "./auth-account-name.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import {
   listProvidersWithTokenMethods,
+  resolveAllowlistBlockedProviderHint,
   resolveModelsAuthContext,
   resolveRequestedLoginProviderOrThrow,
   type ResolvedModelsAuthContext,
@@ -656,8 +657,18 @@ async function runModelsAuthLoginFlow(
     authProviders = context.providers.filter((provider) => provider.auth.length > 0);
   }
   if (authProviders.length === 0) {
+    const blockedHint = requestedProviderId
+      ? resolveAllowlistBlockedProviderHint({
+          provider: requestedProviderId,
+          config: context.config,
+          workspaceDir: context.workspaceDir,
+          method: opts.method,
+          mode: "offline",
+        })
+      : undefined;
     throw new Error(
-      `No provider plugins found. Install one via \`${formatCliCommand("openclaw plugins install")}\`.`,
+      blockedHint ??
+        `No provider plugins found. Install one via \`${formatCliCommand("openclaw plugins install")}\`.`,
     );
   }
   if (useProviderPicker) {

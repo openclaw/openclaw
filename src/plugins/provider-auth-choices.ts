@@ -263,7 +263,7 @@ export function resolveManifestDeclaredProviderAuthChoices(
   params?: ManifestProviderAuthChoiceParams,
 ): ProviderAuthChoiceMetadata[] {
   const candidates = resolveManifestProviderAuthChoiceCandidates(
-    { ...params, includeWorkspacePlugins: false },
+    { ...params, includeWorkspacePlugins: params?.includeWorkspacePlugins ?? false },
     true,
   );
   return resolvePreferredManifestAuthChoicesByChoiceId(candidates).map(projectProviderAuthChoice);
