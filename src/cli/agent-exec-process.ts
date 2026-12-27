@@ -393,13 +393,18 @@ export async function runSupervisedAgentExec(
     if (interrupted) {
       return 128 + constants.signals[interrupted];
     }
-    if (failure) {
-      throw failure;
-    }
     if (!admitted) {
+      if (failure && !startSent) {
+        throw failure;
+      }
+      // The same ready-then-disconnect can surface as a closed child or an IPC
+      // write failure. In both cases the worker never accepted the command.
       throw expectedCliError(
         "Agent exec worker closed before accepting the command. Check the OpenClaw installation and retry.",
       );
+    }
+    if (failure) {
+      throw failure;
     }
     return (
       (forcedTerminal ? reportedCode : undefined) ??
