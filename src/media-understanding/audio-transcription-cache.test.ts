@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { shareAudioTranscription } from "./audio-transcription-cache.js";
+import {
+  AudioSharingUnavailableError,
+  shareAudioTranscription,
+} from "./audio-transcription-cache.js";
 
 const output: MediaUnderstandingOutput = {
   kind: "audio.transcription",
@@ -31,6 +34,18 @@ it("joins in-flight work and retains only an immutable index-free result", async
   await shareAudioTranscription({}, "voice", transcribe);
   await shareAudioTranscription(generation, "different-voice", transcribe);
   expect(transcribe).toHaveBeenCalledTimes(3);
+});
+
+it("releases pending callers without retrying a failed scratch copy", async () => {
+  const generation = {};
+  const failure = new AudioSharingUnavailableError();
+  const stage = vi.fn(async () => {
+    throw failure;
+  });
+  const owner = shareAudioTranscription(generation, "voice", stage);
+  const waiter = shareAudioTranscription(generation, "voice", stage);
+  await Promise.all([expect(owner).rejects.toBe(failure), expect(waiter).rejects.toBe(failure)]);
+  expect(stage).toHaveBeenCalledTimes(1);
 });
 
 it.each(["error", "empty"] as const)(

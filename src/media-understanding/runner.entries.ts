@@ -48,6 +48,7 @@ import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
 import {
+  AudioSharingUnavailableError,
   audioTranscriptionFingerprint,
   shareAudioTranscription,
 } from "./audio-transcription-cache.js";
@@ -518,7 +519,11 @@ async function runUnsharedCliEntry(
     let mediaPath = attachmentPath;
     if (pinnedAudio) {
       mediaPath = path.join(outputDir, "audio" + path.extname(attachmentPath));
-      await fs.writeFile(mediaPath, pinnedAudio.bytes, { flag: "wx", mode: 0o600 });
+      try {
+        await fs.writeFile(mediaPath, pinnedAudio.bytes, { flag: "wx", mode: 0o600 });
+      } catch (cause) {
+        throw new AudioSharingUnavailableError("Could not stage shared audio", { cause });
+      }
     }
     if (
       capability === "audio" &&
@@ -705,8 +710,16 @@ export async function runCliEntry(
     },
     media.buffer,
   );
-  const transcript = await shareAudioTranscription(generation, key, () =>
-    runUnsharedCliEntry(params, { executable, bytes: media.buffer, env, cwd }),
-  );
-  return transcript ? { ...transcript, attachmentIndex: params.attachment.index } : null;
+  try {
+    const transcript = await shareAudioTranscription(generation, key, () =>
+      runUnsharedCliEntry(params, { executable, bytes: media.buffer, env, cwd }),
+    );
+    return transcript ? { ...transcript, attachmentIndex: params.attachment.index } : null;
+  } catch (error) {
+    if (!(error instanceof AudioSharingUnavailableError)) {
+      throw error;
+    }
+    // Only this caller can use its original attachment; its bytes are not pinned for reuse.
+    return runUnsharedCliEntry(params);
+  }
 }

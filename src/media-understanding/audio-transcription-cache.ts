@@ -10,6 +10,9 @@ type Transcript = Readonly<Omit<MediaUnderstandingOutput, "attachmentIndex">>;
 type Entry = { result: Promise<Transcript | null>; expiresAt: number };
 const generations = new WeakMap<object, Map<string, Entry>>();
 
+/** The input could not be pinned. All callers must run outside the shared computation. */
+export class AudioSharingUnavailableError extends Error {}
+
 /** Digest prepared equivalence facts without retaining their credential-bearing source. */
 export function audioTranscriptionFingerprint(facts: unknown, audio: Uint8Array): string {
   return createHash("sha256")
@@ -43,7 +46,12 @@ export async function shareAudioTranscription(
   }
   const existing = transcripts.get(key);
   if (existing) {
-    const shared = await existing.result.catch(() => null);
+    const shared = await existing.result.catch((error: unknown) => {
+      if (error instanceof AudioSharingUnavailableError) {
+        throw error;
+      }
+      return null;
+    });
     if (shared) {
       return shared;
     }

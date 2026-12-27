@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { writeWhisperFixture } from "../../test/helpers/whisper-cli.test-support.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import {
@@ -12,7 +12,11 @@ import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
-import { formatLocalAudioSelection, inspectLocalAudioSelection } from "./local-audio.js";
+import {
+  formatLocalAudioSelection,
+  inspectLocalAudioSelection,
+  recordLocalAudioBackendObservation,
+} from "./local-audio.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
 
 const transcript = "Alice and Bob, please respond.";
@@ -166,6 +170,41 @@ accountsTest("isolates authored CLIs", async ({ invoke, calls, cfg, command, mod
   expect(await calls()).toBe(2);
 });
 
+accountsTest(
+  "uses each account's own WAV when shared staging runs out of space",
+  async ({ command, invoke, calls }) => {
+    const dir = path.dirname(command);
+    await writeWhisperFixture(dir, path.join(dir, "calls.txt"), "@Alice @Bob", {
+      includeInputName: true,
+    });
+    const partials: string[] = [];
+    const write = fs.writeFile.bind(fs);
+    const staging = vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
+      if (typeof file !== "string" || path.basename(file) !== "audio.wav") {
+        return write(file, data, options);
+      }
+      partials.push(file);
+      await write(file, "partial", options);
+      throw Object.assign(new Error("Scratch full"), { code: "ENOSPC" });
+    });
+    try {
+      expect(await Promise.all([invoke(0), invoke(1)])).toEqual([
+        "@Alice @Bob alice.wav",
+        "@Alice @Bob bob.wav",
+      ]);
+    } finally {
+      staging.mockRestore();
+    }
+    expect(partials.length).toBeGreaterThan(0);
+    for (const file of partials) {
+      await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await invoke(0)).toBe("@Alice @Bob audio.wav");
+    expect(await invoke(1)).toBe("@Alice @Bob audio.wav");
+    expect(await calls()).toBe(3);
+  },
+);
+
 accountsTest("retries failed transcriptions", async ({ invoke, calls, failPath }) => {
   await fs.writeFile(failPath, "fail");
   expect(await invoke(0)).toBeUndefined();
@@ -211,6 +250,13 @@ for (const form of ["absolute", "relative"]) {
             "whisper-cli",
             "sherpa-onnx-offline",
           ]);
+          // Replace the shared observation so only the independent launch can promote Whisper.
+          recordLocalAudioBackendObservation({
+            command: selection.selected!.entry!.command!,
+            args: [],
+            output: "no GPU found",
+          });
+          expect((await inspectLocalAudioSelection()).selected?.id).toBe("sherpa-onnx-offline");
           expect(await invoke(1, { ChatType: "direct" })).toBe(transcript);
           expect(await calls()).toBe(2);
           expect((await inspectLocalAudioSelection()).selected?.observedBackend).toBe("cuda");

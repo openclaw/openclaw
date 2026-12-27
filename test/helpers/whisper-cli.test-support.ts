@@ -5,7 +5,11 @@ export async function writeWhisperFixture(
   dir: string,
   calls: string,
   text: string,
-  { failOnce, stderr }: { failOnce?: string; stderr?: string } = {},
+  {
+    failOnce,
+    stderr,
+    includeInputName,
+  }: { failOnce?: string; stderr?: string; includeInputName?: boolean } = {},
 ) {
   const command = path.join(dir, "whisper-cli");
   const program = path.join(dir, "fixture-cli.cjs");
@@ -19,7 +23,8 @@ fs.appendFileSync(${JSON.stringify(calls)}, "transcribed\\n");
 if (fail && fs.existsSync(fail)) { fs.unlinkSync(fail); process.exit(1); }
 if (fs.readFileSync(args.at(-1)).length < 100) process.exit(2);
 process.stderr.write(${JSON.stringify(stderr ?? "")});
-fs.writeFileSync(args[args.indexOf("-of") + 1] + ".txt", ${JSON.stringify(text)});
+const suffix = ${Boolean(includeInputName)} ? " " + require("node:path").basename(args.at(-1)) : "";
+fs.writeFileSync(args[args.indexOf("-of") + 1] + ".txt", ${JSON.stringify(text)} + suffix);
 `,
   );
   // Model interpreters that resolve their entry point lexically before opening it.
