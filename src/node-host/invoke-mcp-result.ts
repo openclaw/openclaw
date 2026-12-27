@@ -11,7 +11,6 @@ const MCP_PAYLOAD_TRUNCATION_MARKER = "[truncated: MCP result exceeded 20 MB]";
 
 type McpInvokeContentBlock = Record<string, unknown>;
 
-/** Bounds MCP result content before it crosses node.invoke. */
 export function boundMcpToolResultPayload(result: {
   content: readonly unknown[];
   structuredContent?: Record<string, unknown>;

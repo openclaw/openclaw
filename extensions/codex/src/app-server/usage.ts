@@ -5,7 +5,6 @@ import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./co
 import { buildCodexAppServerUsageSnapshot } from "./rate-limits.js";
 import { readCodexAppServerUsage } from "./request.js";
 
-/** Handles the synthetic usage credential for a Codex-backed OpenAI route. */
 export async function fetchCodexAppServerUsageSnapshot(
   ctx: ProviderFetchUsageSnapshotContext,
   options: {

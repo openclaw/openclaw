@@ -1,4 +1,3 @@
-// Shared process-wide cap for browser and Gateway-relay GPT-Live sessions.
 const OPENAI_QUICKSILVER_MAX_SESSIONS = 8;
 const REALTIME_MAX_SESSIONS_PER_OWNER = 2;
 const reservations = new Map<unknown, { expiresAtMs?: number; ownerConnId?: string }>();

@@ -11,7 +11,7 @@ import {
 } from "./session-management.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
-const key = "agent:main:dashboard:619dfdde-5f1b-4f7f-be9c-68ab72f812f8";
+const key = "agent:main:dashboard:1a2b3c4d-1111-4222-8333-444455556666";
 const title = "Sharing readiness review";
 const owner = { type: "human", id: "owner", label: "Owner" };
 

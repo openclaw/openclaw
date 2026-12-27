@@ -53,7 +53,6 @@ export function resolveRegisteredChannelPluginLookup(
       setLookupEntry(byKey, normalizeOptionalLowercaseString(alias), entry);
     }
   }
-  // Canonical ids override aliases regardless of registration order.
   for (const [id, entry] of byId) {
     byKey.set(id, entry);
   }

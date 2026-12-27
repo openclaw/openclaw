@@ -63,7 +63,6 @@ suite.define(() => {
     await warmLink.locator("a").first().hover();
     await expect.poll(() => historyRequestCount(WARM_SESSION_KEY)).toBe(1);
     expect(await getInitialHistoryRequests(gateway)).toHaveLength(1);
-    // Non-retryable rejection leaves only the prefetch cooldown responsible for retry.
     await gateway.rejectDeferred("chat.history", { code: "UNAVAILABLE", message: "warm later" });
 
     await gateway.deferNext("chat.history", { sessionKey: MAIN_SESSION_KEY });
@@ -79,7 +78,6 @@ suite.define(() => {
       messageSeq: 5,
     });
     await expect.poll(() => historyRequestCount(MAIN_SESSION_KEY)).toBe(1);
-    // Hold the replacement foreground read after its 30-second deadline too.
     await gateway.deferNext("chat.history", { sessionKey: MAIN_SESSION_KEY });
 
     await pauseVirtualClock(page);

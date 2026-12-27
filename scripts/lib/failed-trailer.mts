@@ -1,5 +1,3 @@
-// Keeps wrapper failures visible even when preceding diagnostics are truncated,
-// and marks every terminal exit so a truncated log cannot be read as a clean run.
 export function writeFailedTrailer(
   tool: string,
   exitCode: number | string | null | undefined,

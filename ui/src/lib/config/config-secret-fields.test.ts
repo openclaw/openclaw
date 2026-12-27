@@ -89,7 +89,6 @@ describe("configSecretFields", () => {
     }
     expect(fields.read(path)).toBeUndefined();
     expect(changed).toHaveBeenCalled();
-    // The edit is dropped, and the person is told which field lost it.
     expect(vi.mocked(showToast)).toHaveBeenCalledWith(
       expect.objectContaining({ message: "configForm.secretDroppedOnConnectionChange" }),
     );
@@ -104,7 +103,6 @@ describe("configSecretFields", () => {
       hash: "h1",
       config: { hooks: { rules } },
     } as never;
-    // Row a was removed in the draft, so the field typed on row 0 belongs to b.
     context.runtimeConfig.state.configForm = { hooks: { rules: [rules[1]] } } as never;
     fields.hold(rulePath, "abc", "Token");
     await expect(fields.save(rulePath, "abc")).resolves.toEqual({
@@ -199,7 +197,6 @@ describe("configSecretFields", () => {
     ])("checks again on Save, before the patch goes out, for %s", async (_name, saved) => {
       const { context, fields, request } = fixture();
       fields.hold(path, "abc", "Token");
-      // The change lands without a notification yet, so only Save's own check can see it.
       context.runtimeConfig.state.configSnapshot = savedAs(saved) as never;
       await expect(fields.save(path, "abc")).resolves.toEqual({ ok: false, error: "" });
       expect(request).not.toHaveBeenCalled();

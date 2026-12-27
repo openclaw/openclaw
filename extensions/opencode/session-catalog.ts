@@ -59,8 +59,6 @@ type OpenCodeQueryCacheOptions = {
   forceRefresh?: boolean;
 };
 
-// Queries depend on the CLI environment and SQL, not the OpenClaw config object.
-// Retain results across sidebar polls; expiry and explicit refresh control freshness.
 const openCodeQueryCache = createStaleWhileRevalidateCache<unknown>({
   ttlMs: OPENCODE_QUERY_CACHE_TTL_MS,
   maxEntries: OPENCODE_QUERY_CACHE_MAX_ENTRIES,
@@ -152,8 +150,6 @@ async function executeOpenCode(
     }
   }
   if (configDirectory) {
-    // v2 removed --pure. A private server and empty config root avoid executing
-    // user plugins; project configuration must also be disabled when exporting.
     env.OPENCODE_CONFIG_DIR = configDirectory;
     env.OPENCODE_CONFIG_PROJECT_DISABLE = "1";
   }
@@ -239,7 +235,6 @@ async function queryOpenCodeSessions(query: string, count: number): Promise<unkn
         }
       }
     }
-    // The API applies its limit before archived rows are removed.
     if (parsed.data.length < limit || sessions.length >= count) {
       break;
     }

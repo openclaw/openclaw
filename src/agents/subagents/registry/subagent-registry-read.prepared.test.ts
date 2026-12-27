@@ -15,7 +15,9 @@ import {
   mutateSubagentRuns,
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-persistence.js";
+import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import * as reads from "./subagent-registry-read-cache.js";
 import type { SubagentRunReadScope } from "./subagent-registry-read-snapshot.js";
 import {
   loadSubagentRegistryFromSqlite,
@@ -136,6 +138,26 @@ describe("prepared subagent publication ownership", () => {
     expect(hydrate).toHaveBeenCalledTimes(1);
   });
 
+  it("returns the remaining child result when cleanup removes a run during hydration", async () => {
+    const older = run("older");
+    const latest = run("latest", 200);
+    latest.execution = { status: "terminal", endedAt: 300 };
+    latest.cleanupCompletedAt = 301;
+    persistRegistryFixture(runMap(older, latest));
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    const read = reads.readFullSubagentRuns;
+    vi.spyOn(reads, "readFullSubagentRuns").mockImplementationOnce(async (...args) => {
+      await mutateSubagentRuns(
+        [latest.runId],
+        () => ({ value: undefined, postimages: new Map([[latest.runId, null]]) }),
+        { deleteOnly: true },
+      );
+      return read(...args);
+    });
+
+    expect((await readLatest())?.runId).toBe(older.runId);
+  });
+
   it.each(["run", "session"] as const)(
     "reuses the selected %s projection from 5,000 retained records",
     async (kind) => {
@@ -166,6 +188,16 @@ describe("prepared subagent publication ownership", () => {
           readScope,
         );
       const warmed = await read();
+      const unrelated = subagentRuns.get("run-299")!;
+      const readUnrelatedChildKey = vi.fn(() => unrelated.childSessionKey);
+      subagentRuns.set(unrelated.runId, {
+        ...unrelated,
+        get childSessionKey() {
+          return readUnrelatedChildKey();
+        },
+      });
+      readUnrelatedChildKey.mockClear();
+      publishSubagentRunChanges();
       const projected = vi.spyOn(delivery, "projectSubagentRunForSessionList");
       const scan = vi.spyOn(subagentRuns, Symbol.iterator).mockImplementation(() => {
         throw new Error("A keyed read must not scan the live registry");
@@ -176,6 +208,7 @@ describe("prepared subagent publication ownership", () => {
       expect([...result.snapshot.keys()]).toEqual(["run-0"]);
       expect(result.snapshot.get("run-0")).toBe(warmed.snapshot.get("run-0"));
       expect(projected).not.toHaveBeenCalled();
+      expect(readUnrelatedChildKey).not.toHaveBeenCalled();
       const current = subagentRuns.get("run-0")!;
       subagentRuns.set(current.runId, {
         ...current,

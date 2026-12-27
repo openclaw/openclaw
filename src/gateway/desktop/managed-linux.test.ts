@@ -81,7 +81,6 @@ function audioResult(
   return { ready: Promise.resolve({ ...result, stop }), stop };
 }
 const noAudio: typeof createManagedLinuxAudio = (params) => {
-  // Factories may consult admission before the asynchronous desktop pair exists.
   params.assertCurrent();
   return audioResult({ unavailableReason: "parec is not installed" });
 };
@@ -357,7 +356,6 @@ describe("managed Linux desktop", () => {
     await expect(original.start(signal())).rejects.toThrow();
     await expect(lastSource.start(signal())).rejects.toThrow();
     expect((await desktop.acquire()).resolveAudio!()).toBeUndefined();
-    // All three *desktop* retries remain, across VNC, D-Bus and XFCE exits.
     for (const [index, nextCount] of [
       [0, 12],
       [10, 16],
@@ -410,7 +408,6 @@ describe("managed Linux desktop", () => {
     await releaseDesktopObserverToken(first.wsPath, requester);
     fake.exit(0);
     await entered.promise;
-    // VNC is already serving; the private route and XFCE pair are still starting.
     expect(desktop.status().state).toBe("starting");
     await expect(service.observe({ control: true, requester })).rejects.toThrow(
       "is restarting; retry when it is ready",
@@ -487,6 +484,7 @@ describe("managed Linux desktop", () => {
 
   it("starts lazily with the exact TigerVNC recipe and a private ephemeral password", async () => {
     vi.stubEnv("WAYLAND_DISPLAY", "wayland-0");
+    vi.stubEnv("XAUTHORITY", "/operator/.Xauthority");
     vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/unrelated/bus");
     for (const [key, value] of Object.entries(inheritedAudio)) {
       vi.stubEnv(key, value);
@@ -514,17 +512,38 @@ describe("managed Linux desktop", () => {
     if (!passwordFile) {
       throw new Error("expected password file argument");
     }
+    const xauthorityFile = path.join(path.dirname(passwordFile), "Xauthority");
     expect(
-      vncInput.argv.map((value) => (value === passwordFile ? "<password-file>" : value)),
+      vncInput.argv.map((value) =>
+        value === passwordFile
+          ? "<password-file>"
+          : value === xauthorityFile
+            ? "<xauthority-file>"
+            : value,
+      ),
     ).toEqual(
       (
         "Xtigervnc :99 -geometry 1920x1080 -depth 24 -localhost yes -rfbport 45999 " +
         "-SecurityTypes VncAuth -PasswordFile <password-file> " +
-        "-AlwaysShared -AcceptSetDesktopSize -nolisten tcp -ac"
+        "-AlwaysShared -AcceptSetDesktopSize -nolisten tcp -auth <xauthority-file>"
       ).split(" "),
     );
+    const xauthority = await fs.readFile(xauthorityFile);
+    const cookieHeader = Buffer.concat([
+      Buffer.from([0xff, 0xff, 0, 0, 0, 2]),
+      Buffer.from("99"),
+      Buffer.from([0, 18]),
+      Buffer.from("MIT-MAGIC-COOKIE-1"),
+      Buffer.from([0, 16]),
+    ]);
+    expect(xauthority.subarray(0, cookieHeader.length)).toEqual(cookieHeader);
+    expect(xauthority).toHaveLength(cookieHeader.length + 16);
+    expect((await fs.stat(xauthorityFile)).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.dirname(xauthorityFile))).mode & 0o777).toBe(0o700);
     expect(sessionInput.argv).toEqual(["startxfce4"]);
     expect(sessionInput.env?.DISPLAY).toBe(":99");
+    expect(busInput.env?.XAUTHORITY).toBe(xauthorityFile);
+    expect(sessionInput.env?.XAUTHORITY).toBe(xauthorityFile);
     expect(busInput.env).toMatchObject(inheritedAudio);
     expect(sessionInput.env).toMatchObject(inheritedAudio);
     const busAddress = `unix:path=${path.join(path.dirname(passwordFile), "bus")}`;
@@ -536,6 +555,7 @@ describe("managed Linux desktop", () => {
     expect(computer.env).toEqual(sessionInput.env);
     expect(computer.env).toMatchObject({
       DBUS_SESSION_BUS_ADDRESS: busAddress,
+      XAUTHORITY: xauthorityFile,
       XDG_SESSION_TYPE: "x11",
       ...inheritedAudio,
     });

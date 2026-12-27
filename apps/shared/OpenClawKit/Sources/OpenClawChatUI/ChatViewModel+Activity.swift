@@ -15,6 +15,18 @@ extension OpenClawChatViewModel {
         return nil
     }
 
+    /// Drop the old account’s summary and reader data together, including reads that have not returned yet.
+    public func resetSessionPullRequests(resubscribe: Bool = false) {
+        self.pullRequestWatch.task?.cancel()
+        self.pullRequestWatch.task = nil
+        self.pullRequestWatch.key = nil
+        self.sessionPullRequests = nil
+        #if os(iOS)
+        self.pullRequestWatch.reader.invalidate()
+        #endif
+        if resubscribe, !self.isTransportDetached { self.watchSessionPullRequests() }
+    }
+
     /// Watches the current chat's PRs. One watch per key per connection; the transport says when it has no feed.
     func watchSessionPullRequests() {
         let key = self.sessionKey
@@ -71,11 +83,15 @@ extension OpenClawChatViewModel {
         if let row, let update = ChatSessionSidebarModel.applying(
             sessionChange: change, to: [row], activeAgentId: self.currentSessionSnapshot().deliveryAgentID)?.first
         {
-            self.activityChildren.observe(page: [update], parentKey: self.activityParentKey, advertised: [key])
+            self.activityChildren.observe(
+                page: [update],
+                parentKey: self.activityParentKey,
+                advertised: [key],
+                source: .event(starting: change.phase == "start" ? change.runId : nil))
         }
         // A status receipt can omit the registry state; the parent-scoped read also sees off-window children.
         if change.reason == "subagent-status" || change.reason == "patch" || change.phase == "end" ||
-            change.phase == "error" || (row == nil && change.phase != "message")
+            change.phase == "error" || change.phase == "start" || (row == nil && change.phase != "message")
         {
             self.activityChildren.revision += 1
         }
@@ -103,7 +119,20 @@ extension OpenClawChatViewModel {
         let result = try? await self.transport.listChildSessions(parentKey: request.parentKey)
         guard !Task.isCancelled, self.isCurrentSession(request.session), request == self.activityChildrenRequest
         else { return }
+        self.activityChildren.completedRequest = result?.isComplete == true ? request : nil
         if let result { self.activityChildren.receive(result) } else { self.activityChildren.load = .failed }
+    }
+
+    func progressPlan(_ card: ProgressCard) -> ChatActivityPlan {
+        let session = self.currentSessionEntry()
+        return ChatActivityPlan(
+            steps: card.steps ?? [],
+            note: card.markdown,
+            runActive: self.hasBlockingRunActivity,
+            helperActive: !self.activeSwarmGroups.isEmpty ||
+                !ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true).isEmpty,
+            sessionStatus: session?.status,
+            refreshPending: self.progressCardRefreshPending)
     }
 
     /// What the activity row above the composer reads. The approval card's presence comes from the view.
@@ -112,18 +141,16 @@ extension OpenClawChatViewModel {
         let card = showsProgress ? self.progressCard : nil
         return ChatActivityInput(
             approvalPending: approvalPending,
-            children: self.activityChildren.roster,
+            children: ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true),
             goal: session?.goal,
             goalOperationLabel: session?.goal.flatMap { self.goalOperationLabel(for: $0) },
-            plan: card.map { card in
-                ChatActivityPlan(
-                    steps: card.steps ?? [],
-                    note: card.markdown,
-                    runActive: self.hasBlockingRunActivity,
-                    sessionStatus: session?.status,
-                    refreshPending: self.progressCardRefreshPending)
-            },
-            pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil)
+            plan: card.map(self.progressPlan),
+            pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil,
+            suggestions: self.sessionParticipation.suggestions.target == self.currentSessionTarget ? self
+                .sessionParticipation.suggestions
+                .pending : [],
+            canResolveSuggestions: self.sessionParticipation.suggestions.canResolve,
+            viewerID: self.sessionPresence.viewerProfileID)
     }
 }
 
@@ -133,7 +160,11 @@ struct ChatGoalActivity {
 }
 
 /// The session key this connection watches for PRs (nil until the transport confirms a watch), and the request.
+@MainActor
 struct ChatPullRequestWatch {
+    #if os(iOS)
+    let reader = ChatPRReader()
+    #endif
     var key: String?
     var task: Task<Void, Never>?
 }

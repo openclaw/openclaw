@@ -1,5 +1,3 @@
-// Subagent list tests cover active/recent formatting, usage summaries, and
-// stale-run filtering for the user-visible subagent status command.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +11,7 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { buildSubagentListForTests as buildSubagentList } from "./subagent-list.test-support.js";
 import {
@@ -406,6 +405,37 @@ describe("buildSubagentList", () => {
     expect(list.active[0]?.taskName).toBe("review_subagents");
     expect(list.active[0]?.line).toContain("review_subagents: Review worker");
   });
+
+  it.each(["running", "awaiting delivery", "settled"] as const)(
+    "does not list a self-parented plugin run as its own child: %s",
+    async (state) => {
+      const sessionKey = "agent:main:main";
+      const now = Date.now();
+      const running = state === "running";
+      const run = createSubagentRunRecord({
+        runId: "self-parented",
+        childSessionKey: sessionKey,
+        requesterSessionKey: sessionKey,
+        expectsCompletionMessage: state === "awaiting delivery",
+        execution: {
+          status: running ? "running" : "terminal",
+          startedByPluginId: "fixture",
+          startedAt: now - 1000,
+          endedAt: running ? undefined : now,
+        },
+      });
+      const list = await buildSubagentList({
+        cfg: {},
+        runs: [run],
+        recentMinutes: 30,
+        readSnapshot: new Map([[run.runId, run]]),
+      });
+      expect(running ? list.recent : list.active).toEqual([]);
+      const rows = running ? list.active : list.recent;
+      expect(rows).toMatchObject([{ status: running ? "running" : "done", pendingDescendants: 0 }]);
+      expect(rows[0]?.childSessions).toBeUndefined();
+    },
+  );
 
   it("shows finished ancestors as done once child delivery is settled", async () => {
     const now = Date.now();

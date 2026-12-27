@@ -40,7 +40,6 @@ export function exercise(backend: Pick<ReturnType<typeof createSqliteWorkerBacke
     type: K,
     input: TeamReportsOperations[K]["input"],
   ) {
-    // The worker dispatcher keeps the command's input and output union at its boundary.
     const result = backend.execute({ type, input } as Parameters<typeof backend.execute>[0]);
     results.push({ type, result: result === undefined ? null : result });
     return result;

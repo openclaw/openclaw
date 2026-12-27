@@ -169,8 +169,6 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
       session.waiters.wake();
     }
     session.outputOwner.release();
-    // Process and stream errors can arrive together during teardown. Close once
-    // so every caller shares one bounded process-termination promise.
     if (session.stopPromise) {
       return session.stopPromise;
     }
@@ -191,8 +189,6 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
         deleteSession(session);
         return;
       }
-      // A terminal pull normally deletes the session first. This deadline
-      // releases bounded retention when no consumer returns to drain it.
       armTerminalEviction(session);
     });
     return session.stopPromise;
@@ -246,7 +242,6 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
         spawn(input.command, input.args, { stdio: ["ignore", "pipe", "pipe"] }),
       );
     } catch (error) {
-      // Output spawn errors can arrive after input construction has already failed.
       outputProcess.on("error", () => {});
       void terminateMeetingBridgeProcess(outputProcess, {
         graceMs: NODE_BRIDGE_TERMINATION_GRACE_MS,
@@ -262,8 +257,6 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
       const audio = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       session.lastInputAt = new Date().toISOString();
       session.lastInputBytes += audio.byteLength;
-      // Keep the existing normal 200-chunk window while bounding custom capture
-      // commands whose stdout chunks are much larger than the default 4 KiB.
       const retainedAudio = copyOwnedBuffer(
         audio.subarray(Math.max(0, audio.byteLength - NODE_BRIDGE_MAX_QUEUED_INPUT_BYTES)),
       );
@@ -315,8 +308,6 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
     if (closed) {
       deleteSession(session);
     } else if (chunk && session.closed && session.terminalEvictionTimer) {
-      // Terminal audio can span many node RPCs. Retain only while the consumer
-      // keeps making progress, then evict after one full idle window.
       armTerminalEviction(session);
     }
     return {

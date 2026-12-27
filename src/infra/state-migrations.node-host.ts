@@ -1,4 +1,3 @@
-// Doctor-only import for the retired node-host JSON config.
 import path from "node:path";
 import { root } from "@openclaw/fs-safe";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -38,7 +37,6 @@ type CanonicalNodeHostState = {
   updatedAtMs: number;
 };
 
-/** Detect retired node-host state only when an explicit Doctor flow opts in. */
 export function detectLegacyNodeHostConfig(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -98,7 +96,6 @@ function parseLegacyGateway(value: unknown): NodeHostGatewayConfig | undefined {
       value.tlsFingerprint,
       "legacy node-host gateway tlsFingerprint",
     ),
-    // The retired runner persisted an empty string when operators cleared this option.
     contextPath: optionalLegacyContextPath(value.contextPath),
   };
   return Object.values(gateway).some((entry) => entry !== undefined) ? gateway : undefined;
@@ -282,7 +279,6 @@ function migrateIntoDatabase(params: { env: NodeJS.ProcessEnv; legacy: Canonical
   return { imported, preservedCanonical };
 }
 
-/** Import retired node-host state while excluding active Gateway/state maintenance owners. */
 export async function migrateLegacyNodeHostConfig(params: {
   detected: LegacyStateDetection["nodeHost"];
   stateDir: string;

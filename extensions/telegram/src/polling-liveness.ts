@@ -70,13 +70,10 @@ export class TelegramPollingLivenessTracker {
     const monotonicNow = this.#monotonicNow();
     const checkGap = monotonicNow - this.#lastStallCheckMonotonicAt;
     this.#lastStallCheckMonotonicAt = monotonicNow;
-    // The watchdog cannot distinguish a stalled poll from delayed callbacks after
-    // missing two full detection windows. Rebase once, then observe normally.
     if (checkGap > params.thresholdMs * 2) {
       this.#lastGetUpdatesActivityMonotonicAt = monotonicNow;
       return null;
     }
-    // Flood waits excuse an idle worker, never a newly stuck in-flight poll.
     if (
       this.#inFlightGetUpdates === 0 &&
       this.#retryAfterUntilMonotonicAt !== null &&

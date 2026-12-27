@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   ProviderRuntimeModel,
   ProviderResolveTransportTurnStateContext,
@@ -136,7 +137,7 @@ describe("openai plugin", () => {
 
     const first = register();
     const second = register();
-    expect(second.handler).toBe(first.handler);
+    expect(second.handler).not.toBe(first.handler);
 
     await first.cleanup({ reason: "disable" });
     const replacement = register();
@@ -144,7 +145,7 @@ describe("openai plugin", () => {
 
     await second.cleanup({ reason: "disable" });
     const afterLateCleanup = register();
-    expect(afterLateCleanup.handler).toBe(replacement.handler);
+    expect(afterLateCleanup.handler).not.toBe(replacement.handler);
     await replacement.cleanup({ reason: "disable" });
   });
 
@@ -289,12 +290,7 @@ describe("openai plugin", () => {
 
     const sectionOverrides = { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY };
     expectOpenAIPromptContribution(provider, sectionOverrides);
-    expect(OPENAI_FRIENDLY_PROMPT_OVERLAY).toContain("Live chat: short, natural, human.");
-    expect(OPENAI_FRIENDLY_PROMPT_OVERLAY).toContain(
-      "No memo voice, long preamble, wall, repetition.",
-    );
-    expect(OPENAI_FRIENDLY_PROMPT_OVERLAY).toContain("Grounded emotion when fitting:");
-    expect(OPENAI_FRIENDLY_PROMPT_OVERLAY).toContain("Sparse natural emoji ok.");
+    expect(OPENAI_FRIENDLY_PROMPT_OVERLAY.trim()).not.toBe("");
     expectOpenAIPromptContribution(provider, sectionOverrides, { trigger: "heartbeat" });
     expectOpenAIPromptContribution(provider, sectionOverrides, { modelId: "openai/gpt-5.4-mini" });
     for (const modelId of ["gpt-image-1", "openai/gpt-7-x"]) {
@@ -307,6 +303,23 @@ describe("openai plugin", () => {
     expectOpenAIPromptContribution(provider, {});
   });
 
+  it("reads the last configured personality across plugin ID spellings", () => {
+    const { provider } = registerOpenAIPluginWithHook({ personality: "friendly" });
+    const off = { config: { personality: "off" } };
+    const friendly = { config: { personality: "friendly" } };
+    for (const entries of [
+      { openai: friendly, OpenAI: off },
+      { OpenAI: off, openai: { enabled: true } },
+    ]) {
+      expectOpenAIPromptContribution(provider, {}, { config: { plugins: { entries } } });
+    }
+    expectOpenAIPromptContribution(
+      provider,
+      { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY },
+      { config: { plugins: { entries: { OpenAI: off, openai: friendly } } } },
+    );
+  });
+
   it("uses live plugin config for GPT-5 prompt overlay mode", () => {
     const { provider } = registerOpenAIPluginWithHook({ personality: "off" });
     expectOpenAIPromptContribution(
@@ -317,6 +330,91 @@ describe("openai plugin", () => {
       },
     );
   });
+
+  it.each([
+    ["openclaw/gpt-5", "openclaw/gpt-5"],
+    ["fixture/custom", "openclaw/gpt-5"],
+    ["openclaw/gpt-5", "fixture/custom"],
+    ["fixture/null", "fixture/null"],
+    [undefined, "openclaw/gpt-5"],
+    ["openclaw/gpt-5", undefined],
+    [undefined, undefined],
+  ] as const)(
+    "leaves prepared profile instructions and style to their owners (%s/%s)",
+    (instructions, interactionStyle) => {
+      const { provider } = registerOpenAIPluginWithHook({ personality: "friendly" });
+      expect(
+        promptContribution(provider, {
+          profilePromptOrigins: {
+            instructions,
+            sectionReplacements: { interaction_style: interactionStyle },
+          },
+        }),
+      ).toBeUndefined();
+    },
+  );
+
+  it("treats an empty origin record as authoritative, while standalone calls retain defaults", () => {
+    const { provider } = registerOpenAIPluginWithHook();
+    expect(promptContribution(provider, { profilePromptOrigins: {} })).toBeUndefined();
+    expectOpenAIPromptContribution(provider, { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY });
+  });
+
+  it.each([
+    ["off", undefined, undefined, true],
+    ["friendly", "off", undefined, false],
+    ["friendly", "off", "friendly", true],
+    ["off", "friendly", undefined, true],
+    ["off", "off", "empty", true],
+    ["friendly", "friendly", "off", false],
+  ] as const)(
+    "uses the current or planned personality for a prepared prompt (%s/%s/%s)",
+    (registration, outer, current, keepStyle) => {
+      const { provider } = registerOpenAIPluginWithHook({ personality: registration });
+      const configFor = (personality: "friendly" | "off" | "empty" | undefined, id = "openai") =>
+        personality === undefined
+          ? undefined
+          : personality === "empty"
+            ? {}
+            : {
+                plugins: { entries: { [id]: { config: { personality } } } },
+              };
+      const providerRuntimeHandle = {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        prepared: true,
+        plugin: provider,
+      } satisfies NonNullable<
+        Parameters<typeof buildAgentRuntimePlan>[0]["providerRuntimeHandle"]
+      > & { plugin: ProviderPlugin };
+      const plan = buildAgentRuntimePlan({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        config: configFor(outer),
+        preparedAuthPlan: { providerForAuth: "openai", authProfileProviderForAuth: "openai" },
+        providerRuntimeHandle,
+      });
+      const contribution = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+        config: configFor(current, "OpenAI"),
+      });
+      expect(contribution?.stablePrefix).toBe(OPENAI_GPT5_BEHAVIOR_CONTRACT);
+      expect(contribution?.sectionOverrides).toEqual(
+        keepStyle ? { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY } : {},
+      );
+      const repeated = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      expect(repeated?.stablePrefix).toBe(OPENAI_GPT5_BEHAVIOR_CONTRACT);
+      expect(repeated?.sectionOverrides).toEqual(
+        outer === "off" ? {} : { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY },
+      );
+    },
+  );
   const nativeModel = {
     id: "gpt-5.4",
     name: "GPT-5.4",

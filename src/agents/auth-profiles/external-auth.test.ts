@@ -143,7 +143,6 @@ it.each([false, true])("retains external account health during a scoped=%s refre
     ...(scoped ? { externalCliProviderIds: ["openai"] } : {}),
     ...readOptions,
   });
-  // Scoped lookups publish retained health; ordinary lookups return it to the caller.
   const retained = scoped ? snapshots.getRuntimeAuthProfileStoreSnapshotCore(agentDir) : loaded;
   const { profiles, order, lastGood, usageStats } = store;
   expect(retained).toMatchObject({ profiles, order, lastGood, usageStats });

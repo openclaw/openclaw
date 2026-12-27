@@ -16,6 +16,42 @@ registerUsageEnglish();
 
 afterEach(cleanupUsagePageTest);
 
+it("restores keyboard focus to the same Usage session above phone width", async () => {
+  const { page: browser, userEvent } = await import("vitest/browser");
+  await browser.viewport(820, 1180);
+  const { result } = cacheSnapshot("fresh");
+  const sessions = ["First", "Second"].map((label) => ({
+    key: `agent:main:${label}`,
+    agentId: "main",
+    label,
+    usage: { ...result.totals, firstActivity: Date.now() },
+  }));
+  const { page } = await loadUsagePage(async (method: string, params?: { key?: string }) =>
+    method === "sessions.usage"
+      ? {
+          ...result,
+          sessions: params?.key ? sessions.filter(({ key }) => key === params.key) : sessions,
+        }
+      : { providers: [], points: [], logs: [] },
+  );
+  const row = usageButton(page, "Second", ".session-bar-selection");
+  row.focus();
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() =>
+    expect(page.querySelector(".session-detail-title")?.textContent).toBe("Second"),
+  );
+  page.querySelector<HTMLButtonElement>(".session-detail-close")!.focus();
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() => {
+    expect(page.querySelector(".session-detail-panel")).toBeNull();
+    expect(document.activeElement).toBe(row);
+  });
+  await userEvent.keyboard("{Tab}");
+  expect(document.activeElement).toBe(
+    row.closest(".session-bar-row")?.querySelector(".session-bar-copy"),
+  );
+});
+
 const inView = (element: Element | null, viewport: Element) => {
   const box = element!.getBoundingClientRect();
   const port = viewport.getBoundingClientRect();

@@ -122,7 +122,6 @@ function seed() {
       },
     });
     write(transcriptPath, `${JSON.stringify({ type: "session", id: sessionId })}\n`);
-    // The v2 sidecar is the shipped writer format used by Codex's migration fixture.
     writeJson(sidecarPath, {
       schemaVersion: 2,
       threadId,
@@ -456,7 +455,6 @@ async function serve([portFile, npmUpstream, clawhubUpstream]) {
           port: upstreamUrl.port,
           path: `${requestUrl.pathname}${requestUrl.search}`,
           method: request.method,
-          // Keep package download URLs on this proxy while the upstream serves its bytes.
           headers: request.headers,
         },
         (incoming) => {

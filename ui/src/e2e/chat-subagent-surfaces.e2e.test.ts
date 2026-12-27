@@ -133,6 +133,16 @@ suite.define(() => {
           await expect
             .poll(() => block.textContent())
             .toContain(count === 1 ? firstChildLabel : String(count));
+          const heading = block.locator(":scope > summary");
+          if ((await heading.getAttribute("aria-expanded")) === "true") {
+            await heading.click();
+          }
+          await expect.poll(() => heading.getAttribute("aria-expanded")).toBe("false");
+          await heading
+            .getByRole("img", { name: label, exact: true })
+            .getByText(`${count} Working`, { exact: true })
+            .waitFor({ state: "visible" });
+          await heading.click();
           const artifactDir = createControlUiE2eArtifactDir("subagent-surfaces-" + name);
           const frame = await takeControlUiScreenshotFrame(page, pane, [footer, block], {
             animations: "disabled",

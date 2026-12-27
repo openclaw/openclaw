@@ -21,7 +21,6 @@ type HostResources = Pick<
 type Resource = {
   name: "load" | "memory" | "disk";
   percent: number;
-  /** Which resource this is. */
   label: string;
   value: string;
   title: string;
@@ -88,7 +87,6 @@ function pressureTone(resource: Resource): "ok" | "warn" | "danger" {
       : "danger";
 }
 
-/** Resources stay on demand; only a live one under pressure earns a place on the closed row. */
 export function HostPressure(props: { stats: HostResources | null | undefined }) {
   const pressured = createMemo(() =>
     resourceValues(props.stats).filter((resource) => pressureTone(resource) !== "ok"),
@@ -127,7 +125,6 @@ export function HostStats(props: {
         <ResourceFact
           resource={resource()}
           lastKnown={lastKnown()}
-          // Stale numbers say so once, under the last of them.
           note={index() === resources().length - 1 ? lastKnown() : undefined}
         />
       )}

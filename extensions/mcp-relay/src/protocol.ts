@@ -62,7 +62,6 @@ export function codeHash(code: string): string {
 
 export function createPairingCode(): string {
   const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-  // Each independent byte contributes five unbiased bits.
   const code = Array.from(randomBytes(10), (byte) => alphabet[byte & 31]).join("");
   return `${code.slice(0, 5)}-${code.slice(5)}`;
 }

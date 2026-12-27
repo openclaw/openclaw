@@ -1,4 +1,3 @@
-// Discord tests cover rest routes plugin behavior.
 import { MAX_DATE_TIMESTAMP_MS } from "openclaw/plugin-sdk/number-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { readHeaderNumber, readResetAt } from "./rest-routes.js";
@@ -24,29 +23,15 @@ describe("Discord REST rate limit header parsing", () => {
     expect(readHeaderNumber(headers, "X-RateLimit-Reset-After")).toBeUndefined();
   });
 
-  it("rounds fractional millisecond reset-after headers up", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-28T12:00:00.000Z"));
+  const now = Date.parse("2026-05-28T12:00:00.000Z");
+  it.each([
+    { at: now, seconds: "0.0004", expected: now + 1 },
+    { at: MAX_DATE_TIMESTAMP_MS, seconds: "1", expected: undefined },
+  ])("rounds reset-after $seconds up within the Date range at $at", ({ at, seconds, expected }) => {
+    vi.useFakeTimers({ now: at });
     try {
-      const response = new Response(null, {
-        headers: { "X-RateLimit-Reset-After": "0.0004" },
-      });
-
-      expect(readResetAt(response)).toBe(Date.now() + 1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("drops reset-after headers when the expiry would exceed the Date range", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(MAX_DATE_TIMESTAMP_MS);
-    try {
-      const response = new Response(null, {
-        headers: { "X-RateLimit-Reset-After": "1" },
-      });
-
-      expect(readResetAt(response)).toBeUndefined();
+      const response = new Response(null, { headers: { "X-RateLimit-Reset-After": seconds } });
+      expect(readResetAt(response)).toBe(expected);
     } finally {
       vi.useRealTimers();
     }

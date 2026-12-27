@@ -52,20 +52,17 @@ a.chat-details-people__row:focus-visible {
   mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
 }
 
-.chat-details-people__role,
-.chat-details-people__count {
+.chat-details-people__role {
   color: var(--muted);
   font-size: calc(12px * var(--control-ui-text-scale));
   font-weight: 400;
-}
-
-.chat-details-people__role {
   max-width: 96px;
   text-align: end;
 }
 
-[data-details-group="people"][data-expanded] > .chat-details-desktop-section__heading > svg {
-  visibility: hidden;
+[data-details-group="people"] > .chat-details-desktop-section__heading > svg {
+  order: 1;
+  opacity: 1;
 }
 
 [data-details-group="people"]
@@ -78,8 +75,7 @@ a.chat-details-people__row:focus-visible {
 .chat-details-people__preview {
   display: inline-flex;
   align-items: center;
-  order: 2;
-  margin-inline-start: auto;
+  margin-inline-start: 4px;
 }
 
 .chat-details-people__preview-avatar {
@@ -108,4 +104,18 @@ a.chat-details-people__row:focus-visible {
   color: var(--text);
   font-weight: 500;
   line-height: 1;
+}
+
+.chat-details-people__messages {
+  order: 2;
+  margin-inline-start: auto;
+}
+
+.oc-popover.participant-message-preview {
+  --oc-popover-padding: 0;
+  width: 284px;
+}
+
+.participant-message-preview > div {
+  padding: 14px;
 }

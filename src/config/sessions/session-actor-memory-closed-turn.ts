@@ -8,7 +8,6 @@ import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 import type { TranscriptTurnBoundary } from "./transcript-entry-anchor.js";
 
-/** The anchors select exact committed data; no separate owner-currentness read is needed. */
 export function readSessionActorMemoryClosedTurn(
   context: SessionActorMemoryStorageContext,
   input: { boundary: TranscriptTurnBoundary; maxEvents: number; maxBytes: number },

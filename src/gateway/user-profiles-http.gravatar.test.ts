@@ -117,7 +117,6 @@ describe("Gravatar HTTP waiter lifetimes", () => {
       res.write(Buffer.alloc(600_000));
       res.write(Buffer.alloc(600_000));
     };
-    // Only the fixed upstream URL is redirected; fetch, body cancellation and socket are native.
     vi.unstubAllGlobals();
     const nativeFetch = fetch;
     fetchImpl.mockImplementation((_input, init) => nativeFetch(`${origin}/native-gravatar`, init));

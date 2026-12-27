@@ -9,11 +9,18 @@ import {
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  gatewayStartupUnavailableDetails,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   catalogHost,
   catalogProvider as provider,
@@ -195,10 +202,7 @@ describe("session catalog Gateway methods", () => {
           client: { connId: "metadata-client", connect: gatewayConnect([]) },
         } as never);
       await readMetadata();
-      expect(list).not.toHaveBeenCalled();
-      expect(createListOperation).not.toHaveBeenCalled();
-      expect(readProjection).not.toHaveBeenCalled();
-      expect(broadcastToConnIds).not.toHaveBeenCalled();
+      expectNoCalls(list, createListOperation, readProjection, broadcastToConnIds);
       expect(metadata).toHaveBeenCalledWith(true, expected);
 
       const full = await listCatalogs({}, config);
@@ -215,8 +219,7 @@ describe("session catalog Gateway methods", () => {
       metadata.mockClear();
       await readMetadata();
       expect(metadata).toHaveBeenCalledWith(true, expected);
-      expect(readProjection).not.toHaveBeenCalled();
-      expect(broadcastToConnIds).not.toHaveBeenCalled();
+      expectNoCalls(readProjection, broadcastToConnIds);
       expect(list).toHaveBeenCalledOnce();
       expect(createListOperation).toHaveBeenCalledOnce();
     },
@@ -241,6 +244,58 @@ describe("session catalog Gateway methods", () => {
     useCatalogs();
     expectInvalidRequest(await listCatalogs(params, config), "unknown session catalog: alpha");
     expect(first.list).not.toHaveBeenCalled();
+  });
+
+  it("retries a catalog missing during startup, then resolves it once the provider publishes", async () => {
+    const config = { agents: { ownership: "explicit", entries: { main: {} } } };
+    const params = {
+      catalogId: "pi",
+      hostId: "gateway:local",
+      threadId: "thread-1",
+      agentId: "main",
+    };
+    const startupContext = {
+      unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+    };
+
+    const expectStartupRefusal = (respond: unknown, method: string) =>
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: ErrorCodes.UNAVAILABLE,
+          message: expect.stringContaining("not published yet: pi"),
+          retryable: true,
+          retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+          details: { ...gatewayStartupUnavailableDetails(), method },
+        }),
+      );
+
+    useCatalogs();
+    expectStartupRefusal(
+      await call("sessions.catalog.resolve", params, config, undefined, startupContext),
+      "sessions.catalog.resolve",
+    );
+    expectStartupRefusal(
+      await call("sessions.catalog.list", { catalogId: "pi" }, config, undefined, startupContext),
+      "sessions.catalog.list",
+    );
+
+    useCatalogs(provider("pi"));
+    const published = await call(
+      "sessions.catalog.resolve",
+      params,
+      config,
+      undefined,
+      startupContext,
+    );
+    expect(published).toHaveBeenCalledWith(true, null);
+
+    useCatalogs();
+    expectInvalidRequest(
+      await call("sessions.catalog.resolve", params, config),
+      "unknown session catalog: pi",
+    );
   });
 
   it("forwards one explicit multi-agent owner through list, read, continue, and archive", async () => {
@@ -334,7 +389,6 @@ describe("session catalog Gateway methods", () => {
     const projectedSessions = [
       expect.objectContaining({
         threadId: "owned-thread",
-        // A provider-supplied source link survives the same streamed and final projection.
         originalUrl: "https://source.example/chat/main/owned",
         createdActor: {
           type: "agent",
@@ -360,14 +414,10 @@ describe("session catalog Gateway methods", () => {
       cursors: { "gateway:local": "next" },
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        message: "catalogId is required when cursors are provided",
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message: "catalogId is required when cursors are provided",
+    });
   });
 
   it("memoizes create targets until config changes", async () => {

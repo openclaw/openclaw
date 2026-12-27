@@ -1,4 +1,3 @@
-/** Accepted cancellation retains exact turn, actor, and late-runtime custody. */
 import { describe, expect, it } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";

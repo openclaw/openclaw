@@ -7,21 +7,98 @@ import { Check } from "typebox/value";
 import { AttachInput, ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attachment-contract.js";
 import { inspectEvidence } from "./evidence-files.js";
 import type { Evidence } from "./model.js";
-import { PublicationFiles } from "./publication-files.js";
+import { type FileChange, PublicationFiles } from "./publication-files.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import { describeSource, expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-/** Journal chunks before publishing files; settle only after durable publication.
- * The storage worker serializes uploads, and interrupted uploads retain their bytes. */
-export function attachChunk(
+export class AttachmentReplayMismatch extends Error {}
+
+function chunkIntent(input: AttachInput, bytes: Buffer) {
+  return {
+    metadata: JSON.stringify({
+      filename: input.filename,
+      mediaType: input.mediaType || "application/octet-stream",
+      attribution: input.attribution,
+    }),
+    hash: createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length,
+  };
+}
+
+function findUpload(db: DatabaseSync, scope: string, requestId: string) {
+  return db
+    .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
+    .get(scope, requestId);
+}
+
+function verifyOriginal(directory: string, evidence: Evidence) {
+  expandEvidence(evidence, (p) => readSourceDescriptor(directory, p));
+  inspectEvidence(directory, evidence);
+}
+
+export function resolveExcerptUpload(
   db: DatabaseSync,
   root: string,
   scope: string,
+  initialId: string,
+) {
+  let id = initialId;
+  let upload = findUpload(db, scope, id);
+  while (upload?.receipt) {
+    const nextId = publicationRequestId(id);
+    const next = findUpload(db, scope, nextId);
+    if (next) {
+      id = nextId;
+      upload = next;
+      continue;
+    }
+    const receipt: AttachOutput = JSON.parse(String(upload.receipt));
+    try {
+      verifyOriginal(path.join(root, scope), receipt.evidence!);
+      return { id, pending: false };
+    } catch {
+      return { id: nextId, pending: false };
+    }
+  }
+  return { id, pending: upload?.receipt === null };
+}
+
+function checkedChunk(
+  db: DatabaseSync,
+  scope: string,
   input: AttachInput,
-  current: () => void,
-  hook: (stage: string) => void,
-  validate: () => void,
-): AttachOutput {
+  originalMetadata: unknown,
+  intent: ReturnType<typeof chunkIntent>,
+) {
+  if (originalMetadata !== intent.metadata) {
+    throw new AttachmentReplayMismatch("Attachment request ID belongs to different metadata");
+  }
+  const prior = db
+    .prepare(
+      "SELECT hash,size,final FROM attachment_chunks WHERE scope=? AND request=? AND offset=?",
+    )
+    .get(scope, input.requestId, input.offset);
+  if (
+    prior &&
+    (prior.hash !== intent.hash ||
+      prior.size !== intent.size ||
+      prior.final !== Number(input.final))
+  ) {
+    throw new AttachmentReplayMismatch("Attachment chunk differs from its original request");
+  }
+  return prior;
+}
+
+export function verifyRetainedChunk(db: DatabaseSync, scope: string, input: AttachInput): void {
+  const upload = findUpload(db, scope, input.requestId);
+  const intent = chunkIntent(input, Buffer.from(input.data, "base64"));
+  if (!upload || !checkedChunk(db, scope, input, upload.metadata, intent)) {
+    throw new Error("Original attachment chunk is unavailable");
+  }
+}
+
+function prepareChunk(input: AttachInput) {
   if (
     !Check(AttachInput, input) ||
     [".", "..", ".git", ".knowledge-history"].includes(input.filename.toLowerCase()) ||
@@ -37,95 +114,82 @@ export function attachChunk(
   ) {
     throw new Error("Send a nonempty base64 chunk of at most 48 KiB, or a final empty chunk");
   }
-  const metadata = JSON.stringify({
-    filename: input.filename,
-    mediaType: input.mediaType || "application/octet-stream",
-    attribution: input.attribution,
-  });
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  current();
-  const row = runSqliteImmediateTransactionSync(
-    db,
-    () => {
-      validate();
-      let upload = db
-        .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
-        .get(scope, input.requestId);
-      if (!upload) {
-        if (input.offset !== 0) {
-          throw new Error("Attachment must start at byte offset 0");
-        }
-        db.prepare("INSERT INTO attachment_uploads VALUES (?,?,?,0,NULL)").run(
-          scope,
-          input.requestId,
-          metadata,
-        );
-        upload = { metadata, received: 0, receipt: null };
-      }
-      if (upload.metadata !== metadata) {
-        throw new Error("Attachment request ID belongs to different metadata");
-      }
-      const prior = db
-        .prepare("SELECT * FROM attachment_chunks WHERE scope=? AND request=? AND offset=?")
-        .get(scope, input.requestId, input.offset);
-      if (prior) {
-        if (
-          prior.hash !== hash ||
-          prior.size !== bytes.length ||
-          prior.final !== Number(input.final)
-        ) {
-          throw new Error("Attachment chunk differs from its original request");
-        }
-      } else {
-        const last = db
-          .prepare(
-            "SELECT final FROM attachment_chunks WHERE scope=? AND request=? ORDER BY offset DESC LIMIT 1",
-          )
-          .get(scope, input.requestId);
-        if (upload.receipt || last?.final || input.offset !== upload.received) {
-          throw new Error("Attachment offset does not match received bytes");
-        }
-        db.prepare("INSERT INTO attachment_chunks VALUES (?,?,?,?,?,?,?)").run(
-          scope,
-          input.requestId,
-          input.offset,
-          hash,
-          bytes.length,
-          Number(input.final),
-          bytes,
-        );
-        upload.received = input.offset + bytes.length;
-        db.prepare("UPDATE attachment_uploads SET received=? WHERE scope=? AND request=?").run(
-          upload.received!,
-          scope,
-          input.requestId,
-        );
-      }
-      return upload;
-    },
-    { operationLabel: "knowledge.attach" },
-  );
-  hook("attachment-after-chunk");
+  const intent = chunkIntent(input, bytes);
+  return { input, bytes, intent };
+}
+
+function retainChunk(
+  db: DatabaseSync,
+  scope: string,
+  { input, bytes, intent }: ReturnType<typeof prepareChunk>,
+) {
+  const { metadata, hash } = intent;
+  let upload = findUpload(db, scope, input.requestId);
+  if (!upload) {
+    if (input.offset !== 0) {
+      throw new Error("Attachment must start at byte offset 0");
+    }
+    db.prepare("INSERT INTO attachment_uploads VALUES (?,?,?,0,NULL)").run(
+      scope,
+      input.requestId,
+      metadata,
+    );
+    upload = { metadata, received: 0, receipt: null };
+  }
+  if (!checkedChunk(db, scope, input, upload.metadata, intent)) {
+    const last = db
+      .prepare(
+        "SELECT final FROM attachment_chunks WHERE scope=? AND request=? ORDER BY offset DESC LIMIT 1",
+      )
+      .get(scope, input.requestId);
+    if (upload.receipt || last?.final || input.offset !== upload.received) {
+      throw new Error("Attachment offset does not match received bytes");
+    }
+    db.prepare("INSERT INTO attachment_chunks VALUES (?,?,?,?,?,?,?)").run(
+      scope,
+      input.requestId,
+      input.offset,
+      hash,
+      bytes.length,
+      Number(input.final),
+      bytes,
+    );
+    upload.received = input.offset + bytes.length;
+    db.prepare("UPDATE attachment_uploads SET received=? WHERE scope=? AND request=?").run(
+      upload.received!,
+      scope,
+      input.requestId,
+    );
+  }
+  return upload;
+}
+
+function installChunk(
+  db: DatabaseSync,
+  files: PublicationFiles,
+  descriptors: FileChange[],
+  scope: string,
+  { input, intent }: ReturnType<typeof prepareChunk>,
+  row: ReturnType<typeof retainChunk>,
+  current: () => void,
+  hook: (stage: string) => void,
+  fileId = input.requestId,
+): AttachOutput {
+  const { metadata } = intent;
   current();
   if (row.receipt) {
     // SAFETY: the receipt column only holds AttachOutput JSON written when this upload completed.
-    const receipt = JSON.parse(String(row.receipt)) as AttachOutput;
-    expandEvidence(receipt.evidence!, (p) => readSourceDescriptor(path.join(root, scope), p));
-    inspectEvidence(path.join(root, scope), receipt.evidence!);
-    return receipt;
+    return JSON.parse(String(row.receipt)) as AttachOutput;
   }
   if (!input.final) {
     return { requestId: input.requestId, state: "uploading", receivedBytes: Number(row.received) };
   }
-  const files = new PublicationFiles(root),
-    relative = `artifacts/${input.requestId}/${input.filename}`;
+  const relative = `artifacts/${fileId}/${input.filename}`;
   const destination = files.guard(`${scope}/${relative}`, true);
-  // Recover a process death between the no-clobber install and staging unlink.
-  // Only remove our own staging name when it is demonstrably the same inode.
   for (const name of fs
     .readdirSync(path.dirname(destination))
     .filter((n) => n.startsWith(".upload-"))) {
-    const stageRelative = `${scope}/artifacts/${input.requestId}/${name}/original`;
+    const stageRelative = `${scope}/artifacts/${fileId}/${name}/original`;
     try {
       const staged = files.guard(stageRelative),
         a = fs.lstatSync(staged),
@@ -139,7 +203,6 @@ export function attachChunk(
       ) {
         fs.unlinkSync(staged);
         fs.rmdirSync(path.dirname(staged));
-        // Persist removal of the staging directory with the destination's parent.
         files.sync(path.dirname(destination));
       }
     } catch (e) {
@@ -149,15 +212,11 @@ export function attachChunk(
       }
     }
   }
-  // Random exclusive staging names are preserved on interruption; retry rebuilds
-  // from journaled chunks without trusting or overwriting a stale staging file.
   const stageDir = fs.mkdtempSync(path.join(path.dirname(destination), ".upload-"));
   const staging = path.join(stageDir, "original"),
     fd = fs.openSync(staging, "wx", 0o600);
   const digest = createHash("sha256");
   try {
-    // Finish each indexed read before touching the filesystem: a live cursor
-    // would otherwise retain a read lock throughout staging.
     const next = db.prepare(
       "SELECT offset,data FROM attachment_chunks WHERE scope=? AND request=? AND offset>? ORDER BY offset LIMIT 1",
     );
@@ -186,6 +245,7 @@ export function attachChunk(
     size: Number(row.received),
   };
   current();
+  let exists = false;
   try {
     fs.linkSync(staging, files.guard(`${scope}/${relative}`));
   } catch (e) {
@@ -193,68 +253,125 @@ export function attachChunk(
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
       throw e;
     }
+    exists = true;
   }
   hook("attachment-after-link");
-  // Only our staging names are removed. Existing destinations must hash-match.
   fs.unlinkSync(staging);
   fs.rmdirSync(stageDir);
-  files.sync(path.dirname(destination));
-  inspectEvidence(path.join(root, scope), evidence);
-  // Install the immutable descriptor before discarding recoverable upload bytes.
+  if (exists) {
+    inspectEvidence(path.join(files.root, scope), evidence);
+  }
   const source = describeSource(evidence),
     descriptorPath = `${scope}/${source.path}`;
   current();
-  files.publish(
-    {
-      path: descriptorPath,
-      before: null,
-      after: source.raw,
-      backup: `${scope}/artifacts/${input.requestId}/.descriptor-before`,
-      stage: `${scope}/artifacts/${input.requestId}/.descriptor-stage`,
-    },
-    (stage) => hook(`attachment-descriptor-${stage}`),
-  );
+  descriptors.push({
+    path: descriptorPath,
+    before: null,
+    after: source.raw,
+    backup: `${scope}/artifacts/${fileId}/.descriptor-before`,
+    stage: `${scope}/artifacts/${fileId}/.descriptor-stage`,
+  });
   evidence.source = source.id;
-  expandEvidence(evidence, (p) => readSourceDescriptor(path.join(root, scope), p));
-  hook("attachment-before-receipt");
-  const receipt: AttachOutput = {
+  return {
     requestId: input.requestId,
     state: "complete",
     receivedBytes: Number(row.received),
     evidence,
   };
-  const serialized = JSON.stringify(receipt);
+}
+
+export function attachChunks(
+  db: DatabaseSync,
+  root: string,
+  scope: string,
+  inputs: AttachInput[],
+  current: () => void,
+  hook: (stage: string) => void,
+  validate: () => void,
+  recoveryFileIds?: ReadonlyMap<string, string>,
+): AttachOutput[] {
+  const chunks = inputs.map(prepareChunk);
   current();
-  const settled = runSqliteImmediateTransactionSync(
+  const rows = runSqliteImmediateTransactionSync(
     db,
     () => {
       validate();
-      const latest = db
-        .prepare(
-          "SELECT metadata,received,receipt FROM attachment_uploads WHERE scope=? AND request=?",
-        )
-        .get(scope, input.requestId);
-      if (!latest || latest.metadata !== metadata || latest.received !== row.received) {
-        throw new Error("Attachment changed during publication; retry the original request");
+      return chunks.map((chunk) => retainChunk(db, scope, chunk));
+    },
+    { operationLabel: "knowledge.attach" },
+  );
+  hook("attachment-after-chunk");
+  const files = new PublicationFiles(root);
+  const descriptors: FileChange[] = [];
+  const results = chunks.map((chunk, index) =>
+    installChunk(
+      db,
+      files,
+      descriptors,
+      scope,
+      chunk,
+      rows[index]!,
+      current,
+      hook,
+      recoveryFileIds?.get(chunk.input.requestId),
+    ),
+  );
+  files.publishGroup(descriptors, false, current, (stage) =>
+    hook("attachment-descriptor-" + stage),
+  );
+  const directory = path.join(root, scope);
+  for (const receipt of results) {
+    if (receipt.state === "complete") {
+      current();
+      verifyOriginal(directory, receipt.evidence!);
+    }
+  }
+  const completed = results.flatMap((receipt, index) =>
+    receipt.state === "complete" && !rows[index]!.receipt
+      ? [{ index, serialized: JSON.stringify(receipt) }]
+      : [],
+  );
+  if (!completed.length) {
+    return results;
+  }
+  hook("attachment-before-receipt");
+  current();
+  runSqliteImmediateTransactionSync(
+    db,
+    () => {
+      validate();
+      for (const { index, serialized } of completed) {
+        const {
+          input,
+          intent: { metadata },
+        } = chunks[index]!;
+        const row = rows[index]!;
+        const latest = db
+          .prepare(
+            "SELECT metadata,received,receipt FROM attachment_uploads WHERE scope=? AND request=?",
+          )
+          .get(scope, input.requestId);
+        if (!latest || latest.metadata !== metadata || latest.received !== row.received) {
+          throw new Error("Attachment changed during publication; retry the original request");
+        }
+        if (latest.receipt) {
+          // SAFETY: completed uploads contain the storage owner's AttachOutput JSON.
+          results[index] = JSON.parse(String(latest.receipt)) as AttachOutput;
+          continue;
+        }
+        db.prepare("UPDATE attachment_uploads SET receipt=? WHERE scope=? AND request=?").run(
+          serialized,
+          scope,
+          input.requestId,
+        );
+        db.prepare("UPDATE attachment_chunks SET data=NULL WHERE scope=? AND request=?").run(
+          scope,
+          input.requestId,
+        );
       }
-      if (latest.receipt) {
-        // SAFETY: completed uploads contain the storage owner's AttachOutput JSON.
-        return JSON.parse(String(latest.receipt)) as AttachOutput;
-      }
-      db.prepare("UPDATE attachment_uploads SET receipt=? WHERE scope=? AND request=?").run(
-        serialized,
-        scope,
-        input.requestId,
-      );
-      // Retain per-chunk digests for identical retries, not a second copy of the file.
-      db.prepare("UPDATE attachment_chunks SET data=NULL WHERE scope=? AND request=?").run(
-        scope,
-        input.requestId,
-      );
-      return receipt;
     },
     { operationLabel: "knowledge.attach.settle" },
   );
   hook("attachment-after-receipt");
-  return settled;
+  return results;
 }

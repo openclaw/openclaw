@@ -69,8 +69,6 @@ export async function executeWorkerSessionSend(operation: {
   if (!topologyParent) {
     return await executeFencedSend();
   }
-  // Sibling authority exists only while the exact shared parent exists. Hold
-  // that third incarnation through target admission and the message effect.
   return await runWithScopedSessionAccess({
     cfg: config,
     agentId: topologyParent.agentId,

@@ -164,7 +164,6 @@ async function connectClient(options: ControlUiDriverSetup, index: number) {
     () => challenge.reject(new Error("Control UI challenge timed out")),
     options.requestTimeoutMs,
   );
-  // Observe rejection immediately even if transport opening fails before the challenge arrives.
   void challenge.promise.catch(() => {});
   try {
     await client.waitOpen();
@@ -305,7 +304,6 @@ async function handle(message: ControlUiDriverSetup | Start) {
     setup = message;
     journalFile = await open(setup.journalPath, "ax");
     await record({ type: "setup", ...cohort() });
-    // Four serial connection lanes avoid a 100-client admission burst before load begins.
     for (const index of setup.clientIndices) {
       if (stopping) {
         return;

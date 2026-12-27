@@ -1,4 +1,3 @@
-// Discord tests cover receive recovery plugin behavior.
 import { DAVESession, NetworkingStatusCode, VoiceConnectionStatus } from "@discordjs/voice";
 import { VoiceOpcodes } from "discord-api-types/voice/v8";
 import { OpusError } from "libopus-wasm";

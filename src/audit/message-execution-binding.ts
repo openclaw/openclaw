@@ -3,7 +3,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-/** Exact execution binding for owner-native outbound message lifecycle facts. */
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
@@ -67,7 +66,6 @@ const ensureTerminalBindingSchema = createSqliteSchemaEnsurer(terminalBindingSch
   indexes: ["outbound_message_execution_bindings_execution_event_idx"],
 });
 
-/** Install the terminal binding companion only when an exact producer first uses it. */
 export function ensureTerminalMessageExecutionBindingSchema(
   options: OpenClawStateDatabaseOptions,
 ): void {
@@ -94,7 +92,6 @@ export function ensureTerminalMessageExecutionBindingSchema(
   });
 }
 
-/** Validate queue-loaded token bytes before entering a synchronous write transaction. */
 export function planMessageExecutionBinding(
   token: ExecutionIdentityAdmissionToken | undefined,
   runId: string | undefined,
@@ -109,7 +106,6 @@ export function planMessageExecutionBinding(
   return planned;
 }
 
-/** Confirm the exact retained admission row; run correlation alone never binds a receipt. */
 export function confirmMessageExecutionBinding(
   db: EngineConnection,
   token: ExecutionIdentityAdmissionToken | undefined,

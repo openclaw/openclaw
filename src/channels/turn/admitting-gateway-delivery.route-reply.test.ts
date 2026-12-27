@@ -34,7 +34,6 @@ function setConfig(registry: ReturnType<typeof createTestRegistry>, config: Open
   });
 }
 
-/** A Gateway publication plus a turn registry that borrowed its channel and has now retired. */
 function retiredTurnFixture() {
   const sendText = vi.fn(async (_ctx: ChannelMessageSendTextContext) => ({
     messageId: "gateway-final",
@@ -55,7 +54,6 @@ function retiredTurnFixture() {
   const publication: { current: typeof current | undefined } = { current };
   const owner = { current: () => publication.current };
   bindPluginRegistryGatewayOwner(current, owner);
-  // The retired turn's borrowed channel refuses every call, as the borrowing wrapper does.
   const refuse = () => {
     throw new Error(borrowerError);
   };
@@ -75,7 +73,6 @@ function retiredTurnFixture() {
   ]);
   bindPluginRegistryGatewayOwner(turn, owner, current);
   markPluginRegistryRetired(turn);
-  // A different process-root registry must never become the delivery owner.
   setActivePluginRegistry(createTestRegistry([]));
   const route = (assertCurrent?: () => void) =>
     withPluginRuntimeRegistryScope(turn, () =>

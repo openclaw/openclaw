@@ -36,17 +36,13 @@ export async function withMatrixLiveEncryptedRoom<T>(
   const active = (async () => {
     signal.throwIfAborted();
     params.assertActive();
-    // Initialization belongs to the generation; this waiter's cancellation
-    // must not cancel initialization needed by a sibling.
     await params.initializeCrypto();
     signal.throwIfAborted();
     params.assertActive();
     return await probeMatrixLiveEncryptedRoom({ ...params, signal });
   })();
-  // The caller owns dispatch; joining only readiness avoids a stop/operation self-join.
   params.operations.add(active);
   void active.finally(() => params.operations.delete(active)).catch(noop);
-  // STOPPED ends the caller's wait, not the owned non-abortable probe.
   const stopped = createDeferred<never>();
   const onSyncState = (state: MatrixSyncState | null) => {
     if (state === "STOPPED") {
@@ -108,8 +104,6 @@ async function probeMatrixLiveEncryptedRoom(
         );
       };
       if (isCurrent() && crypto) {
-        // This SDK probe is not abortable. The client owns it through settlement;
-        // a canceled waiter must not let shutdown destroy its crypto backend.
         const encrypted = await crypto.isEncryptionEnabledInRoom(params.roomId);
         assertActive();
         if (!isCurrent()) {

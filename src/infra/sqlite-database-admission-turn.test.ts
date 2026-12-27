@@ -32,7 +32,6 @@ it("keeps a canceled middle admission behind its predecessor for the next caller
   try {
     await rejected;
     last = runWithSqliteDatabaseAdmissionTurn([location], successor);
-    // Let queued promise continuations run while the first admission still owns its turn.
     await setImmediate();
     expect(canceled).not.toHaveBeenCalled();
     expect(successor).not.toHaveBeenCalled();

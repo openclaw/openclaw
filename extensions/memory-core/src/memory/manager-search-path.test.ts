@@ -40,7 +40,6 @@ describe("searchPathKeyword", () => {
     async (ftsTokenizer, query) => {
       using db = createDb({ ftsTokenizer });
       insertKeywordFixture(db, { id: "seed", path: "seed.md" });
-      // Analyze an almost-empty index before it grows, as during an upgrade.
       db.exec("PRAGMA analysis_limit=1000; ANALYZE main");
       db.prepare(
         "INSERT INTO memory_index_sources (path, source, hash, mtime, size) VALUES (?, 'memory', '', 0, 0)",
@@ -67,7 +66,6 @@ describe("searchPathKeyword", () => {
       const prepare = db.prepare.bind(db);
       using prepareSpy = vi.spyOn(db, "prepare");
       prepareSpy.mockImplementation((sql) => {
-        // Observe sorting work without replacing the indexed chunks table.
         const statement = prepare(
           sql.replaceAll("candidate.start_line", "observe_path_chunk_line(candidate.start_line)"),
         );

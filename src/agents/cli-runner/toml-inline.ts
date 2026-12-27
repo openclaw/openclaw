@@ -22,8 +22,6 @@ export function serializeTomlInlineValue(value: unknown): string {
     return `[${value.map((entry) => serializeTomlInlineValue(entry)).join(", ")}]`;
   }
   if (isRecord(value)) {
-    // Inline table key ordering follows Object.entries input order, which callers
-    // control when deterministic override output matters.
     return `{ ${Object.entries(value)
       .map(([key, entry]) => `${formatTomlKey(key)} = ${serializeTomlInlineValue(entry)}`)
       .join(", ")} }`;

@@ -1,5 +1,3 @@
-// Temporary #174343 cron upgrade dead-end repair; remove after 2026-11-29 with
-// Doctor compat record doctor-pre-july-retired-state.
 import { createHash } from "node:crypto";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -111,7 +109,6 @@ function mergeStateFileEntry(job: Record<string, unknown>, entry: unknown): void
   }
 }
 
-/** Decode the shipped JSON store and its optional split runtime state. */
 export function parseLegacyCronJobs(
   storeBytes: Buffer,
   stateBytes?: Buffer,
@@ -131,7 +128,6 @@ export function parseLegacyCronJobs(
       warnings.push(`Cron row ${index} is not an object and remains available in the archive.`);
       continue;
     }
-    // Stable identities make a retry after a committed import safe even before archival.
     row.id =
       normalizeOptionalStringifiedId(row.id) ??
       normalizeOptionalStringifiedId(row.jobId) ??

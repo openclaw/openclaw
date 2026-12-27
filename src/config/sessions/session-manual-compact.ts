@@ -18,7 +18,6 @@ import {
   type SessionSourceValidation,
 } from "./session-source-authority.js";
 
-/** Keep the admitted physical owner and host authority until the combined write settles. */
 export function trimSessionTranscriptInWorker(
   scope: ResolvedTranscriptScope & { path: string },
   input: Pick<ManualCompactInput, "maxLines" | "nowMs" | "entries">,

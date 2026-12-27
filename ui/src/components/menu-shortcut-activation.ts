@@ -1,7 +1,6 @@
 import { resolveAsciiShortcutKey } from "../lib/keyboard-shortcuts.ts";
 import { findMenuShortcut } from "./menu-shortcuts.ts";
 
-// Keep activation with menu renderers; printable-key admission also runs on New Session.
 export function activateMenuShortcut(surface: HTMLElement | undefined, event: KeyboardEvent): void {
   const path = event.composedPath();
   if (

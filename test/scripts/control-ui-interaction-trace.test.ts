@@ -179,7 +179,6 @@ it("attributes separate long tasks to their nearest mapped application callers",
 });
 
 it("ranks Chromium selector snapshots inside the renderer interval without merging stylesheets", () => {
-  // The wire names match Chromium's ElementRuleCollector::DumpAndClearRulesPerfMap.
   const timing = (styleSheetId: string, elapsedUs: number, attempts: number) => ({
     selector: ".row",
     style_sheet_id: styleSheetId,

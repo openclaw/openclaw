@@ -1,5 +1,3 @@
-// CLI backend live helpers prepare workspace/bootstrap fixtures and gateway
-// clients for live CLI backend model/runtime tests.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -26,8 +24,6 @@ import { sleep } from "../utils/sleep.js";
 import { GatewayClient, type GatewayClientOptions } from "./client.js";
 import { restoreLiveEnv, snapshotLiveEnv, type LiveEnvSnapshot } from "./live-env-test-helpers.js";
 
-// Aggregate docker live runs can contend on startup enough that the gateway
-// websocket handshake needs a wider budget than the single-provider reruns.
 const CLI_GATEWAY_CONNECT_TIMEOUT_MS = 60_000;
 
 export type BootstrapWorkspaceContext = {

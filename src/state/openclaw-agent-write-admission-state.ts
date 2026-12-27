@@ -9,21 +9,20 @@ import {
 export type AgentDatabaseWriteTiming = StoreWriterTiming & {
   operation?: "direct" | "worker" | "ordered-read";
   operationLabel?: string;
+  /** Time spent yielding before admission. Included in queueWaitMs when the writer starts. */
+  backgroundDeferralMs?: number;
   caller?: string;
   worker?: SqliteWorkerReservationObservation;
-  /** The active operation observed when this request entered the queue, not every intervening writer. */
   holderAtEnqueue?: { operation: string; threadId?: number; heldMs: number };
 };
 
-// Native and SDK module graphs share the same queue and worker reservation.
-// A second queue would admit a foreground writer while reclamation owns SQLite.
 export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseWriteAdmission"),
   (): {
     queues: Map<
       string,
       StoreWriterQueue & {
-        holder?: AgentDatabaseWriteTiming;
+        holders?: { timing: AgentDatabaseWriteTiming }[];
       }
     >;
     acquisition?: Promise<void>;

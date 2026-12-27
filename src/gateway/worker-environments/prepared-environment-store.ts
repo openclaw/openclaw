@@ -113,6 +113,29 @@ function snapshotSourceKey(snapshot: unknown): string {
   return key;
 }
 
+function assertProjectRefreshIdentity(
+  current: WorkerEnvironmentRecord,
+  profile: WorkerEnvironmentMutationInput<"refreshPreparedProject">["profileSnapshot"],
+  key: string,
+) {
+  const previous = readWorkerPreparation(current.profileSnapshot);
+  const refreshed = readWorkerPreparation(profile);
+  const withoutCommit = (snapshot: typeof profile) => {
+    if (!isRecord(snapshot.project)) {
+      throw new Error("Prepared project refresh requires a project");
+    }
+    const { baseCommit: _baseCommit, ...project } = snapshot.project;
+    return { ...snapshot, project };
+  };
+  if (
+    previous?.key !== key ||
+    refreshed?.key !== key ||
+    !isDeepStrictEqual(withoutCommit(current.profileSnapshot), withoutCommit(profile))
+  ) {
+    throw new Error("Prepared worker project refresh identity changed");
+  }
+}
+
 type PreparedReservationCandidate = Pick<
   WorkerEnvironmentRecord,
   | "environmentId"
@@ -200,10 +223,10 @@ export function isPreparedReservationWithinCapacity(
   if (!owned) {
     return false;
   }
-  // Cleanup retains capacity for new allocations without retiring an already leased reserve.
-  const reserved = owned.leaseId
-    ? reservations.filter((row) => row.cleanupOrder === 1)
-    : reservations;
+  const reserved =
+    owned.leaseId || owned.state === "provisioning"
+      ? reservations.filter((row) => row.cleanupOrder === 1)
+      : reservations;
   const index = reserved.findIndex((row) => row.environmentId === input.environmentId);
   if (index < 0 || index >= input.maxTotal) {
     return false;
@@ -227,6 +250,50 @@ export function createPreparedEnvironmentStoreOps(options: {
 }) {
   const { db } = options;
   return {
+    refreshIdlePreparedProject(
+      this: void,
+      input: WorkerEnvironmentMutationInput<"refreshIdlePreparedProject">,
+    ): WorkerEnvironmentRecord | undefined {
+      const current = options.get(db, input.environmentId);
+      const beginning = input.phase === "begin";
+      if (
+        !current ||
+        current.state !== (beginning ? "ready" : "idle") ||
+        current.ownerEpoch !== input.ownerEpoch ||
+        !current.leaseId ||
+        !current.nodeDeviceId ||
+        current.sharedHost !== false ||
+        current.retention !== null ||
+        current.destroyRequestedAtMs !== null ||
+        current.attachedSessionIds.length !== 0 ||
+        current.preparation?.purpose !== "reserve" ||
+        current.preparation.key !== input.preparationKey ||
+        current.preparation.consumedAtMs !== null ||
+        current.preparation.expiresAtMs <= options.now() ||
+        hasPlacementReference(db, current.environmentId)
+      ) {
+        return undefined;
+      }
+      assertProjectRefreshIdentity(current, input.profileSnapshot, input.preparationKey);
+      if (!beginning && !isDeepStrictEqual(current.profileSnapshot, input.profileSnapshot)) {
+        throw new Error("Prepared worker refresh completion changed its target");
+      }
+      const nowMs = options.now();
+      executeWorkerEnvironmentWrite(
+        db,
+        query(db)
+          .updateTable("worker_environments")
+          .set({
+            state: beginning ? "idle" : "ready",
+            profile_snapshot_json: JSON.stringify(input.profileSnapshot),
+            idle_since_at_ms: beginning ? nowMs : null,
+            state_changed_at_ms: nowMs,
+            updated_at_ms: nowMs,
+          })
+          .where("environment_id", "=", current.environmentId),
+      );
+      return options.get(db, current.environmentId);
+    },
     refreshPreparedProject(
       this: void,
       input: WorkerEnvironmentMutationInput<"refreshPreparedProject">,
@@ -253,27 +320,7 @@ export function createPreparedEnvironmentStoreOps(options: {
       ) {
         throw new Error("Prepared worker changed during project refresh");
       }
-      const previous = readWorkerPreparation(current.profileSnapshot);
-      const refreshed = readWorkerPreparation(input.profileSnapshot);
-      const withoutCommit = (profile: typeof input.profileSnapshot) => {
-        if (!isRecord(profile.project)) {
-          throw new Error("Prepared project refresh requires a project");
-        }
-        const { baseCommit: _baseCommit, ...project } = profile.project;
-        return { ...profile, project };
-      };
-      if (
-        previous?.key !== input.preparationKey ||
-        refreshed?.key !== input.preparationKey ||
-        previous.cacheKey !== refreshed.cacheKey ||
-        snapshotSourceKey(current.profileSnapshot) !== snapshotSourceKey(input.profileSnapshot) ||
-        !isDeepStrictEqual(
-          withoutCommit(current.profileSnapshot),
-          withoutCommit(input.profileSnapshot),
-        )
-      ) {
-        throw new Error("Prepared worker project refresh identity changed");
-      }
+      assertProjectRefreshIdentity(current, input.profileSnapshot, input.preparationKey);
       executeWorkerEnvironmentWrite(
         db,
         query(db)
@@ -346,8 +393,6 @@ export function createPreparedEnvironmentStoreOps(options: {
           );
         });
         if (reusable) {
-          // Explicit build demand must survive a disabled reserve target while
-          // this allocation finishes. Reuse never renews its expiry window.
           executeWorkerEnvironmentWrite(
             db,
             query(db)
@@ -429,7 +474,6 @@ export function createPreparedEnvironmentStoreOps(options: {
   };
 }
 
-/** Placement and consumption commit together; dropping a placement never recreates a spare. */
 export function consumePreparedEnvironment(
   db: EngineConnection,
   input: Omit<PreparedEnvironmentSelection, "assertCurrent">,
@@ -461,8 +505,6 @@ export function consumePreparedEnvironment(
   }
   const preparation = readWorkerEnvironmentPreparation(environment);
   const profile: unknown = JSON.parse(environment.profile_snapshot_json);
-  // Reserves inherit their activating placement's explicit mode. Artifact hash
-  // defaults do not authorize inferring a mode when assigning a durable reserve.
   if (
     !preparation ||
     preparation.key !== input.preparationKey ||
@@ -510,8 +552,6 @@ export function assertPreparedEnvironmentAttachment(
   if (!environment.preparation) {
     return;
   }
-  // Consumption closes reserve expiry. Exact placement recovery may attach later,
-  // including after a restart, without making the workspace available again.
   const placement = findPlacement(db, sessionId);
   if (
     !binding ||

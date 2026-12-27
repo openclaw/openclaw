@@ -282,7 +282,6 @@ describe("secret egress proxy", () => {
     httpPort = await listen(createServer(recordOrigin));
     proxyEnv = proxy.registerProcess().env;
     if (!seed) {
-      // Capture after cold setup succeeds, before a case can mutate its files.
       const dir = seedDirs.make("openclaw-egress-proxy-seed-");
       try {
         copyInitialCa(caDir, dir);
@@ -325,7 +324,6 @@ describe("secret egress proxy", () => {
       createListener: () => createServer(),
     });
     servers.push(competing.listener);
-    // Keep the real socket after releasing its cooperative claim, modeling a probe race.
     await competing.claim.release();
     vi.spyOn(testPorts, "getDeterministicFreePortBlock").mockResolvedValueOnce(
       competing.claim.port,
@@ -638,14 +636,12 @@ describe("secret egress proxy", () => {
   });
 
   it("survives a refused reset and releases an accepted tunnel ended without bytes", async () => {
-    // curl resets refused CONNECT tunnels; wait for the refusal before resetting.
     const refused = await rawConnect({});
     expect(refused.response).toContain("407 Proxy Authentication Required");
     const closed = once(refused.socket, "close");
     refused.socket.resetAndDestroy();
     await closed;
 
-    // The listener must still serve traffic after the reset.
     const getPeer = captureProxySocket();
     const stillAlive = await rawConnect({
       auth: basicProxyAuth(registeredPassword(proxyEnv)),
@@ -782,13 +778,11 @@ describe("secret egress proxy", () => {
   });
 
   it("completes CONNECT and verified TLS for a hostname longer than 64 characters", async () => {
-    // Object-storage endpoint shape from #152529: <bucket>.<account-id>.<provider-domain>.
     const longHostname = `${"a".repeat(40)}.${"b".repeat(32)}.example.com`;
     expect(longHostname.length).toBeGreaterThan(64);
     const sentinel = mintSecretSentinel("unused-secret-value", { label: "long-hostname" });
     proxyEnv = registerSentinel(sentinel, [longHostname]);
 
-    // The leaf is minted from the CONNECT hostname, so no DNS lookup or request is needed.
     const { response, socket } = await rawConnect({
       auth: basicProxyAuth(registeredPassword(proxyEnv)),
       target: `${longHostname}:${originPort}`,
@@ -931,7 +925,7 @@ describe("secret egress proxy", () => {
 
   it.each([
     ...(["tls", "plaintext"] as const).flatMap((mode) =>
-      (["host", "port", "scheme", "network-path"] as const).map((variant) => ({ mode, variant })),
+      (["host", "port", "scheme"] as const).map((variant) => ({ mode, variant })),
     ),
     { mode: "plaintext", variant: "allowed-https" } as const,
   ])("pins $mode tunnel for $variant targets before substitution", async ({ mode, variant }) => {
@@ -940,7 +934,7 @@ describe("secret egress proxy", () => {
     const port = mode === "tls" ? originPort : httpPort;
     const scheme = mode === "tls" ? "https" : "http";
     const alternatePort =
-      variant === "port" || variant === "network-path"
+      variant === "port"
         ? await listen(
             mode === "tls"
               ? createHttpsServer(originLeaf, recordOrigin)
@@ -954,9 +948,7 @@ describe("secret egress proxy", () => {
           ? `${scheme}://127.0.0.1:${port}/other-host`
           : variant === "scheme"
             ? `${mode === "tls" ? "http" : "https"}://localhost:${port}/other-scheme`
-            : variant === "network-path"
-              ? `//localhost:${alternatePort}/network-path`
-              : `${scheme}://localhost:${alternatePort}/other-port`;
+            : `${scheme}://localhost:${alternatePort}/other-port`;
     expect(
       await requestThroughProxy({
         mode,
@@ -984,8 +976,30 @@ describe("secret egress proxy", () => {
     });
   });
 
+  it.each(["tls", "plaintext"] as const)(
+    "sends a // path to the %s tunnel origin, never to the host it spells",
+    async (mode) => {
+      const alternate = vi.fn<RequestListener>((_request, response) => response.end());
+      const alternatePort = await listen(
+        mode === "tls" ? createHttpsServer(originLeaf, alternate) : createServer(alternate),
+      );
+      const secret = "synthetic-double-slash-secret";
+      const key = mode === "tls" ? mintSecretSentinel(secret, { label: "double-slash" }) : "none";
+      if (mode === "tls") {
+        proxyEnv = registerSentinel(key, ["localhost"]);
+      }
+      const target = `//localhost:${alternatePort}/live?key=`;
+      expect(await requestThroughProxy({ mode, path: `${target}${key}` })).toMatchObject({
+        status: 200,
+      });
+      expect(alternate).not.toHaveBeenCalled();
+      expect(originRequests.map((request) => request.url)).toEqual([
+        `${target}${mode === "tls" ? secret : key}`,
+      ]);
+    },
+  );
+
   function captureProxySocket() {
-    // Bun delivers connections natively, but both runtimes register socket listeners.
     const listeners = vi.spyOn(net.Socket.prototype, "once");
     return () => {
       const socket = listeners.mock.contexts.find(
@@ -1003,7 +1017,6 @@ describe("secret egress proxy", () => {
   it.each(["idle", "server-speaks-first"])(
     "expires an %s tunnel without forwarding or retaining sniff listeners",
     async (kind) => {
-      // Certificate preparation is real I/O; only the idle sniff uses the fake clock.
       await requestThroughProxy({ mode: "plaintext" });
       originRequests.length = 0;
       auditEvents.length = 0;
@@ -1046,7 +1059,6 @@ describe("secret egress proxy", () => {
       expect(connected.response).toContain("200 Connection Established");
       const peer = getPeer();
       const revoked = createDeferredCore();
-      // Revoke after the read guard but before the awaited sniff resumes.
       peer.prependOnceListener("readable", () =>
         queueMicrotask(() => {
           active = false;

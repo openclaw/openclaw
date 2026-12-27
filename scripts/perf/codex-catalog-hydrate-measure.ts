@@ -1,11 +1,3 @@
-/**
- * Synthetic native hydration owner proof (no Gateway or native process).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-hydrate-measure.ts
- * Use --sample for a separate allocation pass. Run five alternating base/candidate
- * samples of each mode on identical source fixtures. Default: 10k resident rows,
- * 40 full safety walks (25,000 native pages); one percent changes per walk.
- * Date.now advances only to trigger the owner's existing demand-driven safety walk.
- */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -93,7 +85,6 @@ try {
   const cpuBefore = process.cpuUsage();
   const started = performance.now();
   for (let walk = 0; walk < walks; walk++) {
-    // Metadata edits deliberately keep activity timestamps unchanged.
     for (let i = 0; i < rows.length; i += 100) {
       const row = rows[i]!;
       rows[i] = {

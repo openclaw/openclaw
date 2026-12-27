@@ -3,11 +3,17 @@
   "categories": ["models"],
   "name": "Featherless AI",
   "description": "OpenClaw Featherless AI provider plugin.",
+  "homepage": "https://featherless.ai/",
+  "privacyPolicyUrl": "https://featherless.ai/legal/privacy-policy",
+  "termsOfServiceUrl": "https://featherless.ai/legal/terms-of-service",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["featherless"],
+  "providerNames": {
+    "featherless": "Featherless AI"
+  },
   "providerRequest": {
     "providers": {
       "featherless": {

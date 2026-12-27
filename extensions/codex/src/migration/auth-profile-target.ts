@@ -76,8 +76,6 @@ export function itemProfileTarget(
   }
   if (credential.kind === "oauth") {
     const legacyProfile = ctx.config.auth?.profiles?.[LEGACY_CODEX_PROFILE_ID];
-    // Explicit import can materialize the shipped CLI-backed slot without changing
-    // model/session pins. Another source home or managed account must not fill it.
     const preserveLegacyProfile =
       legacyProfile?.provider === OPENAI_PROVIDER_ID &&
       legacyProfile.mode === "oauth" &&

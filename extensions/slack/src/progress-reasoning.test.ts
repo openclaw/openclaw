@@ -7,7 +7,6 @@ import {
   sealSlackReasoningCards,
 } from "./progress-reasoning.js";
 
-/** Reasoning text per card in UTF-16 units (see `progress-reasoning.ts`). */
 const CARD_UNITS = 240;
 
 function words(count: number, prefix = "word"): string {
@@ -15,11 +14,9 @@ function words(count: number, prefix = "word"): string {
 }
 
 function segmentsOf(count: number): string[] {
-  // Each entry fills one card on its own: 240 characters with no space.
   return Array.from({ length: count }, (_, index) => `${index + 1}`.padEnd(CARD_UNITS, "x"));
 }
 
-/** Card texts, without the lane prefix, that an open phase of `text` plans. */
 function segmentReasoningText(text: string): string[] {
   return planSlackReasoningCards({ ...createSlackReasoningCardState(), open: text }).map((line) =>
     line.text.replace(/^🧠 /u, ""),
@@ -59,16 +56,13 @@ describe("reasoning card segmentation", () => {
   });
 
   it("measures UTF-16 units without splitting a code point", () => {
-    // 121 emoji are 242 units: 120 fill one card exactly, the last starts the next.
     const emoji = "🧠".repeat(CARD_UNITS / 2 + 1);
     expect(segmentReasoningText(emoji).map((segment) => segment.length)).toEqual([240, 2]);
     expect(segmentReasoningText(emoji).map((segment) => Array.from(segment).length)).toEqual([
       120, 1,
     ]);
-    // CJK is one unit per character.
     const cjk = "字".repeat(CARD_UNITS + 1);
     expect(segmentReasoningText(cjk).map((segment) => segment.length)).toEqual([240, 1]);
-    // Emoji-heavy prose: the space cut still lands in the second half of the window.
     const prose = Array.from({ length: 200 }, () => "🧠🔍🧪").join(" ");
     const proseSegments = segmentReasoningText(prose);
     for (const [index, segment] of proseSegments.entries()) {
@@ -116,11 +110,9 @@ describe("rolloverSlackReasoningCards", () => {
   it("closes the cards on the rolled message and continues the open phase in new cards", () => {
     const state = { ...createSlackReasoningCardState(), open: segmentsOf(5).join(" ") };
     const before = planSlackReasoningCards(state);
-    // Cards 1-3 landed on the finished message; 4 and 5 were deferred to the next one.
     rolloverSlackReasoningCards(state, 3);
     expect(state.sealed).toEqual(segmentsOf(3));
     const after = planSlackReasoningCards(state);
-    // Cards 4 and 5 are re-cut from the open text past the sealed prefix, unchanged.
     expect(after.map((line) => line.text)).toEqual(before.map((line) => line.text));
     expect(after.map((line) => line.status ?? "open")).toEqual([
       "completed",
@@ -134,12 +126,10 @@ describe("rolloverSlackReasoningCards", () => {
   it("keeps merging cumulative snapshots of the same phase without repeating sealed text", () => {
     const state = { ...createSlackReasoningCardState(), open: segmentsOf(2).join(" ") };
     rolloverSlackReasoningCards(state, 2);
-    // Nothing is open past the sealed prefix, so both cards are complete and no card is open.
     expect(planSlackReasoningCards(state).map((line) => line.status)).toEqual([
       "completed",
       "completed",
     ]);
-    // The compositor keeps the whole phase; only the tail past the sealed prefix forms cards.
     state.open = segmentsOf(4).join(" ");
     const lines = planSlackReasoningCards(state);
     expect(lines.map((line) => [line.id, line.status ?? "open"])).toEqual([

@@ -1,4 +1,8 @@
-import { expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { git, initializeGitFixture } from "../agents/worktrees/git-fixture.test-support.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND,
   NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND,
@@ -235,6 +239,30 @@ it("allows larger bounded inspection payloads without widening ordinary command 
       argv,
     ),
   ).toBeNull();
+});
+
+const workspaces = useAutoCleanupTempDirTracker(afterEach);
+
+it("reports a checkout only for a workspace rooted at the repository", async () => {
+  const root = await initializeGitFixture(
+    workspaces.make("workspace-diff-"),
+    "project",
+    "file.txt",
+    "original\n",
+  );
+  const folder = path.join(root, "app");
+  await fs.mkdir(folder);
+  const input = JSON.stringify({
+    operation: "diff",
+    sessionKey: "agent:main:worker-files",
+    baseCommit: await git(root, "rev-parse", "HEAD"),
+    scope: "uncommitted",
+  });
+  const read = async (cwd: string) =>
+    parseWorkspaceInspectionResult("diff", await inspectSessionWorkspace(cwd, input, () => {}));
+  expect(await read(folder)).toMatchObject({ unavailableReason: "not_git", files: [] });
+  await fs.writeFile(path.join(root, "file.txt"), "updated\n");
+  expect(await read(root)).toMatchObject({ files: [{ path: "file.txt" }] });
 });
 
 it("preserves the worker file-boundary denial through result decoding", async () => {

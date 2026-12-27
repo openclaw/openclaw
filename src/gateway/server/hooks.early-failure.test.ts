@@ -30,6 +30,7 @@ import {
 import { CommandLane } from "../../process/lanes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { resolveHooksConfig } from "../hooks.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "../server-lanes.js";
 
 const mocks = vi.hoisted(() => ({
@@ -88,7 +89,8 @@ function createPluginHookDispatcher(options: { admissionTimeoutMs?: number } = {
   return { dispatcher, logHooks };
 }
 
-function queueHookRunner(onStart = vi.fn()) {
+function queueHookRunner() {
+  const onStart = vi.fn();
   mocks.runCronIsolatedAgentTurn.mockImplementationOnce(
     async (params: { lane: string; onExecutionStarted?: () => void }) =>
       await enqueueCommandInLane(params.lane, async () => {
@@ -452,10 +454,7 @@ describe("gateway hook early-failure recovery", () => {
         const response = await withinTest(responsePromise, signal);
 
         expect(response.status).toBe(503);
-        expect(response.body).toMatchObject({
-          ok: false,
-          error: "hook agent run did not start before admission timeout",
-        });
+        expectRpcFailure(response.body, "hook agent run did not start before admission timeout");
         expect(abortSignal?.aborted).toBe(true);
       } finally {
         releasePreparation.resolve();
@@ -496,7 +495,6 @@ describe("gateway hook early-failure recovery", () => {
       };
 
       const result = await dispatcher.dispatchHookAgentTurn(unsafePluginTurn, "imap");
-      // Drain a closed lane after the regression fails; expired admission still fences execution.
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(createConfig(false)));
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
@@ -744,8 +742,6 @@ describe("hook background admission", () => {
 
   it("admits slow fan-out items past the bounded deadline instead of canceling them", async () => {
     mocks.getRuntimeConfig.mockReturnValue(config);
-    // Execution starts well after the 20ms bounded admission deadline,
-    // mirroring cold concurrent workspace prep.
     mocks.runCronIsolatedAgentTurn.mockImplementation(
       async (params: { onExecutionStarted?: () => void; abortSignal?: AbortSignal }) => {
         await delay(60);

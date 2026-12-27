@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseIMessageNotification } from "./monitor/parse-notification.js";
@@ -94,6 +95,7 @@ async function buildDispatchContextPayload(params: {
   const { decision, groupHistories } = await resolveDispatchDecision(params);
 
   const { ctxPayload } = await buildIMessageInboundContext({
+    buildContext: buildChannelInboundEventContext,
     cfg,
     accountService: cfg.channels?.imessage?.service,
     decision,

@@ -1,4 +1,3 @@
-// Memory Wiki Doctor owns config repair, compiled-cache cleanup, and unsupported state detection.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";

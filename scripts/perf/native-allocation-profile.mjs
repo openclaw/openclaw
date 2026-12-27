@@ -1,4 +1,3 @@
-// Synthetic Linux gateways only. See native-allocation-profile.md for compilation and usage.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -87,8 +86,6 @@ function observe() {
   const { isMainThread, threadId } = threads;
   const ancestryKey = "openclaw.nativeAllocationProfile.ancestors";
   const ancestors = /** @type {number[]} */ (threads.getEnvironmentData(ancestryKey) ?? []);
-  // Environment data is inherited even with an explicit env or SHARE_ENV.
-  // Keep the full chain: an intermediate ready record can disappear first.
   threads.setEnvironmentData(ancestryKey, [...ancestors, threadId]);
   const NativeWorker = threads.Worker;
   threads.Worker = class extends NativeWorker {
@@ -108,8 +105,6 @@ function observe() {
                 OPENCLAW_NATIVE_PROFILE_ADDON: addon,
               },
       });
-      // Node joins the entire subtree before this event, but terminating its parent
-      // suppresses descendant JavaScript exit observers. The surviving owner cleans up.
       const childId = this.threadId;
       this.once("exit", () => {
         for (const name of fs.readdirSync(output)) {
@@ -122,7 +117,7 @@ function observe() {
             observed = read(file);
           } catch (error) {
             if (error.code === "ENOENT") {
-              continue; // Another live parent can retire its own worker concurrently.
+              continue;
             }
             throw error;
           }
@@ -188,8 +183,6 @@ function observe() {
         sample.allocator = allocator.stats();
         sample.smaps = fs.readFileSync("/proc/self/smaps_rollup", "utf8");
         allocator.dump(`${prefix}.${command.id}.heap`);
-        // procfs advertises zero-byte sizes; copyFileSync can silently create an empty file.
-        // Read after dumping so this observation buffer does not enter the allocation profile.
         fs.writeFileSync(`${prefix}.${command.id}.smaps`, fs.readFileSync("/proc/self/smaps"));
       }
       write(`${prefix}.${command.id}.json`, sample);
@@ -214,7 +207,7 @@ async function launch(state, output, addon, jemalloc, port) {
     "openclaw-team-shape-v1",
     "synthetic fixture required",
   );
-  fs.mkdirSync(output); // Refuse reuse, including stale observations from previous processes.
+  fs.mkdirSync(output);
   for (const directory of ["home", "tmp"]) {
     fs.mkdirSync(path.join(output, directory));
   }

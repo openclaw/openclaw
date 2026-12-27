@@ -1,6 +1,10 @@
 import { defineSolidPage } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
-import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
+import {
+  hasOperatorAdminAccess,
+  hasOperatorPairingAccess,
+  hasOperatorReadAccess,
+} from "../../app/operator-access.ts";
 import type { DevicesRouteData } from "./view.types.ts";
 
 export const page = defineSolidPage<"devices", ApplicationContext, DevicesRouteData>(
@@ -23,7 +27,7 @@ export const page = defineSolidPage<"devices", ApplicationContext, DevicesRouteD
       const canPair = !auth || hasOperatorPairingAccess(auth);
       const canAdmin = hasOperatorAdminAccess(auth);
       await Promise.all([
-        loadNodes(devices),
+        hasOperatorReadAccess(auth) && loadNodes(devices),
         Promise.allSettled([
           canPair && loadDevices(devices),
           canAdmin && loadExecApprovals(devices),

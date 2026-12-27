@@ -1,4 +1,3 @@
-/** Decode the private node response envelope before its operation validates the payload. */
 export function parseNodeWorkerResponse(
   value: string | null | undefined,
   operation: string,

@@ -42,7 +42,6 @@ const blockedTree = (pid: number) =>
 function mockHandoffServicePlatform(platform: NodeJS.Platform) {
   const hostPlatform = process.platform;
   const existingUri = nodeSqlite.resolveExistingSqliteFileUri;
-  // The real lease and ledger keep the host SQLite VFS while service facts are simulated.
   vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((pathname) =>
     existingUri(pathname, hostPlatform),
   );
@@ -109,14 +108,13 @@ const caseDefaults: {
   splitRoot: boolean;
 } = { splitRoot: true };
 
-it.runIf(nativeHost).each(
-  servingAncestorMaintenanceCases
-    .map((scenario) => Object.assign({}, caseDefaults, scenario))
-    .filter(
-      // Binding a foreign PID needs the host's actual Linux process identity.
-      ({ identity }) => identity !== "parent lease" || process.platform === "linux",
-    ),
-)(
+it
+  .runIf(nativeHost)
+  .each(
+    servingAncestorMaintenanceCases
+      .map((scenario) => Object.assign({}, caseDefaults, scenario))
+      .filter(({ identity }) => identity !== "parent lease" || process.platform === "linux"),
+  )(
   "keeps $platform serving-ancestor maintenance bound to the current updater: $identity $phase $ancestry split=$splitRoot",
   (scenario) =>
     withServiceHome(async (home) => {

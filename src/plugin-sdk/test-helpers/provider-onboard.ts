@@ -1,6 +1,3 @@
-/**
- * Shared assertions for provider onboarding config migration and fallback behavior.
- */
 import { expect } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import {

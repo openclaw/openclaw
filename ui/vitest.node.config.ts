@@ -1,4 +1,3 @@
-// Control UI config module wires vitest behavior.
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { createRedactingReporterPlugin } from "../test/vitest/vitest.reporters.ts";
@@ -6,7 +5,6 @@ import { sharedVitestConfig } from "../test/vitest/vitest.shared.config.ts";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
 
-// Node-only tests for pure logic (no Playwright/browser dependency).
 export default defineConfig({
   plugins: [
     controlUiLocaleModulesPlugin(),

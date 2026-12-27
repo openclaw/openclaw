@@ -11,6 +11,30 @@ type ActiveDiscordTurnThreadRoute = {
 
 const activeRoutes = new Map<string, Set<ActiveDiscordTurnThreadRoute>>();
 
+function findSourceRoute(params: {
+  sessionKey?: string | null;
+  accountId?: string | null;
+  sourceChannelId?: string;
+  sourceMessageId?: string;
+}) {
+  const key = normalizeId(params.sessionKey ?? undefined);
+  const sourceChannelId = normalizeId(params.sourceChannelId);
+  const sourceMessageId = normalizeId(params.sourceMessageId);
+  if (key && sourceChannelId && sourceMessageId) {
+    return Array.from(activeRoutes.get(key) ?? []).find(
+      (candidate) =>
+        sourceChannelId === candidate.sourceChannelId &&
+        sourceMessageId === candidate.sourceMessageId &&
+        (!candidate.accountId || !params.accountId || candidate.accountId === params.accountId),
+    );
+  }
+  return undefined;
+}
+
+export function resolveDiscordAdoptedReplyThread(params: Parameters<typeof findSourceRoute>[0]) {
+  return findSourceRoute(params)?.adoptedThreadId;
+}
+
 export function beginDiscordActiveTurnThreadRoute(
   sessionKey: string | undefined,
   route: ActiveDiscordTurnThreadRoute,
@@ -37,18 +61,8 @@ export async function notifyDiscordActiveTurnThreadCreated(params: {
   sourceMessageId?: string;
   threadId?: string;
 }): Promise<void> {
-  const key = normalizeId(params.sessionKey ?? undefined);
   const threadId = normalizeId(params.threadId);
-  const sourceChannelId = normalizeId(params.sourceChannelId);
-  const sourceMessageId = normalizeId(params.sourceMessageId);
-  const route = key
-    ? Array.from(activeRoutes.get(key) ?? []).find(
-        (candidate) =>
-          sourceChannelId === candidate.sourceChannelId &&
-          sourceMessageId === candidate.sourceMessageId &&
-          (!candidate.accountId || !params.accountId || candidate.accountId === params.accountId),
-      )
-    : undefined;
+  const route = findSourceRoute(params);
   if (!route || !threadId) {
     return;
   }

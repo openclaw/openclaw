@@ -89,7 +89,6 @@ describe("ACP reset", () => {
     const acpCleanup = await import("./session-reset-acp.js");
     const closeRuntime = acpCleanup.closeAcpRuntimeForSession;
     return vi.spyOn(acpCleanup, "closeAcpRuntimeForSession").mockImplementation(async (params) => {
-      // Session preemption also uses 15 seconds; only shorten ACP's cleanup clock.
       const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
       const timeout = vi
         .spyOn(globalThis, "setTimeout")
@@ -368,7 +367,6 @@ describe("concurrency", () => {
     const { getRuntimeConfig } = await getGatewayConfigModule();
     const resources = new LegacyPluginSdkResourceHost();
     const work = new AsyncWorkScope();
-    // The RPC deadline does not cancel accepted work; authority tests control that clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await using _ = {
       [Symbol.asyncDispose]: async () => {

@@ -1,4 +1,3 @@
-// Vitest extension codex app server runtime config wires the extension codex app server runtime test shard.
 import { databaseWorkerExtensionTestFiles } from "./vitest.extension-database-workers-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

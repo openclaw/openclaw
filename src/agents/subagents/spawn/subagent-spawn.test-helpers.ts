@@ -131,7 +131,6 @@ export function expectRegisteredSubagentRun(
   );
 }
 
-/** Orchestration fixtures assume a supported model; support policy has its own owner tests. */
 export async function supportedSpawnModelChoice(
   params: Parameters<typeof import("../../model-runtime-choice.js").prepareModelChoice>[0],
 ): ReturnType<typeof import("../../model-runtime-choice.js").prepareModelChoice> {
@@ -211,7 +210,6 @@ export function createSpawnBoundaryConfig(
   };
 }
 
-/** Rethrows proof and cleanup failures without losing either outcome. */
 export function throwBoundFailures(failures: unknown[]): void {
   if (failures.length === 1) {
     throw failures[0];
@@ -245,7 +243,6 @@ export function createSubagentSpawnTestConfig(
   return withSpawnTestModel(config);
 }
 
-/** Spawn fixtures need a configured model; an explicit `defaults.model` still wins. */
 export function withSpawnTestModel(config: OpenClawConfig = {}): OpenClawConfig {
   const model = { primary: "openai/gpt-6-astra" };
   return {
@@ -339,7 +336,6 @@ type SpawnTestBinding = {
   conversation: SpawnTestConversation;
 };
 
-/** Load subagent-spawn with runtime dependencies replaced by test doubles. */
 export async function loadSubagentSpawnModuleForTest(params: {
   callGatewayMock: MockFn;
   dispatchGatewayMethodInProcessMock?: MockFn;
@@ -387,7 +383,6 @@ export async function loadSubagentSpawnModuleForTest(params: {
   resetModules?: boolean;
 }): Promise<SubagentSpawnModuleForTest> {
   if (params.resetModules ?? true) {
-    // vi.doMock requires a fresh graph unless the fixture explicitly shares mocks.
     vi.resetModules();
   }
 
@@ -445,8 +440,6 @@ export async function loadSubagentSpawnModuleForTest(params: {
     ensureContextEnginesInitialized:
       params.ensureContextEnginesInitializedMock ?? (() => undefined),
     resolveContextEngine: params.resolveContextEngineMock ?? (async () => ({})),
-    // Real scope resolver: spawn's admin-tier pinning depends on params-aware
-    // sessions.patch policy, so a stub here would hide policy regressions.
     resolveLeastPrivilegeOperatorScopesForMethod,
     upsertSessionEntryCore: async (
       scope: { storePath?: string; sessionKey: string },
@@ -523,7 +516,6 @@ export async function loadSubagentSpawnModuleForTest(params: {
             options.retainOwnership?.(scope);
           },
         } satisfies RegisterSubagentRunOptions);
-        // Successful queued registration transfers custody; stricter test scopes win.
         if (!retained) {
           options.retainOwnership?.(
             createSubagentRegistrationScopeForTest({

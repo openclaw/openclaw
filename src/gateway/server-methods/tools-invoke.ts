@@ -5,9 +5,9 @@ import {
   validateToolsInvokeParams,
   type ToolsInvokeResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readPluginToolRefusedBeforeEntry } from "../../plugins/plugin-instance-error.js";
 import { resolveGatewayConversationReadOrigin } from "../conversation-read-origin.js";
 import { readGatewayRequestAdmission } from "../operator-admission.js";
-import { invokeGatewayTool } from "../tools-invoke-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -28,6 +28,7 @@ export const toolsInvokeHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    const { invokeGatewayTool } = await import("../tools-invoke-shared.js");
     const outcome = await invokeGatewayTool({
       cfg: context.getRuntimeConfig(),
       input: params,
@@ -45,7 +46,27 @@ export const toolsInvokeHandlers: GatewayRequestHandlers = {
       approvalMode: params.confirm === true ? "request" : "report",
       signal,
       assertInvocationCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+    }).catch((error: unknown) => {
+      if (readPluginToolRefusedBeforeEntry(error) === undefined) {
+        throw error;
+      }
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "A plugin was reloaded during this request. Please retry.",
+          {
+            retryable: true,
+            retryAfterMs: 1_000,
+          },
+        ),
+      );
+      return undefined;
     });
+    if (!outcome) {
+      return;
+    }
 
     if (outcome.ok) {
       const payload: ToolsInvokeResult = {

@@ -23,9 +23,6 @@ const RETRYABLE_INFERENCE_STATUSES = new Set([
   "unavailable",
 ]);
 
-// Only failures that establish provider-wide unavailability retire every route.
-// Credential failures may clear with another owner, while format failures can be
-// model-specific, so both stay scoped to the attempted route.
 const PROVIDER_WIDE_FAILURE_STATUSES = new Set(["timeout", "unavailable"]);
 
 type InferenceFallbackParams = {
@@ -51,7 +48,6 @@ export function verifySystemAgentInferenceWithFallback(
   params: InferenceFallbackParams,
 ): Promise<BoundVerifySetupInferenceResult>;
 
-/** Requester first. Other configured, authenticated providers: provider-id order. */
 export async function verifySystemAgentInferenceWithFallback(
   params: InferenceFallbackParams & { routePolicy?: ConfiguredRoutePolicy },
 ): Promise<BoundVerifySetupInferenceResult | ConfiguredRouteResult> {
@@ -108,9 +104,6 @@ export async function verifySystemAgentInferenceWithFallback(
     if (failedProviders.has(candidate.provider)) {
       continue;
     }
-    // Dedup by credential owner (provider + auth profile + agent dir), not just
-    // provider, so distinct credential owners of one provider are each tried.
-    // JSON-encode the tuple so unrestricted field values cannot collide.
     const ownerKey = JSON.stringify([
       candidate.provider,
       candidate.route.authProfileId ?? null,
@@ -154,11 +147,9 @@ export async function verifySystemAgentInferenceWithFallback(
       }
       lastFailure = result;
     }
-    // Identity or owner-integrity uncertainty stays fail-closed as unknown.
     if (!RETRYABLE_INFERENCE_STATUSES.has(lastFailure.status)) {
       return lastFailure;
     }
-    // Expanded model probes do not establish that sibling models are unavailable.
     if (!routePolicy && PROVIDER_WIDE_FAILURE_STATUSES.has(lastFailure.status)) {
       failedProviders.add(candidate.provider);
     }

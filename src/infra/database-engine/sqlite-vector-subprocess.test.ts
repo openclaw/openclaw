@@ -12,6 +12,13 @@ import { readChildRuntimeViability } from "../child-runtime-viability.js";
 import { runVectorKnnInSubprocess } from "./sqlite-vector-subprocess.js";
 import { matchesVectorRow } from "./vector-contract.js";
 
+const fixtureChildPath = fileURLToPath(
+  new URL(
+    "../../../extensions/memory-core/src/memory/fixtures/manager-search-knn-child.fixture.mjs",
+    import.meta.url,
+  ),
+);
+
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
@@ -68,18 +75,7 @@ it("forwards a discovered SQLite library through stdin without inheriting its en
   });
   const { spawn } =
     await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  const child = spawn(
-    process.execPath,
-    [
-      fileURLToPath(
-        new URL(
-          "../../../extensions/memory-core/src/memory/fixtures/manager-search-knn-child.fixture.mjs",
-          import.meta.url,
-        ),
-      ),
-    ],
-    { stdio: ["pipe", "pipe", "pipe"] },
-  );
+  const child = spawn(process.execPath, [fixtureChildPath], { stdio: ["pipe", "pipe", "pipe"] });
   const write = vi.spyOn(child.stdin, "write");
   vi.mocked(childProcess.spawn).mockReturnValueOnce(child);
   try {
@@ -111,6 +107,40 @@ it("forwards a discovered SQLite library through stdin without inheriting its en
   }
 });
 
+it("lets its host exit after a search when the runtime counts pipe references", async () => {
+  const { spawn } =
+    await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const child = spawn(process.execPath, [fixtureChildPath], { stdio: ["pipe", "pipe", "pipe"] });
+  const references = [child.stdin, child.stdout, child.stderr].map((pipe) => {
+    const counter = { active: 1 };
+    Object.assign(pipe, { ref: () => counter.active++, unref: () => counter.active-- });
+    return counter;
+  });
+  vi.mocked(childProcess.spawn).mockReturnValueOnce(child);
+  try {
+    for (let search = 0; search < 2; search++) {
+      await runVectorKnnInSubprocess({
+        databasePath: "fixture:ok",
+        request: {
+          query: { sql: "", parameters: [] },
+          scopeCount: { sql: "", parameters: [] },
+          vectorTable: "vectors",
+          limit: 1,
+          candidateParameter: 0,
+          rowShape: {},
+        },
+        isRow: (_row): _row is never => false,
+      });
+      expect(references.map(({ active }) => active)).toEqual([0, 0, 0]);
+    }
+  } finally {
+    const closed = once(child, "close");
+    child.kill("SIGKILL");
+    await closed;
+    vi.restoreAllMocks();
+  }
+});
+
 it.each(process.platform === "win32" || process.versions.bun ? [false] : [false, true])(
   "budgets the page cache without host forks when brokered=%s",
   async (brokered) => {
@@ -122,8 +152,6 @@ it.each(process.platform === "win32" || process.versions.bun ? [false] : [false,
     try {
       await broker?.ready();
       const nativeLaunches = vi.mocked(childProcess.spawn).mock.calls.length;
-      // The child runs the plan's statement verbatim, so the statement can read back the
-      // pragma that connection applied before the KNN query.
       await expect(
         runWithSpawnBroker(broker, () =>
           runVectorKnnInSubprocess({

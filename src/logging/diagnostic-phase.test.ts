@@ -1,4 +1,3 @@
-// Diagnostic phase tests cover phase timing and diagnostic event emission.
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {

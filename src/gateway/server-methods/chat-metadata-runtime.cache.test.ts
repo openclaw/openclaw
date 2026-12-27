@@ -13,7 +13,6 @@ test("rejects a retired owner instead of retrying compact metadata indefinitely"
   harness.setOwner({ ...createChatMetadataOwner(config, "retired"), isCurrent });
   await harness.refresh();
   await harness.read({ includeModels: false });
-  // Bound the regression's microtask loop without a real timer.
   isCurrent
     .mockClear()
     .mockReturnValueOnce(false)

@@ -8,7 +8,6 @@ import {
   workboardTestDatabaseInput,
 } from "./database-config.js";
 
-// Native statement counts and error ordering stay with the synchronous worker kernel.
 function asyncKeyedStore<T>(store: {
   register(key: string, value: T): void;
   lookup(key: string): T | undefined;

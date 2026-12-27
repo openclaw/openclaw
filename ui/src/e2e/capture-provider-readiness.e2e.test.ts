@@ -44,7 +44,7 @@ suite.define(() => {
         await capture.getByRole("button", { name: "Edit source 1", exact: true }).click();
         const form = capture.locator("form");
         await form.getByRole("button", { name: "Save source", exact: true }).waitFor();
-        const hint = form.getByText("Auto-start setup is unavailable for this provider.", {
+        const hint = form.getByText("Auto-start setup isn’t available for this provider.", {
           exact: false,
         });
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {

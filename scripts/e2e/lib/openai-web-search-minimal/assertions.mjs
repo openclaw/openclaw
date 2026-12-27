@@ -39,8 +39,6 @@ function isSuccessPrompt(text) {
   if (typeof text !== "string") {
     return false;
   }
-  // The Gateway may prepend its marked, compact JSON context block. Match the
-  // whole turn so a recap or quotation containing the prompt cannot select it.
   const match =
     /^(?:\[[^\]\r\n]+\] )?(?:Conversation info: ⟦openclaw:ctx⟧\n```json\n(\{[^\r\n]*\})\n```\n\n)?Return exactly OPENCLAW_SCHEMA_E2E_OK\.$/u.exec(
       text.trim(),
@@ -80,8 +78,6 @@ function scanSuccessRequest(logPath) {
       line: lineNumber,
       bodyTail: tailText(bodyText, RESPONSE_PREVIEW_BYTES),
     });
-    // Activity recaps quote the marker too; select the agent turn independently
-    // of the web_search tool and reasoning settings that this assertion checks.
     const input = entry.body?.input;
     const hasSuccessPrompt =
       typeof input === "string"

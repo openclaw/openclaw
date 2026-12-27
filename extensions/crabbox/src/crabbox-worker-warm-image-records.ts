@@ -1,4 +1,3 @@
-// Doctor and runtime share record policy without loading a state-store implementation.
 import { createHash } from "node:crypto";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -24,7 +23,6 @@ export type WarmImageRecord = {
   lastDemandAtMs: number | null;
   pinned?: { atMs: number };
   baseCommit?: string;
-  /** Runtime content attested by successful preparation before this capture. */
   runtimeIdentity?: WorkerNodeRuntimeIdentity;
 };
 
@@ -32,27 +30,22 @@ export type WarmAllocationRecord = {
   coldReason?: WarmColdReason;
   choice: { kind: "cold" } | { kind: "checkpoint"; checkpointId: string };
   machineClass: string;
-  /** Absent in existing Linux allocations. */
   os?: CrabboxOperatingSystem;
   phase: "pending" | "prepared" | "enrolled";
-  /** Failed detected setup must never be published, including during teardown. */
   captureSkipped?: string;
   preparationKey: string | null;
   cacheKey: string | null;
   purpose: "session" | "reserve" | null;
   demandAtMs: number | null;
   imageGeneration: { checkpointId: string; createdAtMs: number } | null;
-  /** A cold preparation admitted against a pin may replace only that publication. */
   publicationBase?: { checkpointId: string; createdAtMs: number };
   baseCommit?: string;
-  /** Frozen target; preparation/enrollment must verify it before capture can publish it. */
   runtimeIdentity?: WorkerNodeRuntimeIdentity;
 };
 
 export type WarmProfileRecord = {
   version: 3;
   latestColdReason?: WarmColdReason;
-  /** Configured profile that most recently allocated from this key; display only. */
   profileId?: string;
   backend?: string;
   machineClass?: string;
@@ -64,7 +57,6 @@ export type WarmProfileRecord = {
   recipePreparationAtMs?: number;
   image?: WarmImageRecord;
   previous?: WarmImageRecord;
-  /** Latest native-capture refusal; retained for display without suppressing later attempts. */
   captureUnsupported?: { atMs: number; provider: string; message: string };
   allocations: Record<string, WarmAllocationRecord>;
   operation?: WarmImageOperation;
@@ -130,8 +122,15 @@ export function crabboxWarmImageCaptureStatus(record: { operation?: WarmImageOpe
   };
 }
 
-export const CRABBOX_WARM_IMAGE_WAIT_HINT =
-  "The capture may still be preparing its source or waiting for provider readiness. Inspect openclaw crabbox warm-images --json and allow the owning capture to settle.";
+export function crabboxWarmImageWaitHint(
+  capture: { stale: boolean; leaseId?: string },
+  allocations: WarmProfileRecord["allocations"],
+): string {
+  if (capture.stale && capture.leaseId && !Object.hasOwn(allocations, capture.leaseId)) {
+    return "The capture may still be running, but this profile has no allocation for its source lease. Run openclaw crabbox warm-images --json. Check the owning Gateway and compare the lease ID and start time with the Crabbox catalog.";
+  }
+  return "The capture may still be preparing its source or waiting for provider readiness. Inspect openclaw crabbox warm-images --json and allow the owning capture to settle.";
+}
 
 export function crabboxWarmImageRecoveryHint(selector: string, checkpointIds?: string[]): string {
   return `${checkpointIds?.length ? `Candidate checkpoints: ${checkpointIds.join(", ")}. ` : ""}Stop the owning Gateway and capture processes, confirm any worker being recovered is stopped, and resolve any untracked checkpoint in the Crabbox catalog before running: openclaw crabbox warm-images --recover ${selector} --acknowledge-provider-cleanup. Then restart the Gateway; the next eligible worker can capture again.`;
@@ -141,7 +140,6 @@ export function crabboxLegacyWarmImageCaptureSelector(key: string, record: unkno
   return `legacy-${createHash("sha256").update(JSON.stringify({ key, record })).digest("hex")}`;
 }
 
-// Recovery selectors bind the original row bytes; preserve property order and prefixes.
 export const legacyLeaseSelector = (key: string, value: unknown) =>
   `legacy-lease-${createHash("sha256").update(JSON.stringify({ key, value })).digest("hex")}`;
 

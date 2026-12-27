@@ -38,8 +38,6 @@ export function installMockGateway(
   });
 }
 
-// The scale-in animation moves inventory rows after they first become visible.
-// Wait for its public completion event before hovering a nested details card.
 export async function openEnvironmentPicker(page: Page) {
   const afterShow = page.locator(".oc-popover.new-session-page__where-popover").evaluate(
     (element) =>
@@ -341,7 +339,6 @@ export async function navigateInApp(
   );
 }
 
-// Router match and URL must agree after Chat's two-stage path commit.
 export async function waitForCommittedChatRoute(page: Page) {
   await waitForControlUiRoute(page, { pathnamePrefix: "/chat/", routeId: "chat" });
 }

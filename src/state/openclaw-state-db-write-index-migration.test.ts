@@ -25,7 +25,6 @@ import {
 import { withStateMigrationBackupForTest as withBackup } from "./openclaw-state-schema.test-support.js";
 import { assertSqliteMigrationScopePreserved as assertScope } from "./sqlite-migration-scope.test-support.js";
 
-// v25 changed metadata; v26 changed only this table's physical layout.
 const legacySchema = stateV24Schema().replace(
   /(CREATE TABLE IF NOT EXISTS session_state_heads \([\s\S]*?\n\) STRICT);/u,
   "$1, WITHOUT ROWID;",
@@ -100,7 +99,7 @@ it.each(["runtime", "doctor"] as const)(
          claw_package_refs template_package_refs claw_cron_refs template_cron_refs
          claw_mcp_server_refs template_mcp_server_refs agent_provenance worker_environments
          operator_approvals session_repository_workspaces worker_workspace_pending_results worker_session_placements
-         sqlite_stat1 sqlite_stat4`.split(/\s+/),
+         meeting_transcript_sessions sqlite_stat1 sqlite_stat4`.split(/\s+/),
         () => {
           if (owner === "doctor") {
             expect(repairState(options).warnings).toEqual([]);

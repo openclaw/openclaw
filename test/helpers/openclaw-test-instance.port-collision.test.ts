@@ -13,7 +13,6 @@ it("keeps overlapping fixture allocations exclusive before their reservation bin
     .getDeterministicFreePortBlock;
   const firstPicker = ports.getDeterministicFreePortBlock;
   const owner = new AsyncLocalStorage<string>();
-  // Independent module copies model workers with the same initial candidate.
   const pickerSpy = vi
     .spyOn(ports, "getDeterministicFreePortBlock")
     .mockImplementation((options) =>
@@ -78,7 +77,6 @@ it("keeps overlapping fixture allocations exclusive before their reservation bin
 
 it("keeps an in-process Gateway E2E port out of fixture instance allocation", async () => {
   const owner = await acquireGatewayE2ePortBlock();
-  // Same-shard workers try the same first candidate.
   const pickerSpy = vi
     .spyOn(ports, "getDeterministicFreePortBlock")
     .mockResolvedValueOnce(owner.port);

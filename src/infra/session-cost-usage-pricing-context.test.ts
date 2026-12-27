@@ -62,7 +62,6 @@ it("keeps one usage operation's prices and fingerprint when pricing is republish
   expect(resolveCost({ provider: "openai", model: "first" })?.input).toBe(2.5);
 
   publication.mockResolvedValue(next);
-  // This model has not been looked up or memoized by the original operation.
   expect(resolveCost({ provider: "openai", model: "second" })?.input).toBe(4);
   expect(operation.fingerprint()).toBe(fingerprint);
   const nextOperation = await prepareUsageCostPricing(config, agentDir);

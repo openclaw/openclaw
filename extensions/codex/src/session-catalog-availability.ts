@@ -23,7 +23,6 @@ export function withCodexCatalogLoadingTimeout<T>(promise: Promise<T>, timeoutMs
   );
 }
 
-/** One generation promise wakes cold callers; native pages remain owned by the index. */
 export class CodexCatalogAvailability {
   complete = false;
   frontier: CodexCatalogOrderKey | undefined;

@@ -15,7 +15,6 @@ import {
 
 export type { AgentsApiBinding } from "./agentsapi-binding-record.js";
 
-/** Native identity is plugin-owned; shared runtime owns mutation and lease coordination. */
 export function createAgentsApiBindings(
   runtime: PluginRuntime,
   nativeCleanup?: {
@@ -53,7 +52,6 @@ export function createAgentsApiBindings(
         retryIntervalMs: 1_000,
         renewIntervalMs: 21_000,
       },
-      // Reset removes the old binding; keep an empty row only until its lease releases.
       releaseTtlMs: (_key, current) => (current.sessionId ? undefined : 1),
       errors: {
         atomicUpdatesRequired: "Agents API bindings require atomic plugin-state updates",
@@ -210,7 +208,6 @@ export function createAgentsApiBindings(
       sessionId: string,
       previousSessionId?: string,
     ): Promise<string> {
-      // Only the host-recorded predecessor can retain a binding across a history cut.
       const raw = await state.lookup(sessionId);
       const current = readRecord(raw);
       if (raw !== undefined && !current) {

@@ -14,8 +14,6 @@ type IMessageConversationReadOrigin = NonNullable<
 >;
 
 type IMessageChat = { id: number; guid: string; identifier?: string };
-// Cache by the complete account transport identity so routing and actions reuse one
-// chat snapshot without leaking a same-path account across Messages Macs.
 const CHAT_LIST_CACHE_TTL_MS = 30 * 1000;
 const chatListCache = new Map<
   string,

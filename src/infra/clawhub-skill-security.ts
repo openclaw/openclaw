@@ -1,4 +1,3 @@
-// Shared owner-qualified ClawHub security verdict resolution.
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readObject } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -101,7 +100,6 @@ function mapVerificationSecurity(
   if (!status || (!decisionPass && !allowCleanCardOnlyPass)) {
     return verification.security;
   }
-  // Older exact-verify responses predate the batched verdict `passed` flag.
   return { ...security, passed: true };
 }
 

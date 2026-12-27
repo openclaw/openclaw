@@ -37,20 +37,15 @@ function redactToken(value: string): string {
   if (value.length <= 10) {
     return "***";
   }
-  // A 6/4-shaped hint is intentionally idempotent: every non-separator
-  // character is already inside the visible prefix or suffix budget.
   return `${sliceUtf16Safe(value, 0, 6)}...${sliceUtf16Safe(value, -4)}`;
 }
 
 function redactMatch({ match, groups, input, offset }: RedactMatch): string {
-  const followingText = offset < 0 ? "" : input.slice(offset + match.length);
   if (match.includes("PRIVATE KEY-----")) {
     return redactPemBlock(match, "...redacted...");
   }
-  const token = groups.findLast((group) => typeof group === "string" && group.length > 0) ?? match;
-  // Replacement-template syntax can make a later pattern see only the leading `$` after an
-  // earlier pattern has already masked the value. Preserve that literal shell marker.
-  if (token === "$" && followingText.startsWith("`")) {
+  const token = groups.findLast(Boolean) ?? match;
+  if (token === "$" && offset >= 0 && input[offset + match.length] === "`") {
     return match;
   }
   const masked = redactToken(token);
@@ -58,9 +53,6 @@ function redactMatch({ match, groups, input, offset }: RedactMatch): string {
     return masked;
   }
   const tokenOffset = match.lastIndexOf(token);
-  if (tokenOffset < 0) {
-    return "***";
-  }
   return `${match.slice(0, tokenOffset)}${masked}${match.slice(tokenOffset + token.length)}`;
 }
 

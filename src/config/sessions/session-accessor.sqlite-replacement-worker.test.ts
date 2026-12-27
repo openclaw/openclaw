@@ -573,7 +573,6 @@ it.each([
             if (!replacing) {
               return result;
             }
-            // Read committed first: its owner drains queued native port messages.
             const committed = nativeAdmission?.committed;
             const nativeSettlement = nativeAdmission?.settlement;
             expect(await nativeRetention?.settled).toEqual({ kind: "completed" });

@@ -12,16 +12,13 @@ import type { CachedGitHubIdentity, CachedGitHubIdentityBinding } from "./user-p
 
 type ProfileReadOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env">;
 
-/** A profile merge or identity change raced a disclosure read; a fresh read can succeed. */
 export class UserProfileDisclosureChangedError extends Error {}
 
-/** Fresh identity snapshots avoid foreign-process catalog reuse; local mutations fence consumption. */
 export async function prepareCurrentUserProfileIdentity(
   profileId: string,
   options: ProfileReadOptions = {},
 ) {
   const context = captureOpenClawStateWorkerContext(options);
-  // Incoming merges change the target's alias cohort, but not its identity cell.
   const authority = await captureUserProfileAuthorityRead(context.admission);
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
@@ -41,7 +38,6 @@ export async function prepareCurrentUserProfileIdentity(
   return { profile, assertCurrent };
 }
 
-/** Fresh disclosure aliases retain their physical store and merge authority across caller waits. */
 export async function prepareCurrentUserProfileAliases(
   profileId: string,
   options: ProfileReadOptions = {},
@@ -83,7 +79,6 @@ export async function resolveCanonicalCachedGitHubIdentity(
       catalog.release();
     }
   }
-  // Standalone callers and login aliases still need the worker's exact binding lookup.
   const reply = await executeExistingOpenClawStateRead(options, {
     type: "userProfiles.githubIdentity.cached",
     ...binding,
@@ -98,7 +93,6 @@ export async function listProfiles(options: ProfileReadOptions = {}) {
   return (await readUserProfileSnapshot(undefined, options)).profiles;
 }
 
-/** Candidate IDs and search labels; current recipient policy remains caller-owned. */
 export async function readUserProfileDirectory(limit: number, options: ProfileReadOptions = {}) {
   const context = captureOpenClawStateWorkerContext(options);
   const { executeOpenClawStateWorker } = await import("./openclaw-state-worker-store.js");

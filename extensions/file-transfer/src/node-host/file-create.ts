@@ -77,8 +77,6 @@ async function receiveContent(
           received += chunk.byteLength;
           hash.update(chunk);
           chunks.push(chunk);
-          // Duplex send waits for transport writes, not completion of the peer's listener.
-          // One ACK per chunk keeps producer delivery bounded until the next chunk.
           await frames.send(Buffer.from("ack"));
         } catch (error) {
           fail(error);
@@ -91,7 +89,6 @@ async function receiveContent(
   }
 }
 
-/** Create-only streaming counterpart of file.write; preflight never subscribes to input. */
 export async function handleFileCreate(
   params: Record<string, unknown>,
   io?: OpenClawPluginNodeHostCommandIo,
@@ -170,8 +167,6 @@ export async function handleFileCreate(
   const { anchorRoot, relativeTarget } = anchor;
   let status: "created" | "exists" = "created";
   try {
-    // Streamed fs-safe creation stages privately and publishes without replacing an existing
-    // name, including on its JavaScript backend. The final name never contains partial bytes.
     await anchorRoot.create(
       relativeTarget,
       (async function* () {

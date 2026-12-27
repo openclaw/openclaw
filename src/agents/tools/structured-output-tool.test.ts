@@ -35,6 +35,7 @@ describe("structured_output", () => {
     });
     const result = await submit(input);
     expect(isToolResultError(result)).toBe(false);
+    expect(result.terminate).toBe(true);
     expect(consume(runId)).toEqual({ structured: { answer: "yes" }, invalidAttempts: 0 });
   });
 
@@ -67,12 +68,11 @@ describe("structured_output", () => {
     await expect(submit(result)).rejects.toThrow("Retry once");
     const retry = await submit(result);
     expectRejected(retry);
+    expect(retry.terminate).toBeUndefined();
     expect(retry.details).toMatchObject({ schemaError: expect.any(String) });
     const frozen = { ...peek(runId) };
     expect(frozen).toMatchObject({ structured: undefined, invalidAttempts: 2 });
     expect(frozen?.schemaError).toBeTruthy();
-    // A valid payload after the budget is spent is reported as unevaluated, not
-    // as failing the previous attempt's validation.
     const exhausted = await submit('{"count":3}');
     expectRejected(exhausted);
     expect(exhausted.details).toMatchObject({
