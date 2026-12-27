@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
+import * as registry from "../agents/subagents/registry/subagent-control-kill.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
   reserveSessionControllerSource,
@@ -33,15 +34,16 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-function stuckSession(name: string, storePath = `/synthetic/force-kill/${name}.json`) {
+function stuckSession(name: string) {
   const sessionKey = `agent:main:${name}`;
   const sessionId = randomUUID();
+  const storePath = `/synthetic/force-kill/${name}.json`;
   const { operation, target } = startForceKillTestTurn(sessionKey, sessionId, storePath);
   const snapshot = admittedSessionSnapshot({ sessionKey, sessionId, storePath });
   return { sessionKey, sessionId, target, operation, snapshot };
 }
 
-function forceKill(session: ReturnType<typeof stuckSession>) {
+function forceKill(session: Pick<ReturnType<typeof stuckSession>, "sessionKey" | "snapshot">) {
   return forceKillAdmittedSession({
     context: forceKillTestContext(),
     sessionKey: session.sessionKey,
@@ -51,8 +53,11 @@ function forceKill(session: ReturnType<typeof stuckSession>) {
 
 it("force-kill suppresses cancellation and cleanup diagnostics for Incognito", async () => {
   const ordinary = stuckSession("force-kill-visible");
+  using kill = vi.spyOn(registry, "killAllControlledSubagentRuns");
+  kill.mockRejectedValueOnce(new Error("private task text: save failed"));
   await forceKill(ordinary).cleanup;
-  expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining(ordinary.sessionKey));
+  expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining("is incomplete"));
+  expect(diagnostics).not.toHaveBeenCalledWith(expect.stringContaining("private task text"));
   diagnostics.mockClear();
 
   const incognito = stuckSession("dashboard:incognito-force-kill");
@@ -64,7 +69,7 @@ it("force-kill suppresses cancellation and cleanup diagnostics for Incognito", a
 
 it("ends a turn that never settles and its queued work without waiting", async () => {
   const session = stuckSession("force-kill-stuck");
-  const other = stuckSession("force-kill-stuck", "/stores/other/sessions.json");
+  const other = startForceKillTestTurn(session.sessionKey, session.sessionId, "/other/store.json");
   const queued = reserveSessionControllerSource(session.sessionKey, {
     target: session.target,
     policy: { mode: "followup" },
@@ -86,17 +91,18 @@ it("ends a turn that never settles and its queued work without waiting", async (
   expect(other.operation.abortSignal.aborted).toBe(false);
 });
 
-it("spares commands from a replaced session and commands started during cleanup", async () => {
-  const session = stuckSession("force-kill-command-owner");
-  const command = (sessionId: string, runId: string) =>
-    startForceKillTestCommand(session.sessionKey, sessionId, runId);
-  const admitted = command(session.sessionId, "admitted-run");
-  const replaced = command("replaced-session", "replaced-run");
+it("reports a command left after its turn and spares replaced and later commands", async () => {
+  const sessionKey = "agent:main:force-kill-command-owner";
+  const sessionId = randomUUID();
+  const snapshot = admittedSessionSnapshot({ sessionKey, sessionId, storePath: "/store.json" });
+  const admitted = startForceKillTestCommand(sessionKey, sessionId);
+  const replaced = startForceKillTestCommand(sessionKey, "replaced-session", "replaced-run");
 
-  const { cleanup } = forceKill(session);
-  const later = command(session.sessionId, "later-turn");
+  const { receipt, cleanup } = forceKill({ sessionKey, snapshot });
+  const later = startForceKillTestCommand(sessionKey, sessionId, "later-turn");
   await cleanup;
 
+  expect(receipt.found).toBe(true);
   expect(admitted.signal.aborted).toBe(true);
   expect(replaced.signal.aborted).toBe(false);
   expect(later.signal.aborted).toBe(false);

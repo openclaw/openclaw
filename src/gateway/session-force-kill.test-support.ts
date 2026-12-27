@@ -57,7 +57,7 @@ export function startForceKillTestTurn(sessionKey: string, sessionId: string, st
   return { operation, target };
 }
 
-export function startForceKillTestCommand(sessionKey: string, sessionId: string, runId: string) {
+export function startForceKillTestCommand(sessionKey: string, sessionId: string, runId?: string) {
   const identity = { sessionKey, sessionId, agentId: "main", runId };
   const owner = createExecRequestOwner(identity);
   const release = createDeferredCore();

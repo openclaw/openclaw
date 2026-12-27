@@ -1,4 +1,7 @@
-import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  captureExecRequestPresence,
+} from "../agents/bash-process-control.js";
 import { listExecSessionsForCancellation } from "../agents/bash-process-registry.js";
 import { withAgentHarnessDescendantCancellation } from "../agents/harness/descendant-cancellation.js";
 import { matchesSubagentChildSessionOwner } from "../agents/subagents/registry/subagent-child-owner-match.js";
@@ -8,11 +11,16 @@ import {
 } from "../agents/subagents/registry/subagent-control-drop-results.js";
 import { killAllControlledSubagentRuns } from "../agents/subagents/registry/subagent-control-kill.js";
 import { resolveSubagentControllerIdentity } from "../agents/subagents/registry/subagent-control-scope.js";
-import { resolveSessionYieldedRequesterRunId } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  hasRequesterWakeForRun,
+  resolveSessionYieldedRequesterRunId,
+} from "../agents/subagents/registry/subagent-registry-read.js";
+import { hasRequesterTurn } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "../agents/subagents/registry/subagent-run-generation.js";
 import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
 import { markSubagentsStopping } from "../agents/subagents/registry/subagent-stop-mark.js";
 import { enqueueStoppedSubagentsNotice } from "../agents/subagents/registry/subagent-stop-notice.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -34,6 +42,7 @@ import {
   findSessionControllerEntries,
   isCurrentSessionControllerOperation,
 } from "../sessions/session-controller.state.js";
+import { inputMatchesStopIncarnation } from "../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -232,8 +241,9 @@ export function forceKillAdmittedSession(params: {
           .filter(
             (entry) =>
               entry.requesterSessionKey === sessionKey &&
-              (entry.requesterSettleWake?.requesterRunId ?? entry.requesterTurnRunId) ===
-                yieldedRunId,
+              (entry.requesterSettleWake?.requesterRunId
+                ? hasRequesterWakeForRun(entry, yieldedRunId)
+                : hasRequesterTurn(entry, yieldedRunId)),
           )
           .map(getSubagentRunRuntimeKey),
       )
@@ -247,7 +257,6 @@ export function forceKillAdmittedSession(params: {
     return (
       worker?.sessionKey === sessionKey &&
       worker.agentId === agentId &&
-      worker.sessionId === sessionId &&
       owner.storePaths.includes(worker.storePath)
     );
   });
@@ -307,19 +316,21 @@ export function forceKillAdmittedSession(params: {
   ).length;
 
   const commandOwners = new Set(plan.commands.owners);
+  const hasCommand = tree.live.length ? captureExecRequestPresence() : undefined;
   let subagentsSignalled = 0;
   for (const entry of tree.live) {
     try {
-      const commands = captureExecRequestCancellation({
+      const child = {
         runId: entry.runId,
         sessionKey: entry.childSessionKey,
         sessionId: entry.childSessionIdentity?.sessionId,
         agentId: entry.childAgentId,
-      });
-      for (const owner of commands.owners) {
+      };
+      const commands = hasCommand?.(child) ? captureExecRequestCancellation(child) : undefined;
+      for (const owner of commands?.owners ?? []) {
         commandOwners.add(owner);
       }
-      const commandCancelled = commands.cancel();
+      const commandCancelled = commands?.cancel();
       if (commandCancelled) {
         subagentsSignalled += 1;
       }
@@ -330,8 +341,7 @@ export function forceKillAdmittedSession(params: {
       const identity = getRpcSourceIdentity(source);
       if (
         !matchesSubagentChildSessionOwner(entry, identity.sessionKey, identity.agentId) ||
-        (entry.childSessionIdentity?.sessionId &&
-          entry.childSessionIdentity.sessionId !== identity.sessionId)
+        !inputMatchesStopIncarnation(source.input, child.sessionId)
       ) {
         continue;
       }
@@ -345,8 +355,8 @@ export function forceKillAdmittedSession(params: {
           return "continue";
         },
       });
-      void stopped.completed.catch((error: unknown) => {
-        log?.warn(`force-kill cancellation failed for ${sessionKey}: ${formatErrorMessage(error)}`);
+      void stopped.completed.catch(() => {
+        log?.warn(`force-kill helper cancellation failed for ${sessionKey}`);
       });
       if (!commandCancelled && stopped.activeCancelled + stopped.queuedCancelled > 0) {
         subagentsSignalled += 1;
@@ -378,7 +388,7 @@ export function forceKillAdmittedSession(params: {
     !escalated &&
     rootOperations.length === 0 &&
     before.inputs.length === 0 &&
-    plan.result.runIds.length === 0 &&
+    !plan.result.aborted &&
     tree.live.length === 0 &&
     ![...tree.runs].some(isUndeliveredSubagentResult)
   ) {
@@ -430,10 +440,10 @@ export function forceKillAdmittedSession(params: {
       (retiredWake ||
         native?.cancelledRequesters.some(
           (fact) =>
-            fact.requesterTurnRunId === yieldedRunId &&
             fact.agentId === agentId &&
             fact.sessionKey === sessionKey &&
-            fact.sessionId === sessionId,
+            hasRequesterTurn(fact, yieldedRunId) &&
+            matchesSessionGeneration({ ...fact, exact: "transcript" }, sessionEntry),
         ))
     ) {
       const persist = createSessionAbortPersistence({ sessionKey, agentId, lifecycleGeneration });
@@ -463,28 +473,23 @@ export function forceKillAdmittedSession(params: {
       labels: children?.labels ?? [],
       unaddedResults: children?.unaddedResults,
     });
-    for (const outcome of [registry, harness, parent]) {
-      if (outcome.status === "rejected") {
-        throw outcome.reason;
-      }
-    }
-    if (children && children.status !== "ok") {
-      throw new Error(children.error);
-    }
-    if (native?.errors?.length) {
-      throw new AggregateError(native.errors, "Harness cancellation was incomplete");
-    }
+    return (
+      children?.status === "ok" &&
+      harness.status === "fulfilled" &&
+      !native?.errors?.length &&
+      parent.status === "fulfilled"
+    );
   }
 
   async function reap() {
     const startedAt = Date.now();
-    try {
-      await waitForChatAbortAcknowledgment(settle());
-      log?.info(`force-kill cleanup for ${sessionKey} finished in ${Date.now() - startedAt}ms`);
-    } catch (error) {
-      log?.warn(`force-kill cleanup for ${sessionKey} is incomplete: ${formatErrorMessage(error)}`);
-    } finally {
-      mark.lift();
+    const finished = await waitForChatAbortAcknowledgment(settle()).catch(() => false);
+    mark.lift();
+    const elapsed = Date.now() - startedAt;
+    if (finished) {
+      log?.info(`force-kill cleanup for ${sessionKey} finished in ${elapsed}ms`);
+    } else {
+      log?.warn(`force-kill cleanup for ${sessionKey} is incomplete after ${elapsed}ms`);
     }
   }
 
