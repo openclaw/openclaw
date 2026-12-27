@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { deliveryContextFromConversation } from "../../channels/route-projection.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -10,12 +11,16 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../../gateway/operator-role-enforcement.js";
+import type { SessionMutationAuthorization } from "../../gateway/server-methods/shared-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import {
   getSessionBindingService,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import {
   extractAssistantPhaseText,
@@ -84,12 +89,14 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
     if (title && /[\r\n]/.test(title)) {
       return commandReply("Usage: /fork [title] — use a single-line title.");
     }
+    const operatorAuthority = params.opts?.operatorAuthority;
     const assertCommandAuthorized = params.command.assertAuthorizedCurrent;
     let open = true;
     let childKey: string | undefined;
     let binding: SessionBindingRecord | undefined;
     let audience = "";
     let assertNativeCurrent: (() => void) | undefined;
+    let sharing: SessionMutationAuthorization | undefined;
     let source: import("../../config/sessions/transcript-lease.js").TranscriptLease | undefined;
     let sourceSessionKey: string | undefined;
     let recordOutcome: ((text: string, replyId: string) => Promise<void>) | undefined;
@@ -112,7 +119,10 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
     ]);
     const assertCurrent = composeSessionSourceAssertion([
       assertHostCurrent,
-      captureExternalSessionCommitGuard(() => assertNativeCurrent?.()),
+      captureExternalSessionCommitGuard(() => {
+        assertNativeCurrent?.();
+        sharing?.assertCurrent();
+      }),
     ]);
     const finish = async (outcomeText: string) => {
       const text = outcomeText + audience;
@@ -209,6 +219,63 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           "There is no conversation context to fork yet. Send a message in this thread first.",
         );
       }
+      if (
+        operatorAuthority &&
+        parent.visibility === "draft" &&
+        isNamedOperatorRoleEnforcementEnabled(params.cfg)
+      ) {
+        return commandReply(
+          "/fork is unavailable here. Use a supported channel thread, or Fork conversation in the OpenClaw app.",
+        );
+      }
+      const forkKey = `agent:${agentId}:fork:${randomUUID()}`;
+      if (operatorAuthority) {
+        const resolveGatewayContext =
+          readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx) ??
+          getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+        const gateway = resolveGatewayContext?.();
+        if (!gateway) {
+          throw new Error("Session sharing could not be checked; send a new request");
+        }
+        const [
+          { authorizeOperatorScopesForMethod },
+          { resolveSessionMutationAuthorizationAsync },
+          { createSyntheticPluginRuntimeClient },
+        ] = await Promise.all([
+          import("../../gateway/method-scopes.js"),
+          import("../../gateway/session-sharing-authorization-async.js"),
+          import("../../gateway/server-plugin-runtime-client.js"),
+        ]);
+        const createParams = { key: forkKey, agentId, parentSessionKey: parentKey, fork: true };
+        const scope = authorizeOperatorScopesForMethod(
+          "sessions.create",
+          operatorAuthority.scopes,
+          createParams,
+        );
+        if (!scope.allowed) {
+          return commandReply(operatorRefusalText("role-denies", "fork this conversation"));
+        }
+        const access = await resolveSessionMutationAuthorizationAsync({
+          context: gateway,
+          client: createSyntheticPluginRuntimeClient({
+            operatorRoleActor: { kind: "operator", profileId: operatorAuthority.profileId },
+            operatorRunAuthority: operatorAuthority,
+            ...(operatorAuthority.openclawIdPrincipal
+              ? { openclawIdPrincipal: operatorAuthority.openclawIdPrincipal }
+              : {}),
+            scopes: [...operatorAuthority.scopes],
+          }),
+          method: "sessions.create",
+          requestParams: createParams,
+          ...(scope.sessionScope ? { sessionScope: scope.sessionScope } : {}),
+          assertInvocationCurrent: assertCurrent,
+        });
+        sharing = access.authorization ?? undefined;
+        if (access.error) {
+          return commandReply(operatorRefusalText("role-denies", "fork this conversation"));
+        }
+        assertCurrent();
+      }
       source = await acquireTranscriptLease(
         chatRef({ agentId, storePath, sessionKey: parentKey }),
         { sessionId: parent.sessionId, lifecycleRevision: parent.lifecycleRevision },
@@ -258,7 +325,10 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       assertCurrent();
       const created = await createGatewaySession({
         cfg: params.cfg,
-        key: `agent:${agentId}:fork:${randomUUID()}`,
+        ...(operatorAuthority
+          ? { operatorAuthority: Promise.resolve({ authority: operatorAuthority }) }
+          : {}),
+        key: forkKey,
         agentId,
         displayName: title ?? "Forked conversation",
         parentSessionKey: parentKey,
@@ -267,11 +337,24 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         commandSource: `${conversation.channel}:fork`,
         creation: {
           via: "channel",
-          actor: { type: "human", source: "channel", id: params.command.senderId },
+          actor: operatorAuthority
+            ? { type: "human", source: "profile", id: operatorAuthority.profileId }
+            : { type: "human", source: "channel", id: params.command.senderId },
+          ...(operatorAuthority?.rolePolicy?.sandboxRequired
+            ? { sandbox: "required" as const }
+            : {}),
         },
         commitGuard: captureExternalSessionCommitGuard(assertCurrent),
         onCreatedSessionCommitted: (child) => {
           childKey = child.key;
+          sharing?.recordCreatedSession?.({
+            agentId: child.agentId,
+            sessionKey: child.key,
+            storePath: child.storePath,
+            sessionId: child.entry.sessionId,
+            entry: child.entry,
+            lifecycleRevision: child.entry.lifecycleRevision,
+          });
         },
       });
       if (!created.ok) {
@@ -364,6 +447,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
     } finally {
       open = false;
       source?.release();
+      sharing?.release?.();
     }
   },
 );
