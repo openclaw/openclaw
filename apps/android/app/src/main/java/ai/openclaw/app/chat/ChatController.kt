@@ -7746,17 +7746,19 @@ class ChatController internal constructor(
                 val result = data["result"]
                 val envelope = result.asObjectOrNull()
                 val details = envelope?.get("details").asObjectOrNull()
+                val resultActivity = call.resultActivity(details)
                 val resultError = if (failedCommandExit(name, details)) true else data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
                 val rawResult =
                   toolResultText(result)
                     ?: toolResultText(data["text"])
                     ?: toolResultText(data["output"])
                     ?: details.nonBlankString("aggregated")
-                    ?: envelope?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
+                    ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") && it.isNotEmpty() }?.toString()
                 call.copy(
                   name = if (args.isNullOrEmpty()) call.name else name,
                   args = mergeToolArgs(call.args, args),
                   result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
+                  activity = resultActivity,
                   isComplete = true,
                   isError = resultError ?: call.isError,
                 )
@@ -7771,7 +7773,9 @@ class ChatController internal constructor(
                 return
               }
             }
-          val updated = if (activity == null && data["hideFromChannelProgress"].asBooleanOrNull() == true) merged.copy(hideFromChannelProgress = true) else merged
+          val rawPoll = name.equals("process", ignoreCase = true) && args.nonBlankString("action") == "poll"
+          val quiet = activity == null && (rawPoll || data["hideFromChannelProgress"].asBooleanOrNull() == true)
+          val updated = if (quiet) merged.copy(hideFromChannelProgress = true) else merged
           if (awaiting != null) {
             val display = unwrapToolCallForDisplay(updated.name, updated.args)
             toolsAwaitingRun[awaiting] =
@@ -9883,6 +9887,18 @@ private fun toolResultText(element: JsonElement?): String? =
       null
     }
   }
+
+private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentActivity? {
+  if (activity?.phase == "end" && activity.status != null) return activity
+  val status =
+    when (details.nonBlankString("status")) {
+      "approval-pending", "approval-unavailable" -> "blocked"
+      "skipped" -> if (details.nonBlankString("deniedReason") == "steering") "skipped" else "blocked"
+      else -> return activity
+    }
+  return activity?.copy(phase = "end", status = status)
+    ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
+}
 
 private fun failedCommandExit(
   name: String,

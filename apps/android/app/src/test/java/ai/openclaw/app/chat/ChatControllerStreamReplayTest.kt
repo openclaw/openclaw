@@ -1346,6 +1346,58 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun rawProcessPollWithoutAnItemStaysQuietUnlessItFails() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","toolCallId":"poll","name":"process","args":{"action":"poll"}}""")
+      assertTrue(controller.attachedRows().isEmpty())
+      controller.attachedFrame("tool", """{"phase":"result","toolCallId":"poll","name":"process","isError":false,"result":"Still running"}""")
+      assertTrue(controller.attachedRows().isEmpty())
+      controller.attachedFrame("tool", """{"phase":"result","toolCallId":"failed","name":"process","args":{"action":"poll"},"isError":true,"result":"Stopped"}""")
+      val rows = controller.attachedRows()
+      assertEquals("Still running", rows.single { it.toolCallId == "poll" }.result)
+      assertEquals("Failed", completedToolResultPresentation(rows.single { it.toolCallId == "failed" }).outcome)
+      assertFalse(controller.toolActivities.value.single { it.toolCallId == "poll" }.showsProgress)
+      controller.attachedFrame("tool", """{"phase":"start","toolCallId":"list","name":"process","args":{"action":"list"}}""")
+      assertTrue(controller.pendingToolCalls.value.single().showsProgress)
+    }
+
+  @Test
+  fun rawApprovalAndSteeringOutcomesDeferToPreparedEndItems() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun receipt(
+        id: String,
+        details: String,
+      ) = controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"$id","isError":true,"result":{"content":[{"type":"text","text":"not run"}],"details":$details}}}""",
+      )
+
+      fun completed(id: String) = controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:$id","toolCallId":"$id","phase":"end","name":"exec","title":"Exec","status":"completed"}""")
+
+      fun display(id: String) = completedToolResultPresentation(controller.attachedRows().single { it.toolCallId == id })
+      receipt("pending", """{"status":"approval-pending"}""")
+      receipt("unavailable", """{"status":"approval-unavailable"}""")
+      receipt("denied", """{"status":"skipped","deniedReason":"policy"}""")
+      receipt("steered", """{"status":"skipped","deniedReason":"steering"}""")
+      for (id in listOf("pending", "unavailable", "denied")) {
+        assertEquals(id, "Blocked", display(id).outcome)
+        assertEquals("not run", display(id).output)
+        assertNull(display(id).outputLabel)
+      }
+      assertEquals("Skipped", display("steered").outcome)
+      completed("pending")
+      assertNull(display("pending").outcome)
+      completed("early")
+      receipt("early", """{"status":"approval-pending"}""")
+      assertNull(display("early").outcome)
+    }
+
+  @Test
   fun rawCommandExitUsesTheGatewayFailureRulesWithoutAnEndItem() =
     runTest {
       val controller = loadSubscribedController()

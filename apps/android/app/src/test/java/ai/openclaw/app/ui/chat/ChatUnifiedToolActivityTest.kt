@@ -469,6 +469,33 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun ownerlessResultCanArriveAfterTheFollowupWithoutClaimingAParallelCall() {
+    val prompt = user.copy(runId = "run")
+    val next = user.copy(id = "next", runId = "next-run", timestampMs = 4)
+    val saved = result("exec", output = "saved").copy(runId = null)
+    val args = Json.parseToJsonElement("""{"command":"check report"}""").jsonObject
+    val live = second.copy(args = args, result = "stale", isComplete = true, isError = true, originalScope = "user")
+    for (runs in listOf(1, 2)) {
+      val bridge = LiveToolActivityBridge()
+      bridge.update("user", listOf(live), runs, listOf(prompt))
+      bridge.update("user", emptyList(), messages = listOf(prompt))
+      val retained = bridge.update("next", emptyList(), 1, listOf(prompt, next))
+      val pending = timeline(listOf(prompt, next), retained).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals("stale", pending.tools.single().activity.result)
+      assertTrue(pending.tools.single().activity.hasFailedOutcome)
+      val group = timeline(listOf(prompt, saved, next), retained).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals("user", group.toolScope)
+      val tools = group.tools.map { it.activity }
+      if (runs == 1) {
+        assertEquals("saved", tools.single().result)
+        assertEquals("check report", completedCommandText(tools.single()))
+        assertFalse(tools.single().hasFailedOutcome)
+      } else {
+        assertEquals(listOf("saved", "stale"), tools.map { it.result })
+      }
+    }
+  }
+
   @Test fun followupKeepsAnOutcomeUntilTheSavedResultProvidesOne() {
     val prompt = user.copy(runId = "run")
     val next = user.copy(id = "next", runId = "next-run")

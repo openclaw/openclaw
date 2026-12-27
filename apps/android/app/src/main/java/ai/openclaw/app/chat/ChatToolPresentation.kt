@@ -18,8 +18,8 @@ internal class LiveToolActivityBridge(
 
   fun remember(call: ChatPendingToolCall) {
     val key = call.presentationKey()
-    val matched = calls[key]?.matchedReceiptScope
-    calls[key] = if (matched == null) call else call.copy(matchedReceiptScope = matched)
+    val claim = calls[key]?.ownerlessReceiptScope
+    calls[key] = if (claim == null) call else call.copy(ownerlessReceiptScope = claim)
   }
 
   fun update(
@@ -60,7 +60,7 @@ internal class LiveToolActivityBridge(
     val prompts = mutableMapOf<String, String>()
     val visiblePrompts = mutableSetOf<String>()
     val saved = mutableSetOf<Pair<String, String>>()
-    val ownerless = mutableSetOf<String>()
+    val ownerless = mutableSetOf<Pair<String, String>>()
     val scopes by lazy(LazyThreadSafetyMode.NONE) { toolScopes(messages) }
     for (index in messages.indices.reversed()) {
       val message = messages[index]
@@ -77,22 +77,24 @@ internal class LiveToolActivityBridge(
         if (message.activity?.any { it.toolCallId == id && it.unpairedCall } == true) continue
         if (run != null) {
           saved.add(run to id)
-        } else if (!hadParallelRuns && scopes[index] == scope) {
-          ownerless.add(id)
+        } else {
+          ownerless.add(scopes[index] to id)
         }
       }
     }
     val claims =
       calls.values
-        .filter { it.toolCallId in ownerless && prompts[it.runId] == scope }
+        .filter { !hadParallelRuns && (prompts[it.runId] ?: it.originalScope) == scope }
         .groupingBy { it.toolCallId }
         .eachCount()
     calls.entries.removeAll { entry ->
       val call = entry.value
       val run = call.runId ?: return@removeAll true
       if (run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
-      val matched = prompts[run] == scope && claims[call.toolCallId] == 1
-      if (run != promptRunId && (matched || (run to call.toolCallId) in saved)) {
+      if (run == promptRunId) return@removeAll false
+      val claim = if (prompts[run] == scope && claims[call.toolCallId] == 1) scope else call.ownerlessReceiptScope
+      val matched = claim != null && (claim to call.toolCallId) in ownerless
+      if (matched || (run to call.toolCallId) in saved) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
         val args = toolPresentationArguments(display.args)
         val outcome = call.activity?.takeIf { it.phase == "end" && it.status in setOf("failed", "blocked", "skipped") }
@@ -106,9 +108,11 @@ internal class LiveToolActivityBridge(
             activity = outcome,
             liveDiff = null,
             isComplete = true,
-            matchedReceiptScope = if (matched) scope else call.matchedReceiptScope,
+            ownerlessReceiptScope = claim,
           ),
         )
+      } else if (claim != call.ownerlessReceiptScope) {
+        entry.setValue(call.copy(ownerlessReceiptScope = claim))
       }
       false
     }
