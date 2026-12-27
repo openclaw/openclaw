@@ -216,7 +216,12 @@ it("copies across devices before removing the source", async () => {
   });
 });
 
-it("keeps the source when the copy cannot be flushed", async () => {
+// Windows cannot flush directory handles, so the move proceeds there by design.
+it.skipIf(process.platform === "win32").each([
+  ["the version folder", (version: string) => version],
+  ["the copied tree", (version: string) => path.join(version, "agent.partial")],
+  ["an archive parent", (version: string) => path.dirname(version)],
+])("keeps the source when %s cannot be flushed", async (_label, pick) => {
   await withFormerStore(async ({ stateDir, former }) => {
     const rename = fs.renameSync.bind(fs);
     vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
@@ -225,10 +230,10 @@ it("keeps the source when the copy cannot be flushed", async () => {
       }
       rename(from, to);
     });
-    unflushable.directory = archiveOf(stateDir, 1);
+    unflushable.directory = pick(archiveOf(stateDir, 1));
     try {
       const result = await archive(config({ scribe: {} }));
-      expect(result.warnings.join("\n")).toContain("cannot be flushed to disk");
+      expect(result.warnings.join("\n")).toContain("crash-durable directory synchronization");
       expect(fs.existsSync(former)).toBe(true);
     } finally {
       unflushable.directory = "";

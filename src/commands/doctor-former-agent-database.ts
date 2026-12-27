@@ -9,7 +9,7 @@ import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
+import { requireDirectorySync, syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -410,7 +410,7 @@ async function syncTree(root: string): Promise<void> {
       syncFile(pathname);
     }
   }
-  await syncDirectoryIfSupported(root);
+  requireDirectorySync(await syncDirectoryIfSupported(root), root);
 }
 
 async function moveDirectory(source: string, destination: string): Promise<void> {
@@ -446,11 +446,7 @@ async function moveDirectory(source: string, destination: string): Promise<void>
   if (fingerprint(source).some((entry) => !archived.has(entry))) {
     throw new Error(`${source} changed after it was copied to ${destination}`);
   }
-  if (published.status === "unsupported" && process.platform !== "win32") {
-    throw new Error(
-      `${destination} cannot be flushed to disk, so ${source} was kept next to its copy`,
-    );
-  }
+  requireDirectorySync(published, path.dirname(destination));
   fs.rmSync(source, { recursive: true });
 }
 
@@ -614,10 +610,11 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       if (!resumed) {
         await writeManifest(target, { ...manifest, state: "moving" });
         for (let parent = path.dirname(target); parent !== resolveStateDir(env);) {
-          await syncDirectoryIfSupported(parent);
+          requireDirectorySync(await syncDirectoryIfSupported(parent), parent);
           parent = path.dirname(parent);
         }
-        await syncDirectoryIfSupported(resolveStateDir(env));
+        const stateDir = resolveStateDir(env);
+        requireDirectorySync(await syncDirectoryIfSupported(stateDir), stateDir);
       }
       for (const name of ARCHIVED_DIRECTORIES) {
         await moveDirectory(path.join(agentRoot, name), path.join(target, name));
