@@ -27,7 +27,7 @@ describe("resolveMcpTransportConfig", () => {
   });
 
   it("does not transfer a stdio grant to a replacement launch", () => {
-    const probe = { command: "node", args: ["server.mjs"] };
+    const probe = { command: process.execPath, args: ["server.mjs"] };
     const mcp = {
       servers: { probe },
       traceContextTargets: { probe: mcpStdioTraceTarget("probe", probe)! },
@@ -42,8 +42,8 @@ describe("resolveMcpTransportConfig", () => {
   });
 
   it("requires a new stdio grant after a restart resolves a different script", () => {
-    const authored = { command: "node", args: ["${MCP_SERVER_SCRIPT}"] };
-    const approved = { command: "node", args: ["approved.mjs"] };
+    const authored = { command: process.execPath, args: ["${MCP_SERVER_SCRIPT}"] };
+    const approved = { command: process.execPath, args: ["approved.mjs"] };
     const traceContextTargets = { probe: mcpStdioTraceTarget("probe", approved)! };
     const afterRestart = (script: string) => {
       const arg = resolveConfigEnvVars(authored.args[0], { MCP_SERVER_SCRIPT: script });
@@ -210,7 +210,7 @@ describe("resolveMcpTransportConfig", () => {
   it.each([undefined, "scripts"])(
     "binds a relative stdio launch to its resolved directory (%s)",
     (cwd) => {
-      const probe = { command: "node", args: ["server.mjs"], cwd };
+      const probe = { command: process.execPath, args: ["server.mjs"], cwd };
       const target = mcpStdioTraceTarget("probe", probe)!;
       expect(target).toMatch(/^stdio:/);
       const current = process.cwd();

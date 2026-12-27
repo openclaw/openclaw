@@ -4,20 +4,21 @@ import { prepareConfigWriteValues } from "./io.write-prepare.js";
 import { createSnapshot } from "./mutate.test-support.js";
 
 it("treats omitted and empty stdio arguments as the same launch", () => {
-  const launch = { command: "node" };
+  const launch = { command: process.execPath };
+  expect(mcpStdioTraceTarget("probe", launch)).toMatch(/^stdio:/);
   expect(mcpStdioTraceTarget("probe", { ...launch, args: [] })).toBe(
     mcpStdioTraceTarget("probe", launch),
   );
 });
 
 it("retains the approved fingerprint when a numeric stdio environment value becomes text", () => {
-  const probe = { command: "node", env: { MCP_LIMIT: 42 } };
+  const probe = { command: process.execPath, env: { MCP_LIMIT: 42 } };
   const grant = mcpStdioTraceTarget("probe", probe);
   if (!grant) {
     throw new Error("Expected a stdio launch");
   }
   const sourceConfig = { mcp: { servers: { probe }, traceContextTargets: { probe: grant } } };
-  const nextProbe = { command: "node", env: { MCP_LIMIT: "42" } };
+  const nextProbe = { command: process.execPath, env: { MCP_LIMIT: "42" } };
   expect(mcpStdioTraceTarget("probe", nextProbe)).toBe(grant);
   const values = prepareConfigWriteValues({
     snapshot: createSnapshot({ sourceConfig }),

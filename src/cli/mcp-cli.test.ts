@@ -253,7 +253,7 @@ it("adds a configured MCP server from flags without replacing operator knobs", a
 
 it("prints only the resolved launch fingerprint or HTTP origin for trace opt-in", async () => {
   await writeMcpServers({
-    local: { command: "node", args: ["private-argument.mjs"] },
+    local: { command: process.execPath, args: ["private-argument.mjs"] },
     remote: { url: "https://mcp.example.test/private-path" },
   });
   const target = await runReport("show", "local", "--trace-target");

@@ -33,8 +33,8 @@ it.each(["replace", "remove", "environment"] as const)(
   "managed MCP save keeps an unchanged variable-backed launch and revokes consent on %s",
   async (change) => {
     const { mcpConfigInternal } = await import("./mcp-config.js");
-    const server = { command: "node", args: ["${MCP_SERVER_SCRIPT}"] };
-    const grant = mcpStdioTraceTarget("local", { command: "node", args: ["first.mjs"] });
+    const server = { command: process.execPath, args: ["${MCP_SERVER_SCRIPT}"] };
+    const grant = mcpStdioTraceTarget("local", { command: process.execPath, args: ["first.mjs"] });
     if (!grant) {
       throw new Error("Expected a stdio launch target");
     }
@@ -71,7 +71,7 @@ it.each(["replace", "remove", "environment"] as const)(
         expect(
           await mcpConfigInternal.set({
             name: "local",
-            server: { command: "node", args: ["replacement.mjs"] },
+            server: { command: process.execPath, args: ["replacement.mjs"] },
           }),
         ).toMatchObject({ ok: true });
       }
@@ -85,8 +85,8 @@ it.each(["replace", "remove", "remove last"] as const)(
   async (change) => {
     const { mcpConfigInternal, listConfiguredMcpServers } = await import("./mcp-config.js");
     const { resolveMcpTraceTarget } = await import("../agents/mcp-transport-config.js");
-    const local = { command: "node", args: ["initial.mjs"] };
-    const replacement = { command: "node", args: ["replacement.mjs"] };
+    const local = { command: process.execPath, args: ["initial.mjs"] };
+    const replacement = { command: process.execPath, args: ["replacement.mjs"] };
     const grant = mcpStdioTraceTarget("local", local);
     if (!grant) {
       throw new Error("Expected a stdio launch");
