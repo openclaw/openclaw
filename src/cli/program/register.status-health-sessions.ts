@@ -487,14 +487,19 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     );
 
   addSessionsGatewayOptions(sessionsCmd.command("force-kill <key>"))
-    .description("Emergency: end a stuck session, its subagents and queued work at once")
+    .description(
+      "Emergency: tell a stuck session, its subagents and its commands to stop without waiting, and drop its queued messages",
+    )
     .addHelpText(
       "after",
       () =>
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
-          ['openclaw sessions force-kill "agent:main:main"', "End a session that Stop cannot end."],
+          [
+            'openclaw sessions force-kill "agent:main:main"',
+            "Tell a stuck session's work to stop when Stop takes too long.",
+          ],
         ])}\n\n${theme.muted(
-          "For emergencies only; use Stop first. Requires operator.admin. Saved history stays readable. Harness-run subagents and restart-waiting turns are left to Stop.",
+          "For emergencies only; use Stop first. Requires operator.admin. The session takes new messages once its turns let go; if it stays stuck, restart the Gateway. Saved history stays readable. Harness-run subagents and restart-waiting turns are left to Stop.",
         )}`,
     )
     .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))

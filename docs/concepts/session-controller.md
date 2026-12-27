@@ -78,7 +78,7 @@ accepts no new turn. Continue in a separate session, or ask the operator to rest
 the Gateway.
 
 If Stop takes too long or the session keeps running anyway, an operator with admin
-access can tell all of its work to stop at once with
+access can tell all of its work to stop without waiting for it with
 [`openclaw sessions force-kill`](/cli/sessions#force-kill). The session takes new
 messages once its turns let go. If it stays blocked, restart the Gateway.
 

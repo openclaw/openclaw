@@ -435,8 +435,8 @@ Truncating returns `"kept": 200` in place of `result`.
 ## Force-kill a stuck session
 
 For emergencies only. Use Stop first. When a session keeps running after Stop, for
-example with hundreds of subagents or saves that have slowed down, force-kill ends it
-at once:
+example with hundreds of subagents or saves that have slowed down, force-kill tells all
+of its work to stop without waiting for it:
 
 ```bash
 openclaw sessions force-kill "agent:main:main"
