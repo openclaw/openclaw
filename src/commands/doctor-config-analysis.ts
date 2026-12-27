@@ -279,7 +279,7 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
   const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
   const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
   if (["2.0.3", "2.0.4", "2.0.5"].includes(version)) {
-    const wildcard = paths.some((path) => path.endsWith(".*"))
+    const wildcard = paths.some((entry) => entry.endsWith(".*"))
       ? ' Under "*", "none" applies to every group without its own toolPolicy; to change one group only, set it under that group\'s ID.'
       : "";
     const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;

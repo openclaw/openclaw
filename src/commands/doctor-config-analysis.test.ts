@@ -407,7 +407,7 @@ describe("origin warnings", () => {
     const qqbot = { appId: "1", groups: { abc1: group }, accounts, ...channel };
     const [warning] = await collectWarnings({ channels: { qqbot } });
 
-    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join()).toBe(path);
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join(",")).toBe(path);
     expect(warning?.includes("every group without") ?? false).toBe(path?.endsWith("*") ?? false);
   });
 
