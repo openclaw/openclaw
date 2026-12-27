@@ -80,6 +80,7 @@ import {
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import { captureSourcePolicy, restoreSourcePolicy } from "../../sessions/source-policy.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
@@ -98,7 +99,7 @@ import {
 import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
-import type { SessionEventTarget } from "./session-event-contract.js";
+import type { SessionEventSourcePolicy, SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
 type InteractionSender = {
@@ -142,6 +143,7 @@ const targetScopes = resolveGlobalSingleton(
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
         requesterOrigin?: RequesterOrigin;
+        turnSender?: SessionEventSourcePolicy["sender"];
         requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
         commandOwner?: {
@@ -195,7 +197,8 @@ export async function captureSessionEventTargetForHost(
     assertCurrent?: () => void;
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
-    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
+    producerPolicy?: SessionEventSourcePolicy;
+    restored?: { policy: unknown };
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
     /** Mode of the narrower session whose request this event resumes. */
@@ -207,6 +210,9 @@ export async function captureSessionEventTargetForHost(
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
+  const producerPolicy = options.restored
+    ? restoreSourcePolicy(options.restored.policy, operatorAuthority)
+    : options.producerPolicy;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
@@ -316,17 +322,18 @@ export async function captureSessionEventTargetForHost(
         toolsAllow = intersectSessionEventToolsAllow(caller.sessionEventToolsAllow);
       }
     }
-    toolsAllow = intersectSessionEventToolsAllow(toolsAllow, options.producerPolicy?.toolsAllow);
+    toolsAllow = intersectSessionEventToolsAllow(toolsAllow, producerPolicy?.toolsAllow);
     const destinationSettings = entry
       ? { permissionMode: entry.permissionMode, toolOverrides: entry.toolOverrides }
       : undefined;
     const callerSettings = callerAgentMatches ? caller?.sessionEventSettings : undefined;
     const producerSettings =
-      options.producerPolicy?.settings && callerSettings
-        ? narrowSessionEventSettings(options.producerPolicy.settings, callerSettings)
-        : (options.producerPolicy?.settings ?? callerSettings);
+      producerPolicy?.settings && callerSettings
+        ? narrowSessionEventSettings(producerPolicy.settings, callerSettings)
+        : (producerPolicy?.settings ?? callerSettings);
     const requester =
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
+    const asker = requester?.asker ?? requester;
     const commandOwner =
       requester?.messageProvider && requester.senderId
         ? await prepareCommandOwnerAuthority(
@@ -426,6 +433,11 @@ export async function captureSessionEventTargetForHost(
       scheduledOrigin,
       producingRunModel,
       requesterOrigin,
+      turnSender: producerPolicy?.sender ?? {
+        ...captureSourcePolicy(target, asker).sender,
+        messageProvider: asker?.messageProvider,
+        accountId: asker?.accountId,
+      },
       requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       interaction,
@@ -907,6 +919,9 @@ export function readSessionEventTargetRequesterOrigin(
   return targetScopes.get(target)?.requesterOrigin;
 }
 
+export const readSessionEventTargetTurnSender = (target: SessionEventTarget) =>
+  targetScopes.get(target)?.turnSender;
+
 export function readSessionEventTargetRequesterSteerEligible(
   target: SessionEventTarget,
 ): true | undefined {
@@ -1017,6 +1032,10 @@ export function combineSessionEventTargetsForHost(
       readSessionEventTargetRuntimePolicySessionKey(target) !==
         readSessionEventTargetRuntimePolicySessionKey(first) ||
       commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
+      !isDeepStrictEqual(
+        readSessionEventTargetTurnSender(target),
+        readSessionEventTargetTurnSender(first),
+      ) ||
       readSessionEventTargetScheduledRequester(target) !==
         readSessionEventTargetScheduledRequester(first) ||
       channelRouteDedupeKey(target.deliveryContext) !== route

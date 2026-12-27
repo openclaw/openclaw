@@ -757,6 +757,7 @@ export function resolveSessionPendingInputAppend(
     row?.message_json ?? owner.messageJson,
     owner.redeliveredMedia,
   );
+  delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
   const requesterSettleRecovery =
     row?.origin_source_json &&
     row.run_id.startsWith("announce:requester-settle:") &&

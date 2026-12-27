@@ -9,6 +9,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetTurnSender,
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
@@ -60,6 +61,7 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
@@ -386,10 +388,13 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
-export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureOrdinaryOperatorRecoverySource(
-    target && readSessionEventTargetOperatorAuthority(target),
-  );
+export function captureExecSource(target: SessionEventTarget | undefined) {
+  return {
+    operatorSource: captureOrdinaryOperatorRecoverySource(
+      target && readSessionEventTargetOperatorAuthority(target),
+    ),
+    sourcePolicy: target && captureSourcePolicy(target, readSessionEventTargetTurnSender(target)),
+  };
 }
 
 type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
@@ -405,7 +410,7 @@ function holdRequester(requester: Requester) {
 
 export async function captureOwedRequesterTarget(
   to: ChatRef,
-  source: unknown,
+  saved: { operatorSource?: unknown; sourcePolicy?: unknown } | undefined,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
   requester?: Requester,
@@ -424,7 +429,7 @@ export async function captureOwedRequesterTarget(
   const checked = await restore({
     agentId: to.agentId,
     context,
-    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : source,
+    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : saved?.operatorSource,
     liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
     held: releaseHeld !== undefined,
     assertCurrent,
@@ -455,6 +460,7 @@ export async function captureOwedRequesterTarget(
     const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: authorized.authority,
       assertCurrent: authorized.assertCurrent,
+      restored: { policy: saved?.sourcePolicy },
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext);
     return { target, release: authorized.release };
@@ -598,9 +604,10 @@ async function notifyOnExit(
       return;
     }
     try {
+      const captured = captureExecSource(target);
       const operatorSource =
         session.operatorSource ??
-        captureExecRequesterSource(target) ??
+        captured.operatorSource ??
         ({
           kind: "unavailable",
           reason: "no-source",
@@ -612,6 +619,7 @@ async function notifyOnExit(
         text: eventText,
         originFacts: {
           operatorSource,
+          sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,
           sourceRunId: session.startedByRunId,
           mcpTask: session.mcpTask,
         },
@@ -653,7 +661,7 @@ async function notifyOnExit(
           ) =>
             captureOwedRequesterTarget(
               owed.to,
-              source,
+              { operatorSource: source, sourcePolicy: session.sourcePolicy },
               gateway ?? findGateway(),
               assertCurrent,
               requester,

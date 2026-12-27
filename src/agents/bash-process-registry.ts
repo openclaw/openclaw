@@ -100,6 +100,7 @@ export interface ProcessSession {
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
+  sourcePolicy?: unknown;
   exitWakeAfterYield?: true;
   parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;

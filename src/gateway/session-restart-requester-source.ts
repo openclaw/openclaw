@@ -1,51 +1,15 @@
-import type { RequesterOrigin } from "../agents/requester-origin.js";
+import { isDeepStrictEqual } from "node:util";
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
+import { narrowSessionEventSettings } from "../auto-reply/reply/session-event-policy-inheritance.js";
+import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-import {
-  getSessionControllerEntryForOperation,
-  isCurrentSessionControllerOperation,
-} from "../sessions/session-controller.identity.js";
+import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
-import {
-  decodeQueuedOperatorRecoverySource,
-  type ChannelRequesterFacts,
-  type QueuedOperatorRecoverySource,
-} from "./operator-run-recovery-source.codec.js";
+import { captureRunSourcePolicy } from "../sessions/source-policy.js";
+import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-// What the requester's message said beyond its sender id, read from the origin the turn was
-// admitted with, so a resumed turn applies the same sender- and chat-keyed tool policy.
-function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): ChannelRequesterFacts {
-  return {
-    ...(origin?.senderAliases?.length ? { senderAliases: [...origin.senderAliases] } : {}),
-    // Group tool policy resolves from the session; only a direct chat's policy needs its id.
-    ...(origin?.chatType === "direct" && origin.conversationId
-      ? { conversationId: origin.conversationId }
-      : {}),
-  };
-}
-
-/**
- * Adds a channel requester's facts to their saved source. Checked as startup will read it, so a
- * source that could not be restored is recorded as unavailable now.
- */
-export function withChannelRequesterFacts(
-  source: QueuedOperatorRecoverySource,
-  origin: RequesterOrigin | undefined,
-): QueuedOperatorRecoverySource {
-  if (source.kind !== "channel" && source.kind !== "channel-owner") {
-    return source;
-  }
-  try {
-    return decodeQueuedOperatorRecoverySource({
-      ...source,
-      ...captureChannelRequesterFacts(origin),
-    });
-  } catch {
-    return { kind: "unavailable", reason: "decode-failed" };
-  }
-}
-
-export function captureSessionRestartOperatorSource(
+function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {
   if (!operation) {
@@ -54,35 +18,17 @@ export function captureSessionRestartOperatorSource(
   try {
     // A run started by a restricted session resumes under that session's ceiling.
     const permissionCeiling = readReplyOperationPermissionCeiling(operation);
-    const capture = (
-      authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0],
-      requesterOrigin: RequesterOrigin | undefined,
-    ) => {
-      const source = withChannelRequesterFacts(
-        captureOrdinaryOperatorRecoverySource(authority) ?? {
-          kind: "unavailable",
-          reason: "no-source",
-        },
-        requesterOrigin,
-      );
+    const capture = (authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0]) => {
+      const source: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
+        authority,
+      ) ?? { kind: "unavailable", reason: "no-source" };
       return permissionCeiling ? { ...source, permissionCeiling } : source;
     };
     const requester = operation.personalToolParticipants?.resolve(undefined, {
       allowTurnOwner: () => true,
     });
     if (requester) {
-      const active = isCurrentSessionControllerOperation(operation)
-        ? getSessionControllerEntryForOperation(operation).mailbox?.claim
-        : undefined;
-      const event =
-        active?.operation === operation && active.sources.length === 1
-          ? active.sources[0]?.run.internalEventExecution
-          : undefined;
-      // A turn that already resumed in another chat still belongs to its direct chat.
-      return capture(
-        requester.operatorAuthority,
-        event?.toolPolicyCeilingOrigin ?? requester.requesterOrigin,
-      );
+      return capture(requester.operatorAuthority);
     }
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
     if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
@@ -95,9 +41,33 @@ export function captureSessionRestartOperatorSource(
         : sources.length === 0 && claim.inputs.length === 1
           ? claim.inputs[0]?.sourceAdapter?.admittedOperatorAuthority
           : undefined,
-      sources.length === 1 ? sources[0]?.run.requesterOrigin : undefined,
     );
   } catch {
     return { kind: "unavailable", reason: "no-source" };
   }
 }
+
+export function captureSessionRestartSourcePolicy(operation: ReplyOperation) {
+  try {
+    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    return claim?.operation === operation && claim.sources.length
+      ? claim.sources.map(captureRunSourcePolicy).reduce((left, right) => ({
+          toolsAllow: intersectSessionEventToolsAllow(left.toolsAllow, right.toolsAllow),
+          settings: narrowSessionEventSettings(left.settings, right.settings),
+          sender:
+            isDeepStrictEqual(left.sender, right.sender) ||
+            (left.sender?.senderId && left.sender.senderId === right.sender?.senderId)
+              ? { ...left.sender, ...omitUndefinedFields({ ...right.sender }) }
+              : undefined,
+        }))
+      : undefined;
+  } catch {
+    return { toolsAllow: [] };
+  }
+}
+
+export const captureSessionRestartSource = (operation: ReplyOperation | undefined) =>
+  operation && {
+    operatorSource: captureSessionRestartOperatorSource(operation),
+    sourcePolicy: captureSessionRestartSourcePolicy(operation),
+  };

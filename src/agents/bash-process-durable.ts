@@ -45,7 +45,7 @@ import {
 } from "./bash-process-registry.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { captureExecRequesterSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
+import { captureExecSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
@@ -205,7 +205,7 @@ const ordinaryExitWakeRecorder = {
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
-      operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+      ...captureExecSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
     writeOrdinary(session.id, () => persistence.upsert(record));
@@ -532,7 +532,7 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
-    operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+    ...captureExecSource(session.notifySessionTarget),
   };
   const assertCurrent = () => {
     persistence.assertCurrent();
@@ -792,6 +792,7 @@ function bind(
       removal ??
       enqueue(async () => {
         record.notificationSettled = true;
+        delete record.sourcePolicy;
         pendingRestartWakes.delete(record);
         await persistence.upsert(record);
       }).then(() => (evictedBeforeNotification ? removeRecord() : undefined)),

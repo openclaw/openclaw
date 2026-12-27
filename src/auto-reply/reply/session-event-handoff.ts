@@ -73,7 +73,6 @@ import {
 import {
   buildSessionEventContext,
   prepareSessionEventOccurrence,
-  resolveRestartToolPolicyCeiling,
   stageSessionEventInput,
 } from "./session-event-context.js";
 import type {
@@ -97,6 +96,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -862,6 +862,7 @@ export function enqueueSessionEventForHost(
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin
             ? {
                 requesterOrigin,
@@ -920,7 +921,6 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
               : undefined,
-          toolPolicyCeilingOrigin: resolveRestartToolPolicyCeiling(ctx, options, target),
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {

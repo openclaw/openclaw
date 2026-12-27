@@ -73,7 +73,6 @@ import {
   withAgentInputRecovery,
 } from "../state/agent-database-preparation-context.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
-import { splitChannelRequesterFacts } from "./operator-run-recovery-source.codec.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -256,6 +255,7 @@ async function persistRunningSessions(
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
+              sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
@@ -867,6 +867,7 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
+              restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });
@@ -962,7 +963,6 @@ async function resumeRestartStore(
                     agentId,
                     sessionKey,
                     source: "restart",
-                    restartRequesterFacts: splitChannelRequesterFacts(operatorSource).facts,
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,

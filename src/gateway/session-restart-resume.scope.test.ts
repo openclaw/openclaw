@@ -270,6 +270,34 @@ it("retains the interrupted source across shutdown only within the same pending 
     expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
       "replacement",
     );
+    const from = (senderId: string) => ({
+      operatorSource: {
+        kind: "channel-owner" as const,
+        sender: { channelId: "telegram", accountId: "default", senderId },
+      },
+      sourcePolicy: { toolsAllow: [senderId], sender: { senderId } },
+    });
+    const ann = from("ann");
+    const ben = from("ben");
+    const waiting = { resumeAfterRestart: { ...entry.resumeAfterRestart, ...ann } };
+    expect(createLiveRestartResumeMarker(waiting, {})).toMatchObject(ann);
+    expect(createLiveRestartResumeMarker(waiting, ben)).toMatchObject(ben);
+    const { sourcePolicy } = waiting.resumeAfterRestart;
+    const nameless = { resumeAfterRestart: { ...entry.resumeAfterRestart, sourcePolicy } };
+    expect(createLiveRestartResumeMarker(nameless, {}).sourcePolicy).toEqual(sourcePolicy);
+    const unlimited = createLiveRestartResumeMarker(waiting, {
+      operatorSource: ben.operatorSource,
+    });
+    expect(unlimited).toMatchObject({ operatorSource: ben.operatorSource });
+    expect(unlimited.sourcePolicy).toBeUndefined();
+    for (const operatorSource of [
+      structuredClone(ann.operatorSource),
+      { kind: "unavailable" as const, reason: "no-source" as const },
+    ]) {
+      expect(createLiveRestartResumeMarker(waiting, { operatorSource }).sourcePolicy).toEqual(
+        ann.sourcePolicy,
+      );
+    }
     setScope("second");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
   } finally {

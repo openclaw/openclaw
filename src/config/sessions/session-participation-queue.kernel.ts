@@ -17,6 +17,7 @@ import type { SessionPendingInputEndCause } from "./session-pending-input-end-ca
 import {
   isOwedExecOutputForRetirement,
   projectSessionPendingInputCustody,
+  withoutPolicy,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 
@@ -70,7 +71,7 @@ function cancelQueuedInputInTransaction(
     state: "cancelled",
     end_cause: endCause,
     origin_source_json: null,
-    message_json: messageJson,
+    message_json: withoutPolicy(messageJson),
   };
   withSqliteDatabaseWriteScope(
     database.db,

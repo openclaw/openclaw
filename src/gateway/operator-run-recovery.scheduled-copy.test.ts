@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { captureExecRequesterSource } from "../agents/bash-tools.exec-notify.js";
+import { captureExecSource } from "../agents/bash-tools.exec-notify.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -27,7 +27,7 @@ import {
 } from "./operator-run-recovery.js";
 import { withRecovery, type RecoveryFixture } from "./operator-run-recovery.test-support.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 
 // The restart saver reads a live run's restrictions; this run has none.
 vi.mock("../sessions/session-controller.message-injection.js", async (importOriginal) => ({
@@ -45,20 +45,20 @@ const savers: Array<[string, Save, refusal?: string]> = [
   [
     "background command wake",
     async (operatorAuthority, { context, target }) =>
-      captureExecRequesterSource(
+      captureExecSource(
         await withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
           captureSessionEventTargetForHost(target.agentId, target.sessionKey, {
             operatorAuthority,
           }),
         ),
-      ),
+      ).operatorSource,
   ],
   [
     "session restart",
     (operatorAuthority) =>
-      captureSessionRestartOperatorSource({
+      captureSessionRestartSource({
         personalToolParticipants: { resolve: () => ({ operatorAuthority }) },
-      } as unknown as ReplyOperation),
+      } as unknown as ReplyOperation)?.operatorSource,
   ],
   [
     "chat restart marker",

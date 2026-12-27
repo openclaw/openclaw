@@ -35,6 +35,7 @@ export function captureChatRunRecoveryStart(params: {
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   originatingChannel: string | undefined;
+  sourcePolicy?: unknown;
   memoryImport?: unknown;
 }) {
   if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
@@ -59,6 +60,7 @@ export function captureChatRunRecoveryStart(params: {
           admittedSource: params.permissionCeiling
             ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
             : admittedSource,
+          sourcePolicy: params.sourcePolicy,
           ...(memoryImport && { memoryImport }),
         }),
       }

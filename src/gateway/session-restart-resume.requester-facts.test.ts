@@ -7,7 +7,6 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import { bindCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { captureInboundRequesterOrigin } from "../auto-reply/reply/reply-tool-authority-inbound.js";
 import {
   configureEventState,
   openEventToolHost,
@@ -25,17 +24,15 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import {
-  captureSessionRestartOperatorSource,
-  withChannelRequesterFacts,
-} from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -94,10 +91,16 @@ type Row = {
   // The interrupted turn left an exec call unresolved, and a later message in the shared direct
   // session moved its route to another chat, so the turn resumes on the call's saved route.
   movedRoute?: true;
-  // The Gateway crashed, so only that exec call's saved notice names the requester.
+  // The Gateway crashed, so only that exec call's saved notice knows the requester.
   crashed?: true;
+  // The turn starts a background command, whose result comes in without another restart.
+  background?: true;
   // A group shares the direct session and took over its route, so the turn resumes in the group.
   sharedGroup?: true;
+  // That group is reached through another of the channel's accounts.
+  otherAccount?: true;
+  // The interrupted turn also answered an earlier message, sent under these other details.
+  earlier?: { senderName?: string; senderUsername?: string };
   outcome: "ran" | "gated";
 };
 
@@ -131,7 +134,7 @@ async function runRequesterTurn(
   };
   const route = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
   let result:
-    | { offered?: boolean; outcome?: string; savedChat?: string; ran: boolean; warn: number }
+    | { offered?: boolean; outcome?: string; savedChat?: string | null; ran: boolean; warn: number }
     | undefined;
   await runEventFixture(`requester-facts-${arm}`, onTestFinished, async (state) => {
     const registry = captureActivePluginRegistrySnapshot();
@@ -185,14 +188,53 @@ async function runRequesterTurn(
       isCurrent: () => true,
     });
     const marker = path.join(state.workspaceDir, `${arm}-exec.txt`);
-    const seen: { to?: string; offered?: boolean; outcome?: string; savedChat?: string } = {};
+    const seen: { to?: string; offered?: boolean; outcome?: string; savedChat?: string | null } =
+      {};
     const ran = createDeferred();
+    const context = createContext([], () => config);
+    let interrupting = arm === "resumed";
+    let starting = Boolean(row.background);
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      if (interrupting) {
+        interrupting = false;
+        const operation = expectDefined(params.replyOperation, "interrupted turn");
+        if (row.earlier) {
+          const claim = expectDefined(
+            getSessionControllerEntryForOperation(operation).mailbox?.claim,
+            "interrupted claim",
+          );
+          const latest = expectDefined(claim.sources[0], "latest message");
+          const requesterOrigin = {
+            ...expectDefined(latest.run.requesterOrigin, "latest sender"),
+            ...row.earlier,
+          };
+          claim.sources = [{ ...latest, run: { ...latest.run, requesterOrigin } }, latest];
+        }
+        await persistRunningSessionsForRestart({ cfg: config });
+        operation.abortForRestart();
+        operation.abortSignal.throwIfAborted();
+      }
+      if (starting) {
+        starting = false;
+        const { tools, close } = await openEventToolHost(params, "background turn", {
+          includeShellTools: true,
+        });
+        const exec = expectDefined(
+          tools.find((tool) => tool.name === "exec"),
+          "exec tool",
+        );
+        await withPluginRuntimeGatewayContextResolver(
+          () => context,
+          () => exec.execute("background-exec", { command: "echo built", background: true }),
+        ).finally(close);
+        return { payloads: [], meta: { durationMs: 1 } };
+      }
       seen.to = params.messageTo;
       if (row.sharedGroup) {
         // What another restart would save for this turn.
-        const saved = captureSessionRestartOperatorSource(params.replyOperation);
-        seen.savedChat = saved && "conversationId" in saved ? saved.conversationId : undefined;
+        seen.savedChat = captureSessionRestartSource(
+          params.replyOperation,
+        )?.sourcePolicy?.sender?.conversationId;
       }
       const { tools, close } = await openEventToolHost(params, `${arm} turn`, {
         includeShellTools: true,
@@ -219,27 +261,16 @@ async function runRequesterTurn(
     if (arm === "ordinary") {
       await getReplyFromConfig(inbound, undefined, config);
     } else {
-      // The same message, interrupted by a restart: the tool authority it was admitted with.
-      await withSessionTurn(target, async (operation) => {
-        await expectDefined(operation, "interrupted turn").bindToolAuthoritySnapshotAsync({
-          personalToolOwner: {
-            operatorAuthority,
-            senderId: sender.id,
-            requesterOrigin: captureInboundRequesterOrigin(inbound, target.sessionKey),
-          },
-          fingerprint: () => "requester-facts",
-          fingerprintAsync: async () => "requester-facts",
-          project: () => "requester-facts",
-          projectAsync: async () => "requester-facts",
-        });
-        await persistRunningSessionsForRestart({ cfg: config });
-      });
+      await getReplyFromConfig(inbound, undefined, config);
       if (row.sharedGroup) {
         await applySessionEntryOperation(target, {
           kind: "fields",
           patch: {
             chatType: "group",
-            delivery: externalDelivery({ ...route, to: GROUP }, "group"),
+            delivery: externalDelivery(
+              { ...route, to: GROUP, ...(row.otherAccount && { accountId: "second" }) },
+              "group",
+            ),
           },
         });
       }
@@ -257,7 +288,7 @@ async function runRequesterTurn(
             resumeAfterRestart: {
               ...saved,
               sourceRunId: runId,
-              ...(row.crashed ? { operatorSource: undefined } : {}),
+              ...(row.crashed && { operatorSource: undefined, sourcePolicy: undefined }),
             },
             delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
           },
@@ -273,18 +304,13 @@ async function runRequesterTurn(
           notice: {
             ...route,
             replyToId: "101",
-            operatorSource: withChannelRequesterFacts(
-              expectDefined(
-                captureQueuedOperatorRecoverySource(operatorAuthority),
-                "requester source",
-              ),
-              captureInboundRequesterOrigin(inbound, target.sessionKey),
-            ),
+            operatorSource: captureQueuedOperatorRecoverySource(operatorAuthority),
+            sourcePolicy: saved.sourcePolicy,
           },
         });
       }
       await resumeMarkedSessions({
-        context: createContext([], () => config),
+        context,
         signal: new AbortController().signal,
         log: { warn },
       });
@@ -365,6 +391,27 @@ it.for<Row>([
     outcome: "gated",
   },
   {
+    label: "exception for a sender's name, result of a background command",
+    channel: "telegram",
+    toolsBySender: { "name:Requester": {}, ...WILDCARD_DENY },
+    background: true,
+    outcome: "ran",
+  },
+  {
+    label: "deny for a sender's name, changed since their earlier message",
+    channel: "telegram",
+    toolsBySender: { "name:Requester": { deny: ["exec"] } },
+    earlier: { senderName: "Former name" },
+    outcome: "gated",
+  },
+  {
+    label: "exception for a sender's name, changed since their earlier message",
+    channel: "telegram",
+    toolsBySender: { "name:Requester": {}, ...WILDCARD_DENY },
+    earlier: { senderName: "Former name" },
+    outcome: "ran",
+  },
+  {
     label: "Telegram sender exception and DM deny, resumed after a crash",
     channel: "telegram",
     channels: telegramDmDeny,
@@ -386,9 +433,12 @@ it.for<Row>([
       offered: true,
       outcome: row.outcome,
       ran: row.outcome === "ran",
-      warn: 0,
     };
-    expect(results).toEqual({ ordinary: expected, resumed: expected });
+    expect(results).toEqual({
+      ordinary: { ...expected, warn: 0 },
+      // The first turn's own reply has no Telegram account to go out through.
+      resumed: { ...expected, warn: row.background ? 1 : 0 },
+    });
   },
 );
 
@@ -407,7 +457,41 @@ it.for<Row>([
     channels: { telegram: dmDeny },
     outcome: "gated",
   },
+  {
+    label: "denied by the direct chat only, in a group of another account",
+    channel: "telegram",
+    channels: { telegram: dmDeny },
+    otherAccount: true,
+    outcome: "gated",
+  },
+  {
+    label: "denied by name only, in a group of another account",
+    channel: "telegram",
+    toolsBySender: { "name:Requester": { deny: ["exec"] } },
+    otherAccount: true,
+    outcome: "gated",
+  },
+  {
+    label: "allowed by both, in a group of another account",
+    channel: "telegram",
+    otherAccount: true,
+    outcome: "ran",
+  },
+  {
+    label: "denied by a username that only the earlier message had",
+    channel: "telegram",
+    toolsBySender: { "username:requester": { deny: ["exec"] } },
+    earlier: { senderUsername: "requester" },
+    outcome: "gated",
+  },
   { label: "allowed by both", channel: "telegram", outcome: "ran" },
+  {
+    label: "allowed by name, in the result of a command the resumed turn started",
+    channel: "telegram",
+    toolsBySender: { "name:Requester": {}, ...WILDCARD_DENY },
+    background: true,
+    outcome: "ran",
+  },
   {
     label: "allowed by both, in the direct chat by the sender's own entry",
     channel: "telegram",
@@ -430,7 +514,8 @@ it.for<Row>([
       offered: true,
       outcome: row.outcome,
       ran: row.outcome === "ran",
-      warn: 0,
+      // The first turn's own reply has no Telegram account to go out through.
+      warn: row.background ? 1 : 0,
       savedChat: TELEGRAM_SENDER,
     });
   },

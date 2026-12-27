@@ -2,7 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -788,14 +787,6 @@ it.each([
     withAdminIngress(async ({ admins, context, cfg, gateway }) => {
       const person = expectDefined(admins[0], "original requester");
       const other = expectDefined(admins[1], "other administrator");
-      // A channel-agnostic alternate address, as Signal and WhatsApp report (#222513).
-      // Channels may report any number of them.
-      const aliases = Array.from(
-        { length: 17 },
-        (_, index) => `alias:${index}:${person.identity.senderId}`,
-      );
-      // The direct chat the requester wrote from, which a shared main session key does not name.
-      const chat = `dm:${person.identity.senderId}`;
       const turn = await context(person.identity.senderId);
       const original = createAdmittedRunOperatorAuthority({
         ...expectDefined(
@@ -831,18 +822,7 @@ it.each([
       await withSessionTurn(target, async (operation) => {
         const active = expectDefined(operation, "active shared-main operation");
         await active.bindToolAuthoritySnapshotAsync({
-          personalToolOwner: {
-            operatorAuthority: original,
-            requesterOrigin: captureRequesterOrigin({
-              sessionKey: target.sessionKey,
-              messageChannel: person.identity.channelId,
-              agentAccountId: person.identity.accountId,
-              chatType: "direct",
-              conversationId: chat,
-              senderId: person.identity.senderId,
-              senderAliases: aliases,
-            }),
-          },
+          personalToolOwner: { operatorAuthority: original },
           fingerprint: () => "restart-policy",
           fingerprintAsync: async () => "restart-policy",
           project: () => "restart-policy",
@@ -855,13 +835,8 @@ it.each([
       if (mode === "revoked") {
         setUserProfileRole(person.profile.id, "reader");
       }
-      const resumed: Array<{
-        profileId?: string;
-        scopes?: readonly string[];
-        sender?: string;
-        aliases?: string[];
-        chat?: string;
-      }> = [];
+      const resumed: Array<{ profileId?: string; scopes?: readonly string[]; sender?: string }> =
+        [];
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {
@@ -887,8 +862,6 @@ it.each([
             profileId: authority?.profileId,
             scopes: authority?.scopes,
             sender: ctx.SenderId,
-            aliases: ctx.SenderAliases,
-            chat: ctx.ChatId,
           });
           return {
             id: "restored-input",
@@ -929,8 +902,6 @@ it.each([
                   ? ["operator.sessions.write"]
                   : ["operator.read", "operator.write"],
               sender: person.identity.senderId,
-              aliases,
-              chat,
             },
           ]);
           const senderDeny = resolveSenderToolPolicy({

@@ -340,7 +340,7 @@ export function reduceSessionEntryPatch(
         throw new Error("This shell invocation was already admitted; it was not repeated.");
       }
       const notice =
-        !previous || isDeepStrictEqual(previous.notice, operation.notice)
+        !previous || JSON.stringify(previous.notice) === JSON.stringify(operation.notice)
           ? operation.notice
           : undefined;
       const pendingCall = callIdDigest === undefined ? call : { key: call.key, callIdDigest };

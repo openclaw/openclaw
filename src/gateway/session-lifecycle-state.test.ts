@@ -170,19 +170,20 @@ describe("session lifecycle state", () => {
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
     } as const;
+    const sourcePolicy = { toolsAllow: ["read"], settings: { permissionMode: "read-only" } };
     const start: SessionLifecyclePatchInput = {
       canonicalKey: "agent:main:takeover",
       currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
       exactCronRun: false,
       event: startEvent(1_500, "successor"),
       gatewayShutdown: true,
-      restartOperatorSource: operatorSource,
+      restartSource: { operatorSource, sourcePolicy },
     };
     expect(
       projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
     ).not.toHaveProperty("resumeAfterRestart");
     const started = projectSessionLifecyclePatch(entry, start).patch;
-    const marker = { sourceRunId: "successor", operatorSource };
+    const marker = { sourceRunId: "successor", operatorSource, sourcePolicy };
     expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
     const successor = { ...entry, ...started };
     const completed = projectSessionLifecyclePatch(successor, {
@@ -199,7 +200,7 @@ describe("session lifecycle state", () => {
         { phase: "end", aborted: true, stopReason: "restart" },
         { runId: "successor" },
       ),
-      restartOperatorSource: undefined,
+      restartSource: undefined,
     }).patch;
     expect(stopped).toMatchObject({
       status: "killed",
