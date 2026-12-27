@@ -35,14 +35,23 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
 export function applyValidatedPayload(
   target: Record<string, unknown>,
   validated: Record<string, unknown>,
+  before: Record<string, unknown> = target,
 ): Record<string, unknown> {
-  for (const key of Object.keys(target)) {
+  for (const key of Object.keys(before)) {
     if (!Object.hasOwn(validated, key)) {
       delete target[key];
     }
   }
-  return Object.assign(target, validated);
+  // A hook can supply getter-only properties. Only commit provider changes.
+  for (const [key, value] of Object.entries(validated)) {
+    if (!Object.hasOwn(before, key) || !Object.is(before[key], value)) {
+      target[key] = value;
+    }
+  }
+  return target;
 }
+
+type ReconcileEdit = (payload: Record<string, unknown>, restore: () => void) => void;
 
 export function streamWithPayloadPatch(
   underlying: StreamFn,
@@ -50,9 +59,23 @@ export function streamWithPayloadPatch(
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
-  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
+  reconcileEdit?: ReconcileEdit,
 ): ReturnType<StreamFn> {
-  const patchOptions: PatchOptions | undefined = options;
+  return streamWithPayloadPolicy(underlying, model, context, options, patchPayload, reconcileEdit);
+}
+
+export function streamWithPayloadPolicy(
+  underlying: StreamFn,
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  patchPayload: (payload: Record<string, unknown>) => void,
+  editPolicy: ReconcileEdit | "accept" | undefined,
+): ReturnType<StreamFn> {
+  // Only a provider that accepts or reconciles edits can preserve a clear.
+  // A plain patch may deliberately remove the field for its wire format.
+  const patchOptions: PatchOptions | undefined = editPolicy ? options : undefined;
+  const reconcileEdit = typeof editPolicy === "function" ? editPolicy : undefined;
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,
@@ -63,21 +86,18 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            // The policy hook registers copies during its patch. Only the
-            // subsequent provider patches should restore retained overrides.
             const overrides = patchOptions?.[copiedPayloadOverrides];
             const restore = overrides?.get(replacement);
-            const validated = restore && edited ? { ...replacement } : replacement;
-            patchPayload(validated);
             if (restore && edited) {
+              overrides?.delete(replacement);
+              const before = { ...replacement };
+              const validated = { ...before };
+              patchPayload(validated);
               restore(edited, validated);
-              applyValidatedPayload(replacement, validated);
-              if (reconcileEdit) {
-                // Run the same final edits, including key ordering, as an in-place
-                // hook. Later tool wrappers must not reverse the provider's decision.
-                overrides?.delete(replacement);
-                reconcileEdit(replacement, () => patchPayload(replacement));
-              }
+              applyValidatedPayload(replacement, validated, before);
+              reconcileEdit?.(replacement, () => patchPayload(replacement));
+            } else {
+              patchPayload(replacement);
             }
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider

@@ -5,6 +5,7 @@ import {
   applyValidatedPayload,
   copiedPayloadOverrides,
   streamWithPayloadPatch,
+  wrapProviderPayloadHook,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -108,6 +109,63 @@ function restoreCopiedClear(
   };
 }
 
+function withCopiedClearPolicy(
+  options: Parameters<StreamFn>[2],
+  body: Record<string, unknown> | undefined,
+  template: Record<string, unknown> | undefined,
+) {
+  if (body?.reasoning_effort !== null || !options?.onPayload) {
+    return options;
+  }
+  const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
+  const switches =
+    template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
+  return {
+    ...options,
+    [copiedPayloadOverrides]: copies,
+    onPayload: wrapProviderPayloadHook(
+      options.onPayload,
+      (input, result) => {
+        const copy = asOptionalRecord(result);
+        if (copy && copy !== input) {
+          // Record the retained clear before the extra body is reapplied to a copy.
+          if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
+            copies.set(copy, restoreCopiedClear(copy, body, template, switches));
+          } else {
+            copies.delete(copy);
+          }
+        } else {
+          // Provider reconcilers can identify unchanged thinking options by reference.
+          const current = asOptionalRecord(input);
+          if (
+            current &&
+            asOptionalRecord(body.thinking) &&
+            isDeepStrictEqual(current.thinking, body.thinking)
+          ) {
+            current.thinking = body.thinking;
+          }
+        }
+        return result;
+      },
+      (input) => {
+        const current = asOptionalRecord(input);
+        if (!current) {
+          return;
+        }
+        // A shallow edit must not mutate the configuration we compare against.
+        switches?.set(current, asOptionalRecord(current.chat_template_kwargs)?.enable_thinking);
+        for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
+          const control = asOptionalRecord(current[key]);
+          if (control && (control === body[key] || control === template)) {
+            current[key] = { ...control };
+          }
+        }
+      },
+      true,
+    ),
+  };
+}
+
 export function createOpenAICompletionsPayloadPolicyWrapper(
   streamFn: StreamFn,
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
@@ -129,32 +187,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    // Provider wrappers reapply their policy after this hook returns a copy.
-    // Carry only clears the copy retained, scoped to this request and object.
-    const copiedClears =
-      extraBody?.reasoning_effort === null && options?.onPayload
-        ? new WeakMap<object, ReturnType<typeof restoreCopiedClear>>()
-        : undefined;
-    // A shallow copy may share a template the hook already edited. Record
-    // the effective switch before the hook runs, independently for each input.
-    const switches =
-      copiedClears && (configuredChatTemplateKwargs || extraBody?.chat_template_kwargs)
-        ? new WeakMap<object, unknown>()
-        : undefined;
-    const policyOptions = copiedClears
-      ? { ...options, [copiedPayloadOverrides]: copiedClears }
-      : options;
+    const policyOptions = withCopiedClearPolicy(options, extraBody, configuredChatTemplateKwargs);
     return streamWithPayloadPatch(streamFn, model, context, policyOptions, (payload) => {
-      if (copiedClears && extraBody) {
-        if (payload.reasoning_effort === null && Object.hasOwn(payload, "reasoning_effort")) {
-          copiedClears.set(
-            payload,
-            restoreCopiedClear(payload, extraBody, configuredChatTemplateKwargs, switches),
-          );
-        } else {
-          copiedClears.delete(payload);
-        }
-      }
       if (configuredChatTemplateKwargs) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =
@@ -182,7 +216,6 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       if (stripStore) {
         delete payload.store;
       }
-      switches?.set(payload, asOptionalRecord(payload.chat_template_kwargs)?.enable_thinking);
     });
   };
   const format = asOptionalRecord(

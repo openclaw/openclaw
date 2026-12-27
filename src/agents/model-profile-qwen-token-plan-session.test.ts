@@ -56,6 +56,7 @@ beforeAll(async () => {
   providers = await registerProviderPlugins(
     await loadBundledProviderPlugin("deepseek"),
     await loadBundledProviderPlugin("kimi"),
+    await loadBundledProviderPlugin("openrouter"),
     await loadBundledProviderPlugin("qwen"),
     await loadBundledProviderPlugin("xiaomi"),
     await loadBundledProviderPlugin("zai"),
@@ -145,6 +146,73 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   }
   return { host, send, checkCopiedClear };
 }
+
+function captureDeepSeekCopy(providerId: "deepseek" | "openrouter") {
+  const routed = providerId === "openrouter";
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: routed ? "deepseek/deepseek-v4-pro" : "deepseek-v4-pro",
+    provider: providerId,
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: routed ? "https://openrouter.ai/api/v1" : "https://example.invalid/v1",
+  });
+  const extraParams = { extra_body: { reasoning_effort: null, thinking: { type: "enabled" } } };
+  const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: "high",
+    extraParams,
+    streamFn: createOpenAICompletionsTransportStreamFn(),
+  });
+  assert(wrapped);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+  const completion = captureCompletion(model, "high");
+  return {
+    send: (hook: Parameters<typeof completion.send>[1]) => completion.send(stream, hook),
+    configured: extraParams.extra_body,
+  };
+}
+
+it("leaves OpenRouter in control of its nested reasoning format on copies", async () => {
+  const { send } = captureDeepSeekCopy("openrouter");
+  const sent = await send((body) => structuredClone(body));
+  expect(sent).toMatchObject({ reasoning: { effort: "high" } });
+  expect(sent).not.toHaveProperty("thinking");
+  expect(sent).not.toHaveProperty("reasoning_effort");
+});
+
+it("validates edits to a shared thinking object like edits to a deep copy", async () => {
+  const { send, configured } = captureDeepSeekCopy("deepseek");
+  const separate = await send((body) => {
+    assert(body && typeof body === "object");
+    return { ...body, thinking: { type: "disabled" } };
+  });
+  const shared = await send(async (body) => {
+    assert(body && typeof body === "object" && "thinking" in body);
+    const { thinking } = body;
+    assert(thinking && typeof thinking === "object" && "type" in thinking);
+    thinking.type = "disabled";
+    return { ...body };
+  });
+  expect(separate).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: null });
+  expect(shared).toEqual(separate);
+  expect(configured.thinking.type).toBe("enabled");
+});
+
+it("does not write to unrelated read-only fields when validating a copied clear", async () => {
+  const { send } = captureDeepSeekCopy("deepseek");
+  const sent = await send((body) => {
+    assert(body && typeof body === "object");
+    return {
+      ...body,
+      get note() {
+        return "kept";
+      },
+    };
+  });
+  expect(sent).toMatchObject({ note: "kept", reasoning_effort: null });
+});
 
 it.each([
   ["xiaomi", "mimo-v2.6-pro", "max", {}, "max", "max", "max"],
