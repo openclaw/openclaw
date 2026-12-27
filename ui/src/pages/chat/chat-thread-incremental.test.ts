@@ -553,6 +553,109 @@ describe("older-page prepend reuse", () => {
     expect(last?.kind === "group" && last.replyToMessage?.message).toBe(ask);
   });
 
+  const step = (ts: number, model: string, from?: string, omitted?: number) => {
+    const id = `step-${ts}`;
+    return message(id, "assistant", ts, id, {
+      provider: "fixture",
+      model,
+      stopReason: "toolUse",
+      __openclaw: {
+        id,
+        runId: "active",
+        contextHandoff: from && { previousModel: `fixture/${from}`, omitted },
+      },
+    });
+  };
+  const switchesAfterPrepend = (messages: unknown[], options: object = {}) => {
+    resetChatThreadState();
+    build("switches", messages.slice(-2), options);
+    const items = build("switches", messages, options);
+    expect(items).toEqual(build("switches-cold", messages, options, fresh()));
+    return items.flatMap((item) =>
+      item.kind === "notice" || item.kind === "divider" ? [[item.label, item.description]] : [],
+    );
+  };
+
+  const returnMirror = () =>
+    message("return", "assistant", 7, "Fallback", {
+      provider: "openclaw",
+      openclawDeliveryMirror: {
+        kind: "model-fallback",
+        runId: "active",
+        fromModel: "fixture/c",
+        toModel: "fixture/a",
+        reason: "timeout",
+      },
+    });
+
+  it.each([false, true])("keeps the opening switch without a receipt (mirror=%s)", (mirror) => {
+    const messages = [
+      message("prior", "user", 1, "Prior"),
+      message("x", "assistant", 2, "X", { provider: "fixture", model: "x" }),
+      message("active", "user", 3, "Ask", { runId: "active" }),
+      step(4, "a"),
+      step(5, "c", "a", 10),
+      { ...step(6, "a", "c", 11), stopReason: "stop" },
+    ];
+    if (mirror) {
+      messages.push(returnMirror());
+    }
+    expect(switchesAfterPrepend(messages)).toEqual([
+      ["Model changed from fixture/x to fixture/a.", undefined],
+      ["Model changed from fixture/a to fixture/c.", undefined],
+      ["Context handoff fixture/c → fixture/a", mirror ? "Reason: timeout" : undefined],
+    ]);
+  });
+
+  it.each([
+    { opening: false, middle: true },
+    { opening: true, middle: true },
+    { opening: false, middle: false },
+  ])("keeps the opening C → A when A returns with full history %j", ({ opening, middle }) => {
+    const messages = [
+      message("prior", "user", 1, "Prior"),
+      message("c", "assistant", 2, "C", { provider: "fixture", model: "c" }),
+      message("active", "user", 3, "Ask", { runId: "active" }),
+      opening ? step(4, "a", "c", 8) : step(4, "a"),
+      middle ? step(5, "c", "a", 10) : step(5, "c"),
+      { ...step(6, "a"), stopReason: "stop" },
+      returnMirror(),
+    ];
+    expect(switchesAfterPrepend(messages)).toEqual([
+      ["Model changed from fixture/c to fixture/a.", undefined],
+      ...(middle ? [["Context handoff fixture/a → fixture/c", undefined]] : []),
+      ["Model fallback: fixture/c → fixture/a", "Reason: timeout"],
+    ]);
+  });
+
+  it.each([
+    { first: 7, sentAt: 2, omitted: 7, reason: undefined },
+    { first: 7, sentAt: 5, omitted: 7, reason: undefined },
+    { first: 7, sentAt: 5, omitted: 11, reason: "Reason: rate limit" },
+    { first: 11, sentAt: 2, omitted: 11, reason: undefined },
+    { first: 11, sentAt: 5, omitted: 11, reason: "Reason: rate limit" },
+  ])("matches A → C to its live occurrence %j", ({ first, sentAt, omitted, reason }) => {
+    const messages = [
+      message("active", "user", 1, "Ask", { runId: "active" }),
+      step(2, "c", "a", first),
+      step(4, "a", "c", 9),
+      { ...step(6, "c", "a", 11), stopReason: "stop" },
+    ];
+    const liveContextHandoff = {
+      runId: "active",
+      route: "fixture/c",
+      previousModel: "fixture/a",
+      reason: "rate_limit",
+      sentAt,
+      omitted,
+    };
+    expect(switchesAfterPrepend(messages, { liveContextHandoff })).toEqual([
+      ["Model changed from fixture/a to fixture/c.", undefined],
+      ["Model changed from fixture/c to fixture/a.", undefined],
+      ["Context handoff fixture/a → fixture/c", reason],
+    ]);
+  });
+
   it("keeps a model change whose confirming reply sits beyond the rebuilt seam", () => {
     resetChatThreadState();
     const prompt = (id: string, ts: number, runId: string) =>

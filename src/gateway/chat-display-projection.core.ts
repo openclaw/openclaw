@@ -379,6 +379,13 @@ function projectAssistantAttemptContent(message: Record<string, unknown>) {
   const next = sanitizeAssistantErrorDisplayMessage(message, false);
   delete next.stopReason;
   delete next.openclawRunError;
+  // Keep recorded author fields for display consumers, but mark the salvaged partial
+  // and drop any incomplete handoff so it cannot confirm a model route or handoff.
+  const meta = asOptionalRecord(next["__openclaw"]);
+  const rest = meta ? { ...meta } : {};
+  delete rest.contextHandoff;
+  rest.failedAttempt = true;
+  next["__openclaw"] = rest;
   if (diagnosticOnly) {
     next.content = [];
     delete next.text;

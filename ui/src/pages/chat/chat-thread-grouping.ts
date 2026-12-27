@@ -7,9 +7,12 @@ import {
   assistantMessageKind,
 } from "./chat-assistant-reply.ts";
 import {
+  classifyPreparedChatMessage,
   groupPreparedChatMessages,
+  visibleReasoningKeys,
   type ReplyAttributionContext,
 } from "./chat-thread-grouping-data.ts";
+import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
 
 export type {
@@ -24,6 +27,33 @@ const preparation = {
   assistantMessageIsInterrupted,
   assistantMessageKind,
 };
+
+export function createGroupedItemVisibilityCheck(
+  reasoning?: ChatReasoning | null,
+  showReasoning = false,
+): (item: ChatItem) => boolean {
+  const visibleReasoning = visibleReasoningKeys(showReasoning ? reasoning : undefined);
+  return (item) => {
+    if (item.kind === "notice") {
+      return !item.activityBoundary && !item.handoffBoundary;
+    }
+    if (item.kind !== "message") {
+      return true;
+    }
+    const normalized = safeNormalizeMessage(item.message);
+    if (!normalized) {
+      return false;
+    }
+    const { visible } = classifyPreparedChatMessage(
+      item,
+      normalized,
+      preparation,
+      visibleReasoning,
+      showReasoning,
+    );
+    return visible;
+  };
+}
 
 export function groupMessages(
   items: ChatItem[],

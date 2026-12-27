@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
+import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.ts";
 import type { ChatQueueItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "./chat-assistant-reply.ts";
@@ -134,6 +135,52 @@ it("folds only recorded OpenAI work as consecutive turns and the selected model 
     expect(work(items, "activity-run")).toEqual(turns.flatMap((turn) => turn.activity));
   }
 });
+
+it.each([
+  ["all-OpenAI retry", openAIModel, true],
+  ["mixed-author retry", { provider: "anthropic", model: "claude-opus-5-6" }, false],
+  ["unknown-author retry", {}, false],
+] as const)(
+  "preserves completed-work folding authorship for a %s recovered failed partial",
+  (_label, partialAuthor, folds) => {
+    const prompt = message("user", "Inspect the log.", 1_000, {
+      __openclaw: { id: "u-1", seq: 1, runId: "run-retry" },
+    });
+    const readCall = openAIMessage(
+      [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "notes.md" } }],
+      1_001,
+      {
+        stopReason: "toolUse",
+        __openclaw: { id: "tool-1", seq: 2, runId: "run-retry" },
+      },
+    );
+    const partial = message("assistant", [textBlock("Partial attempt output.")], 1_002, {
+      ...partialAuthor,
+      stopReason: "error",
+      errorMessage: "transient failure",
+      __openclaw: { id: "partial-1", seq: 3, runId: "run-retry" },
+    });
+    const answer = openAIMessage([textBlock("Final verified answer.")], 1_003, {
+      api: "openai-responses",
+      stopReason: "stop",
+      phase: "final_answer",
+      __openclaw: { id: "final-1", seq: 4, runId: "run-retry" },
+    });
+    const projectedMessages = projectChatDisplayMessages([prompt, readCall, partial, answer]);
+    const built = buildItems({ messages: projectedMessages, showToolCalls: true });
+    expect(built.filter((item) => item.kind === "notice" && item.modelChange)).toEqual([]);
+    const collapsed = coalesceActivityRuns(
+      collapseCompletedTurnWork(built, { sessionKey, runWorking: false }),
+    );
+    expect(work(collapsed, "work-group")).toEqual(folds ? [projectedMessages[1]] : []);
+    expect(work(collapsed, "activity-run")).toEqual(folds ? [] : [projectedMessages[1]]);
+    expect(visible(collapsed)).toEqual([
+      projectedMessages[0],
+      projectedMessages[2],
+      projectedMessages[3],
+    ]);
+  },
+);
 
 it("keeps provider speech separate from answer ownership and completed-work rollups", () => {
   const answer = message("assistant", "The command exited with code 0.", 2);

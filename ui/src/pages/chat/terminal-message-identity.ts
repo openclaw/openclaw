@@ -63,6 +63,16 @@ export function readLiveTerminalDisposition(
   return readLiveTerminalIdentity(message)?.disposition ?? null;
 }
 
+export function assistantMessageIsInterrupted(message: unknown): boolean {
+  const record = asNullableRecord(message);
+  const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";
+  return (
+    readLiveTerminalDisposition(message) !== null ||
+    asNullableRecord(record?.openclawAbort)?.aborted === true ||
+    ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(stopReason)
+  );
+}
+
 export function rememberAuthoritativeTerminal(options: {
   event: {
     clientRunId?: string | null;

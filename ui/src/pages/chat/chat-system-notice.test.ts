@@ -706,6 +706,21 @@ describe("skill review notices", () => {
 });
 
 describe("model changes confirmed by the reply", () => {
+  const modelChanges = (items: ReturnType<typeof render>) =>
+    items.flatMap((item, index) => {
+      if (item.kind !== "notice" || !item.modelChange) {
+        return [];
+      }
+      const following = items[index + 1];
+      const message = following?.kind === "group" ? following.messages[0]?.message : undefined;
+      return [
+        {
+          ...item.modelChange,
+          icon: item.icon,
+          following: (message as { content?: unknown } | undefined)?.content,
+        },
+      ];
+    });
   const input = (runId: string, timestamp: number, model?: string, steerTargetRunId?: string) =>
     nativeMessage("user", runId, timestamp, {
       id: `${runId}:input`,
@@ -745,7 +760,9 @@ describe("model changes confirmed by the reply", () => {
     },
     answer("forwarded", 5, "b"),
   ];
-  const change = (prompt: string, to = "b") => [{ from: "fixture/a", to: `fixture/${to}`, prompt }];
+  const change = (following: string, to = "b") => [
+    { from: "fixture/a", to: `fixture/${to}`, icon: "brain", following },
+  ];
   const fallback = {
     role: "assistant",
     provider: "openclaw",
@@ -771,12 +788,12 @@ describe("model changes confirmed by the reply", () => {
         input("again", 8),
         { ...answer("again", 9, "b"), provider: "anthropic" },
       ],
-      [{ from: "fixture/a", to: "anthropic/b", prompt: "next" }],
+      [{ from: "fixture/a", to: "anthropic/b", icon: "brain", following: "next" }],
     ],
     [
       "a changed CLI model keeps its recorded provider",
       [next, { ...reply, provider: "claude-cli" }],
-      [{ from: "fixture/a", to: "claude-cli/b", prompt: "next" }],
+      [{ from: "fixture/a", to: "claude-cli/b", icon: "brain", following: "next" }],
     ],
     [
       "accepted steer",
@@ -790,6 +807,16 @@ describe("model changes confirmed by the reply", () => {
     ],
     ["channel input keyed by its source", [channel, reply], change("channel")],
     [
+      "an accepted steer binds a source-keyed channel input before its first reply",
+      [channel, input("steer", 4, "b", "next"), reply],
+      change("channel"),
+    ],
+    [
+      "an accepted steer does not bind an unrelated queued input",
+      [next, input("steer", 6, "b", "active"), answer("active", 7, "c"), answer("next", 8, "b")],
+      [{ from: "fixture/c", to: "fixture/b", icon: "brain", following: "next" }],
+    ],
+    [
       "a Claude CLI tool result does not replace the channel prompt",
       [
         channel,
@@ -801,7 +828,7 @@ describe("model changes confirmed by the reply", () => {
         },
         { ...reply, api: "cli", provider: "claude-cli" },
       ],
-      [{ from: "fixture/a", to: "claude-cli/b", prompt: "channel" }],
+      [{ from: "fixture/a", to: "claude-cli/b", icon: "brain", following: "channel" }],
     ],
     [
       "channel source key stored only in message metadata",
@@ -897,41 +924,13 @@ describe("model changes confirmed by the reply", () => {
   ] as const)("%s", (_, tail, expected) => {
     resetChatThreadState();
     const items = render(sanitizeChatHistoryMessages([...first, ...tail]), []);
-    expect(
-      items.flatMap((item, index) => {
-        if (item.kind !== "notice" || !item.modelChange) {
-          return [];
-        }
-        const following = items[index + 1];
-        const prompt = following?.kind === "group" ? following.messages[0]?.message : undefined;
-        return [
-          {
-            ...item.modelChange,
-            prompt: (prompt as { content?: unknown } | undefined)?.content,
-          },
-        ];
-      }),
-    ).toEqual(expected);
+    expect(modelChanges(items)).toEqual(expected);
   });
 
   it("keeps live-aborted and handoff-bearing interrupted rows from confirming a switch", () => {
-    const modelChanges = (messages: unknown[]) => {
+    const changes = (messages: unknown[]) => {
       resetChatThreadState();
-      const items = render(messages, []);
-      return items.flatMap((item, index) => {
-        if (item.kind !== "notice" || !item.modelChange) {
-          return [];
-        }
-        const following = items[index + 1];
-        const prompt = following?.kind === "group" ? following.messages[0]?.message : undefined;
-        return [
-          {
-            ...item.modelChange,
-            icon: item.icon,
-            prompt: (prompt as { content?: unknown } | undefined)?.content,
-          },
-        ];
-      });
+      return modelChanges(render(messages, []));
     };
     const liveAborted = rememberLiveTerminalRun(
       {
@@ -945,8 +944,8 @@ describe("model changes confirmed by the reply", () => {
       "next",
       "aborted",
     );
-    expect(modelChanges([...first, next, liveAborted, ...later])).toEqual([
-      { from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "later" },
+    expect(changes([...first, next, liveAborted, ...later])).toEqual([
+      { from: "fixture/a", to: "fixture/b", icon: "brain", following: "later" },
     ]);
 
     const liveAbortedHandoff = rememberLiveTerminalRun(
@@ -965,8 +964,8 @@ describe("model changes confirmed by the reply", () => {
       "next",
       "aborted",
     );
-    expect(modelChanges([...first, next, liveAbortedHandoff, ...later])).toEqual([
-      { from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "later" },
+    expect(changes([...first, next, liveAbortedHandoff, ...later])).toEqual([
+      { from: "fixture/a", to: "fixture/b", icon: "brain", following: "later" },
     ]);
 
     const savedAbortedHandoff = {
@@ -979,8 +978,8 @@ describe("model changes confirmed by the reply", () => {
       },
     };
     expect(
-      modelChanges(sanitizeChatHistoryMessages([...first, next, savedAbortedHandoff, ...later])),
-    ).toEqual([{ from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "later" }]);
+      changes(sanitizeChatHistoryMessages([...first, next, savedAbortedHandoff, ...later])),
+    ).toEqual([{ from: "fixture/a", to: "fixture/b", icon: "brain", following: "later" }]);
 
     const trailingLiveAborted = rememberLiveTerminalRun(
       {
@@ -995,15 +994,344 @@ describe("model changes confirmed by the reply", () => {
       "aborted",
     );
     expect(
-      modelChanges([
-        ...first,
-        next,
-        { ...reply, stopReason: "toolUse" },
-        trailingLiveAborted,
-        ...later,
-      ]),
-    ).toEqual([{ from: "fixture/a", to: "fixture/b", icon: "brain", prompt: "next" }]);
+      changes([...first, next, { ...reply, stopReason: "toolUse" }, trailingLiveAborted, ...later]),
+    ).toEqual([{ from: "fixture/a", to: "fixture/b", icon: "brain", following: "next" }]);
   });
+
+  it("preserves a paged-out run model from an accepted steer without anchoring it", () => {
+    const changes = (messages: unknown[]) => {
+      resetChatThreadState();
+      return modelChanges(render(sanitizeChatHistoryMessages(messages), []));
+    };
+    const steer = input("steer", 4, "b", "active");
+    const queued = input("queued", 5, "b");
+    expect(changes([steer, queued, answer("active", 6, "a"), answer("queued", 7, "b")])).toEqual(
+      change("queued"),
+    );
+    expect(
+      changes([
+        answer("active", 3, "a", "error"),
+        steer,
+        queued,
+        answer("active", 6, "a"),
+        answer("queued", 7, "b"),
+      ]),
+    ).toEqual(change("queued"));
+    expect(
+      changes([steer, queued, answer("active", 6, "a", "aborted"), answer("queued", 7, "b")]),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["saved", "no progress", undefined, false],
+    ["live", "no progress", undefined, false],
+    ["saved", "hidden progress", false, false],
+    ["live", "hidden progress", false, false],
+    ["saved", "visible progress", true, false],
+    ["live", "visible progress", true, false],
+    ["saved", "hidden thought", undefined, false],
+    ["live", "hidden thought", undefined, false],
+    ["saved", "hidden thought after steer", undefined, false],
+    ["live", "hidden thought after steer", undefined, false],
+    ["saved", "shown thought", undefined, true],
+    ["live", "shown thought", undefined, true],
+    ["saved", "silent plugin input", undefined, false],
+    ["live", "silent plugin input", undefined, false],
+    ["saved", "visible media", undefined, false],
+    ["live", "visible media", undefined, false],
+    ["saved", "tool activity", undefined, false],
+    ["live", "tool activity", undefined, false],
+  ] as const)(
+    "anchors a %s handoff in a paged-out run with %s",
+    (source, variant, persistCommentary, showReasoning) => {
+      const handoff = { previousModel: "fixture/x", omitted: 9 };
+      const row = answer("active", 6, "a");
+      const progressText = "Checking.";
+      const thoughtContent = [{ type: "thinking", thinking: "Checking." }];
+      const mediaContent = [{ type: "image", url: "/media/proof.png", mimeType: "image/png" }];
+      const toolContent = [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }];
+      const progressRow = {
+        role: "assistant",
+        content: progressText,
+        timestamp: 3,
+        __openclaw: { id: "progress", runId: "active" },
+        openclawStreamFallback: {
+          source: "segment",
+          itemId: "progress",
+          replacementText: progressText,
+        },
+      };
+      const thoughtRow = (timestamp: number) => ({
+        role: "assistant",
+        content: thoughtContent,
+        timestamp,
+        __openclaw: { id: "thought", runId: "active" },
+      });
+      const leadingByVariant: Record<typeof variant, unknown[]> = {
+        "no progress": [],
+        "hidden progress": [progressRow],
+        "visible progress": [progressRow],
+        "hidden thought": [thoughtRow(3)],
+        "hidden thought after steer": [thoughtRow(4.5)],
+        "shown thought": [thoughtRow(3)],
+        "silent plugin input": [
+          {
+            role: "user",
+            content: 'Browser sign-in returned tab {"target":"host","profile":"work"}.',
+            timestamp: 3,
+            provenance: { kind: "internal_system", sourceTool: "plugin" },
+            __openclaw: { id: "plugin-in", idempotencyKey: "active:user" },
+          },
+        ],
+        "visible media": [
+          {
+            role: "assistant",
+            content: mediaContent,
+            timestamp: 3,
+            __openclaw: { id: "media", runId: "active" },
+          },
+        ],
+        "tool activity": [
+          {
+            role: "assistant",
+            content: toolContent,
+            timestamp: 3,
+            __openclaw: { id: "tool", runId: "active" },
+          },
+        ],
+      };
+      const leading = leadingByVariant[variant];
+      const afterSteer = variant === "hidden thought after steer";
+      const items = buildCachedChatItems(
+        createProps({
+          messages: sanitizeChatHistoryMessages([
+            ...(afterSteer ? [] : leading),
+            input("steer", 4, "b", "active"),
+            ...(afterSteer ? leading : []),
+            input("queued", 5, "b"),
+            source === "saved"
+              ? { ...row, __openclaw: { ...row["__openclaw"], contextHandoff: handoff } }
+              : row,
+            answer("queued", 7, "b"),
+          ]),
+          persistCommentary,
+          showReasoning,
+          liveContextHandoff:
+            source === "live"
+              ? { ...handoff, runId: "active", route: "fixture/a", sentAt: 4 }
+              : undefined,
+        }),
+      );
+      const anchoredBeforeLeading =
+        variant === "visible progress" ||
+        variant === "shown thought" ||
+        variant === "visible media" ||
+        variant === "tool activity";
+      const following =
+        variant === "visible progress"
+          ? progressText
+          : variant === "shown thought"
+            ? thoughtContent
+            : variant === "visible media"
+              ? mediaContent
+              : variant === "tool activity"
+                ? toolContent
+                : "Reply from a";
+      const handoffChange = {
+        from: "fixture/x",
+        to: "fixture/a",
+        icon: "arrowLeftRight",
+        following,
+      };
+      const queuedChange = change("queued");
+      expect(modelChanges(items)).toEqual(
+        anchoredBeforeLeading ? [handoffChange, ...queuedChange] : [...queuedChange, handoffChange],
+      );
+    },
+  );
+
+  it.each([
+    ["thought before steer (hidden)", "thought", false, false, false, false],
+    ["thought before steer (shown)", "thought", false, true, false, false],
+    ["thought after steer (hidden)", "thought", true, false, false, false],
+    ["thought after steer (shown)", "thought", true, true, false, false],
+    ["thought before steer + repeated saved", "thought", false, false, true, false],
+    ["thought before steer + matching live", "thought", false, false, false, true],
+    ["hidden progress before steer", "progress", false, false, false, false],
+  ] as const)(
+    "moves a saved handoff carried on a hidden row to the first surviving visible item: %s",
+    (_label, kind, afterSteer, showReasoning, repeatSaved, withLive) => {
+      resetChatThreadState();
+      const handoff = { previousModel: "fixture/x", omitted: 9 };
+      const thoughtContent = [{ type: "thinking", thinking: "Checking." }];
+      const leading =
+        kind === "progress"
+          ? {
+              role: "assistant",
+              timestamp: 3,
+              provider: "fixture",
+              model: "a",
+              stopReason: "stop",
+              content: "Checking.",
+              __openclaw: { id: "progress", runId: "active", contextHandoff: handoff },
+              openclawStreamFallback: {
+                source: "segment",
+                itemId: "progress",
+                replacementText: "Checking.",
+              },
+            }
+          : {
+              role: "assistant",
+              timestamp: afterSteer ? 4.5 : 3,
+              provider: "fixture",
+              model: "a",
+              stopReason: "stop",
+              content: thoughtContent,
+              __openclaw: { id: "thought", runId: "active", contextHandoff: handoff },
+            };
+      const row = answer("active", 6, "a");
+      const items = buildCachedChatItems(
+        createProps({
+          messages: sanitizeChatHistoryMessages([
+            ...(afterSteer ? [] : [leading]),
+            input("steer", 4, "b", "active"),
+            ...(afterSteer ? [leading] : []),
+            input("queued", 5, "b"),
+            repeatSaved
+              ? { ...row, __openclaw: { ...row["__openclaw"], contextHandoff: handoff } }
+              : row,
+            answer("queued", 7, "b"),
+          ]),
+          persistCommentary: kind === "progress" ? false : undefined,
+          showReasoning,
+          liveContextHandoff: withLive
+            ? {
+                ...handoff,
+                runId: "active",
+                route: "fixture/a",
+                reason: "rate_limit",
+                sentAt: 4,
+              }
+            : undefined,
+        }),
+      );
+      const handoffChange = {
+        from: "fixture/x",
+        to: "fixture/a",
+        icon: "arrowLeftRight",
+        following: showReasoning ? thoughtContent : "Reply from a",
+      };
+      expect(modelChanges(items)).toEqual(
+        showReasoning ? [handoffChange, ...change("queued")] : [...change("queued"), handoffChange],
+      );
+      const handoffNotice = items.find(
+        (item) => item.kind === "notice" && item.icon === "arrowLeftRight",
+      );
+      if (withLive) {
+        expect(handoffNotice?.kind === "notice" ? handoffNotice.description : undefined).toMatch(
+          /rate limit/i,
+        );
+      }
+      if (kind === "progress") {
+        const steerGroup = items.find(
+          (item) =>
+            item.kind === "group" &&
+            item.messages.some(
+              ({ message }) => (message as { content?: unknown }).content === "steer",
+            ),
+        );
+        expect(steerGroup).toMatchObject({ kind: "group", startsActivityGroup: true });
+      }
+      const replyGroup = items.find(
+        (item) =>
+          item.kind === "group" &&
+          item.messages.some(
+            ({ message }) => (message as { content?: unknown }).content === "Reply from a",
+          ),
+      );
+      expect(replyGroup).toMatchObject({ kind: "group", runId: "active" });
+    },
+  );
+
+  it.each([
+    { showReasoning: false, visibleAStep: true, hiddenC: false },
+    { showReasoning: true, visibleAStep: true, hiddenC: false },
+    { showReasoning: false, visibleAStep: false, hiddenC: false },
+    { showReasoning: false, visibleAStep: false, hiddenC: true },
+    { showReasoning: false, visibleAStep: false, hiddenC: true, returnToA: "saved" },
+    { showReasoning: false, visibleAStep: false, hiddenC: true, returnToA: "mirror" },
+  ])(
+    "orders handoffs %# (reasoning=$showReasoning, visibleA=$visibleAStep, hiddenC=$hiddenC)",
+    ({ showReasoning, visibleAStep, hiddenC, returnToA }) => {
+      resetChatThreadState();
+      const thought = [{ type: "thinking", thinking: "Checking." }];
+      const toC = { previousModel: "fixture/a", omitted: 8 };
+      const last = returnToA ? { previousModel: "fixture/c", omitted: 11 } : toC;
+      const model = returnToA ? "a" : "c";
+      const receipt = (timestamp: number, route: string, contextHandoff: typeof toC) => ({
+        ...answer("active", timestamp, route),
+        __openclaw: { id: `receipt-${timestamp}`, runId: "active", contextHandoff },
+      });
+      const mirror = {
+        ...fallback,
+        timestamp: 8,
+        openclawDeliveryMirror: {
+          ...fallback.openclawDeliveryMirror,
+          runId: "active",
+          fromModel: "fixture/c",
+          toModel: "fixture/a",
+          reason: "rate_limit",
+        },
+      };
+      const items = buildCachedChatItems(
+        createProps({
+          messages: sanitizeChatHistoryMessages([
+            {
+              ...receipt(2, "a", { previousModel: "fixture/x", omitted: 7 }),
+              content: thought,
+            },
+            ...(hiddenC ? [{ ...receipt(3, "c", toC), content: thought }] : []),
+            input("steer", 4, "b", "active"),
+            input("queued", 5, "b"),
+            ...(visibleAStep ? [answer("active", 6, "a", "toolUse")] : []),
+            ...(returnToA ? [{ ...receipt(6, model, last), content: thought }] : []),
+            receipt(7, model, last),
+            ...(returnToA === "mirror" ? [mirror] : []),
+            answer("queued", 9, "b"),
+          ]),
+          showReasoning,
+          liveContextHandoff: {
+            ...last,
+            runId: "active",
+            route: `fixture/${model}`,
+            reason: "rate_limit",
+            sentAt: returnToA ? 6 : hiddenC ? 3 : 7,
+          },
+        }),
+      );
+      const opening = "Model changed from fixture/x to fixture/a.";
+      const queued = [["steer"], `Model changed from fixture/${model} to fixture/b.`, ["queued"]];
+      expect(
+        items.flatMap<unknown>((item) => {
+          if (item.kind === "group") {
+            return [item.messages.map(({ message }) => (message as { content?: unknown }).content)];
+          }
+          if (item.kind !== "notice" && item.kind !== "divider") {
+            return [];
+          }
+          return item.description ? [item.label, item.description] : [item.label];
+        }),
+      ).toEqual([
+        ...(showReasoning ? [opening, [thought], ...queued] : [...queued, opening]),
+        ...(visibleAStep ? [["Reply from a"]] : []),
+        ...(returnToA ? ["Model changed from fixture/a to fixture/c."] : []),
+        `Context handoff ${last.previousModel} → fixture/${model}`,
+        "Reason: rate limit",
+        [`Reply from ${model}`],
+        ["Reply from b"],
+      ]);
+    },
+  );
 
   it("drops a legacy session-model-change row even when details are missing", () => {
     resetChatThreadState();

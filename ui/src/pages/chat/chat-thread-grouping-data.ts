@@ -1,7 +1,7 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { messageClientSourcesKey } from "../../../../src/chat/message-client-source.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
 import {
   readChatThreadMessageIdentity,
   userTurnRunId,
@@ -166,6 +166,64 @@ function groupChatItems(
   return result;
 }
 
+export function visibleReasoningKeys(reasoning?: ChatReasoning | null): ReadonlySet<string> {
+  return new Set(
+    reasoning?.items.flatMap(({ receipt }) =>
+      receipt?.persisted ? [JSON.stringify([receipt.runId, receipt.messageId])] : [],
+    ),
+  );
+}
+
+export function classifyPreparedChatMessage(
+  item: Extract<ChatItem, { kind: "message" }>,
+  normalized: NormalizedMessage,
+  preparation: GroupingPreparation,
+  visibleReasoning: ReadonlySet<string>,
+  showReasoning = false,
+) {
+  const record = asRecord(item.message);
+  const identity = visibleReasoning.size ? readChatThreadMessageIdentity(item.message) : null;
+  const hasVisibleReasoning =
+    identity?.role === "assistant" &&
+    !identity.isImported &&
+    visibleReasoning.has(JSON.stringify([identity.runId, identity.id])) &&
+    Boolean(extractThinkingCached(item.message));
+  const normalizedRole = normalizeRoleForGrouping(normalized.role);
+  const hasAssistantText =
+    normalizedRole === "tool" &&
+    record?.role === "assistant" &&
+    (record.stopReason === "toolUse" ||
+      preparation.assistantMessageCanOwnTurnActions(
+        item.message,
+        Boolean(normalized.senderSession),
+      )) &&
+    Boolean(preparation.resolveMessageDisplayMarkdown(item.message, normalized).trim());
+  const visibleContent = resolveMessageVisibleContent(item.message, normalized);
+  const hasPreparedActivity =
+    (normalizedRole === "assistant" || record?.customType === "subagent-delivery-failed") &&
+    visibleContent === "none" &&
+    preparation.hasVisiblePreparedActivity(item.message);
+  const role =
+    hasAssistantText || hasVisibleReasoning
+      ? "assistant"
+      : hasPreparedActivity
+        ? "tool"
+        : normalizedRole;
+  const hasVisibleContent =
+    messageSubagentCompletions(item.message).length > 0 ||
+    hasVisibleReasoning ||
+    (showReasoning && role === "assistant" && Boolean(extractThinkingCached(item.message))) ||
+    visibleContent === "non-text" ||
+    Boolean(preparation.resolveMessageDisplayMarkdown(item.message, normalized).trim());
+  const visible = !(
+    role === "assistant" &&
+    !hasVisibleContent &&
+    !preparation.assistantMessageIsInterrupted(item.message) &&
+    record?.stopReason !== "error"
+  );
+  return { visibleContent, role, hasVisibleContent, visible };
+}
+
 export function groupPreparedChatMessages(
   items: ChatItem[],
   preparation: GroupingPreparation,
@@ -173,11 +231,7 @@ export function groupPreparedChatMessages(
   reasoning?: ChatReasoning | null,
   showReasoning = false,
 ): Array<ChatItem | MessageGroup> {
-  const visibleReasoning = new Set(
-    reasoning?.items.flatMap(({ receipt }) =>
-      receipt?.persisted ? [JSON.stringify([receipt.runId, receipt.messageId])] : [],
-    ),
-  );
+  const visibleReasoning = visibleReasoningKeys(reasoning);
   const result = groupChatItems(
     items,
     preparation,
@@ -399,53 +453,22 @@ function groupChatItemSegment(
     }
 
     const { item, normalized } = prepared;
-    const record = asRecord(item.message);
-    const identity = visibleReasoning.size ? readChatThreadMessageIdentity(item.message) : null;
-    const hasVisibleReasoning =
-      identity?.role === "assistant" &&
-      !identity.isImported &&
-      visibleReasoning.has(JSON.stringify([identity.runId, identity.id])) &&
-      Boolean(extractThinkingCached(item.message));
-    const normalizedRole = normalizeRoleForGrouping(normalized.role);
-    const hasAssistantText =
-      normalizedRole === "tool" &&
-      record?.role === "assistant" &&
-      (record.stopReason === "toolUse" ||
-        preparation.assistantMessageCanOwnTurnActions(
-          item.message,
-          Boolean(normalized.senderSession),
-        )) &&
-      Boolean(preparation.resolveMessageDisplayMarkdown(item.message, normalized).trim());
-    const visibleContent = resolveMessageVisibleContent(item.message, normalized);
-    const hasPreparedActivity =
-      (normalizedRole === "assistant" || record?.customType === "subagent-delivery-failed") &&
-      visibleContent === "none" &&
-      preparation.hasVisiblePreparedActivity(item.message);
-    const role =
-      hasAssistantText || hasVisibleReasoning
-        ? "assistant"
-        : hasPreparedActivity
-          ? "tool"
-          : normalizedRole;
+    const { visibleContent, role, hasVisibleContent, visible } = classifyPreparedChatMessage(
+      item,
+      normalized,
+      preparation,
+      visibleReasoning,
+      showReasoning,
+    );
+    if (!visible) {
+      continue;
+    }
     const source = {
       message: item.message,
       key: item.key,
       ...(normalized.replyTarget ? { replyTarget: normalized.replyTarget } : {}),
-      hasVisibleContent:
-        messageSubagentCompletions(item.message).length > 0 ||
-        hasVisibleReasoning ||
-        (showReasoning && role === "assistant" && Boolean(extractThinkingCached(item.message))) ||
-        visibleContent === "non-text" ||
-        Boolean(preparation.resolveMessageDisplayMarkdown(item.message, normalized).trim()),
+      hasVisibleContent,
     };
-    if (
-      role === "assistant" &&
-      !source.hasVisibleContent &&
-      !preparation.assistantMessageIsInterrupted(item.message) &&
-      record?.stopReason !== "error"
-    ) {
-      continue;
-    }
     const senderLabel =
       role === "user" || role === "assistant" ? (normalized.senderLabel ?? null) : null;
     const sender = role === "user" ? normalized.sender : undefined;

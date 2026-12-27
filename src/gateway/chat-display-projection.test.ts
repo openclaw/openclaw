@@ -1106,7 +1106,12 @@ it("shows one settled notice while preserving each attempt's partial output", ()
     { runId: "run-a", summary: "The request failed after retries." },
   ]);
   expect(projected.filter((message) => message.role === "assistant")).toEqual([
-    { ...partial, stopReason: undefined, errorMessage: undefined },
+    {
+      ...partial,
+      stopReason: undefined,
+      errorMessage: undefined,
+      __openclaw: { ...partial["__openclaw"], failedAttempt: true },
+    },
   ]);
   expect(projected.at(-1)).toMatchObject({ role: "custom", content: receipt.content });
   expect(JSON.stringify(projected)).not.toContain("PRIVATE_PROVIDER_ERROR");
@@ -1127,6 +1132,51 @@ it.each([
     state = projectLiveSessionMessage(state, message);
   }
   expect(state.messages).toEqual(projected);
+});
+
+it("marks repaired failed partials while keeping recorded author and dropping handoff", () => {
+  const partialWithRoute = {
+    ...failed,
+    provider: "fixture",
+    model: "b",
+    content: [text("Partial attempt output.")],
+    __openclaw: {
+      id: "partial",
+      seq: 3,
+      runId: "run-a",
+      contextHandoff: { previousModel: "fixture/a", omitted: 8 },
+    },
+  };
+  const toolStep = assistant([tool], {
+    provider: "fixture",
+    model: "a",
+    stopReason: "toolUse",
+    __openclaw: {
+      id: "tool-step",
+      seq: 2,
+      runId: "run-a",
+      contextHandoff: { previousModel: "fixture/x", omitted: 4 },
+    },
+  });
+  const final = {
+    ...answer,
+    provider: "fixture",
+    model: "a",
+    __openclaw: { id: "answer", seq: 4, runId: "run-a" },
+  };
+  const projected = projectStable([user, toolStep, partialWithRoute, final]);
+  expect(projected).toEqual([
+    user,
+    toolStep,
+    {
+      role: "assistant",
+      provider: "fixture",
+      model: "b",
+      content: partialWithRoute.content,
+      __openclaw: { id: "partial", seq: 3, runId: "run-a", failedAttempt: true },
+    },
+    final,
+  ]);
 });
 
 it("retires repeated non-visible failed attempts after their run answers", () => {

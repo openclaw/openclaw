@@ -24,7 +24,6 @@ import {
 } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
-import { assistantMessageIsInterrupted } from "./chat-assistant-reply.ts";
 import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { optionalBoundaryIdentity, transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
@@ -35,6 +34,7 @@ import {
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
+import { assistantMessageIsInterrupted } from "./terminal-message-identity.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
 registerChatMessageMetadataEnglish();
@@ -46,29 +46,32 @@ type ModelChange = { from: string; to: string };
 export const normalizeModelRoute = (ref: string) =>
   ref.replace(/^claude-cli\//, "anthropic/").replace(/^google-gemini-cli\//, "google/");
 
-export type ModelNoticeTurn = {
-  readonly unowned?: false;
-  runId?: string;
-  change?: ModelChange;
-  explained?: Set<string>;
-  firstRoute?: string;
-};
+export function isUnconfirmedAssistantAttempt(message: unknown): boolean {
+  const row = asRecord(message);
+  return (
+    assistantMessageIsInterrupted(message) ||
+    row?.stopReason === "error" ||
+    asRecord(row?.["__openclaw"])?.failedAttempt === true
+  );
+}
 
-export type ModelNoticeSlot =
-  | ModelNoticeTurn
-  | {
-      readonly unowned: true;
-      firstRoute?: string;
-    };
+export type ModelNoticeSlot = {
+  unowned?: boolean;
+  runId?: string;
+  sourceKey?: string;
+  change?: ModelChange;
+  firstRoute?: string;
+  lastReply?: { route: string; message: unknown };
+};
 
 export function indexReplyModelNotices(
   items: Extract<ChatItem, { kind: "message" }>[],
   probe: unknown,
 ) {
   const byRun = new Map<string, ModelNoticeSlot>();
-  const byAnchor = new Map<string, ModelNoticeTurn>();
+  const byAnchor = new Map<string, ModelNoticeSlot>();
   const byItem = new Map<string, ModelNoticeSlot>();
-  const turnOrigin = new Map<ModelNoticeTurn, unknown>();
+  const turnOrigin = new Map<ModelNoticeSlot, unknown>();
   const boundRuns = new Map<string, unknown>();
   const lastReplyByRun = new Map<string, unknown>();
   const recordBoundRun = (run: string, origin: unknown) => {
@@ -77,7 +80,7 @@ export function indexReplyModelNotices(
     }
   };
   // null: independent turn (heartbeat, forward, cron); undefined: no input seen.
-  let turn: ModelNoticeTurn | null | undefined;
+  let turn: ModelNoticeSlot | null | undefined;
   let lastModel: string | undefined;
   let modelBefore: string | undefined;
   for (const item of items) {
@@ -102,20 +105,21 @@ export function indexReplyModelNotices(
     }
     const continuation = readProjectedContinuation(message);
     const runId = transcriptRunId(message);
-    if (
-      continuation ||
-      (row.role === "user" &&
-        startsTurn &&
-        meta?.lateMedia !== true &&
-        !isPendingSendMessage(message) &&
-        !persistedSteerTargetRunId(message))
-    ) {
+    const humanUserInput =
+      row.role === "user" &&
+      startsTurn &&
+      meta?.lateMedia !== true &&
+      !isPendingSendMessage(message);
+    const steerTarget = humanUserInput ? persistedSteerTargetRunId(message) : null;
+    if (continuation || (humanUserInput && !steerTarget)) {
       // Channel and collected inputs are keyed by source; their reply has its own run ID.
       const inputKey = continuation
         ? undefined
         : (normalizeOptionalString(meta?.idempotencyKey) ??
           normalizeOptionalString(row.idempotencyKey));
-      turn = { runId: inputKey && !inputKey.endsWith(":user") ? undefined : runId };
+      const sourceKey =
+        inputKey && !inputKey.endsWith(":user") && runId === inputKey ? inputKey : undefined;
+      turn = { runId: sourceKey ? undefined : runId, sourceKey };
       turnOrigin.set(turn, message);
       byAnchor.set(key, turn);
       byItem.set(key, turn);
@@ -123,6 +127,23 @@ export function indexReplyModelNotices(
         byRun.set(runId, turn);
         recordBoundRun(runId, message);
       }
+    } else if (steerTarget) {
+      let target = byRun.get(steerTarget);
+      if (!target) {
+        // The steer can be the first execution ID for the adjacent source-keyed input.
+        // Otherwise it proves a human run whose original prompt is not in view.
+        target = turn?.sourceKey && !turn.runId && !turn.firstRoute ? turn : {};
+        target.runId = steerTarget;
+        const origin = turnOrigin.get(target) ?? message;
+        turnOrigin.set(target, origin);
+        byRun.set(steerTarget, target);
+        recordBoundRun(steerTarget, origin);
+      } else if (target.unowned) {
+        target.unowned = false;
+        target.runId = steerTarget;
+        turnOrigin.set(target, message);
+      }
+      byItem.set(key, target);
     }
     if (row.role !== "assistant") {
       continue;
@@ -141,15 +162,15 @@ export function indexReplyModelNotices(
           : undefined;
     if (replyRun && !byRun.has(replyRun)) {
       slot ??= { unowned: true };
+      if (slot.sourceKey) {
+        slot.runId = replyRun;
+      }
       byRun.set(replyRun, slot);
       recordBoundRun(replyRun, slot.unowned ? message : (turnOrigin.get(slot) ?? message));
     }
     const owner = slot && !slot.unowned ? slot : undefined;
     if (slot) {
       byItem.set(key, slot);
-    }
-    if (owner && fallback) {
-      (owner.explained ??= new Set()).add(normalizeModelRoute(fallback.toModel));
     }
     const provider = normalizeOptionalString(row.provider);
     const model = normalizeOptionalString(row.model);
@@ -158,16 +179,16 @@ export function indexReplyModelNotices(
       !model ||
       provider === "openclaw" ||
       (meta?.importedFrom && row.api !== "cli") ||
-      assistantMessageIsInterrupted(message) ||
-      row.stopReason === "error"
+      isUnconfirmedAssistantAttempt(message)
     ) {
       continue;
     }
     const route = `${provider}/${model}`;
     const routeKey = normalizeModelRoute(route);
     const hadFirstRoute = Boolean(slot?.firstRoute);
-    if (slot && !hadFirstRoute) {
-      slot.firstRoute = routeKey;
+    if (slot) {
+      slot.firstRoute ??= routeKey;
+      slot.lastReply = { route: routeKey, message };
     }
     if (turn !== undefined && !owner) {
       continue;
@@ -178,9 +199,8 @@ export function indexReplyModelNotices(
     lastModel = route;
   }
   const project = (item: Extract<ChatItem, { kind: "message" }>): ChatItem | undefined => {
-    const owner = byAnchor.get(item.key);
-    const modelChange = owner?.change;
-    if (!owner || !modelChange || owner.explained?.has(normalizeModelRoute(modelChange.to))) {
+    const modelChange = byAnchor.get(item.key)?.change;
+    if (!modelChange) {
       return undefined;
     }
     return {
