@@ -28,6 +28,24 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "exclusive-cleanup",
+      'import net from "node:net";const s=net.connect(443);const stop=()=>s.destroy();if(active){s.setTimeout(5000,stop);}else{s.off("timeout",stop);}await read();',
+      true,
+    ],
+    [
+      "ts",
+      "late-server-listener",
+      'import http from "node:http";const srv=http.createServer();srv.setTimeout(5000);await config();srv.on("timeout",logIdle);srv.listen(port);',
+      false,
+    ],
+    [
+      "ts",
+      "external-server-listener",
+      'import http from "node:http";const srv=http.createServer();srv.on("timeout",logIdle);function start(){srv.setTimeout(5000);srv.listen(port);}',
+      false,
+    ],
+    [
+      "ts",
       "sync-cleanup",
       'import net from "node:net";const s=net.connect(443);const stop=()=>s.destroy();try{s.setTimeout(5000,stop);}finally{s.off("timeout",stop);}await read()',
       false,

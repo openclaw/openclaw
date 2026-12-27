@@ -1297,8 +1297,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     const block = blockOf(node);
     const owner = functionOwner(node);
     const suspension = suspensionPoints.get(owner)?.find((position) => position >= node.end);
-    let uncertain = false;
-    for (const registration of listeners.get(receiver) ?? []) {
+    const registrations = listeners.get(receiver) ?? [];
+    for (const registration of registrations) {
       const callback = registration.arguments[1];
       const method = registration.expression;
       if (!ts.isPropertyAccessExpression(method)) {
@@ -1328,8 +1328,8 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         continue;
       }
       if (!direct) {
-        uncertain = true;
-        if (!removal) {
+        const scope = blockOf(registration);
+        if (!removal || !ts.isTryStatement(scope.parent) || scope.parent.finallyBlock !== scope) {
           continue;
         }
       }
@@ -1347,7 +1347,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       }
     }
     if (!callbacks.length) {
-      return server && !uncertain;
+      return server && registrations.length === 0;
     }
     return callbacks.some((handler) => {
       if (ts.isIdentifier(handler) && isPromiseSettlement(handler)) {
