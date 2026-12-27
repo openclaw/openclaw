@@ -115,11 +115,11 @@ const utf8 = new TextEncoder();
 
 export class SessionReplyParts {
   confirmed = false;
-  readonly #requests = new Map<string, "live" | "late">();
+  readonly #requests = new Set<string>();
   #current?: { id: string; total: number; next: number; text: string };
 
   track(id: string) {
-    this.#requests.set(id, "live");
+    this.#requests.add(id);
   }
 
   dispose() {
@@ -127,10 +127,9 @@ export class SessionReplyParts {
     this.#current = undefined;
   }
 
-  retire(id: string, watchOnly = false) {
-    if (watchOnly && this.#requests.has(id)) {
-      this.#requests.set(id, "late");
-    } else if (this.#requests.delete(id) && this.#current?.id === id) {
+  retire(id: string) {
+    this.#requests.delete(id);
+    if (this.#current?.id === id) {
       this.#current = undefined;
     }
   }
@@ -148,8 +147,7 @@ export class SessionReplyParts {
         return undefined;
       }
       const [, id, start, total, data]: unknown[] = entry;
-      const prior = this.#current;
-      const current = prior?.id === id ? prior : undefined;
+      const current = this.#current;
       if (
         typeof id !== "string" ||
         !this.#requests.has(id) ||
@@ -158,8 +156,7 @@ export class SessionReplyParts {
         total <= SESSION_REPLY_PART_BYTES ||
         total > MAX_SESSION_REPLY_BYTES ||
         start !== (current?.next ?? 0) ||
-        (current && current.total !== total) ||
-        (!current && prior && this.#requests.get(prior.id) === "live") ||
+        (current && (current.id !== id || current.total !== total)) ||
         typeof data !== "string" ||
         !data ||
         (!current && !data.startsWith("{")) ||
@@ -181,7 +178,7 @@ export class SessionReplyParts {
         }
       } else if (size >= SESSION_REPLY_PART_BYTES - 3) {
         this.#current = { id, total, next, text };
-        return this.#requests.get(id) === "live" ? false : undefined;
+        return false;
       }
       return undefined;
     } catch {

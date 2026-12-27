@@ -39,9 +39,11 @@ Only after confirmation in `hello-ok.features.capabilities`, a successful
 consecutive compact JSON messages: `["session-reply-parts-v1",id,offset,total,text]`.
 Start with `["session-reply-parts-v1",` exactly. Count UTF-8 bytes from offset zero.
 Fill each nonfinal part to the largest complete UTF-8 boundary within 8 KiB
-(8,189–8,192 bytes). After cancellation or timeout, only a complete, contiguous reply
-with the matching ID satisfies the connection check. It cannot settle the call again.
-Discard partial data on disconnect. Other clients receive ordinary responses.
+(8,189–8,192 bytes). Discard incomplete replies on cancellation, local timeout,
+disconnect or socket replacement. Ignore late parts: they neither refresh the
+silence check nor clear the 60-second first-reply deadline. A matching ordinary
+response still clears that deadline without settling the call again.
+Clients that don't opt in receive ordinary responses.
 
 | Limit                                     | Value                                                                                                                                        |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

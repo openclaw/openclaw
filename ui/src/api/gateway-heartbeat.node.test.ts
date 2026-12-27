@@ -57,13 +57,14 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["expiry with ticks", 19, 3000, 60000],
     ["late parts after cancel", 2, 500, 60000],
     ["late parts after timeout", 2, 500, 60000],
-    ["late complete after cancel", 2, 500, 60500],
-    ["late complete after timeout", 2, 500, 60500],
+    ["late final fragment after cancel", 2, 500, 60000],
+    ["late final fragment after timeout", 2, 500, 60000],
     ["late reply after cancel", 2, 500, 60500],
     ["late reply after timeout", 2, 500, 60500],
   ] as const)("bounds subscription progress: %s", async (scenario, count, interval, deadline) => {
     const cap = "session-reply-parts-v1";
-    const client = createClient({ clientName: "openclaw-control-ui" });
+    const onRequestTiming = vi.fn();
+    const client = createClient({ clientName: "openclaw-control-ui", onRequestTiming });
     const ws = await connect(client, 30_000, scenario === "unconfirmed" ? [] : [cap]);
     const received = vi.fn();
     const abort = new AbortController();
@@ -75,7 +76,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     const request = client.request("sessions.messages.subscribe", { key: "main" }, options);
     const pending = request.then(received, () => {});
     const { id } = JSON.parse(ws.sent.at(-1)!);
-    const payload = "x".repeat(scenario.startsWith("late complete") ? 9000 : 87_300);
+    const payload = "x".repeat(scenario.startsWith("late final") ? 9000 : 87_300);
     const text = JSON.stringify(gatewaySuccessFrame(id, payload));
     for (let i = 0; i < count; i++) {
       await vi.advanceTimersByTimeAsync(interval);
@@ -113,6 +114,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await pending;
       expect(received).toHaveBeenCalledExactlyOnceWith(payload);
     }
+    expect(onRequestTiming.mock.calls.filter(([timing]) => timing.id === id)).toHaveLength(1);
     expect(JSON.parse(ws.sent[0]!).params.caps).toContain(cap);
   });
 

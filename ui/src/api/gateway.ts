@@ -277,7 +277,7 @@ export class GatewayBrowserClient {
           remoteIngress: this.#remoteIngress,
           pendingDeviceTokenRetry: this.#deviceTokenRetry === "pending",
         });
-        if (this.#replyParts) {
+        if (this.#replyParts && plan.params.client.mode === "webchat") {
           (plan.params.caps ??= []).push(SESSION_REPLY_PARTS);
         }
         if (this.#helloFeatureCatalog) {
@@ -398,7 +398,6 @@ export class GatewayBrowserClient {
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
-          this.#replyParts?.retire(responseId);
           const oldest = this.#awaitingReply.keys().next().value;
           if (this.#awaitingReply.delete(responseId) && responseId === oldest) {
             this.#armFirstReplyTimer();
@@ -406,7 +405,7 @@ export class GatewayBrowserClient {
         }
       },
       onRequestTiming: (timing) => {
-        this.#replyParts?.retire(timing.id, this.#awaitingReply.has(timing.id));
+        this.#replyParts?.retire(timing.id);
         this.#opts.onRequestTiming?.(timing);
       },
       traceRequest: traceGatewayRequest,
