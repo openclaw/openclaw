@@ -5,15 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
-const context = {
-  repository: "example/project",
-  revision: "a".repeat(40),
-  tree: "b".repeat(40),
-  configDigest: "c".repeat(64),
-  lockDigest: "d".repeat(64),
-  environmentDigest: "e".repeat(64),
-};
+const context = createObservationContext();
 const files = ["a", "b"].map((name) => ({
   file: `src/${name}.test.ts`,
   project: "unit",

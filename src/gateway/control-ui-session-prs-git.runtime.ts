@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import nodePath from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read-timing.js";
@@ -13,9 +14,16 @@ import {
   readGitBranchTrackingRemotes,
   readGitRefs,
 } from "../infra/git-root.js";
-import { canReadGitFilesystemRefs } from "../infra/git-worker-context.js";
-import type { GitWorkerOperations } from "../infra/git-worker-contract.js";
-import { readCheckoutDiffRevision } from "./control-ui-session-diff-revision.js";
+import {
+  canReadGitFilesystemRefs,
+  gitFilesystemEnvironmentRevision,
+} from "../infra/git-worker-context.js";
+import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
+import { findSessionGitRoot, readSessionGitCheckout } from "../sessions/session-git-checkout.js";
+import {
+  readCheckoutDiffRevision,
+  readGitInstallationFiles,
+} from "./control-ui-session-diff-revision.js";
 import {
   gitOutput,
   isAncestor,
@@ -36,23 +44,21 @@ function canDiscoverAlternateForkHeads(
 }
 
 export async function readCheckoutGitRevision(
-  {
-    root,
-    scope,
-    branch,
-    defaultBranch,
-    summaryOnly = false,
-    refreshIndex = false,
-    paths: diffPaths,
-  }: GitReadOperations["checkout.revision"]["input"],
+  input: GitReadOperations["checkout.revision"]["input"],
   timing?: DiffReadTiming,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
-  if (!canReadGitFilesystemRefs()) {
+  const { root: cwd, scope, gitSearchPath, branch, defaultBranch, paths: revisionPaths } = input;
+  const environment = gitFilesystemEnvironmentRevision();
+  if (!environment) {
     return unavailableDiffRevision(timing, "no-revision-environment");
   }
   try {
     if (scope === "diff") {
-      return await readCheckoutDiffRevision(root, diffPaths, summaryOnly, timing, refreshIndex);
+      return await readCheckoutDiffRevision(cwd, input, timing);
+    }
+    const root = scope === "context" ? findSessionGitRoot(cwd, input.workspaceRoot) : cwd;
+    if (!root) {
+      return null;
     }
     const head = readGitHead(root, { maxDepth: 1 });
     const checkout = readCheckoutHead(root, head);
@@ -66,11 +72,31 @@ export async function readCheckoutGitRevision(
       return null;
     }
     const gitDir = nodePath.dirname(head.headPath);
-    const paths = [
-      nodePath.join(root, ".git"),
+    const configs = [
       nodePath.join(checkout.refsBase, "config"),
       nodePath.join(gitDir, "config.worktree"),
     ];
+    const paths = [nodePath.join(root, ".git")];
+    if (scope === "context") {
+      if (revisionPaths?.some((file) => !nodePath.isAbsolute(file))) {
+        return null;
+      }
+      configs.push(...(revisionPaths ?? []).filter((file) => file !== os.devNull));
+      if (gitSearchPath !== undefined) {
+        if (!gitSearchPath || nodePath.dirname(root).includes(nodePath.delimiter)) {
+          return null;
+        }
+        const installation = await readGitInstallationFiles(root, environment, gitSearchPath);
+        if (!installation?.config.length) {
+          return null;
+        }
+        configs.push(...installation.config.filter((file) => file !== os.devNull));
+      }
+      paths.push(
+        nodePath.join(checkout.refsBase, "objects"),
+        nodePath.join(checkout.refsBase, "refs"),
+      );
+    }
     if (scope === "worktree") {
       paths.push(nodePath.join(gitDir, "index"));
     }
@@ -122,8 +148,17 @@ export async function readCheckoutGitRevision(
         [...tips],
         packedReplacements,
         trackingRemotes,
-        paths.toSorted().map((file) => {
+        [...paths, ...configs].toSorted().map((file) => {
           const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+          if (
+            stat &&
+            scope === "context" &&
+            configs.includes(file) &&
+            (!stat.isFile() ||
+              /\[\s*include|worktree\s*=/i.test(readGitMetadataFile(file).toString("utf8")))
+          ) {
+            throw new Error("Git configuration requires fresh checkout discovery");
+          }
           if (
             stat?.isSymbolicLink() ||
             (stat?.isFile() &&
@@ -260,9 +295,18 @@ function readBranchStartedAt(
 }
 
 export async function readCheckoutGitContext(
-  root: string,
-  githubHost = "github.com",
+  {
+    root: cwd,
+    workspaceRoot,
+    githubHost = "github.com",
+  }: GitReadOperations["checkout.context"]["input"],
+  discovery?: GitCheckoutDiscovery,
 ): Promise<GitReadOperations["checkout.context"]["output"]> {
+  const checkout = await readSessionGitCheckout({ cwd, workspaceRoot }, discovery);
+  if (!checkout) {
+    return null;
+  }
+  const { root } = checkout;
   const head = readCheckoutHead(root);
   const branch =
     head?.branch === null
@@ -339,7 +383,7 @@ async function untrackedStats(root: string): Promise<{ additions: number; files:
     "--exclude-standard",
     "-z",
   ]);
-  const output = listing?.code === 0 ? listing.stdout : "";
+  const output = requireGitCommandOutput("git ls-files", listing);
   let additions = 0;
   let files = 0;
   for (let start = 0; start < output.length;) {
@@ -470,10 +514,7 @@ async function diffStatsAgainst(
       ]),
       untrackedStats(root),
     ]);
-    if (result.code !== 0) {
-      return null;
-    }
-    const summary = result.stdout.trim();
+    const summary = requireGitCommandOutput("git diff --shortstat", result).trim();
     return {
       additions: Number(SHORTSTAT_INSERTIONS.exec(summary)?.[1] ?? 0) + untracked.additions,
       deletions: Number(SHORTSTAT_DELETIONS.exec(summary)?.[1] ?? 0),

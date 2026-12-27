@@ -192,6 +192,7 @@ it("keeps the host-owned skill root when plugin options widen placement or repla
   );
   const host = await createHost({
     runId: "required-root-skills",
+    toolExecutionAllow: ["skills_read"],
     workspaceDir: root,
     cwd: root,
     sessionRoot: root,

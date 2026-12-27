@@ -117,6 +117,12 @@ function describeMatrixMessageTool(
         after: Type.Optional(
           Type.String({ description: `${cursor} pages toward newer messages.` }),
         ),
+        pageToken: Type.Optional(
+          Type.String({
+            description:
+              "Matrix read: pass a previous read's nextPageToken unchanged to page toward older messages; keep the same target and threadId. Do not combine with before/after.",
+          }),
+        ),
       },
     });
   }

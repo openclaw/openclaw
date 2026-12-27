@@ -159,13 +159,39 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           if (placementEntry?.sessionId !== identity.sessionId) {
             throw new Error("Worker turn session source is unavailable; retry.");
           }
-          const reportProvisioning = () =>
+          const reportProvisioning = (waitingForDevice = false) =>
             emitAgentRunStatusEvent({
               runId: claim.runId,
               phase: "provisioning_environment",
+              ...(waitingForDevice ? { reason: "device" as const } : {}),
               sessionKey: identity.sessionKey,
               agentId: identity.agentId,
             });
+          const waitForSetup = async <T>(setup: () => Promise<T>): Promise<T> => {
+            const watchdog = inputTurn.replyOperation?.watchdog;
+            let deviceWait: ReturnType<NonNullable<typeof watchdog>["beginWait"]> | undefined;
+            const stopObserving = options.observeDeviceWait?.(identity.sessionId, (waiting) => {
+              deviceWait?.close();
+              deviceWait = undefined;
+              if (inputTurn.abortSignal?.aborted === true) {
+                return;
+              }
+              if (waiting) {
+                deviceWait = watchdog?.beginWait({
+                  kind: "runtime_owned",
+                  releaseStartsSemanticWindow: true,
+                  isCurrent: () => inputTurn.abortSignal?.aborted !== true,
+                });
+              }
+              reportProvisioning(waiting);
+            });
+            try {
+              return await setup();
+            } finally {
+              stopObserving?.();
+              deviceWait?.close();
+            }
+          };
           let initialSetup: Awaited<ReturnType<typeof waitForInitialWorkerPlacement>> | undefined;
           await using _ = { [Symbol.asyncDispose]: async () => initialSetup?.release() };
           const initialSetupSource = createDynamicSessionSourceAssertion(
@@ -214,13 +240,17 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               }
               reportProvisioning();
               preparedResultPending = undefined;
-              const ready = await waitForInitialWorkerPlacement({
-                placements: options.placements,
-                placement: routablePlacement,
-                turn,
-                wait: options.waitForInitialPlacement,
-                assertRunCurrent,
-              });
+              const waitForInitialPlacement = options.waitForInitialPlacement;
+              const setupPlacement = routablePlacement;
+              const ready = await waitForSetup(() =>
+                waitForInitialWorkerPlacement({
+                  placements: options.placements,
+                  placement: setupPlacement,
+                  turn,
+                  wait: waitForInitialPlacement,
+                  assertRunCurrent,
+                }),
+              );
               routablePlacement = ready.placement;
               const previousSetup = initialSetup;
               initialSetup = ready;
@@ -246,10 +276,13 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               assertMigratedPlacement(routablePlacement);
               reportProvisioning();
               preparedResultPending = undefined;
-              routablePlacement = await options.redispatchPlacement(routablePlacement, {
-                assertCurrent: assertAdmissionCurrent,
-                signal: inputTurn.abortSignal,
-              });
+              const stoppedPlacement = routablePlacement;
+              routablePlacement = await waitForSetup(() =>
+                options.redispatchPlacement(stoppedPlacement, {
+                  assertCurrent: assertAdmissionCurrent,
+                  signal: inputTurn.abortSignal,
+                }),
+              );
               assertAdmissionCurrent();
               identity = resolvePlacementIdentity(
                 { ...claim, agentId: identity.agentId, sessionKey: identity.sessionKey },
@@ -468,6 +501,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 error instanceof WorkerRuntimeRefreshPendingError ||
                 disconnectedBeforeHandoff
               ) {
+                const matchesRecoveryPlacement = (
+                  candidate: WorkerSessionPlacementRecord | undefined,
+                ) =>
+                  candidate?.sessionKey === identity.sessionKey &&
+                  candidate.agentId === identity.agentId &&
+                  candidate.executionMode === placement.executionMode;
                 const pendingResults = await options.placements.listPendingWorkspaceResultsAsync(
                   placement.sessionId,
                 );
@@ -525,9 +564,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                             if (
                               !matchesWorkerPlacementTarget(waitingPlacement, placement) ||
                               waitingPlacement?.turnClaim ||
-                              waitingPlacement?.sessionKey !== identity.sessionKey ||
-                              waitingPlacement?.agentId !== identity.agentId ||
-                              waitingPlacement?.executionMode !== placement.executionMode ||
+                              !matchesRecoveryPlacement(waitingPlacement) ||
                               admissionFacts.pendingResult
                             ) {
                               throw new Error(
@@ -569,9 +606,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   canRecoverAdmission &&
                   !admissionRecovery.recovered &&
                   (refreshedInPlace || reclaimedSameOwner) &&
-                  reconciled.executionMode === placement.executionMode &&
-                  reconciled.agentId === identity.agentId &&
-                  reconciled.sessionKey === identity.sessionKey
+                  matchesRecoveryPlacement(reconciled)
                 ) {
                   assertAdmissionCurrent();
                   admissionRecovery.recovered = true;

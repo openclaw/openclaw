@@ -37,6 +37,7 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { runWithSessionControllerCleanup } from "../../sessions/session-controller.owner-context.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { createCommandBudget } from "../command/maintenance-budget.js";
 import {
   loadAgentRunnerMemoryRuntime,
@@ -70,7 +71,7 @@ export async function prepareSessionMaintenanceRequest(
   request: Omit<SessionMaintenanceRequest, "sourceTarget" | "sourceIdentities">,
 ): Promise<SessionMaintenanceRequest | undefined> {
   const sessionKey = request.prepared.sessionKey;
-  if (!sessionKey || request.oneShotCliRun) {
+  if (!sessionKey || request.oneShotCliRun || isIncognitoSessionKey(sessionKey)) {
     return undefined;
   }
   try {

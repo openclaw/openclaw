@@ -152,6 +152,8 @@ function decorateMarkdownAnchor(node: Element): void {
 
 const markdownParser = createMarkdownParser(isMarkdownHostFileHref);
 
+export const unescapeMarkdownText = markdownParser.utils.unescapeAll;
+
 export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {
   return markdownParser.parse(source, options);
 }

@@ -1222,12 +1222,13 @@ class WearProxyControllerTest {
   fun historyBoundsGatewayRequestAndDropsBinaryContent() =
     runTest {
       var requestedParams: JsonObject? = null
+      var inputReceipt = """{"runId":"earlier-run","state":"consumed","consumedByEventId":"older-user-row"}"""
       val controller =
         controller { method, params ->
           assertEquals("chat.history", method)
           requestedParams = params
           json.parseToJsonElement(
-            """{"sessionKey":"main","messages":[{"id":"m1","role":"assistant","idempotencyKey":"wear-history-run","content":[{"type":"text","text":"hello 😀"},{"type":"image","base64":"private"}],"timestamp":9}],"sessionInfo":{"model":"${"m".repeat(201)}","lastRunId":"wear-history-run","status":"done","hasActiveRun":false},"defaults":{"token":"hidden"},"offset":40,"nextOffset":60,"totalMessages":80,"hasMore":true}""",
+            """{"sessionKey":"main","messages":[{"id":"m1","role":"assistant","idempotencyKey":"wear-history-run","content":[{"type":"text","text":"hello 😀"},{"type":"image","base64":"private"}],"timestamp":9}],"sessionInfo":{"model":"${"m".repeat(201)}","lastRunId":"wear-history-run","status":"done","hasActiveRun":false},"inputReceipts":[$inputReceipt],"defaults":{"token":"hidden"},"offset":40,"nextOffset":60,"totalMessages":80,"hasMore":true}""",
           )
         }
 
@@ -1240,19 +1241,21 @@ class WearProxyControllerTest {
               put("limit", 20)
               put("maxChars", 2_000)
               put("offset", 40)
+              put("inputRunId", "earlier-run")
             },
           ),
         )
 
       assertEquals(
         json
-          .parseToJsonElement("""{"sessionKey":"main","limit":20,"maxChars":2000,"offset":40}""")
+          .parseToJsonElement("""{"sessionKey":"main","limit":20,"maxChars":2000,"offset":40,"inputRunIds":["earlier-run"]}""")
           .jsonObject,
         requestedParams,
       )
       val result = checkNotNull(response.result).jsonObject
       assertFalse("defaults" in result)
       assertEquals("wear-history-run", result.getValue("completedRunId").jsonPrimitive.content)
+      assertEquals("earlier-run", result.getValue("resolvedInputRunId").jsonPrimitive.content)
       assertFalse("selectedModelRef" in result)
       assertEquals(
         40,
@@ -1308,6 +1311,30 @@ class WearProxyControllerTest {
           .content,
       )
       assertTrue(WearProtocolCodec.encode(response).isNotEmpty())
+      for ((receipt, resolved) in listOf(
+        """{"runId":"earlier-run","state":"pending","cancelled":true}""" to "earlier-run",
+        """{"runId":"earlier-run","state":"pending"}""" to null,
+      )) {
+        inputReceipt = receipt
+        val next =
+          controller.handle(
+            request(
+              WearRpcMethod.ChatHistory,
+              buildJsonObject {
+                put("sessionKey", "main")
+                put("inputRunId", "earlier-run")
+              },
+            ),
+          )
+        assertEquals(
+          resolved,
+          next.result
+            ?.jsonObject
+            ?.get("resolvedInputRunId")
+            ?.jsonPrimitive
+            ?.content,
+        )
+      }
     }
 
   @Test

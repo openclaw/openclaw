@@ -110,7 +110,7 @@ function scopedDevices(subject: Subject, scopeDigest: string) {
     device.scopeDigest === scopeDigest ? device : { ...device, scopeDigest },
   );
 }
-async function requireRole(name: string) {
+export async function requireRole(name: string) {
   const cfg = getRuntimeConfigSnapshot() ?? undefined;
   const roles = cfg?.gateway?.roles?.definitions;
   check(roles && Object.hasOwn(roles, name), "Choose a role defined on this claw.");
@@ -123,6 +123,25 @@ async function requireRole(name: string) {
     }
   }
 }
+export async function freshMemberGrant(
+  binding: ClientTrust["binding"],
+  accountId: string,
+  role: string,
+) {
+  return {
+    registration: {
+      ...binding,
+      role: "member" as const,
+      accountId,
+      grantId: crypto.randomUUID(),
+      recoveryKey: "",
+    },
+    member: { role, scopeDigest: await memberScopeDigest(role) },
+    devices: [],
+    pending: null,
+  } satisfies Subject;
+}
+
 export function createLiveMembership(owner: {
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   load: () => Promise<StoredClaw | undefined>;
@@ -467,16 +486,15 @@ export function createLiveMembership(owner: {
               !existing || !deviceLimitReached(existing),
               "Remove a member device before adding another.",
             );
-            const scopeDigest = await memberScopeDigest(role);
+            const grant = existing
+              ? {
+                  registration: existing.registration,
+                  member: { role, scopeDigest: await memberScopeDigest(role) },
+                }
+              : await freshMemberGrant(trust.binding, accountId, role);
+            const { scopeDigest } = grant.member;
             const member: Subject = {
-              registration: existing?.registration ?? {
-                ...trust.binding,
-                role: "member",
-                accountId,
-                grantId: crypto.randomUUID(),
-                recoveryKey: "",
-              },
-              member: { role, scopeDigest },
+              ...grant,
               devices: [
                 ...(existing ? scopedDevices(existing, scopeDigest) : []),
                 {

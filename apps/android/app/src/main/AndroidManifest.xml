@@ -116,6 +116,11 @@
             android:name=".ConversationReplyReceiver"
             android:exported="false" />
         <activity
+            android:name=".BrowserSignInActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
             android:name=".ConversationNotificationLaunchActivity"
             android:excludeFromRecents="true"
             android:exported="false"
@@ -175,8 +180,11 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="text/csv" />
+                <data android:mimeType="text/comma-separated-values" />
+                <data android:mimeType="text/x-csv" />
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="text/x-markdown" />
             </intent-filter>
         </activity>
     </application>

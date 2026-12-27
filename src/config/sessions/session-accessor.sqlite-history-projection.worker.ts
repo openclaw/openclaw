@@ -17,7 +17,7 @@ import {
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { prepareSessionTranscriptProjectionAppend } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventResetNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
 type CachedHistoryProjection = {
@@ -84,7 +84,7 @@ function extendVisibleHistoryProjection(
           transcriptPredicateSql(database.db, "navigation_valid", "event"),
         ).as("visible"),
         /* kysely-allow-raw: retain the original byte cap without loading new message bodies. */
-        sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+        sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
       ])
       .where("event.session_id", "=", projection.resolved.sessionId)
       .where("event.seq", ">", cached.state.indexedSeq)

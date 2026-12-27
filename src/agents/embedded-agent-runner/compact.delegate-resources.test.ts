@@ -91,7 +91,6 @@ function createFixture(mode: Mode, root: string) {
     pending: new Array<Promise<unknown>>(),
     eventBus: createEventBus(),
     disposals: 0,
-    envRestored: false,
     releases: new Array<() => Promise<void>>(),
     lateReads: 0,
   };
@@ -402,24 +401,6 @@ vi.mock("../agent-bundle-lsp-runtime.js", async (importOriginal) => ({
   },
 }));
 
-vi.mock("./skill-runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./skill-runtime.js")>();
-  return {
-    ...actual,
-    prepareEmbeddedSkills: async (params: Parameters<typeof actual.prepareEmbeddedSkills>[0]) => {
-      const prepared = await actual.prepareEmbeddedSkills(params);
-      const current = fixture();
-      return {
-        ...prepared,
-        restoreSkillEnv: () => {
-          prepared.restoreSkillEnv();
-          current.envRestored = true;
-        },
-      };
-    },
-  };
-});
-
 describe("delegate compaction resource retirement", () => {
   let state: OpenClawTestState;
   let runningCase: Promise<void> | undefined;
@@ -717,7 +698,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
                     .filter((entry) => entry.type === "message"),
                 ).toEqual(originalMessages);
               }
-              expect(current.envRestored).toBe(true);
               expect(current.disposals).toBe(preparationFailed ? 0 : 1);
               expect(listeners.size).toBe(listenersBefore);
               if (lspCancelled || mcpCancelled) {

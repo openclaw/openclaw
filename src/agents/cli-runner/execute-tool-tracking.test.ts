@@ -369,4 +369,36 @@ describe("CLI user message excerpt capture", () => {
     const memory = runCase({ trigger: "memory" });
     expect(memory.resolveUserMessageExcerpt?.("encrypted archive bucket")).toBeUndefined();
   });
+
+  it("keeps the opener quotable after steering and leaves host and unsaved input out", () => {
+    const saved = (content: string) => ({
+      getPersistedMessage: () => ({ role: "user" as const, content, timestamp: 1 }),
+    });
+    const context = buildPreparedCliRunContext();
+    Object.assign(context.params, {
+      trigger: "user",
+      userTurnTranscriptRecorder: saved("Send it from the billing account."),
+    });
+    const activate = vi.fn();
+    context.preparedBackend.mcpClientGrantCapture = {
+      transportToken: "test-token",
+      adoptProcessToken: vi.fn(),
+      revokeProcessToken: vi.fn(),
+      activate,
+      deactivate: vi.fn(),
+    };
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture("steered-excerpt-test", () => {});
+    const { resolveUserMessageExcerpt: quote } = resolveOpenClawPluginToolInputs({
+      options: { getCurrentUserMessages: activate.mock.calls[0]?.[2] },
+    }).context;
+    tracking.onInputSubmitted(saved("Attach the signed copy.") as never);
+    tracking.onInputSubmitted();
+    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+
+    expect(quote?.("Send it from the billing account.")).toBe("Send it from the billing account.");
+    expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");
+    expect(quote?.("Words nobody sent")).toBeUndefined();
+    tracking.finalizeCapture(() => {});
+  });
 });

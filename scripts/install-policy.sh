@@ -457,6 +457,9 @@ checkout_git_openclaw_ref() {
         if [[ -n "$branch_worktree" ]]; then
             checkout_args=(--detach refs/heads/main)
         elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
+            if [[ "$(git -C "$repo_dir" config --get-all remote.origin.fetch)" =~ ^[+]refs/tags/[^[:space:]]+$ ]]; then
+                git -C "$repo_dir" remote set-branches --add origin main || return 1
+            fi
             checkout_args=(-b main refs/remotes/origin/main)
             main_ref=refs/remotes/origin/main
         fi

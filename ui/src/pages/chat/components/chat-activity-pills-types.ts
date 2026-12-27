@@ -21,7 +21,8 @@ export type ChatActivityPillsProps = {
   subagents?: { activities: readonly ChatSubagentActivity[]; onOpen: OpenActivity };
   goal?: {
     value: SessionGoal;
-    executionConfirmed: boolean;
+    goalRunState?: GatewaySessionRow["goalRunState"];
+    goalContext?: Partial<import("../chat-view.tsx").ChatProps>;
     pending?: ChatGoalPending;
     onOpen: OpenActivity;
   };

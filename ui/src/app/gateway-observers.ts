@@ -1,6 +1,6 @@
 import type {
   ModelCatalogTarget,
-  NegotiatedModelsSnapshotEvent,
+  ModelsSnapshotEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { EventLogEntry } from "../api/event-log.ts";
 import type { GatewayEventFrame } from "../api/gateway.ts";
@@ -10,12 +10,16 @@ import {
   clearCronInventory,
   receiveCronInventoryEvent,
 } from "../lib/cron/inventory-connection.ts";
-import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
+import {
+  dropReadyVoice,
+  invalidateModelAuthStatusRequests,
+} from "../lib/model-auth-request-state.ts";
 import {
   clearModelCatalogCache,
   beginModelCatalogSnapshot,
+  modelCatalogKey,
+  modelCatalogParams,
   publishModelCatalogResult,
-  type ModelCatalogRead,
   type ModelCatalogReadScope,
 } from "../lib/model-catalog-cache.ts";
 import {
@@ -110,22 +114,45 @@ export function createGatewayMetadataObserver(
   isCurrent: (snapshot: ApplicationGatewaySnapshot) => boolean,
 ) {
   let target: ModelCatalogTarget | undefined;
-  let read: ModelCatalogRead | undefined;
-  const targetKey = (value: ModelCatalogTarget) =>
-    JSON.stringify(
-      "shortId" in value
-        ? ["short", value.agentId, value.shortId, value.slugHint]
-        : ["scope", value.agentId, value.sessionKey],
-    );
+  let read: ReturnType<typeof beginModelCatalogSnapshot> | undefined;
+  let held:
+    | {
+        client: ReturnType<typeof beginModelCatalogSnapshot>["client"];
+        target: string;
+        scope: string;
+        revision: string;
+        catalog: ModelsSnapshotEvent["catalog"];
+      }
+    | undefined;
+  let offered: typeof held;
+  const catalogFields = (value: object | undefined) =>
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every((field) => field === undefined || typeof field === "string");
   return {
     captureTarget(value: ModelCatalogTarget | undefined) {
       target = value;
+      offered = undefined;
       return value;
     },
+    knownRevision(client: NonNullable<ApplicationGatewaySnapshot["client"]>): string | undefined {
+      if (!target) {
+        return undefined;
+      }
+      offered =
+        held?.client === client && held.target === modelCatalogKey(target) ? held : undefined;
+      return offered?.revision ?? "";
+    },
+    close(retain: boolean) {
+      if (!retain || offered) {
+        held = undefined;
+      }
+      offered = target = read = undefined;
+    },
     synchronize(previous: ApplicationGatewaySnapshot, next: ApplicationGatewaySnapshot): boolean {
-      if (next.phase !== "connected") {
-        target = undefined;
-        read = undefined;
+      if (previous.client !== next.client) {
+        held = offered = target = read = undefined;
       }
       const connectionChanged = previous.client !== next.client || previous.hello !== next.hello;
       if (
@@ -136,6 +163,7 @@ export function createGatewayMetadataObserver(
       ) {
         invalidateUserPreferences(previous.client);
         clearCronInventory(previous.client);
+        dropReadyVoice(previous.client);
         invalidateModelAuthStatusRequests(previous.client);
         clearModelCatalogCache(previous.client);
         invalidateChatMetadataStore(previous.client);
@@ -143,25 +171,19 @@ export function createGatewayMetadataObserver(
           return false;
         }
       }
-      if (next.client && next.hello && next.phase === "connected") {
-        bindCronInventory(next.client, next.hello);
-      }
-      if (
-        !next.client ||
-        !next.hello ||
-        next.phase !== "connected" ||
-        (!connectionChanged && previous.phase === "connected")
-      ) {
-        return true;
-      }
       const { client, hello } = next;
-      const scope: ModelCatalogReadScope | undefined =
-        target && !("shortId" in target)
-          ? target.sessionKey
-            ? resolveUiConversationIdentity({ hello }, target.sessionKey, target.agentId)
-            : {}
-          : undefined;
-      read = target ? beginModelCatalogSnapshot(client, scope) : undefined;
+      if (client && hello && next.phase === "connected") {
+        bindCronInventory(client, hello);
+        if (connectionChanged || previous.phase !== "connected") {
+          const scope: ModelCatalogReadScope | undefined =
+            target && !("shortId" in target)
+              ? target.sessionKey
+                ? resolveUiConversationIdentity({ hello }, target.sessionKey, target.agentId)
+                : {}
+              : undefined;
+          read = target ? beginModelCatalogSnapshot(client, scope) : undefined;
+        }
+      }
       return true;
     },
     receive(
@@ -170,33 +192,65 @@ export function createGatewayMetadataObserver(
     ): GatewayEventFrame | undefined {
       if (host.client) {
         receiveCronInventoryEvent(host.client, event);
+        dropReadyVoice(host.client, event);
       }
       if (event.event !== "models.snapshot") {
         return event;
       }
-      const currentRead = read;
-      if (!currentRead) {
-        return undefined;
-      }
-      // SAFETY: publishConnectModelCatalog sends models.snapshot as a full catalog or an unchanged receipt.
-      const publication = event.payload as NegotiatedModelsSnapshotEvent;
+      // SAFETY: publishConnectModelCatalog supplies models.list rows; below we check target/scope fields, the models array, and the offered receipt without revalidating each row.
+      const publication = event.payload as Pick<ModelsSnapshotEvent, "target" | "scope"> & {
+        catalog?: ModelsSnapshotEvent["catalog"];
+        revision?: unknown;
+        unchanged?: unknown;
+      };
+      const targetKey = target && modelCatalogKey(target);
       if (
-        !("catalog" in publication) ||
-        !target ||
-        targetKey(target) !== targetKey(publication.target)
+        !read ||
+        !targetKey ||
+        !catalogFields(publication?.target) ||
+        targetKey !== modelCatalogKey(publication.target)
       ) {
         return undefined;
       }
-      read = undefined;
-      const scope = publication.scope.sessionKey
-        ? resolveUiConversationIdentity(
-            host,
-            publication.scope.sessionKey,
-            publication.scope.agentId,
-          )
-        : publication.scope;
-      const accepted = publishModelCatalogResult(currentRead, scope, publication.catalog);
-      return accepted ? { ...event, payload: { ...publication, scope } } : undefined;
+      const currentRead = read;
+      const receipt = offered;
+      read = offered = held = undefined;
+      const { scope: incoming, revision } = publication;
+      if (catalogFields(incoming)) {
+        const scope = incoming.sessionKey
+          ? resolveUiConversationIdentity(host, incoming.sessionKey, incoming.agentId)
+          : incoming;
+        const scopeKey = modelCatalogKey(modelCatalogParams(scope));
+        const catalog =
+          "unchanged" in publication
+            ? publication.unchanged === true &&
+              !("catalog" in publication) &&
+              receipt &&
+              receipt.revision === revision &&
+              receipt.scope === scopeKey &&
+              structuredClone(receipt.catalog)
+            : publication.catalog;
+        if (catalog && Array.isArray(catalog.models)) {
+          const nextReceipt =
+            "unchanged" in publication
+              ? receipt
+              : typeof revision === "string" && /^[A-Za-z0-9_-]{43}$/.test(revision)
+                ? {
+                    client: currentRead.client,
+                    target: targetKey,
+                    scope: scopeKey,
+                    revision,
+                    catalog: structuredClone(catalog),
+                  }
+                : undefined;
+          if (publishModelCatalogResult(currentRead, scope, catalog)) {
+            held = nextReceipt;
+            return { ...event, payload: { target: publication.target, scope, catalog } };
+          }
+        }
+      }
+      currentRead.release();
+      return undefined;
     },
   };
 }

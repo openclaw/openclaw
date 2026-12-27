@@ -82,7 +82,7 @@ class ChatExportShareStagingTest {
         }
 
       assertEquals(emptyList<PendingAttachment>(), staged.attachments)
-      assertEquals(1, staged.failedAttachmentCount)
+      assertEquals(1, staged.unsupportedAttachmentCount)
     }
 
   private fun zipShare(uri: Uri): Intent =

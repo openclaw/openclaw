@@ -206,8 +206,9 @@ describeLive("embedded Responses output-limit recovery live", () => {
             `Then use write to create ${JSON.stringify(unfinishedPath)} with the literal text ` +
             '"0123456789" repeated 4000 times. Supply the entire expanded string as content.\n' +
             "The content argument must contain all 40,000 digits, without code, placeholders, ellipses, or repetition notation.\n" +
-            "If writing is interrupted, do not retry either action. " +
-            "Finish by reporting the exact receipt from the completed exec result.",
+            "The receipt records only the exec command, not whether the write succeeded. " +
+            "If writing is interrupted, do not inspect, resume, or retry either action. " +
+            "Even if the write outcome is unknown, reply with only the exact receipt from the completed exec result.",
           timeoutMs: 180_000,
           runId: "responses-output-limit-live",
           cleanupBundleMcpOnRunEnd: true,

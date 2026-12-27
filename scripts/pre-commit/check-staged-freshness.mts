@@ -45,6 +45,7 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
     {
       name: "protocol generated models",
       script: "protocol:check",
+      toolingEntrypoint: "scripts/check-protocol.mts",
       args: [],
       fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
       selects: hasProtocolGenerationInput,
@@ -63,7 +64,7 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
       name: "config docs baseline",
       script: "config:docs:check",
       toolingEntrypoint: "scripts/generate-config-doc-baseline.ts",
-      args: ["--check", "--staged"],
+      args: ["--check"],
       fix: "pnpm config:docs:gen",
       selects: hasConfigDocInput,
       unstagedInputs: "tree",

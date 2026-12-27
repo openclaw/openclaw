@@ -180,7 +180,8 @@ vi.mock("../../infra/worker-task-pool.js", async (importOriginal) => {
   };
 });
 // mock-isolation: Observe custody without registering real database lifecycle resources.
-vi.mock("../../state/openclaw-agent-db-resources.js", () => ({
+vi.mock("../../state/openclaw-agent-db-resources.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/openclaw-agent-db-resources.js")>()),
   registerAgentDatabaseResourceReleaseHandler: () => {},
   matchesAgentDatabaseReadCandidatePath: (candidate: { path: string }, targetPath: string) =>
     candidate.path === targetPath,

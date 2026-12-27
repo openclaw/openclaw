@@ -21,6 +21,7 @@ type ReefPairingApprovals = {
 
 type ListedReefFriend = RelayFriend & {
   fingerprint: string;
+  canChat: boolean;
   autonomy?: ReefAutonomy;
 };
 
@@ -56,7 +57,7 @@ export class ReefFriendManager {
 
   request(
     peer: string,
-    code?: string,
+    code?: string | { invite: string },
     assertOwnerCurrent?: () => void,
   ): Promise<{ status: string }> {
     return this.#serialize(async (signal) => {
@@ -103,6 +104,37 @@ export class ReefFriendManager {
       } finally {
         settlement.close();
       }
+    });
+  }
+
+  decline(approval: string, assertOwnerCurrent: () => void): Promise<boolean> {
+    return this.#serialize(async (signal) => {
+      const request = this.trust.parsePairingApproval(approval);
+      if (!request) {
+        return false;
+      }
+      const { friendships } = await this.transport.listFriends(signal);
+      const friend = friendships.find((item) => item.peer === request.peer);
+      if (!friend || friend.status === "blocked") {
+        return true;
+      }
+      if (
+        !(await this.trust.matchesPairingApproval(approval, friend)) ||
+        (await this.pairing.list()).includes(approval)
+      ) {
+        return false;
+      }
+      assertOwnerCurrent();
+      if (friend.status === "pending") {
+        if (friend.initiated_by !== request.peer) {
+          return false;
+        }
+        await this.transport.respondFriend(friend, false, signal);
+      } else {
+        await this.transport.removeFriend(request.peer, signal);
+        await this.trust.remove(request.peer);
+      }
+      return true;
     });
   }
 
@@ -155,11 +187,17 @@ export class ReefFriendManager {
     signal?.throwIfAborted();
     const listed: ListedReefFriend[] = [];
     for (const friend of friendships) {
-      const autonomy = local.get(friend.peer)?.autonomy;
+      const trust = local.get(friend.peer);
       listed.push({
         ...friend,
         fingerprint: fingerprint(friend.ed25519_pub, friend.x25519_pub),
-        ...(autonomy ? { autonomy } : {}),
+        canChat: Boolean(
+          friend.status === "active" &&
+          trust &&
+          !trust.safetyNumberChanged &&
+          !keysChanged(trust, friend),
+        ),
+        ...(trust ? { autonomy: trust.autonomy } : {}),
       });
     }
     return listed;

@@ -36,6 +36,7 @@ import {
 import { whatsappLog } from "./auto-reply/loggers.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
+import { DEFAULT_RECONNECT_POLICY } from "./reconnect.js";
 import { waitForWaConnection } from "./session.js";
 import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
@@ -122,6 +123,13 @@ async function waitForLogText(
     }
     throw error;
   }
+}
+
+function captureReconnectWarning(signal: AbortSignal) {
+  assert(process.env.HOME);
+  const file = path.join(process.env.HOME, "reconnect.log");
+  setLoggerOverride({ level: "warn", file });
+  return () => waitForLogText(file, "web reconnect:", signal);
 }
 
 installWebAutoReplyUnitTestHooks();
@@ -281,7 +289,7 @@ it.each([
   expect(options?.appendReplyMaxAgeMs).toBe(expected);
 });
 
-it.each([
+it.for([
   [
     "Boom 428",
     () => toErrorObject({ output: { statusCode: 428 } }, "Non-Error thrown"),
@@ -296,7 +304,8 @@ it.each([
   ],
 ] as const)(
   "retries opening-phase %s through the reconnect policy",
-  async (_name, makeError, initialMs, messages) => {
+  async ([_name, makeError, initialMs, messages], { signal }) => {
+    const readWarning = captureReconnectWarning(signal);
     const listenerFactory = vi.fn(async () => {
       throw makeError();
     });
@@ -310,6 +319,10 @@ it.each([
 
     expect(listenerFactory).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledTimes(1);
+    const warning = await readWarning();
+    expect(warning).toContain("max attempts reached");
+    expect(warning).toContain('"reconnectAttempts":2');
+    expect(warning).toContain('"maxAttempts":2');
     for (const message of messages) {
       expectErrorContaining(runtime.error, message);
     }
@@ -333,6 +346,23 @@ it("retries opening-phase connection wait timeouts through the reconnect policy"
   expectErrorContaining(runtime.error, "status 408");
   expectErrorContaining(runtime.error, "Retry 1/2");
 });
+
+it.for([401, 440])(
+  "logs non-retryable setup status %i without claiming retry exhaustion",
+  async (statusCode, { signal }) => {
+    const readWarning = captureReconnectWarning(signal);
+    vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode } });
+    const { run, sleep } = startMonitor({ reconnect: DEFAULT_RECONNECT_POLICY });
+    await run;
+
+    expect(sleep).not.toHaveBeenCalled();
+    const warning = await readWarning();
+    expect(warning).not.toContain("max attempts reached");
+    expect(warning).toContain("non-retryable setup status");
+    expect(warning).toContain(`"status":${statusCode}`);
+    expect(warning).toContain('"reconnectAttempts":0');
+  },
+);
 
 it("reports WhatsApp setup server failures without suggesting a new link", async () => {
   const failure = Object.assign(new Error("Connection Failure"), {

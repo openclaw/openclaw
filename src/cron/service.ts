@@ -238,11 +238,11 @@ export class CronService implements CronServiceContract {
     const { stopWorkStartedBy } = await import("../gateway/chat-abort-stop-work.js");
     const { store, stopped } = this.state;
     if (!store || stopped || !hasCurrentCronStore(this.state)) {
-      return;
+      return undefined;
     }
     const source = captureCronServiceMutationSource(this.state);
     source.assertCurrent();
-    stopWorkStartedBy({
+    return stopWorkStartedBy({
       stateIdentityKey: source.context.admission.identity.key,
       storeKey: source.storeKey,
       scheduledJobs: store.jobs.filter((job) => matchesOpenClawIdJob(job, lineage) === true),
@@ -328,6 +328,10 @@ export class CronService implements CronServiceContract {
     counters: Pick<CronJob["state"], "streamDroppedBatches" | "streamCoalescedBatches">,
   ): Promise<void> {
     await streamOps.updateExternalCounters(this.state, id, counters);
+  }
+
+  resolveLastDeliveryChannel(job: CronStoredJob, patch: CronJobPatch) {
+    return mutationOps.resolveLastCronChannel(this.state, job, patch);
   }
 
   getDefaultAgentId(): string | undefined {

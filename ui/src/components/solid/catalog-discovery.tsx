@@ -29,6 +29,7 @@ export function CatalogDiscoveryChips(props: {
 export function CatalogDiscoveryChip(props: {
   ref?: (button: HTMLButtonElement) => void;
   active: boolean;
+  label?: string;
   icon?: JSX.Element;
   onClick: () => void;
   children: JSX.Element;
@@ -38,6 +39,7 @@ export function CatalogDiscoveryChip(props: {
       type="button"
       ref={(button) => props.ref?.(button)}
       class={["plugin-catalog-chip", { "is-active": props.active }]}
+      aria-label={props.label}
       aria-pressed={props.active ? "true" : "false"}
       onClick={() => props.onClick()}
     >

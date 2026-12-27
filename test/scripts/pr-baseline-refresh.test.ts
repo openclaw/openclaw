@@ -122,6 +122,7 @@ function fixture(
     `GATES_MODE=full\nLAST_VERIFIED_HEAD_SHA=${source}\n`,
   );
   f.git("checkout", "-q", "baseline");
+  writeFileSync(join(f.root, ".gitignore"), ".local/\ncoverage/\n");
   writeFileSync(join(f.root, "upstream.txt"), "unrelated upstream repair\n");
   if (conflict && conflict !== "add") {
     writeFileSync(join(f.root, "docs/fix.md"), baselineContent);
@@ -263,6 +264,7 @@ describePosix("native correction baseline refresh", () => {
     expect(existsSync(join(f.root, ".local/trailer-command-called"))).toBe(false);
     expect(f.git("show", "HEAD:docs/fix.md")).toBe("corrected");
     expect(f.git("show", "HEAD:fixup.txt")).toBe("complete correction scope");
+    expect(f.git("show", "HEAD:.gitignore")).toBe(".local/\ncoverage/");
     expect(f.git("show", "HEAD:upstream.txt")).toBe("unrelated upstream repair");
   });
 
@@ -434,7 +436,7 @@ syncBuiltinESMExports();
       if (phase === "restore") {
         setup = `pr_git() {
         if [ "$1" = --literal-pathspecs ] && [ "$2" = restore ]; then
-          command git restore --source="$(jq -r .target .local/review-transition.json)" --staged --worktree -- docs/fix.md
+          command git restore --source="$(jq -r .target .local/review-transition.json)" --staged --worktree -- upstream.txt
           return 91
         fi
         command git "$@"
@@ -446,6 +448,9 @@ syncBuiltinESMExports();
       }`;
       }
       reject(f.refresh("", setup, env));
+      if (phase === "restore") {
+        expect(f.git("diff", "--cached", "--name-only")).toBe("upstream.txt");
+      }
       const journalPath = join(f.root, ".local/review-transition.json");
       const journal = JSON.parse(readFileSync(journalPath, "utf8"));
       expect(journal).toMatchObject({ source: f.source, mode: "prep" });
@@ -569,26 +574,27 @@ syncBuiltinESMExports();
     expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
   });
 
-  it.each([".LOCAL/foreign", "fixup.txt/nested"])(
-    "refuses unsafe baseline entry %s before transition",
-    (path) => {
-      const f = fixture();
-      const blob = f.git("rev-parse", `${f.baseline}:upstream.txt`);
-      f.git("read-tree", f.baseline);
-      f.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
-      const tree = f.git("write-tree");
-      f.git("read-tree", "HEAD");
-      const baseline = f.commitTree(tree, [f.baseline], "unsafe fixture baseline", false);
-      const result = reject(
-        f.run(
-          `PR_MAIN_SHA=${baseline}; prepare_baseline_refresh 42 --expected-head ${f.source} --baseline ${baseline}`,
-        ),
-      );
-      expect(result.stderr).toMatch(/Unsupported product path|Directory\/file overlap/u);
-      expect(f.git("rev-parse", "HEAD")).toBe(f.source);
-      expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
-    },
-  );
+  it.each([
+    [".LOCAL/foreign", "Unsupported product path"],
+    ["fixup.txt/sub/file", "Directory/file overlap requires a separate source repair: fixup.txt."],
+    ["docs", "Directory/file overlap requires a separate source repair: docs/fix.md."],
+  ])("refuses unsafe baseline entry %s before transition", (path, reason) => {
+    const f = fixture();
+    const blob = f.git("rev-parse", `${f.baseline}:upstream.txt`);
+    f.git("read-tree", f.baseline);
+    f.git("update-index", "--add", "--replace", "--cacheinfo", `100644,${blob},${path}`);
+    const tree = f.git("write-tree");
+    f.git("read-tree", "HEAD");
+    const baseline = f.commitTree(tree, [f.baseline], "unsafe fixture baseline", false);
+    const result = reject(
+      f.run(
+        `PR_MAIN_SHA=${baseline}; prepare_baseline_refresh 42 --expected-head ${f.source} --baseline ${baseline}`,
+      ),
+    );
+    expect(result.stderr).toContain(reason);
+    expect(f.git("rev-parse", "HEAD")).toBe(f.source);
+    expect(existsSync(join(f.root, ".local/review-transition.json"))).toBe(false);
+  });
   it("rejects mismatched successor review and selected main without changing authority", () => {
     const f = createBaselineFixture(cases.make("openclaw-pr-successor-authority-"), 1);
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("initial upstream")));

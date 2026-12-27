@@ -477,6 +477,7 @@ export async function createOnlineReadOnlyBackup(
   stagingRoot?: SqliteSnapshotDestination,
   signal?: AbortSignal,
   onProgress?: (progress: import("node:sqlite").BackupProgressInfo) => void,
+  captureSource?: (begin: () => void, rollback: () => void) => Promise<void>,
 ): Promise<PreparedSqliteReadOnlyLocation> {
   const tempDir =
     typeof stagingRoot === "object"
@@ -492,9 +493,22 @@ export async function createOnlineReadOnlyBackup(
     );
     try {
       source.exec(
-        `PRAGMA busy_timeout = ${SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS}; PRAGMA trusted_schema = OFF; BEGIN;`,
+        `PRAGMA busy_timeout = ${SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS}; PRAGMA trusted_schema = OFF;`,
       );
-      source.prepare("PRAGMA schema_version;").get();
+      const begin = () => {
+        source.exec("BEGIN;");
+        source.prepare("PRAGMA schema_version;").get();
+      };
+      const rollback = () => {
+        if (source.isTransaction) {
+          source.exec("ROLLBACK;");
+        }
+      };
+      if (captureSource) {
+        await captureSource(begin, rollback);
+      } else {
+        begin();
+      }
       assertSqliteSnapshotSpace(source, tempDir);
       await retainSnapshotWork(backupNodeSqliteDatabase(source, snapshotPath, onProgress));
       source.exec("ROLLBACK;");

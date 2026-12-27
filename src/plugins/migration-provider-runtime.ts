@@ -27,11 +27,17 @@ type MigrationProviderArtifactModule = {
 type MigrationProviderArtifactPlugin = Pick<PluginManifestRecord, "id" | "contracts"> &
   ({ origin: "bundled"; dirName: string } | { origin: "global"; rootDir: string });
 
+type ResolvedMigrationProvider = {
+  pluginId: string;
+  origin?: PluginManifestRecord["origin"];
+  provider: MigrationProviderPlugin;
+};
+
 function resolveMigrationProviderPublicArtifacts(params: {
   plugins: readonly MigrationProviderArtifactPlugin[];
   providerId: string;
-}): Array<{ pluginId: string; provider: MigrationProviderPlugin }> {
-  const providers: Array<{ pluginId: string; provider: MigrationProviderPlugin }> = [];
+}): ResolvedMigrationProvider[] {
+  const providers: ResolvedMigrationProvider[] = [];
   for (const plugin of params.plugins) {
     const declared = plugin.contracts?.migrationProviders ?? [];
     if (declared.length === 0 || !declared.includes(params.providerId)) {
@@ -77,7 +83,7 @@ function resolveMigrationProviderPublicArtifacts(params: {
         `Multiple plugins declare migration provider "${provider.id}": ${existing.pluginId}, ${plugin.id}.`,
       );
     }
-    providers.push({ pluginId: plugin.id, provider });
+    providers.push({ pluginId: plugin.id, origin: plugin.origin, provider });
   }
   return providers;
 }
@@ -155,22 +161,26 @@ function mergeMigrationProviders(
   ...registries: Array<
     | {
         plugins?: PluginRegistry["plugins"];
-        migrationProviders: ReadonlyArray<{ pluginId: string; provider: MigrationProviderPlugin }>;
+        migrationProviders: ReadonlyArray<ResolvedMigrationProvider>;
       }
     | undefined
   >
-): MigrationProviderPlugin[] {
-  const merged = new Map<string, MigrationProviderPlugin>();
+): ResolvedMigrationProvider[] {
+  const merged = new Map<string, ResolvedMigrationProvider>();
   for (const registry of registries) {
-    for (const { pluginId, provider } of registry?.migrationProviders ?? []) {
+    for (const { pluginId, origin, provider } of registry?.migrationProviders ?? []) {
       if (!merged.has(provider.id)) {
         const record = registry?.plugins?.find((entry) => entry.id === pluginId);
         const instance = record && getPluginInstance(record);
-        merged.set(provider.id, instance?.wrap(provider) ?? provider);
+        merged.set(provider.id, {
+          pluginId,
+          origin: record?.origin ?? origin,
+          provider: instance?.wrap(provider) ?? provider,
+        });
       }
     }
   }
-  return [...merged.values()].toSorted((a, b) => a.id.localeCompare(b.id));
+  return [...merged.values()].toSorted((a, b) => a.provider.id.localeCompare(b.provider.id));
 }
 
 export async function withPluginMigrationProviders<T>(
@@ -180,7 +190,10 @@ export async function withPluginMigrationProviders<T>(
     onCleanupError?: (error: unknown) => void | Promise<void>;
     onForeignOwner?: (request: OwnerRequest) => Promise<T>;
   },
-  run: (providers: MigrationProviderPlugin[]) => Promise<T>,
+  run: (
+    providers: MigrationProviderPlugin[],
+    resolvedProviders: readonly ResolvedMigrationProvider[],
+  ) => Promise<T>,
 ): Promise<T> {
   const onForeignOwner = params.onForeignOwner;
   return await runWithLocalStateOwner({
@@ -192,9 +205,12 @@ export async function withPluginMigrationProviders<T>(
       const { assertCurrent } = scope;
       assertCurrent();
       const config = params.cfg ?? scope.config;
-      const consume = async (providers: MigrationProviderPlugin[]) => {
+      const consume = async (providers: ResolvedMigrationProvider[]) => {
         assertCurrent();
-        return await run(providers);
+        return await run(
+          providers.map(({ provider }) => provider),
+          providers,
+        );
       };
       const activeRegistry = getLoadedRuntimePluginRegistry();
       const activeProviders = activeRegistry?.migrationProviders ?? [];

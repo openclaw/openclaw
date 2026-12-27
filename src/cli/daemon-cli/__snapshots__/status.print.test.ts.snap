@@ -177,19 +177,7 @@ exports[`printDaemonStatus > keeps rendered bytes for multiple-plugin-updates 1`
   ],
   [
     "stdout",
-    "Fix: run openclaw gateway stop, then update each drifted plugin:",
-  ],
-  [
-    "stdout",
-    "- openclaw plugins update whatsapp",
-  ],
-  [
-    "stdout",
-    "- openclaw plugins update matrix",
-  ],
-  [
-    "stdout",
-    "Then run openclaw gateway start.",
+    "Fix: Stop the Gateway, run \`openclaw plugins update whatsapp matrix\`, then start the Gateway again, even if the update fails.",
   ],
   [
     "stdout",
@@ -238,7 +226,7 @@ exports[`printDaemonStatus > keeps rendered bytes for one-plugin-update 1`] = `
   ],
   [
     "stdout",
-    "Fix: openclaw gateway stop && openclaw plugins update whatsapp && openclaw gateway start.",
+    "Fix: Stop the Gateway, run \`openclaw plugins update whatsapp\`, then start the Gateway again, even if the update fails.",
   ],
   [
     "stdout",
@@ -510,11 +498,7 @@ exports[`printDaemonStatus > keeps rendered bytes for unresolved-plugin-update 1
   ],
   [
     "stdout",
-    "- openclaw plugins update whatsapp",
-  ],
-  [
-    "stdout",
-    "- openclaw plugins update matrix",
+    "- Stop the Gateway, run \`openclaw plugins update whatsapp matrix\`, then start the Gateway again, even if the update fails.",
   ],
   [
     "stdout",

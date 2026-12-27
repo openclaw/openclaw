@@ -35,7 +35,7 @@ import type {
   OpenClawPluginToolAuthQuery,
   OpenClawPluginToolDelivery,
 } from "../plugins/tool-types.js";
-import { resolvePluginTools, resolvePluginToolsSteps } from "../plugins/tools.js";
+import { resolvePluginTools } from "../plugins/tools.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
@@ -351,28 +351,18 @@ type PluginToolOptions = {
 export async function resolveOpenClawPluginToolsForOptionsAsync(
   params: PluginToolOptions,
 ): Promise<AnyAgentTool[]> {
-  const steps = resolveOpenClawPluginToolSteps(params);
-  let step = steps.next();
-  while (!step.done) {
-    await step.value;
-    step = steps.next();
-  }
-  return step.value;
+  const prepared = preparePluginTools(params);
+  const resolved = await resolvePluginTools(prepared.resolution, "async");
+  prepared.resolution.assertInvocationCurrent?.();
+  return finishPluginTools(prepared, resolved);
 }
 
 export function resolveOpenClawPluginToolsForOptions(params: PluginToolOptions): AnyAgentTool[] {
-  const steps = resolveOpenClawPluginToolSteps(params);
-  const step = steps.next();
-  if (!step.done) {
-    void step.value.catch(() => {});
-    throw new Error("Workspace preparation is pending; use asynchronous tool construction.");
-  }
-  return step.value;
+  const prepared = preparePluginTools(params);
+  return finishPluginTools(prepared, resolvePluginTools(prepared.resolution));
 }
 
-function* resolveOpenClawPluginToolSteps(
-  params: PluginToolOptions,
-): Generator<Promise<void>, AnyAgentTool[], void> {
+function preparePluginTools(params: PluginToolOptions) {
   const inputConfig = params.resolvedConfig ?? params.options?.config;
   const availabilityConfig = selectLiveRuntimeConfig(inputConfig);
   const followsRuntimeConfig =
@@ -582,23 +572,43 @@ function* resolveOpenClawPluginToolSteps(
         }
       : {}),
   };
-  const pluginTools = applySkillLibraryGrant(
-    captureAgentWorkspaceReadiness(pluginToolInputs.context.sessionKey)
-      ? yield* resolvePluginToolsSteps(resolution)
-      : resolvePluginTools(resolution),
-    params.options,
+  return {
+    resolution,
+    options: params.options,
+    availabilityConfig,
+    resolveCurrentRuntimeConfig,
+    existingToolNames,
     runtimeRegistry,
-    listsFixedToolSet(pluginToolInputs.context.sessionKey),
+    nodeAgentSessionKey: pluginToolInputs.context.sessionKey,
+  };
+}
+
+function finishPluginTools(
+  prepared: ReturnType<typeof preparePluginTools>,
+  resolved: AnyAgentTool[],
+): AnyAgentTool[] {
+  const {
+    options,
+    availabilityConfig,
+    resolveCurrentRuntimeConfig,
+    existingToolNames,
+    runtimeRegistry,
+    nodeAgentSessionKey,
+  } = prepared;
+  const pluginTools = applySkillLibraryGrant(
+    resolved,
+    options,
+    runtimeRegistry,
+    listsFixedToolSet(nodeAgentSessionKey),
   );
   for (const tool of pluginTools) {
     existingToolNames.add(tool.name);
   }
-  const nodeAgentSessionKey = pluginToolInputs.context.sessionKey;
   const existingNormalized = new Set([...existingToolNames].map(normalizeToolPolicyName));
   const isTakenToolName = (name: string) => existingNormalized.has(name) || isKnownCoreToolId(name);
-  const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
+  const allowlist = createPluginToolAllowlist(options?.pluginToolAllowlist);
   const denylist = compileGlobPatterns({
-    raw: params.options?.pluginToolDenylist,
+    raw: options?.pluginToolDenylist,
     normalize: normalizeToolPolicyName,
   });
   const entries: MaterializedNodeToolEntry[] = [];

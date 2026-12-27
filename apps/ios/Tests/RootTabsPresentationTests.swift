@@ -63,17 +63,6 @@ struct RootTabsPresentationTests {
         }
     }
 
-    @Test func `session activity clamps current and future timestamps to just now`() {
-        let now = Date(timeIntervalSince1970: 1_750_000_000)
-
-        #expect(SessionPresentation.relativeTimeText(
-            forMilliseconds: now.timeIntervalSince1970 * 1000,
-            relativeTo: now) == "just now")
-        #expect(SessionPresentation.relativeTimeText(
-            forMilliseconds: now.addingTimeInterval(30).timeIntervalSince1970 * 1000,
-            relativeTo: now) == "just now")
-    }
-
     @Test func `dashboard deep link requests root navigation`() async throws {
         let appModel = NodeAppModel()
         let initialRequestID = appModel.dashboardNavigationRequestID
@@ -562,6 +551,35 @@ struct RootTabsPresentationTests {
 
     @Test func `phone drawer uses the wider cap when space allows`() {
         #expect(RootTabs.sidebarWidth(containerWidth: 402, isDrawerLayout: true) == 340)
+    }
+
+    @Test func `drawer beside the vertical bar fills the closed duo`() {
+        #expect(RootTabs.sidebarWidth(containerWidth: 466, isDrawerLayout: true, fillsWindow: true) == 466)
+    }
+
+    @Test(arguments: [
+        (CGFloat(951), false, CGFloat(476)),
+        (951, true, nil),
+        (1366, false, 683),
+        (1366, true, 523),
+    ] as [(CGFloat, Bool, CGFloat?)])
+    func `artifact opens beside the chat when both stay readable`(
+        window: CGFloat,
+        isSidebarPresented: Bool,
+        pane: CGFloat?)
+    {
+        let layout = RootArtifactLayout(
+            containerWidth: window,
+            sidebarWidth: RootTabs.sidebarWidth(containerWidth: window, isDrawerLayout: false),
+            layoutMode: .split)
+        let showsPane = layout.showsPane(isArtifactPresented: true, isSidebarPresented: isSidebarPresented)
+        #expect((showsPane ? layout.paneWidth(isSidebarPresented: isSidebarPresented) : nil) == pane)
+        #expect(!layout.showsPane(isArtifactPresented: false, isSidebarPresented: isSidebarPresented))
+    }
+
+    @Test func `artifact covers a window that shows one screen at a time`() {
+        let layout = RootArtifactLayout(containerWidth: 669, sidebarWidth: 340, layoutMode: .drawer)
+        #expect(!layout.showsPane(isArtifactPresented: true, isSidebarPresented: false))
     }
 
     @Test func `sidebar session accessibility names pin and unread state`() {

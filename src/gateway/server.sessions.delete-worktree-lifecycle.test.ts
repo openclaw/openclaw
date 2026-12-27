@@ -115,7 +115,7 @@ async function expectWorktreePresent(worktree: Worktree, present = true) {
 }
 
 test.each(["removed", "placement-changed"] as const)(
-  "inbound admission requires explicit worktree restore and current placement (failure=%s)",
+  "inbound admission reopens without a checkout and requires current placement (%s)",
   async (failure) => {
     const fixture = await createArchiveWorktreeFixture();
     const { key, sessionId, storePath, worktree, workspace } = fixture;
@@ -218,11 +218,13 @@ test.each(["removed", "placement-changed"] as const)(
           "inbound restore keeps work\n",
         );
       } else {
-        await expect(admission).rejects.toThrow(/worktree/i);
+        await expect(admission).resolves.toMatchObject({ status: "ready" });
         await expect(fs.access(worktree.path)).rejects.toThrow();
       }
       expect(restore).not.toHaveBeenCalled();
-      expect(loadSessionEntry({ storePath, sessionKey: key })?.archivedAt).toBe(1);
+      expect(loadSessionEntry({ storePath, sessionKey: key })?.archivedAt).toBe(
+        failure === "removed" ? undefined : 1,
+      );
       await expect(loadSeededTranscriptEvents(fixture.transcriptScope)).resolves.toEqual(
         transcript,
       );

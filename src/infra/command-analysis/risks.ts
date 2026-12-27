@@ -234,12 +234,26 @@ export function detectInlineEvalArgv(
   return detectInlineEvalArgvInternal(argv, new Set());
 }
 
+export function segmentsForInspection(
+  segments: readonly ExecCommandSegment[],
+): readonly ExecCommandSegment[] {
+  if (!segments.some((segment) => segment.inspection)) {
+    return segments;
+  }
+  return segments.flatMap((segment) =>
+    segment.inspection ? [segment, ...segment.inspection] : segment,
+  );
+}
+
 export function detectInlineEvalInSegments(
   segments: readonly ExecCommandSegment[],
 ): InterpreterInlineEvalHit | null {
-  for (const segment of segments) {
+  for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const hit = detectInlineEvalArgv(effective) ?? detectInlineEvalArgv(segment.argv);
+    const hit =
+      detectInlineEvalArgv(effective) ??
+      detectInlineEvalArgv(segment.argv) ??
+      segment.nestedInlineEval;
     if (hit) {
       return hit;
     }
@@ -270,7 +284,7 @@ export function detectOpaqueInterpreterProgram(
   command: string,
   segments: readonly ExecCommandSegment[],
 ): ExecProgramVisibility {
-  const opaque = segments.some((segment) => {
+  const opaque = segmentsForInspection(segments).some((segment) => {
     const candidates = buildCommandPayloadArgvCandidates(segment.argv);
     if (!candidates.some(runsProgramOutsideArgv)) {
       return false;
