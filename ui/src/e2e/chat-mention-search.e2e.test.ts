@@ -80,51 +80,45 @@ suite.define(() => {
       route + " dismisses a mention on %s and ignores stale results",
       async (mode) => {
         const deferred = mode === "prose";
-        await withMentions(
-          { route, deferred },
-          async ({ page, input, rawValue, menu, gateway }) => {
-            await input.waitFor();
-            await page.clock.install();
-            const prefix = "Please review ";
-            const suffix = "the project plan";
-            if (!deferred) {
-              await input.fill(prefix + suffix);
-              await input.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
-              for (const key of Array.from(prefix, () => "ArrowRight")) {
-                await input.press(key);
-              }
+        await withMentions({ route, deferred }, async ({ input, rawValue, menu, gateway }) => {
+          await input.waitFor();
+          const prefix = "Please review ";
+          const suffix = "the project plan";
+          if (!deferred) {
+            await input.fill(prefix + suffix);
+            await input.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
+            for (const key of Array.from(prefix, () => "ArrowRight")) {
+              await input.press(key);
             }
-            await input.pressSequentially("@");
-            await page.clock.fastForward(150);
-            await (deferred ? menu : menu.getByRole("option").nth(1)).waitFor();
-            expect(await gateway.waitForRequest("users.mentionable")).toMatchObject({
-              params: { query: "" },
+          }
+          await input.pressSequentially("@");
+          await (deferred ? menu : menu.getByRole("option").nth(1)).waitFor();
+          expect(await gateway.waitForRequest("users.mentionable")).toMatchObject({
+            params: { query: "" },
+          });
+          await input.press(
+            deferred ? "Space" : process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+          );
+          await menu.waitFor({ state: "detached" });
+          await input.pressSequentially(deferred ? "please review" : " with next steps");
+          if (deferred) {
+            await gateway.resolveDeferred("users.mentionable", {
+              users: people,
+              truncated: false,
             });
-            await input.press(
-              deferred ? "Space" : process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
-            );
-            await menu.waitFor({ state: "detached" });
-            await input.pressSequentially(deferred ? "please review" : " with next steps");
-            if (deferred) {
-              await gateway.resolveDeferred("users.mentionable", {
-                users: people,
-                truncated: false,
-              });
-            }
-            await page.clock.fastForward(500);
-            expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
-            expect(await menu.count()).toBe(0);
-            const expected = deferred
-              ? "@ please review"
-              : prefix + "@" + suffix + " with next steps";
-            expect(await rawValue.inputValue()).toBe(expected);
-            if (deferred) {
-              await input.press("Shift+Enter");
-              expect(await rawValue.inputValue()).toBe(expected + "\n");
-            }
-            expect(await input.locator(".chat-composer-mention").count()).toBe(0);
-          },
-        );
+          }
+          await expectRequestCountStable(gateway, "users.mentionable", 1);
+          expect(await menu.count()).toBe(0);
+          const expected = deferred
+            ? "@ please review"
+            : prefix + "@" + suffix + " with next steps";
+          expect(await rawValue.inputValue()).toBe(expected);
+          if (deferred) {
+            await input.press("Shift+Enter");
+            expect(await rawValue.inputValue()).toBe(expected + "\n");
+          }
+          expect(await input.locator(".chat-composer-mention").count()).toBe(0);
+        });
       },
     );
   }

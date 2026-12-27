@@ -17,7 +17,7 @@ export function startOpenClawIdPeopleEvents(params: {
     const candidates = await Promise.all(
       [...params.clients].map(async (client) => ({
         client,
-        currentOwner: await params.service.prepareOwnerClientCheck(
+        currentOwner: await params.service.preparePeopleWatcherCheck(
           resolveOpenClawIdClientChannel(client),
           resolveOpenClawIdClientPeerKey(client),
         ),

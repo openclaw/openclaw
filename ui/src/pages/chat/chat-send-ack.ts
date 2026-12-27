@@ -27,6 +27,14 @@ export function isActiveLeafChangedError(err: unknown): err is GatewayRequestErr
   );
 }
 
+const CHAT_SESSION_BUSY_ERROR_REASON = "chat-session-busy";
+export function isChatSessionBusyError(err: unknown): err is GatewayRequestError {
+  return (
+    err instanceof GatewayRequestError &&
+    asOptionalRecord(err.details)?.reason === CHAT_SESSION_BUSY_ERROR_REASON
+  );
+}
+
 function normalizeChatSendAckStatus(status: unknown): ChatSendAckStatus {
   return status === "in_flight" || status === "ok" || status === "timeout" || status === "error"
     ? status

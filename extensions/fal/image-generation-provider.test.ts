@@ -139,29 +139,33 @@ describe("fal image-generation provider", () => {
   it.each([
     {
       model: "krea/v2/medium/text-to-image",
+      outputFormat: "jpeg",
       requested: "21:9",
       applied: "2.35:1",
       mode: "generate",
     },
     {
       model: "krea/v2/large/text-to-image",
+      outputFormat: "png",
       requested: "21:9",
       applied: "2.35:1",
       mode: "style",
     },
     {
       model: "fal-ai/nano-banana-2",
+      outputFormat: "jpeg",
       requested: "2.35:1",
       applied: "21:9",
       mode: "generate",
     },
     {
       model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
       requested: "2.35:1",
       applied: "21:9",
       mode: "edit",
     },
-  ])("normalizes unsupported $model geometry before provider submission", async (testCase) => {
+  ] as const)("applies only supported geometry and output options for $model", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
@@ -179,6 +183,7 @@ describe("fal image-generation provider", () => {
         },
         prompt: "preserve the closest native image shape",
         aspectRatio: testCase.requested,
+        outputFormat: testCase.outputFormat,
         ...(inputImages ? { inputImages } : {}),
       },
       {
@@ -187,6 +192,11 @@ describe("fal image-generation provider", () => {
       },
     );
 
+    const krea = testCase.model.startsWith("krea/");
+    const referenceUrl = `data:image/png;base64,${image.buffer.toString("base64")}`;
+    expect(result.ignoredOverrides).toEqual(
+      krea ? [{ key: "outputFormat", value: testCase.outputFormat }] : [],
+    );
     expect(result.normalization?.aspectRatio).toEqual({
       requested: testCase.requested,
       applied: testCase.applied,
@@ -196,22 +206,14 @@ describe("fal image-generation provider", () => {
       body: {
         prompt: "preserve the closest native image shape",
         aspect_ratio: testCase.applied,
+        ...(krea
+          ? { creativity: "medium" }
+          : { num_images: 1, output_format: testCase.outputFormat }),
         ...(testCase.mode === "style"
-          ? {
-              creativity: "medium",
-              image_style_references: [
-                { image_url: `data:image/png;base64,${image.buffer.toString("base64")}` },
-              ],
-            }
+          ? { image_style_references: [{ image_url: referenceUrl }] }
           : testCase.mode === "edit"
-            ? {
-                num_images: 1,
-                output_format: "png",
-                image_urls: [`data:image/png;base64,${image.buffer.toString("base64")}`],
-              }
-            : testCase.model.startsWith("krea/")
-              ? { creativity: "medium" }
-              : { num_images: 1, output_format: "png" }),
+            ? { image_urls: [referenceUrl] }
+            : {}),
       },
     });
   });

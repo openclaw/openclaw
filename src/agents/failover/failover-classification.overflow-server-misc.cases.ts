@@ -69,5 +69,12 @@ export const overflowServerMiscCases = [
       "billing-claude-conversation-missing",
       { provider: "claude-cli", message: "No conversation found with session ID: abc123" },
     ],
+    [
+      "gemini-project-without-sessions",
+      {
+        provider: "google-gemini-cli",
+        message: "Error resuming session: No previous sessions found for this project.",
+      },
+    ],
   ]),
 ] satisfies readonly FailoverClassificationCorpusRow[];

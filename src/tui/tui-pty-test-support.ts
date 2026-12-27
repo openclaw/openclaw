@@ -53,7 +53,7 @@ export class PtyTestScreen {
   }
 
   write(text: string, authenticated: boolean, linkTarget?: string) {
-    for (const part of text.split(/([\b\r\n\t])/u)) {
+    for (const part of text.replaceAll("\u0007", "").split(/([\b\r\n\t])/u)) {
       if (part === "\r") {
         this.col = 0;
         this.wrapPending = false;
