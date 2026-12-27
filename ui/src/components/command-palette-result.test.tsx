@@ -152,6 +152,11 @@ it.each([
     '[docker](https://example.com/red "docker compose") compose [guide](https://example.org/nightly) backup',
     "docker compose guide (https://example.org/nightly) backup … docker (https://example.com/red)",
   ],
+  [
+    "compose-docker backup",
+    "Run the backup, see [docker](https://example.com/start) and compose",
+    "Run the backup, see docker and compose",
+  ],
   ["docker-compose red-compose", "[docker](https://example.com/red) compose", "docker compose"],
   [
     "docker-compose x red blue green",

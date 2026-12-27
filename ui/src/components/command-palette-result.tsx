@@ -133,8 +133,7 @@ function renderMessage(snippet: string, query: string, recovered?: boolean) {
       .map(
         ({ start, end, suffix }) =>
           ` … ${labels.plain.slice(start, end).trim()}`.trimEnd() + suffix,
-      )
-      .join("");
+      );
   const missingWith = (shown: ReadonlyMap<number, AddressPlacement>) => {
     let plain = "";
     let previous = 0;
@@ -142,11 +141,9 @@ function renderMessage(snippet: string, query: string, recovered?: boolean) {
       plain += labels.plain.slice(previous, end) + (shown.get(address) === "beside" ? suffix : "");
       previous = end;
     }
-    return missingClauses(
-      plain + labels.plain.slice(previous) + afterText(shown),
-      query,
-      recovered,
-    );
+    return [plain + labels.plain.slice(previous), ...afterText(shown)]
+      .map((part) => missingClauses(part, query, recovered))
+      .reduce((left, right) => left.filter((clause) => right.includes(clause)));
   };
   let shown: ReadonlyMap<number, AddressPlacement> = new Map();
   let missing = missingWith(shown);
@@ -191,7 +188,7 @@ function renderMessage(snippet: string, query: string, recovered?: boolean) {
   }
   let index = 0;
   const beside = renderSnippet(text, query, () => shown.get(index++) === "beside");
-  const after = afterText(shown);
+  const after = afterText(shown).join("");
   return {
     parts: [...beside.parts, highlightMatch(after.replaceAll(HIDDEN_WORD_BREAK, ""), query)],
     plain: beside.plain + after,
