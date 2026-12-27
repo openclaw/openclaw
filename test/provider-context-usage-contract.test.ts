@@ -32,6 +32,7 @@ import {
 import { makeProviderModel } from "../packages/ai/src/providers/provider-model.test-support.js";
 import { registerBuiltInApiProviders } from "../packages/ai/src/providers/register-builtins.js";
 import type { Api, AssistantMessage, Model } from "../packages/ai/src/types.js";
+import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
 
 const upstream = vi.hoisted(() => ({
   fetch: vi.fn<typeof fetch>(),
@@ -182,14 +183,14 @@ function completionsResponse(withUsage: boolean) {
   });
 }
 
-function responsesResponse(withUsage: boolean) {
+function responsesResponse(withUsage: boolean, seed = "") {
   const completed = completedResponse("resp_contract");
   const output = {
     type: "message",
     id: "msg_contract",
     role: "assistant",
     status: "completed",
-    content: [{ type: "output_text", text: "hello", annotations: [] }],
+    content: [{ type: "output_text", text: seed + "hello", annotations: [] }],
   };
   return sseResponse(
     { type: "response.output_item.added", output_index: 0, item: { ...output, content: [] } },
@@ -197,7 +198,7 @@ function responsesResponse(withUsage: boolean) {
       type: "response.content_part.added",
       output_index: 0,
       content_index: 0,
-      part: { type: "output_text", text: "", annotations: [] },
+      part: { type: "output_text", text: seed, annotations: [] },
     },
     { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" },
     { type: "response.output_item.done", output_index: 0, item: output },
@@ -212,6 +213,53 @@ function responsesResponse(withUsage: boolean) {
     },
   );
 }
+
+it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses"] as const)(
+  "times only surviving snapshot text through %s output replacements",
+  async (api) => {
+    const target = model(api, api === "azure-openai-responses" ? api : "openai");
+    const provider = registry.getApiProvider(api);
+    if (!provider) {
+      throw new Error("Unregistered response client");
+    }
+    const transform = (from: string | RegExp, to: string) => {
+      respond(responsesResponse(true, "First."));
+      const invoke = wrapStreamFnTextTransforms({
+        streamFn: (_model, _context, request) =>
+          provider.streamSimple(target, context, {
+            ...request,
+            ...options,
+            apiKey: api === "openai-chatgpt-responses" ? createJwt() : options.apiKey,
+          }),
+        output: [{ from, to }],
+      });
+      return invoke(target, context);
+    };
+    for (const replacement of ["", "Kept."]) {
+      const stream = await transform("First.", replacement);
+      const deltas = [];
+      for await (const event of stream) {
+        if (event.type === "text_delta") {
+          deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt !== undefined]);
+        }
+      }
+      expect(deltas).toEqual([["hello", Boolean(replacement)]]);
+      const result = await stream.result();
+      expect(result.content).toMatchObject([{ type: "text", text: replacement + "hello" }]);
+      expect(
+        result.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
+      ).toBe(Boolean(replacement));
+    }
+    const sticky = await transform(/First[.]|he/y, "");
+    const text = [];
+    for await (const event of sticky) {
+      if (event.type === "text_delta") {
+        text.push(event.delta);
+      }
+    }
+    expect(text).toEqual(["llo"]);
+  },
+);
 
 function geminiChunk(withUsage: boolean) {
   return {

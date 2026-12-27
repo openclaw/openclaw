@@ -5,6 +5,7 @@ import type {
 } from "openai/resources/responses/responses.js";
 import {
   codeModeToolSurfaceObserver,
+  providerSnapshotText,
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
@@ -337,6 +338,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
+      projectSnapshotText: providerSnapshotText.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier) =>
         responseTier ?? resolveOpenAIRequestTierForPricing(requestedTier, model, client.baseURL),

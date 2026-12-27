@@ -1,3 +1,4 @@
+import { providerSnapshotText } from "@openclaw/ai/internal/shared";
 import {
   copyAssistantEventTimes,
   getAssistantEventTimes,
@@ -316,7 +317,23 @@ export function wrapStreamFnTextTransforms(params: {
           }),
         } as Parameters<StreamFn>[1])
       : context;
-    return mapAssistantMessageStream(params.streamFn(model, nextContext, options), (stream) =>
+    const output = params.output;
+    const nextOptions = output?.length
+      ? providerSnapshotText.withProjection(options ?? {}, (text) =>
+          applyPluginTextReplacements(
+            text,
+            output.map((rule) => {
+              if (typeof rule.from === "string" || (!rule.from.global && !rule.from.sticky)) {
+                return rule;
+              }
+              const from = new RegExp(rule.from.source, rule.from.flags);
+              from.lastIndex = rule.from.lastIndex;
+              return { from, to: rule.to };
+            }),
+          ),
+        )
+      : options;
+    return mapAssistantMessageStream(params.streamFn(model, nextContext, nextOptions), (stream) =>
       wrapStreamTextTransforms(stream, params.output),
     );
   };

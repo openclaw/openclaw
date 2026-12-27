@@ -79,12 +79,17 @@ function isMessagePart(
   );
 }
 
-function hasSeededText(part: unknown): boolean {
+type SnapshotTextProjection = ResponsesStreamOptions["projectSnapshotText"];
+
+function hasVisibleSnapshot(text: unknown, project: SnapshotTextProjection): boolean {
+  return typeof text === "string" && text.length > 0 && (project ? project(text).length > 0 : true);
+}
+
+function hasSeededText(part: unknown, project: SnapshotTextProjection): boolean {
   if (!isMessagePart(part)) {
     return false;
   }
-  const text = part.type === "refusal" ? part.refusal : part.text;
-  return typeof text === "string" && text.length > 0;
+  return hasVisibleSnapshot(part.type === "refusal" ? part.refusal : part.text, project);
 }
 
 function hasSeededReasoning(part: unknown): boolean {
@@ -95,14 +100,17 @@ function hasSeededParts(parts: unknown, hasOutput: (part: unknown) => boolean): 
   return Array.isArray(parts) && parts.some(hasOutput);
 }
 
-function snapshotSlot(event: OpenAIResponsesStreamEvent): "thinking" | "text" | undefined {
+function snapshotSlot(
+  event: OpenAIResponsesStreamEvent,
+  project: SnapshotTextProjection,
+): "thinking" | "text" | undefined {
   switch (event.type) {
     case "response.content_part.added":
     case "response.content_part.done":
       if (event.part?.type === "reasoning_text") {
         return hasSeededReasoning(event.part) ? "thinking" : undefined;
       }
-      return hasSeededText(event.part) ? "text" : undefined;
+      return hasSeededText(event.part, project) ? "text" : undefined;
     case "response.reasoning_summary_part.added":
     case "response.reasoning_summary_part.done":
       return hasSeededReasoning(event.part) ? "thinking" : undefined;
@@ -110,9 +118,9 @@ function snapshotSlot(event: OpenAIResponsesStreamEvent): "thinking" | "text" | 
     case "response.reasoning_text.done":
       return hasSeededReasoning(event) ? "thinking" : undefined;
     case "response.output_text.done":
-      return typeof event.text === "string" && event.text.length > 0 ? "text" : undefined;
+      return hasVisibleSnapshot(event.text, project) ? "text" : undefined;
     case "response.refusal.done":
-      return typeof event.refusal === "string" && event.refusal.length > 0 ? "text" : undefined;
+      return hasVisibleSnapshot(event.refusal, project) ? "text" : undefined;
     default:
       return undefined;
   }
@@ -380,7 +388,7 @@ export async function processResponsesStream<TApi extends Api>(
       if (rejectedToolCall && !isResponsesTerminalEventType(event.type) && event.type !== "error") {
         continue;
       }
-      const snapshot = snapshotSlot(event);
+      const snapshot = snapshotSlot(event, options?.projectSnapshotText);
       if (snapshot && outputSlots.resolve(event, snapshot)) {
         outputs.observeSnapshot();
       }
@@ -390,7 +398,10 @@ export async function processResponsesStream<TApi extends Api>(
         materializeDeferredTextSlots();
         const item = event.item;
         if (
-          (item.type === "message" && hasSeededParts(item.content, hasSeededText)) ||
+          (item.type === "message" &&
+            hasSeededParts(item.content, (part) =>
+              hasSeededText(part, options?.projectSnapshotText),
+            )) ||
           (item.type === "reasoning" &&
             (hasSeededParts(item.summary, hasSeededReasoning) ||
               hasSeededParts(item.content, hasSeededReasoning))) ||

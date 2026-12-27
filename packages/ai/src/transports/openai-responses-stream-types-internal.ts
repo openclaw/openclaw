@@ -39,6 +39,7 @@ export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   canRetryIdentityConflict?: () => boolean;
   asyncToolExecution?: boolean;
   onProviderToolResult?: ProviderToolResultObserver;
+  projectSnapshotText?: (text: string) => string;
   getResponseHeaders?: () => Headers | undefined;
   serviceTier?: ResponseCreateParamsStreaming["service_tier"];
   promptCacheTtl?: StreamOptions["promptCacheTtl"];

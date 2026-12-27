@@ -58,6 +58,7 @@ import type {
   PluginHookModelCallEndedEvent,
   PluginHookModelCallStartedEvent,
 } from "../../../plugins/hook-types.js";
+import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import type { EmbeddedAgentEvent } from "../../embedded-agent-subscribe.shared-types.js";
 import type { ModelOutputDeltaKind } from "../../model-run-output-observers.js";
@@ -507,7 +508,8 @@ export function createModelLifecycle(params: {
       config?.diagnostics?.enabled !== false &&
       otel?.enabled === true &&
       otel.traces !== false &&
-      otel.captureModelServerAddress === true;
+      otel.captureModelServerAddress === true &&
+      getModelProviderRuntimePluginHandle(params.model)?.plugin?.transportIgnoresBaseUrl !== true;
     emitCoreModelRequestEndedDiagnosticEvent(
       {
         ...terminal,

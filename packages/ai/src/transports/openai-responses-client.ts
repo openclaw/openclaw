@@ -3,7 +3,11 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
+import {
+  codeModeToolSurfaceObserver,
+  providerSnapshotText,
+  providerToolResultObserver,
+} from "../provider-options.js";
 import { projectProviderMessages } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
@@ -611,6 +615,7 @@ function createResponsesTransportExecutor(config: {
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
               onProviderToolResult: providerToolResultObserver.get(options),
+              projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,
             },
           );

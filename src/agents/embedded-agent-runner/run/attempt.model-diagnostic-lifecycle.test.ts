@@ -36,6 +36,7 @@ import {
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
@@ -925,14 +926,30 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each([
-    ["https://example.test:8443/private?token=synthetic", true, "example.test"],
-    ["https://example.test", undefined, undefined],
-    ["http://192.168.1.2:8080", false, undefined],
-    ["not a URL", true, undefined],
-    ["file:///model", true, undefined],
+    ["https://example.test:8443/private?token=synthetic", true, "example.test", false],
+    ["https://example.test", undefined, undefined, false],
+    ["http://192.168.1.2:8080", false, undefined, false],
+    ["not a URL", true, undefined, false],
+    ["file:///model", true, undefined, false],
+    ["http://127.0.0.1", true, undefined, true],
+    ["http://127.0.0.1", true, "127.0.0.1", false],
   ] as const)(
-    "shares only the endpoint hostname privately: %s (opt-in: %s)",
-    async (baseUrl, captureModelServerAddress, expected) => {
+    "shares only an actual endpoint hostname privately: %s (opt-in: %s, expected: %s, native: %s)",
+    async (baseUrl, captureModelServerAddress, expected, native) => {
+      const model = attachModelProviderRuntimePluginHandle(
+        { ...responsesModel(), baseUrl },
+        {
+          provider: "synthetic",
+          plugin: {
+            id: "synthetic",
+            label: "Synthetic",
+            docsPath: "/providers/synthetic",
+            auth: [],
+            createStreamFn: () => () => completedStream(),
+            transportIgnoresBaseUrl: native,
+          },
+        },
+      );
       const addresses: Array<string | undefined> = [];
       const unsubscribe = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
         if (event.type === "model.call.completed") {
@@ -945,7 +962,7 @@ describe("model diagnostic lifecycle", () => {
             config: {
               diagnostics: { enabled: true, otel: { enabled: true, captureModelServerAddress } },
             },
-          })({ ...responsesModel(), baseUrl }, { messages: [] });
+          })(model, { messages: [] });
           await stream.result();
         });
         expect(addresses).toEqual([expected]);

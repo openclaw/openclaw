@@ -47,6 +47,29 @@ export const measuredRequestPressure = {
   },
 };
 
+const snapshotTextKey = Symbol.for("openclaw.providerSnapshotText");
+type SnapshotTextProjection = (text: string) => string;
+type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };
+
+export const providerSnapshotText = {
+  get(owner: SnapshotTextCarrier | undefined): SnapshotTextProjection | undefined {
+    return owner?.[snapshotTextKey];
+  },
+  withProjection<T extends SnapshotTextCarrier>(owner: T, project: SnapshotTextProjection) {
+    const outer = owner[snapshotTextKey];
+    return {
+      ...owner,
+      [snapshotTextKey]: outer ? (text: string) => outer(project(text)) : project,
+    };
+  },
+  copy(source: SnapshotTextCarrier | undefined, target: SnapshotTextCarrier): void {
+    const project = source?.[snapshotTextKey];
+    if (project) {
+      target[snapshotTextKey] = project;
+    }
+  },
+};
+
 const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
 export type ProviderToolResultObserver = (result: {
   toolName: string;
