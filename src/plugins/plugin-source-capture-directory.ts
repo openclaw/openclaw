@@ -20,6 +20,7 @@ import {
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { isPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import {
   pluginSourceCaptureMaintenance,
@@ -489,6 +490,9 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       throw error;
     }
     if (instance.compactGeneration && !preferTemporary && !verifyTemp()) {
+      if (isPluginSourceAcquisitionError(error)) {
+        throw error;
+      }
       throw new Error(
         "Cannot allocate Windows plugin capture storage. Use a writable Gateway state directory or a private TEMP directory inside the Gateway account's profile and retry.",
         { cause: error },

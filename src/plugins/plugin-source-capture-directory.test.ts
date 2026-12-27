@@ -33,7 +33,7 @@ import {
   interceptPluginCaptureReclamation,
   sweepPluginSourceCapturesForTest,
 } from "./plugin-source-capture-directory.test-support.js";
-import * as capturePaths from "./plugin-source-capture-path.js";
+import * as capturePlacement from "./plugin-source-capture-path.js";
 import { pluginProcessRuntimeEntrypoints } from "./process-runtime.test-support.js";
 
 const temp = createTempDirTracker();
@@ -109,11 +109,16 @@ function captureFixture() {
 it("selects the physical Windows root with the most room for the same package tree", () => {
   const prefix = String.raw`C:\Users\fixture\Temp\ocpc-0123456789abcdef0123456789abcdef-`;
   const equal = prefix + "abcdef";
-  expect(capturePaths.prefersTemporaryPluginPreparationRoot(equal, prefix)).toBe(false);
-  expect(capturePaths.prefersTemporaryPluginPreparationRoot(equal + "x", prefix)).toBe(true);
-  expect(capturePaths.prefersTemporaryPluginPreparationRoot("C:\\s\\instance", prefix)).toBe(false);
+  expect(capturePlacement.prefersTemporaryPluginPreparationRoot(equal, prefix)).toBe(false);
+  expect(capturePlacement.prefersTemporaryPluginPreparationRoot(equal + "x", prefix)).toBe(true);
+  expect(capturePlacement.prefersTemporaryPluginPreparationRoot("C:\\s\\instance", prefix)).toBe(
+    false,
+  );
   expect(
-    capturePaths.prefersTemporaryPluginPreparationRoot(path.win32.toNamespacedPath(equal), prefix),
+    capturePlacement.prefersTemporaryPluginPreparationRoot(
+      path.win32.toNamespacedPath(equal),
+      prefix,
+    ),
   ).toBe(false);
 });
 
@@ -136,18 +141,18 @@ it("uses an existing physical profile descendant for compact placement", () => {
   } satisfies OwnerAndDaclResult;
   const inspect = vi.fn(() => facts);
   expect(
-    capturePaths.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspect),
+    capturePlacement.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspect),
   ).toBe(fs.realpathSync(privateTemp));
   for (const refused of [stateDir, source, outside, path.join(stateDir, "missing")]) {
     expect(
-      capturePaths.resolveAccountPluginPreparationTempRoot(refused, accountHome, inspect),
+      capturePlacement.resolveAccountPluginPreparationTempRoot(refused, accountHome, inspect),
     ).toBeUndefined();
   }
   const shared = { ...facts, aces: [...facts.aces, createWindowsAllowEntry("S-1-1-0", 0x1f01ff)] };
   for (const target of [fs.realpathSync(privateTemp), fs.realpathSync(stateDir)]) {
     const inspected = (dir: string) => (dir === target ? shared : facts);
     expect(
-      capturePaths.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspected),
+      capturePlacement.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome, inspected),
     ).toBeUndefined();
   }
 });
@@ -173,14 +178,14 @@ it.each(["generation-first", "native-first"] as const)(
     );
     sourceOwner.defer(() => source.release());
     const admission = first ?? native();
-    const managed = fs.realpathSync(capturePaths.resolvePluginSourceCapturesDirectory(state));
+    const managed = fs.realpathSync(capturePlacement.resolvePluginSourceCapturesDirectory(state));
     expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
     const instance = path.dirname(path.dirname(source.directory));
     if (
       process.platform === "win32" &&
-      capturePaths.resolveAccountPluginPreparationTempRoot(process.env.TEMP!)
+      capturePlacement.resolveAccountPluginPreparationTempRoot(process.env.TEMP!)
     ) {
-      const [, compact] = capturePaths.resolvePluginSourceCaptureFallbackPrefixes(state);
+      const [, compact] = capturePlacement.resolvePluginSourceCaptureFallbackPrefixes(state);
       expect(path.basename(instance).startsWith(compact!)).toBe(true);
       expect(path.dirname(instance)).toBe(fs.realpathSync(process.env.TEMP!));
       expect(path.basename(source.directory)).toMatch(/^p-.{6}$/u);
@@ -198,9 +203,9 @@ it.each(["generation-first", "native-first"] as const)(
 );
 
 it("recovers both Windows capture names only for the selected state with a released token", async () => {
-  const resolve = capturePaths.resolvePluginSourceCaptureFallbackPrefixes;
-  vi.spyOn(capturePaths, "resolvePluginSourceCaptureFallbackPrefixes").mockImplementation((state) =>
-    resolve(state, "win32"),
+  const resolve = capturePlacement.resolvePluginSourceCaptureFallbackPrefixes;
+  vi.spyOn(capturePlacement, "resolvePluginSourceCaptureFallbackPrefixes").mockImplementation(
+    (state) => resolve(state, "win32"),
   );
   const [original, compact] = resolve(stateDir, "win32");
   const other = resolve(temp.make("other-plugin-state-"), "win32")[1]!;
