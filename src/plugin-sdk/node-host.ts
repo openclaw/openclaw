@@ -1,5 +1,6 @@
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { resolveExecutableFromUserShellPath as resolveExecutableFromUserShellPathInternal } from "../infra/shell-env.js";
+import { nodeHostLauncherSearchOrder } from "../node-host/launcher-search-order.js";
 
 export {
   decodeNodePtyResumeParams,
@@ -42,8 +43,11 @@ export function resolveNodeHostExecutable(
       strategy: options.strategy,
     });
   };
-  if (options.includeExtensionless !== undefined || process.platform !== "win32") {
-    return resolve(options.includeExtensionless ?? true);
+  for (const includeExtensionless of nodeHostLauncherSearchOrder(options.includeExtensionless)) {
+    const resolved = resolve(includeExtensionless);
+    if (resolved) {
+      return resolved;
+    }
   }
-  return resolve(false) ?? resolve(true);
+  return undefined;
 }
