@@ -34,14 +34,21 @@ function resolveAppliedConfigEnvOwnership(env: NodeJS.ProcessEnv): Record<string
   };
 }
 
-export function resolveConfigRecoveryEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function resolveConfigRecoveryEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  config?: OpenClawConfig,
+): NodeJS.ProcessEnv {
   const owned = resolveAppliedConfigEnvOwnership(env);
   const selected = (key: string) => {
     const actual = process.platform === "win32" ? findCaseInsensitiveEnvKey(owned, key) : key;
     return actual && owned[actual] === env[key] ? undefined : env[key];
   };
+  const profile = selected("OPENCLAW_PROFILE")?.trim();
+  const fileProfile =
+    !profile &&
+    (env.OPENCLAW_PROFILE?.trim() || collectConfigRuntimeEnvVars(config).OPENCLAW_PROFILE);
   return {
-    OPENCLAW_PROFILE: selected("OPENCLAW_PROFILE"),
+    OPENCLAW_PROFILE: profile || (fileProfile ? "default" : undefined),
     OPENCLAW_CONTAINER_HINT: selected("OPENCLAW_CONTAINER_HINT"),
   };
 }

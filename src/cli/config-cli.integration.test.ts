@@ -76,7 +76,7 @@ async function getError(field: string, json: boolean): Promise<string> {
 
 describe("config cli integration", () => {
   it.each([
-    { profile: undefined, variable: "OPENCLAW_PROFILE", cli: "openclaw" },
+    { profile: undefined, variable: "OPENCLAW_PROFILE", cli: "openclaw --profile default" },
     { profile: "default", variable: "OPENCLAW_CONTAINER_HINT", cli: "openclaw --profile default" },
   ])(
     "ignores config-supplied $variable in validation advice",
@@ -91,6 +91,8 @@ describe("config cli integration", () => {
           const failure = JSON.parse(logs[0] ?? "");
           expect(failure.issues[0].message).toContain(`"${cli} doctor --fix"`);
           expect(failure.repairHint).toContain(`${cli} doctor --fix`);
+          await reject(run("validate"));
+          expect(errors.join("\n")).toContain(`then rerun ${cli} config validate`);
         });
         await withConfig(JSON.stringify({ env, logging: { redactPatterns: ["["] } }), async () => {
           await run("validate");

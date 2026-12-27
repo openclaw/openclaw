@@ -602,7 +602,7 @@ export function registerConfigCli(program: Command) {
               formatInvalidConfigRepairHint(snapshot, "to repair, or fix the keys above manually."),
             );
             runtime.error(
-              `Run ${formatConfigRecoveryCommand("openclaw config schema")} to inspect supported settings and values, then rerun ${formatConfigRecoveryCommand("openclaw config validate")}.`,
+              `Run ${formatConfigRecoveryCommand("openclaw config schema", process.env, snapshot.sourceConfig)} to inspect supported settings and values, then rerun ${formatConfigRecoveryCommand("openclaw config validate", process.env, snapshot.sourceConfig)}.`,
             );
           }
           exitCliAfterOutput(runtime, 1);

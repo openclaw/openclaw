@@ -17,7 +17,7 @@ export function formatConfigSourceRepairHint(
     return "Fix the include error shown above.";
   }
   if (!recoveryFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)) {
-    return `Try ${formatConfigRecoveryCommand("openclaw doctor --fix")} to remove the extra text before the config.`;
+    return `Try ${formatConfigRecoveryCommand("openclaw doctor --fix", process.env, snapshot.sourceConfig)} to remove the extra text before the config.`;
   }
   return formatUnparseableConfigNextSteps(snapshot.path, recoveryFailed);
 }
@@ -45,7 +45,7 @@ export function formatInvalidConfigRepairHint(
   }
   return isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
     ? formatPluginPackagingRuntimeOutputRecoveryHint()
-    : `Run \`${formatConfigRecoveryCommand("openclaw doctor --fix")}\` ${doctorMessage}`;
+    : `Run \`${formatConfigRecoveryCommand("openclaw doctor --fix", process.env, snapshot.sourceConfig)}\` ${doctorMessage}`;
 }
 
 export function formatInvalidConfigRecoveryHint(): string {
