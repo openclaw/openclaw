@@ -468,6 +468,52 @@ describe("diagnostic support redaction", () => {
     }
   });
 
+  it("removes channel IDs and keeps build and run identifiers", () => {
+    const hex = "e7a8f3b2c1d4e5f6a7b8c9d0e1f2a3b4";
+    const channelIds = [
+      hex.toUpperCase(),
+      `qqbot:c2c:${hex}`,
+      `ROBOT1.0_${"aB3-_.".repeat(9)}!`,
+      `ou_${hex}`,
+      `oc_${hex}`,
+      `om_${hex}`,
+      "U0ABCDEF123",
+      "C0ABCDEF123",
+      "D024BE91L",
+      "agent:main:slack:channel:c0abcdef123",
+      "agent:main:slack:direct:u0abcdef123",
+      "agent:main:slack:slash:u0abcdef123",
+      "slack:direct:team:t0abcdef123:user:u0abcdef123",
+      "slack:channel:team:t0abcdef123:c0abcdef123",
+      "agent:main:slack:channel:c0abcdef123:thread:1766834000.123456",
+      "1766834000.123456",
+      `npub1${"q".repeat(58)}`,
+    ];
+    const kept = [
+      fakeCommitHash().slice(0, 12),
+      fakeCommitHash(),
+      `sha256:${hex}${hex}`,
+      "sha512-4LCcse/U2MHZ63HAJVE+v71o7yOdIe4cZ70Wpf8D/IyjDKYQLV5GD46B+hSTjJsvV5PztjvHoU580EftxjDZFQ==",
+      "2026.12.21-release-65b513ad4024-2026-12-25T07-14-20.000Z",
+      hex,
+      "49663ec3-27f8-489b-8a4c-b29a82edfcd2",
+      "C9633DB3-8DCE-4A0B-8C79-D2DEAF4A2680",
+      "UNAUTHORIZED",
+      "agent:main:slack:channel:general",
+      "agent:main:discord:channel:design2026-team",
+      "CONFIG_VERSION_2026",
+    ];
+    for (const id of channelIds) {
+      const sanitized = redactTextForSupport(`sender=${id} done`);
+      expect(sanitized).toContain("<redacted-id> done");
+      expect(sanitized).not.toContain(id);
+      expect(sanitized).not.toMatch(/[a-z]0abcdef123|123456/iu);
+    }
+    for (const value of kept) {
+      expect(redactTextForSupport(`value ${value} done`)).toBe(`value ${value} done`);
+    }
+  });
+
   it.each(["@openclaw/codex", "@openclaw/codex@latest", "@openclaw/codex@2026.9.3"])(
     "preserves install guidance for %s beside private diagnostics across support handoffs",
     (packageSpec) => {

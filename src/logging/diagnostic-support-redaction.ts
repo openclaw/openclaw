@@ -1,12 +1,10 @@
 import { constants } from "node:os";
 import path from "node:path";
 import { getSystemErrorMap } from "node:util";
-import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { valid as validVersion } from "semver";
 import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { isSensitiveArgvFlag } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
 import { isSecretRefShape } from "../config/redact-snapshot.secret-ref.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
@@ -14,9 +12,13 @@ import { UPDATE_CANDIDATE_STARTUP_FAILURES } from "../infra/update-preflight-det
 import { tokenizeConcreteConfigPath } from "../shared/dot-path.js";
 import { readPublicSupportCauses } from "./diagnostic-support-causes.js";
 import { createSupportKeyChecker } from "./diagnostic-support-key-check.js";
-import { replaceRedactPattern } from "./redact-pattern-runtime.js";
-import { AWS_SECRET_ACCESS_KEY_MATCHER, VENDOR_TOKEN_REDACT_PATTERNS } from "./redact-patterns.js";
-import { redactSensitiveText, redactText, resolveRedactOptions } from "./redact.js";
+import {
+  redactTextForSupport,
+  sanitizeCommandArguments,
+} from "./diagnostic-support-text-redaction.js";
+import { redactSensitiveText } from "./redact.js";
+
+export { redactTextForSupport };
 
 const SECRET_SUPPORT_FIELD_RE =
   /(?:authorization|cookie|credential|key|password|passwd|secret|token)/iu;
@@ -28,25 +30,6 @@ const PRIVATE_MAP_SUPPORT_FIELD_RE =
   /^(?:accounts|chats|conversations|dms|messages|threads|users)$/iu;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
-const SENSITIVE_COMMAND_ARG_RE =
-  /^--(?:aws[-_]?secret[-_]?access[-_]?key|awsSecretAccessKey|SecretAccessKey|api[-_]?key|hook[-_]?token|password|password-file|passwd|secret|token)$/iu;
-const BASIC_AUTH_RE = /\bBasic\s+[A-Za-z0-9+/]+={0,2}/giu;
-const COOKIE_HEADER_RE = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/giu;
-const AWS_ACCESS_KEY_ID_RE = /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gu;
-// Reuse canonical matcher fast paths; AWS keeps its support-specific full mask below.
-const vendorTokenPatterns = resolveRedactOptions({
-  patterns: VENDOR_TOKEN_REDACT_PATTERNS,
-}).patterns.filter((pattern) => pattern !== AWS_SECRET_ACCESS_KEY_MATCHER);
-const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu;
-const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)([^/@\s:?#]+)(?::([^/@\s?#]+))?@/giu;
-const URL_PARAM_RE = /([?&])([^=&\s]+)=([^&#\s]+)/giu;
-const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu;
-const MATRIX_USER_ID_RE = /@[A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/gu;
-const MATRIX_ROOM_ID_RE = /![A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/gu;
-const MATRIX_EVENT_ID_RE = /\$[A-Za-z0-9_-]{16,}/gu;
-// Public OpenClaw package references must remain usable in repair commands.
-const HANDLE_RE = /(^|[^\w:/])@(?!openclaw\/[a-z0-9])[A-Za-z0-9_]{5,}\b(?!\.)/gu;
-const LONG_DECIMAL_ID_RE = /\b\d{9,}\b/gu;
 const MAX_SUPPORT_STRING_LENGTH = 2000;
 const MAX_SUPPORT_SNAPSHOT_DEPTH = 10;
 const MAX_SUPPORT_ARRAY_ITEMS = 1000;
@@ -339,38 +322,6 @@ export function redactKnownPathPrefixesForSupport(
     next = replaceKnownPathPrefix(next, prefix);
   }
   return next;
-}
-
-export function redactTextForSupport(value: string): string {
-  const redacted = value
-    .replace(BASIC_AUTH_RE, "Basic <redacted>")
-    .replace(COOKIE_HEADER_RE, "$1: <redacted>")
-    .replace(AWS_ACCESS_KEY_ID_RE, "<redacted-aws-key>")
-    .replace(JWT_RE, "<redacted-jwt>");
-  // Whole vendor tokens precede bare keys; field masking must not consume the full support mask.
-  const credentialsRedacted = replaceRedactPattern(
-    redactText(redacted, vendorTokenPatterns, { fullContext: true }),
-    AWS_SECRET_ACCESS_KEY_MATCHER,
-    () => "<redacted-aws-secret-key>",
-  );
-  return (
-    redactSensitiveText(credentialsRedacted, { mode: "tools" })
-      .replace(URL_USERINFO_RE, (_match, scheme: string, _username: string, password?: string) =>
-        password ? `${scheme}<redacted>:<redacted>@` : `${scheme}<redacted>@`,
-      )
-      .replace(URL_PARAM_RE, (match, prefix: string, key: string) =>
-        isSensitiveUrlQueryParamName(key) ? `${prefix}${key}=<redacted>` : match,
-      )
-      .replace(MATRIX_USER_ID_RE, "<redacted-matrix-user>")
-      .replace(MATRIX_ROOM_ID_RE, "<redacted-matrix-room>")
-      // Saved support artifacts can pass through redaction again; preserve our exact path marker.
-      .replace(MATRIX_EVENT_ID_RE, (eventId) =>
-        eventId === "$OPENCLAW_STATE_DIR" ? eventId : "<redacted-matrix-event>",
-      )
-      .replace(EMAIL_RE, "<redacted-email>")
-      .replace(HANDLE_RE, "$1<redacted-handle>")
-      .replace(LONG_DECIMAL_ID_RE, "<redacted-id>")
-  );
 }
 
 export function redactSupportString(
@@ -675,26 +626,6 @@ export function redactPublicSupportDiagnosticLine(
     [...new Set([...codes, ...causes, ...configFields])].join("; ") || "[redacted-diagnostic]",
     200,
   );
-}
-
-function sanitizeCommandArguments(args: unknown[], sanitize: (arg: unknown) => unknown): unknown[] {
-  let redactNext = false;
-  return args.map((arg) => {
-    if (redactNext) {
-      redactNext = false;
-      return typeof arg === "string" ? "<redacted>" : sanitize(arg);
-    }
-    if (typeof arg !== "string") {
-      return sanitize(arg);
-    }
-    const equalsIndex = arg.indexOf("=");
-    const flag = equalsIndex < 0 ? arg : arg.slice(0, equalsIndex);
-    if (isSensitiveArgvFlag(flag) || SENSITIVE_COMMAND_ARG_RE.test(flag)) {
-      redactNext = equalsIndex < 0;
-      return redactNext ? arg : `${flag}=<redacted>`;
-    }
-    return sanitize(arg);
-  });
 }
 
 /** Sanitizes general diagnostic snapshots while keeping bounded object/array structure. */
