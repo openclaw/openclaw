@@ -106,6 +106,15 @@ export function deferSessionControllerClaimBeforeExecution(
   return true;
 }
 
+export function commitQueuedReplyTakeover(claim: SessionControllerMailboxClaim | undefined): void {
+  if (!claim?.pendingReplyTakeovers) {
+    return;
+  }
+  const listeners = claim.pendingReplyTakeovers;
+  claim.pendingReplyTakeovers = undefined;
+  notifyListeners(listeners, undefined);
+}
+
 export function releaseSessionControllerClaim(claim: SessionControllerMailboxClaim): void {
   if (claim.released || claim.releaseRequested) {
     return;
@@ -123,6 +132,11 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
   ].filter((promise): promise is Promise<unknown> => Boolean(promise));
   const finish = () => {
     claim.released = true;
+    if (claim.retryBeforeExecution) {
+      claim.pendingReplyTakeovers = undefined;
+    } else {
+      commitQueuedReplyTakeover(claim);
+    }
     const mailbox = claim.mailbox;
     const wasClearing = mailbox.clearing;
     mailbox.clearing = true;

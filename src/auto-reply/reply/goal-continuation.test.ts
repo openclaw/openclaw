@@ -323,6 +323,87 @@ describe("Goal continuation eligibility", () => {
   });
 });
 
+it.each(["withdrawal", "helper result"] as const)(
+  "drains only the matching store when two parked Goals share a session key (%s)",
+  async (cause) => {
+    const queue = await vi.importActual<typeof import("./queue/enqueue.js")>("./queue/enqueue.js");
+    const park = async (storePath: string, runId: string) => {
+      const f = fixture(storePath);
+      f.params.sourceRunId = runId;
+      const starter = f.reserveInput();
+      f.params.base.controllerInput = starter;
+      const waiting = f.reserveInput();
+      waiting.custody.rpcAccepted = true;
+      expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+        false,
+      );
+      f.operation.complete();
+      retireSessionControllerInput(starter);
+      await starter.settlement.promise;
+      await f.operation.ownerSettlement;
+      return { waiting, ...f.params };
+    };
+    const a = await park("/fixture/store-a/sessions.json", "first");
+    const b = await park("/fixture/store-b/sessions.json", "second");
+    expect(a.waiting.mailbox.owner).not.toBe(b.waiting.mailbox.owner);
+    const wake = "shared-command";
+    if (cause === "helper result") {
+      const deliver = (turn: typeof a, run: () => Promise<void>) =>
+        deliverGoalCommandResult(
+          { sessionKey: turn.sessionKey, runId: wake, input: turn.waiting },
+          run,
+        );
+      const record = (turn: typeof a) =>
+        recordGoalCommandSettlement({
+          sessionKey: turn.sessionKey,
+          storePath: turn.storePath,
+          agentId: "main",
+          runId: wake,
+          result: normal,
+          succeeded: true,
+        });
+      await deliver(a, async () => {
+        await deliver(b, async () => record(b));
+        record(a);
+      });
+      for (const turn of [a, b]) {
+        await resumeParkedGoal(turn.sessionKey, wake, {
+          storePath: turn.storePath,
+          agentId: "main",
+        });
+      }
+    }
+    try {
+      await vi.mocked(enqueueFollowupRun).withImplementation(queue.enqueueFollowupRun, async () => {
+        for (const turn of [a, b]) {
+          expect(holdSessionControllerSourceWithdrawal(turn.waiting).commit("rpc")).toBe(true);
+          await resumeGoalAfterWithdrawal(turn.sessionKey, turn.waiting);
+          await vi.advanceTimersByTimeAsync(0);
+          await waitForGatewayRootWorkIdle({});
+          expect(turn.runFollowup).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              messageId: [
+                "goal",
+                identity.sessionId,
+                identity.goalId,
+                cause === "helper result" ? wake : turn.sourceRunId,
+              ].join(":"),
+              controllerInput: expect.objectContaining({
+                target: expect.objectContaining({ storeScope: turn.storePath }),
+              }),
+            }),
+          );
+          if (turn === a) {
+            expect(b.runFollowup).not.toHaveBeenCalled();
+          }
+        }
+      });
+    } finally {
+      await vi.runOnlyPendingTimersAsync();
+    }
+  },
+);
+
 describe("Goal queue custody", () => {
   it("recognizes a preparing input when its RPC is accepted after deferral", async () => {
     const f = fixture();
@@ -404,32 +485,55 @@ describe("Goal queue custody", () => {
     },
   );
 
-  it("resumes after withdrawing a later input claimed during the first deletion", async () => {
-    const f = fixture();
-    const starter = f.reserveInput();
-    f.params.base.controllerInput = starter;
-    const first = f.reserveInput();
-    first.custody.rpcAccepted = true;
-    expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
-      false,
-    );
-    f.operation.complete();
-    retireSessionControllerInput(starter);
-    await starter.settlement.promise;
-    const later = f.reserveInput();
-    later.custody.rpcAccepted = true;
-    expect(holdSessionControllerSourceWithdrawal(first).commit("rpc")).toBe(true);
-    const claim = await claimSessionControllerTask(later, () => {}, "queued_followup");
-    await resumeGoalAfterWithdrawal(f.params.sessionKey, first);
-    expect(enqueueFollowupRun).not.toHaveBeenCalled();
-    expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
-    releaseSessionControllerClaim(claim);
-    await claim.settlement.promise;
-    expect(later.phase).toBe("waiting");
-    expect(holdSessionControllerSourceWithdrawal(later).commit("rpc")).toBe(true);
-    await resumeGoalAfterWithdrawal(f.params.sessionKey, later);
-    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
-  });
+  it.each(["before", "after"] as const)(
+    "resumes after withdrawing a later input observed %s operation installation",
+    async (when) => {
+      const f = fixture();
+      const starter = f.reserveInput();
+      f.params.base.controllerInput = starter;
+      const first = f.reserveInput();
+      first.custody.rpcAccepted = true;
+      expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+        false,
+      );
+      f.operation.complete();
+      retireSessionControllerInput(starter);
+      await starter.settlement.promise;
+      const later =
+        when === "before"
+          ? f.reserveInput()
+          : submitSessionControllerInput(
+              f.params.queueKey,
+              { ...f.params.base, controllerInput: undefined },
+              f.params.settings,
+              { storePath: f.params.storePath },
+            );
+      later.custody.rpcAccepted = true;
+      expect(holdSessionControllerSourceWithdrawal(first).commit("rpc")).toBe(true);
+      const claim = await claimSessionControllerTask(later, () => {}, "queued_followup");
+      const operation =
+        when === "after"
+          ? createReplyOperation({
+              sessionKey: f.params.sessionKey,
+              sessionId: identity.sessionId,
+              turnKind: "queued_followup",
+              resetTriggered: false,
+              mailboxClaim: claim,
+            })
+          : undefined;
+      await resumeGoalAfterWithdrawal(f.params.sessionKey, first);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      operation?.fail("run_failed", new Error("Preparation unavailable"));
+      operation?.complete();
+      expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+      expect(later.phase).toBe("waiting");
+      expect(holdSessionControllerSourceWithdrawal(later).commit("rpc")).toBe(true);
+      await resumeGoalAfterWithdrawal(f.params.sessionKey, later);
+      expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["foreground", "upkeep"] as const)(
     "handles withdrawal after a failed direct %s turn without an RPC input",
@@ -466,6 +570,53 @@ describe("Goal queue custody", () => {
       expect(enqueueFollowupRun).toHaveBeenCalledTimes(kind === "upkeep" ? 1 : 0);
     },
   );
+
+  it("keeps a foreground takeover visible during the last withdrawal read", async () => {
+    const f = fixture();
+    const starter = f.reserveInput();
+    f.params.base.controllerInput = starter;
+    const waiting = f.reserveInput();
+    waiting.custody.rpcAccepted = true;
+    expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+      false,
+    );
+    f.operation.complete();
+    retireSessionControllerInput(starter);
+    await starter.settlement.promise;
+    await f.operation.ownerSettlement;
+    expect(holdSessionControllerSourceWithdrawal(waiting).commit("rpc")).toBe(true);
+    await waiting.settlement.promise;
+    const failure = new Error("Foreground turn failed");
+    const read = createDeferred();
+    const release = createDeferred();
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockImplementationOnce(async () => {
+      read.resolve();
+      await release.promise;
+      return entry();
+    });
+    const check = resumeGoalAfterWithdrawal(f.params.sessionKey, waiting);
+    await read.promise;
+    try {
+      await expect(
+        withSessionTurn(
+          {
+            sessionKey: f.params.sessionKey,
+            sessionId: identity.sessionId,
+            target: waiting.target,
+          },
+          async (operation) => {
+            expect(operation).toBeDefined();
+            throw failure;
+          },
+        ),
+      ).rejects.toBe(failure);
+    } finally {
+      release.resolve();
+    }
+    await check;
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    expect(waiting.mailbox.owner.mailbox).toBeUndefined();
+  });
 
   it("does not resume a stale goal after a direct agent turn fails", async () => {
     const f = fixture();
@@ -824,6 +975,44 @@ describe("Goal parked behind a command turn", () => {
       recordGoalCommandSettlement({ runId, sessionKey, result, succeeded }),
     );
 
+  it("settles a helper through the configured path for the parked SQLite store", async () => {
+    const physicalStorePath = "/fixture/agents/main/agent/openclaw-agent.sqlite";
+    const storePath = "/fixture/agents/main/sessions/sessions.json";
+    const f = fixture(physicalStorePath);
+    const { sessionKey } = f.params;
+    f.params.result = yielded;
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    f.operation.complete();
+    await f.operation.ownerSettlement;
+    const runId = "helper-result";
+    const input = reserveSessionControllerSource(sessionKey, {
+      policy: f.params.settings,
+      target: captureSessionTarget({
+        storeScope: storePath,
+        physicalStorePath,
+        sessionKey,
+        agentId: "main",
+        incarnation: identity.sessionId,
+      }),
+    });
+    await deliverGoalCommandResult({ sessionKey, runId, input }, async () =>
+      recordGoalCommandSettlement({
+        sessionKey,
+        runId,
+        storePath,
+        agentId: "main",
+        result: normal,
+        succeeded: true,
+      }),
+    );
+    retireSessionControllerInput(input);
+    await input.settlement.promise;
+    await resumeParkedGoal(sessionKey, runId, { storePath: physicalStorePath, agentId: "main" });
+    expect(vi.mocked(enqueueFollowupRun).mock.calls.map(([, run]) => run.messageId)).toEqual([
+      ["goal", identity.sessionId, identity.goalId, runId].join(":"),
+    ]);
+  });
+
   it.each(["before", "after"] as const)(
     "keeps a direct child result in charge when the Goal parks %s direct admission",
     async (timing) => {
@@ -869,30 +1058,64 @@ describe("Goal parked behind a command turn", () => {
     },
   );
 
-  it("watches the live queue when a child result parks again after the starter retires", async () => {
-    const f = parked();
-    const { sessionKey } = f.params;
-    const starter = f.reserveInput();
-    f.params.base.controllerInput = starter;
-    expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
-      false,
-    );
-    f.operation.complete();
-    retireSessionControllerInput(starter);
-    await starter.settlement.promise;
-    await f.operation.ownerSettlement;
-    const queued = f.reserveInput();
-    queued.custody.rpcAccepted = true;
-    expect(queued.mailbox).not.toBe(starter.mailbox);
-    await settleCommand(sessionKey);
-    await resumeParkedGoal(sessionKey, "settle-run");
-    expect(enqueueFollowupRun).not.toHaveBeenCalled();
-    retireSessionControllerInput(queued);
-    await resumeGoalAfterWithdrawal(sessionKey, queued);
-    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
-      ["goal", identity.sessionId, identity.goalId, "settle-run"].join(":"),
-    );
-  });
+  it.each(["waiting", "preparing"] as const)(
+    "watches a %s message when a child result parks again after the starter retires",
+    async (when) => {
+      const f = parked();
+      const { sessionKey } = f.params;
+      const starter = f.reserveInput();
+      f.params.base.controllerInput = starter;
+      expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+        false,
+      );
+      f.operation.complete();
+      retireSessionControllerInput(starter);
+      await starter.settlement.promise;
+      await f.operation.ownerSettlement;
+      const queued =
+        when === "waiting"
+          ? f.reserveInput()
+          : submitSessionControllerInput(
+              f.params.queueKey,
+              { ...f.params.base, controllerInput: undefined },
+              f.params.settings,
+              { storePath: f.params.storePath },
+            );
+      queued.custody.rpcAccepted = true;
+      expect(queued.mailbox).not.toBe(starter.mailbox);
+      const claim =
+        when === "preparing"
+          ? await claimSessionControllerTask(queued, () => {}, "queued_followup")
+          : undefined;
+      const operation = claim
+        ? createReplyOperation({
+            sessionKey,
+            sessionId: identity.sessionId,
+            turnKind: "queued_followup",
+            resetTriggered: false,
+            mailboxClaim: claim,
+          })
+        : undefined;
+      await settleCommand(sessionKey);
+      await resumeParkedGoal(sessionKey, "settle-run");
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      if (claim && operation) {
+        operation.fail("run_failed", new Error("Preparation unavailable"));
+        operation.complete();
+        expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+        expect(queued.putBack).toBe(true);
+        expect(holdSessionControllerSourceWithdrawal(queued).commit("rpc")).toBe(true);
+      } else {
+        retireSessionControllerInput(queued);
+      }
+      await resumeGoalAfterWithdrawal(sessionKey, queued);
+      expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+        ["goal", identity.sessionId, identity.goalId, "settle-run"].join(":"),
+      );
+    },
+  );
   it("continues after the child-result turn with the waiting turn's route and authority", async () => {
     const f = parked();
     const { base } = f.params;
