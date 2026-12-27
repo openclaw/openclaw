@@ -1952,7 +1952,7 @@ export async function runAcpHarnessAttempt(params: {
             {
               cause: new ProviderAuthFailure("provider_unavailable", {
                 providerDetail:
-                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from the Antigravity log on the OpenClaw computer.",
+                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
               }),
             },
           ),
