@@ -1008,6 +1008,24 @@ it("explains why Docker MCP launches have no automatic trace target", async () =
   });
 });
 
+it.each(["probe.cmd", "probe.bat", "probe.js", "npm"])(
+  "explains the Windows trace-sharing exclusion for %s",
+  async (name) => {
+    const cwd = path.dirname(configPath);
+    const command = path.join(cwd, name);
+    await fs.writeFile(name === "npm" ? command + ".cmd" : command, "", { mode: 0o755 });
+    await writeMcpServers({ local: { cwd, command } });
+    const message =
+      "Windows command wrappers and script entrypoints cannot share trace context automatically. Local MCP spans are still available.";
+    await withMockedPlatform("win32", async () => {
+      await expectFailure(message, "show", "local", "--trace-target");
+      expect(await readJsonFailure("show", "local", "--trace-target")).toMatchObject({
+        error: { message },
+      });
+    });
+  },
+);
+
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
     error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },

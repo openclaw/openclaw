@@ -16,18 +16,9 @@ import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { normalizedStdioLaunch, sameMcpStdioLaunch } from "./mcp-stdio.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
-function resolveWindowsTraceExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string) {
-  const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
-  if (candidate.resolution !== "direct") {
-    return undefined;
-  }
-  const program = resolveWindowsChildCommand(command, candidate);
+function resolveWindowsTraceExecutable(program: string, cwd: string) {
   const { root, dir, base } = path.win32.parse(program);
-  if (
-    !dir ||
-    isWindowsBatchCommand(program) ||
-    (root && root !== path.parse(cwd).root && root.length < 3)
-  ) {
+  if (!dir || (root && root !== path.parse(cwd).root && root.length < 3)) {
     return undefined;
   }
   const file = path.isAbsolute(program) ? program : path.resolve(cwd, program);
@@ -51,7 +42,7 @@ export function resolveStdioTraceTarget(
   server: unknown,
   launchEnv?: NodeJS.ProcessEnv,
   started?: { pid?: number },
-): { target: string } | { reason: "ambiguous" | "docker" } | undefined {
+): { target: string } | { reason: "ambiguous" | "docker" | "windows-wrapper" } | undefined {
   const launch = normalizedStdioLaunch(server);
   if (!launch) {
     return undefined;
@@ -75,7 +66,12 @@ export function resolveStdioTraceTarget(
       mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
     let executable: string | undefined;
     if (process.platform === "win32") {
-      executable = resolveWindowsTraceExecutable(command, env, launchCwd);
+      const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
+      const program = resolveWindowsChildCommand(command, candidate);
+      if (candidate.resolution !== "direct" || isWindowsBatchCommand(program)) {
+        return { reason: "windows-wrapper" };
+      }
+      executable = resolveWindowsTraceExecutable(program, launchCwd);
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;
     } else if (env.PATH !== undefined) {

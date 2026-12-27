@@ -60,6 +60,15 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
   (runtime) => runtime.disposeAllSessionMcpRuntimes,
 );
 
+const traceTargetHints = {
+  ambiguous:
+    "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
+  docker:
+    "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.",
+  "windows-wrapper":
+    "Windows command wrappers and script entrypoints cannot share trace context automatically. Local MCP spans are still available.",
+};
+
 const PROBE_ONLINE_ALTERNATIVE =
   "Probing a server needs the Gateway stopped. Save without probing (mcp add --no-probe, or mcp configure without --probe) to use the running Gateway.";
 
@@ -507,12 +516,7 @@ export function registerMcpCli(program: Command) {
             ? { target: new URL(launch.url).origin }
             : resolveStdioTraceTarget(name, server);
         if (resolved && "reason" in resolved) {
-          fail(
-            resolved.reason === "docker"
-              ? "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available."
-              : "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
-            opts.json,
-          );
+          fail(traceTargetHints[resolved.reason], opts.json);
         }
         const target = resolved?.target;
         if (!target) {
