@@ -372,10 +372,15 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     if (!name || !/^(?:.*\/)?(?:a|ba|da|k|z)?sh$/u.test(name)) {
       return false;
     }
+    const bash = /(?:^|\/)bash$/u.test(name);
+    const options = bash ? /^-[cabelufhkmprtvxBCEHPT]*o?$/u : /^-[ceux]*o?$/u;
     let commandString = false;
     for (let i = 0; i < flags.length; i++) {
       const flag = flags[i]!;
-      if (!/^-[ceux]*o?$/u.test(flag) || flag.length < 2) {
+      if (bash && /^(?:--login|--noprofile|--norc|--posix|--verbose)$/u.test(flag)) {
+        continue;
+      }
+      if (!options.test(flag) || flag.length < 2) {
         return false;
       }
       if (flag.endsWith("o") && !/^(?:pipefail|errexit|nounset|xtrace)$/u.test(flags[++i] ?? "")) {

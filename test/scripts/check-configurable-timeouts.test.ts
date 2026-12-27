@@ -713,6 +713,23 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     write(file, source);
     return { prefix: file + ":", blocks };
   });
+  const modes = [
+    [["-lc"], true],
+    [["--login", "-c"], true],
+    [["--noprofile", "--norc", "-lc"], true],
+    [["-lnc"], false],
+    [["--login", "-n", "-c"], false],
+  ] as const;
+  const shellExamples = modes.flatMap(
+    ([flags, blocks]) =>
+      [
+        ["SHELL " + JSON.stringify(["/bin/bash", ...flags]), null],
+        ["RUN <<EXEC", null],
+        ["#!/bin/sh", null],
+        ["curl --max-time=30 example.test", blocks],
+        ["EXEC", null],
+      ] as const,
+  );
   const dockerfile = [
     ['LABEL org.opencontainers.image.description="Example: curl --max-time=30"', false],
     ['RUN echo "Example: curl --max-time=30"', false],
@@ -813,6 +830,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ["#!/usr/bin/env -S bash -e", null],
     ["curl --max-time=30 example.test", true],
     ["EXEC", null],
+    ...shellExamples,
   ] as const;
   write("Dockerfile", dockerfile.map(([line]) => line).join("\n"));
   rows.push(...dockerfile.map(([, blocks], i) => ({ prefix: `Dockerfile:${i + 1} `, blocks })));
