@@ -9,8 +9,8 @@ Build the image that your sandboxes run in, add tools to it, and set its network
 ## Images and setup
 
 The default image is `openclaw-sandbox:trixie-slim`, based on Debian 13. You must build it.
-Until then, sandboxed runs fail with build instructions. OpenClaw does not use another image
-instead.
+Until then, commands and file tools fail with build instructions. A reply that needs no tool can
+still arrive, so test a new setup with a command. OpenClaw does not use another image instead.
 
 If you upgrade from the older Bookworm images, build the trixie images before you start new
 sandboxes. Custom image settings do not change. To switch a custom image, update the setting

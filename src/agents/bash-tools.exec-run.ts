@@ -91,7 +91,11 @@ import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
 import { ToolInputError } from "./tools/common.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
-import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
+import {
+  describeMissingSshAccess,
+  listDeniedSshNodes,
+  resolveAgentSshNodes,
+} from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -542,8 +546,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               workdir,
               executionContext,
               sshNodes,
+              missingSshAccess: defaults?.participationRoot
+                ? undefined
+                : describeMissingSshAccess(defaults?.config, agentId),
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
+              deniedSshNodes: listDeniedSshNodes(defaults?.config?.gateway?.nodes?.ssh, sshNodes),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
               processContinuationAvailable: false,
               notifyOnExit,
@@ -843,7 +851,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           sandbox ? containerWorkdir : run.session.cwd,
           !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
-        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
+        const hasSavedSshMachines =
+          !defaults?.participationRoot &&
+          Object.keys(defaults?.config?.gateway?.nodes?.ssh ?? {}).length > 0;
+        if (host === "gateway" && hasSavedSshMachines) {
           toolResult.details.host = host;
           const output = toolResult.content[0];
           if (output?.type === "text") {

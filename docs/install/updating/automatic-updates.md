@@ -68,7 +68,7 @@ can differ.
 
 ### Update a node by hand
 
-Run these on the node machine, with the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR` as the node.
+Run these on the node machine, with the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the node.
 
 **Service, with `openclaw` installed.** Run the last command even if the update fails, because the node stays offline until you do:
 
