@@ -59,7 +59,10 @@ export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
 export function createResponsesOutputTracker(
   message: Pick<AssistantMessage, "content" | "diagnostics">,
-  options?: Pick<ResponsesStreamOptions, "canRetryIdentityConflict" | "onProviderToolResult">,
+  options?: Pick<
+    ResponsesStreamOptions,
+    "canRetryIdentityConflict" | "onProviderToolResult" | "projectSnapshotText"
+  >,
 ) {
   let observedSearches: Set<string> | undefined;
   const observeCompletedSearch = (id: string): void => {
@@ -75,6 +78,7 @@ export function createResponsesOutputTracker(
   let visibleTextEmitted = false;
   let observedOutput = false;
   let snapshotAt: number | undefined;
+  let hiddenParts: WeakMap<object, Map<number, string>> | undefined;
   let terminalAllowsRetry = false;
   const identity = (item: ResponsesOutputIdentityItem): string | undefined => {
     if ((item.type === "reasoning" || item.type === "message") && item.id) {
@@ -127,10 +131,33 @@ export function createResponsesOutputTracker(
     return output;
   };
   return {
+    observeTextSnapshot(item: object, index: number, text: string) {
+      if (snapshotAt !== undefined || typeof text !== "string" || !text) {
+        return;
+      }
+      if (options?.projectSnapshotText) {
+        const parts = hiddenParts?.get(item);
+        parts?.set(index, text);
+        const prefix = parts
+          ? [...parts]
+              .toSorted(([a], [b]) => a - b)
+              .map(([, value]) => value)
+              .join("")
+          : text;
+        if (options.projectSnapshotText(prefix) === "") {
+          if (!parts) {
+            (hiddenParts ??= new WeakMap()).set(item, new Map([[index, text]]));
+          }
+          return;
+        }
+      }
+      this.observeSnapshot();
+    },
     observeSnapshot() {
       if (snapshotAt !== undefined) {
         return;
       }
+      hiddenParts = undefined;
       snapshotAt = Date.now();
       appendAssistantMessageDiagnostic(message, {
         type: observedOutput ? "provider_output_snapshot" : "provider_response_buffered",

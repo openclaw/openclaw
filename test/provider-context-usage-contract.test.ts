@@ -183,24 +183,34 @@ function completionsResponse(withUsage: boolean) {
   });
 }
 
-function responsesResponse(withUsage: boolean, seed = "") {
+function responsesResponse(withUsage: boolean, seed = "", parts = 1) {
   const completed = completedResponse("resp_contract");
+  const content = Array.from({ length: parts }, (_, index) => ({
+    type: "output_text",
+    text: seed + (index === parts - 1 ? "hello" : ""),
+    annotations: [],
+  }));
   const output = {
     type: "message",
     id: "msg_contract",
     role: "assistant",
     status: "completed",
-    content: [{ type: "output_text", text: seed + "hello", annotations: [] }],
+    content,
   };
   return sseResponse(
     { type: "response.output_item.added", output_index: 0, item: { ...output, content: [] } },
-    {
+    ...content.map((part, content_index) => ({
       type: "response.content_part.added",
       output_index: 0,
-      content_index: 0,
-      part: { type: "output_text", text: seed, annotations: [] },
+      content_index,
+      part: { ...part, text: seed },
+    })),
+    {
+      type: "response.output_text.delta",
+      output_index: 0,
+      content_index: parts - 1,
+      delta: "hello",
     },
-    { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "hello" },
     { type: "response.output_item.done", output_index: 0, item: output },
     {
       ...completed,
@@ -222,8 +232,13 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
     if (!provider) {
       throw new Error("Unregistered response client");
     }
-    const transform = (from: string | RegExp, to: string, recreate?: "chain" | "outer") => {
-      respond(responsesResponse(true, "First."));
+    const transform = (
+      from: string | RegExp,
+      to: string,
+      recreate?: "chain" | "outer",
+      parts = 1,
+    ) => {
+      respond(responsesResponse(true, "First.", parts));
       const invoke = wrapStreamFnTextTransforms({
         streamFn: (_model, _context, request) =>
           provider.streamSimple(target, context, {
@@ -239,15 +254,16 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
           : invoke;
       return wrapped(target, context);
     };
-    for (const { from, to, prefix, recreate } of [
+    for (const { from, to, prefix, recreate, parts } of [
       { from: "First.", to: "", prefix: "" },
+      { from: "First.", to: "", prefix: "First.", parts: 2 },
       { from: "First.", to: "Kept.", prefix: "Kept." },
       { from: /^First[.]$/, to: "", prefix: "First." },
       { from: /First[.](?!hello)/, to: "", prefix: "First." },
       { from: "First.", to: "", prefix: "Kept.", recreate: "chain" as const },
       { from: "First.", to: "", prefix: "Kept.", recreate: "outer" as const },
     ]) {
-      const stream = await transform(from, to, recreate);
+      const stream = await transform(from, to, recreate, parts);
       const deltas = [];
       for await (const event of stream) {
         if (event.type === "text_delta") {

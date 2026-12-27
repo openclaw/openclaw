@@ -79,17 +79,12 @@ function isMessagePart(
   );
 }
 
-type SnapshotTextProjection = ResponsesStreamOptions["projectSnapshotText"];
-
-function hasVisibleSnapshot(text: unknown, project: SnapshotTextProjection): boolean {
-  return typeof text === "string" && text.length > 0 && project?.(text) !== "";
-}
-
-function hasSeededText(part: unknown, project: SnapshotTextProjection): boolean {
+function snapshotText(part: unknown): string {
   if (!isMessagePart(part)) {
-    return false;
+    return "";
   }
-  return hasVisibleSnapshot(part.type === "refusal" ? part.refusal : part.text, project);
+  const text = part.type === "refusal" ? part.refusal : part.text;
+  return typeof text === "string" ? text : "";
 }
 
 function hasSeededReasoning(part: unknown): boolean {
@@ -100,29 +95,19 @@ function hasSeededParts(parts: unknown, hasOutput: (part: unknown) => boolean): 
   return Array.isArray(parts) && parts.some(hasOutput);
 }
 
-function snapshotSlot(
-  event: OpenAIResponsesStreamEvent,
-  project: SnapshotTextProjection,
-): "thinking" | "text" | undefined {
+function reasoningSnapshot(event: OpenAIResponsesStreamEvent): boolean {
   switch (event.type) {
     case "response.content_part.added":
     case "response.content_part.done":
-      if (event.part?.type === "reasoning_text") {
-        return hasSeededReasoning(event.part) ? "thinking" : undefined;
-      }
-      return hasSeededText(event.part, project) ? "text" : undefined;
+      return event.part?.type === "reasoning_text" && hasSeededReasoning(event.part);
     case "response.reasoning_summary_part.added":
     case "response.reasoning_summary_part.done":
-      return hasSeededReasoning(event.part) ? "thinking" : undefined;
+      return hasSeededReasoning(event.part);
     case "response.reasoning_summary_text.done":
     case "response.reasoning_text.done":
-      return hasSeededReasoning(event) ? "thinking" : undefined;
-    case "response.output_text.done":
-      return hasVisibleSnapshot(event.text, project) ? "text" : undefined;
-    case "response.refusal.done":
-      return hasVisibleSnapshot(event.refusal, project) ? "text" : undefined;
+      return hasSeededReasoning(event);
     default:
-      return undefined;
+      return false;
   }
 }
 
@@ -388,24 +373,38 @@ export async function processResponsesStream<TApi extends Api>(
       if (rejectedToolCall && !isResponsesTerminalEventType(event.type) && event.type !== "error") {
         continue;
       }
-      const snapshot = snapshotSlot(event, options?.projectSnapshotText);
-      if (snapshot && outputSlots.resolve(event, snapshot)) {
+      if (reasoningSnapshot(event) && outputSlots.resolve(event, "thinking")) {
         outputs.observeSnapshot();
+      } else if (
+        event.type === "response.content_part.done" ||
+        event.type === "response.output_text.done" ||
+        event.type === "response.refusal.done"
+      ) {
+        const slot = outputSlots.resolve(event, "text");
+        if (slot) {
+          const text =
+            event.type === "response.content_part.done"
+              ? snapshotText(event.part)
+              : event.type === "response.refusal.done"
+                ? event.refusal
+                : event.text;
+          outputs.observeTextSnapshot(
+            slot.item,
+            event.content_index ?? Math.max(0, (slot.item.content?.length ?? 0) - 1),
+            text,
+          );
+        }
       }
       if (event.type === "response.created") {
         output.responseId = event.response.id;
       } else if (event.type === "response.output_item.added") {
         materializeDeferredTextSlots();
         const item = event.item;
-        if (
-          (item.type === "message" &&
-            Array.isArray(item.content) &&
-            (options?.projectSnapshotText && item.content.length > 1
-              ? hasVisibleSnapshot(
-                  renderResponsesMessageText(item.content).prose,
-                  options.projectSnapshotText,
-                )
-              : item.content.some((part) => hasSeededText(part, options?.projectSnapshotText)))) ||
+        if (item.type === "message" && Array.isArray(item.content)) {
+          for (const [index, part] of item.content.entries()) {
+            outputs.observeTextSnapshot(item, index, snapshotText(part));
+          }
+        } else if (
           (item.type === "reasoning" &&
             (hasSeededParts(item.summary, hasSeededReasoning) ||
               hasSeededParts(item.content, hasSeededReasoning))) ||
@@ -483,6 +482,11 @@ export async function processResponsesStream<TApi extends Api>(
         }
         slot.item.content = slot.item.content || [];
         if (isMessagePart(event.part)) {
+          outputs.observeTextSnapshot(
+            slot.item,
+            event.content_index ?? slot.item.content.length,
+            snapshotText(event.part),
+          );
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {
