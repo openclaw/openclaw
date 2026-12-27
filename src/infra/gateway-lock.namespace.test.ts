@@ -973,6 +973,7 @@ describe("gateway lock namespaces", () => {
       { platform: "darwin", identity: "11111111-1111-4111-8111-111111111111" },
       "confirm",
     ],
+    ["linux", "an old Linux record", undefined, "confirm"],
     ["win32", "a Windows Gateway", { platform: "win32" }, "session"],
     [
       "darwin",
@@ -987,12 +988,16 @@ describe("gateway lock namespaces", () => {
   ] as const)(
     "on %s, gives usable advice about %s it cannot verify",
     (platform, _owner, namespace, advice) => {
+      vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader").mockReturnValue(() => ({
+        platform: "darwin",
+        identity: "22222222-2222-4222-8222-222222222222",
+      }));
       const { message } = withMockedPlatform(
         platform,
         () =>
           new GatewayLockNamespaceError({
             pid: 4242,
-            processNamespace: { host: "synthetic-host", ...namespace },
+            processNamespace: namespace && { host: "synthetic-host", ...namespace },
           }),
       );
       expect(message.includes("inside the Gateway container")).toBe(advice === "container");
@@ -1002,8 +1007,15 @@ describe("gateway lock namespaces", () => {
       expect(message.includes("Confirm that no Gateway, Doctor or other OpenClaw command")).toBe(
         advice === "confirm",
       );
-      expect(message.includes("with the same state and profile")).toBe(advice === "confirm");
-      expect(message.includes("recover-lock")).toBe(advice === "confirm");
+      expect(message.includes("on any host or in any container")).toBe(advice === "confirm");
+      const steps = [
+        "If the holder has stopped but the lock remains",
+        "recover-lock --json",
+        "Only after verifying that every listed holder has stopped, on its recorded host",
+        "recover-lock --confirm",
+      ].map((step) => message.indexOf(step));
+      expect(steps.every((step) => step >= 0)).toBe(advice !== "container");
+      expect(steps).toEqual(steps.toSorted((a, b) => a - b));
     },
   );
 });
