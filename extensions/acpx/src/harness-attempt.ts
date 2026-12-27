@@ -158,8 +158,6 @@ const dropUnfinishedTag = (text: string) =>
     AGY_TAG_NAMES.some((known) => known.startsWith(name.toLowerCase())) ? "" : tag,
   );
 const QUOTED_AGY_CODE = /\b[A-Z][A-Z_]* \(code \d{3}\): ?\S/;
-const LAST_AGY_CODE = /\b[A-Z][A-Z_]+(?: \([^)]*(?:\).*)?)?$/;
-const SILENT_TAIL = /\s*(?:N|NO|NO_|NO_R|NO_RE|NO_REP|NO_REPL|NO_REPLY(?:[ \t]*\{[^\n]*)?)?\s*$/i;
 const untaggedAgyText = (text: string) =>
   stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
 // The second line may still be streaming, so any prefix of it counts.
@@ -205,60 +203,42 @@ const mayBecomeAgyError = (body: string) => {
     ? ", HTTP 000): ".startsWith(shape) || shape.startsWith(", HTTP 000): ")
     : rest !== body && " (code 000): ".startsWith(shape);
 };
-// A usage update can arrive inside an error. Tells whether `next` is the rest of the error that
-// ends `segment`, rather than a new reply or a silent wake-up.
-const continuesAgyError = (segment: string, next: string) => {
-  const before = matchAgyNotice(segment)?.[1];
-  const body = matchAgyNotice(segment + next)?.[1];
-  if (
-    before === undefined ||
-    body === undefined ||
-    AGY_GENERATION_EXHAUSTED.test(before) ||
-    /^\s*\n\s*\n/.test(next)
-  ) {
-    return false;
+// Only a wrapped error shows where its message ends: at its first copy, or at an error it quotes.
+const agyErrorProgress = (body: string) => {
+  const backend = AGY_BACKEND_ERROR.exec(body);
+  if (!backend) {
+    return AGY_GENERATION_EXHAUSTED.test(body) ? "done" : mayBecomeAgyError(body) ? "open" : "no";
   }
-  const backend = AGY_BACKEND_ERROR.exec(before);
-  if (backend) {
-    // Only a wrapped error's first copy shows where it ends, so a bare error never continues.
-    const [, , fullMessage, , , message = ""] = backend;
-    const joined = AGY_BACKEND_ERROR.exec(body)?.[5];
-    if (!fullMessage || !joined || message === fullMessage || /^\s*\n/.test(next)) {
-      return false;
-    }
-    if (fullMessage.startsWith(message)) {
-      return fullMessage.startsWith(joined) || joined.startsWith(fullMessage);
-    }
-    // Copies differ only when the second one quotes another error, which ends with its message.
-    return (
-      !QUOTED_AGY_CODE.test(message) && mayBecomeAgyError(LAST_AGY_CODE.exec(joined)?.[0] ?? "-")
-    );
-  }
-  if (AGY_EXHAUSTED_START.startsWith(body)) {
-    return true;
-  }
-  // Antigravity writes codes in capitals like the silent token, so half a code outranks its start.
-  const chunk = next.trim();
-  const splitsCode = before.startsWith(AGY_EXECUTOR_PREFIX) && /[A-Z_]$/.test(segment);
-  const silent =
-    untaggedAgyText(next) !== next ||
-    isSilentReplyText(plainSilentLine(next)) ||
-    (chunk && !splitsCode && chunk === chunk.toUpperCase() && mayBecomeAcpSilentText(next));
-  return !silent && !body.includes("⚠") && mayBecomeAgyError(body);
+  const [, , fullMessage, , , message = ""] = backend;
+  return !fullMessage || message.startsWith(fullMessage) || QUOTED_AGY_CODE.test(message)
+    ? "done"
+    : "open";
+};
+const isTruncatedAgyError = (body: string) => {
+  const [, , fullMessage, , , message = ""] = AGY_BACKEND_ERROR.exec(body) ?? [];
+  return fullMessage?.startsWith(message) === true;
 };
 // A silent wake-up can share the error's message, so drop it to leave the error last.
 const dropSilenceAfterAgyError = (text: string, streaming = false) => {
+  const isSilence = (suffix: string) => {
+    const untagged = untaggedAgyText(suffix);
+    return (
+      isSilentReplyText(plainSilentLine(untagged)) ||
+      (!untagged.trim() && suffix.includes("</")) ||
+      (streaming && mayBecomeAcpSilentText(dropUnfinishedTag(untagged)))
+    );
+  };
   // Reasoning in the wake-up can hold its own "⚠" line, so try every one.
   for (const { index } of [...text.matchAll(/^⚠/gm)].toReversed()) {
-    const untagged = untaggedAgyText(text.slice(index));
-    const tail = streaming ? dropUnfinishedTag(untagged) : untagged;
-    const silence = SILENT_TAIL.exec(tail)?.[0] ?? "";
-    const settled = text.slice(0, index) + tail.slice(0, tail.length - silence.length);
-    if (
-      (streaming || !silence.trim() || isSilentReplyText(plainSilentLine(silence))) &&
-      isAgyError(matchAgyNotice(settled)?.[1] ?? "")
-    ) {
-      return settled;
+    for (const cut of text.slice(index).matchAll(/\s*[\n<]/g)) {
+      const settled = text.slice(0, index + cut.index);
+      // No error has a third line.
+      if (settled.slice(index).split("\n").length > 2) {
+        break;
+      }
+      if (isAgyError(matchAgyNotice(settled)?.[1] ?? "") && isSilence(text.slice(settled.length))) {
+        return settled;
+      }
     }
   }
   return text;
@@ -758,7 +738,38 @@ export async function runAcpHarnessAttempt(params: {
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentSegment(visible) ? "" : visible;
   };
+  // A usage update can arrive inside an error or before a new reply. Text after it stays in the
+  // segment, with the place recorded here, until it completes the error or rules it out.
+  let openJoins: number[] = [];
+  const splitJoins = () => {
+    const source = segmentText;
+    const starts = [0, ...openJoins];
+    openJoins = [];
+    for (const [i, start] of starts.entries()) {
+      if (i) {
+        finishSegment();
+      }
+      segmentText = source.slice(start, starts[i + 1]);
+    }
+  };
+  const settleJoins = () => {
+    if (openJoins.length && !isTruncatedAgyError(matchAgyNotice(segmentText)?.[1] ?? "")) {
+      splitJoins();
+    }
+    openJoins = [];
+  };
+  const joinsAgyError = (next: string) => {
+    const before = matchAgyNotice(segmentText)?.[1];
+    const body = matchAgyNotice(segmentText + next)?.[1];
+    return (
+      before !== undefined &&
+      body?.startsWith(before) === true &&
+      agyErrorProgress(before) === "open" &&
+      agyErrorProgress(body) !== "no"
+    );
+  };
   const finishSegment = () => {
+    settleJoins();
     if (isSilentSegment(segmentText)) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
@@ -1990,9 +2001,11 @@ export async function runAcpHarnessAttempt(params: {
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
                 : fallbackBoundary &&
-                  !(antigravity && onlyUsageBoundary && continuesAgyError(segmentText, event.text)))
+                  !(antigravity && onlyUsageBoundary && joinsAgyError(event.text)))
             ) {
               finishSegment();
+            } else if (segmentText && fallbackBoundary && !sameIdentifiedSegment) {
+              openJoins.push(segmentText.length);
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
@@ -2010,6 +2023,15 @@ export async function runAcpHarnessAttempt(params: {
             onlyUsageBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
+            if (openJoins.length) {
+              const progress = agyErrorProgress(matchAgyNotice(segmentText)?.[1] ?? "-");
+              if (progress === "no") {
+                splitJoins();
+                segmentMessageId = event.messageId;
+              } else if (progress === "done") {
+                openJoins = [];
+              }
+            }
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(
                 antigravity ? dropUnfinishedTag(untaggedAgyText(segmentText)) : segmentText,
@@ -2022,6 +2044,7 @@ export async function runAcpHarnessAttempt(params: {
         } else {
           fallbackBoundary = true;
           onlyUsageBoundary = false;
+          settleJoins();
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
