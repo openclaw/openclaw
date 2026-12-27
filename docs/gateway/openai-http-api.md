@@ -258,6 +258,24 @@ curl -sS http://127.0.0.1:18789/v1/models \
 
 The response should list `openclaw/default`.
 
+### Optional: keep one chat and skip background tasks
+
+The setup above works as-is, but Open WebUI starts a new OpenClaw session for every request, and it also asks the model to generate a chat title, tags, and follow-up suggestions. Each of those is a separate agent run, so a single question can leave several OpenClaw chats in the Control UI.
+
+To keep one Open WebUI chat in one OpenClaw session and stop those extra runs, change two things in Open WebUI's admin settings:
+
+1. In **Connections**, edit the OpenClaw connection, open **Advanced**, and add this header:
+
+   ```json
+   { "x-openclaw-session-key": "{{CHAT_ID}}" }
+   ```
+
+   Open WebUI fills `{{CHAT_ID}}` with the current chat, so every message in that chat reuses one session. The header is sent only to the OpenClaw connection, so you do not need Open WebUI's global settings that forward user details to every provider.
+
+2. In **System Model**, turn off **Title Generation**, **Follow Up Generation**, and **Tags Generation**.
+
+Do both steps together. With the header alone, the title and tag requests still run and get recorded inside your own OpenClaw session. The three switches apply to all of Open WebUI, so it stops generating titles, tags, and follow-up suggestions for its other models too.
+
 ## Examples
 
 Continue one conversation across calls:
