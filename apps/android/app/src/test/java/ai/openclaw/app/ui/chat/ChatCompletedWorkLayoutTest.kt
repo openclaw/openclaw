@@ -830,6 +830,39 @@ class ChatCompletedWorkLayoutTest {
       group.performClick()
       group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     }
+    showToolResults(listOf(toolResult("empty-orphan-plan", "update_plan", " \n\t", isError = false)))
+    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    val resultOnlyCases =
+      listOf(
+        Triple("update_plan", "Update Plan", "Plan updated"),
+        Triple("mcp__openclaw__progress_card", "Mcp Openclaw Progress Card", "Progress card cleared"),
+      )
+    for ((index, case) in resultOnlyCases.withIndex()) {
+      val (name, displayName, output) = case
+      showToolResults(listOf(toolResult("result-only-alias-$index", name, output, isError = false)))
+      composeRule.runOnIdle {
+        val message = model.chatMessages.value.single()
+        assertEquals("toolresult", message.role)
+        assertEquals(null, message.activity)
+        val tool = checkNotNull(message.content.single().toolActivity)
+        assertEquals(null, tool.arguments)
+        assertEquals(output, tool.result)
+        assertTrue(model.chatToolActivities.value.isEmpty())
+      }
+      capture("result-only-alias-$index-collapsed")
+      assertions.checkSucceeds {
+        val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+        group.assertIsDisplayed().assert(hasText(displayName, substring = true).not())
+        group.performClick()
+        val row = composeRule.onNode(hasClickAction() and hasText(displayName))
+        row.assertIsDisplayed()
+        row.performClick()
+        capture("result-only-alias-$index-output")
+        composeRule.onNodeWithText(output).assertIsDisplayed()
+        row.performClick()
+        group.performClick()
+      }
+    }
   }
 
   @Test
