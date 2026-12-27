@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { VERSION } from "../version.js";
+import { usesImplicitMemoryEmbeddings } from "./implicit-memory-embedding-era.js";
 import { stampConfigWriteMetadata } from "./io.meta.js";
 import { computeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
@@ -97,7 +98,7 @@ describe("config write metadata stamping", () => {
     ["an OpenAI index", "openai", "text-embedding-3-small", undefined],
     ["a keyword-only index", "none", "fts-only", true],
   ] as const)(
-    "decides the marker for an unstamped config with %s",
+    "treats an unstamped config with %s the same before and after its first save",
     (_name, provider, model, expected) => {
       const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
       try {
@@ -110,6 +111,7 @@ describe("config write metadata stamping", () => {
         );
         db.close();
         const env = { OPENCLAW_STATE_DIR: stateDir };
+        expect(usesImplicitMemoryEmbeddings({}, env)).toBe(expected === undefined);
         for (const previous of [{}, null]) {
           expect(
             stampConfigWriteMetadata({}, undefined, previous, env).meta?.migrations
