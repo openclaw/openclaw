@@ -369,7 +369,7 @@ struct ChatViewModelOptimisticSendTests {
         let first = try #require(vm.send())
         await gate.waitUntilStarted()
         let firstRun = try #require(await transport.state.sentIdempotencyKeys.first)
-        vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+        let firstReplyHistory = vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
             runId: firstRun, sessionKey: vm.sessionKey, state: "final",
             message: AnyCodable([
                 "role": "assistant",
@@ -403,6 +403,19 @@ struct ChatViewModelOptimisticSendTests {
         await first.value
         #expect(vm.streamingAssistantText == "Second reply")
         #expect(vm.pendingToolCalls.map(\.toolCallId) == ["read-1"])
+
+        if !nextReplyFinished {
+            let lastHistory = OutboxTestGate()
+            await nextHistory.waitUntilStarted()
+            await transport.state.update { $0.historyGate = lastHistory }
+            vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+                runId: secondRun, sessionKey: vm.sessionKey, state: "final", message: nil, errorMessage: nil)))
+            await nextHistory.release()
+            await firstReplyHistory?.value
+            #expect(vm.streamingAssistantText == "Second reply")
+            #expect(vm.pendingToolCalls.map(\.toolCallId) == ["read-1"])
+            await lastHistory.release()
+        }
         await nextHistory.release()
         await second.value
     }

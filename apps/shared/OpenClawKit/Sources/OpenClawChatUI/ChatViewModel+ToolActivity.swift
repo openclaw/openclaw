@@ -17,27 +17,32 @@ extension OpenClawChatViewModel {
 
     /// One run ended. Another run's text and tools stay until it settles too.
     func clearStreamingActivity(ofEndedRun runID: String) {
-        func hasEnded(_ owner: String?) -> Bool {
-            owner == nil || owner == runID
-        }
-        if hasEnded(self.cliAssistantStream?.runID) { self.cliAssistantStream = nil }
-        if hasEnded(self.runStartup?.runID) { self.runStartup = nil }
-        self.turnToolCallsById = self.turnToolCallsById.filter { !hasEnded($0.value.runID) }
-        if hasEnded(self.streamingAssistantRunID) { self.updateStreamingAssistantText(nil) }
+        self.clearLiveText(ofEndedRun: runID)
+        self.turnToolCallsById = self.turnToolCallsById.filter { !Self.belongs($0.value.runID, toEndedRun: runID) }
+    }
+
+    private func clearLiveText(ofEndedRun runID: String) {
+        if Self.belongs(self.cliAssistantStream?.runID, toEndedRun: runID) { self.cliAssistantStream = nil }
+        if Self.belongs(self.runStartup?.runID, toEndedRun: runID) { self.runStartup = nil }
+        if Self.belongs(self.streamingAssistantRunID, toEndedRun: runID) { self.updateStreamingAssistantText(nil) }
+    }
+
+    /// Activity without a run ID goes with whichever run ends.
+    private static func belongs(_ owner: String?, toEndedRun runID: String) -> Bool {
+        owner == nil || owner == runID
     }
 
     #if os(iOS)
-    func settleToolActivitiesAfterStop() {
-        self.cliAssistantStream = nil
-        self.runStartup = nil
-        self.stoppedToolRunIDs.formUnion(self.turnToolCallsById.values.compactMap(\.runID))
+    func settleToolActivities(ofStoppedRun runID: String) {
+        self.stoppedToolRunIDs.insert(runID)
         self.turnToolCallsById = self.turnToolCallsById.mapValues { call in
+            guard Self.belongs(call.runID, toEndedRun: runID) else { return call }
             var settled = call
             settled.isComplete = true
             return settled
         }
         self.retireRecordedStoppedTools()
-        self.updateStreamingAssistantText(nil)
+        self.clearLiveText(ofEndedRun: runID)
     }
 
     /// A stopped run's settled step leaves once history records its own run's call.
