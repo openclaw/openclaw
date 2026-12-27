@@ -130,7 +130,7 @@ export async function recoverTranscriptMessage(
   current: () => boolean,
 ) {
   if (!props.loadFullAssistantMessage || !current()) {
-    return;
+    return undefined;
   }
   const candidates = props.messages.filter(
     (row) => resolveSourceMessageId(row) === messageId && cappedId(row),
@@ -151,7 +151,7 @@ export async function recoverTranscriptMessage(
   const parts = anchored && Array.isArray(body) ? body : undefined;
   const message = asOptionalRecord(parts ? parts.at(-1) : body);
   if (!message || !current() || (role === "user" && message.role !== "user")) {
-    return;
+    return undefined;
   }
   if (persisted && role === message.role && (role === "assistant" || role === "user")) {
     props.displayFacts?.forRow(messageId)?.write({
