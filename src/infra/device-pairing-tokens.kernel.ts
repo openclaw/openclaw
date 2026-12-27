@@ -4,7 +4,9 @@ import {
   resolveMissingRequestedScope,
   roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
-import { shouldRecordDeviceTokenUse } from "./device-pairing-access.js";
+import { sha256Base64Url } from "./crypto-digest.js";
+import { rememberBoundedKey } from "./dedupe.js";
+import { deviceTokenActivityDue } from "./device-pairing-access.js";
 import type {
   PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
@@ -32,6 +34,10 @@ import {
 } from "./device-pairing-token-policy.js";
 import { createDeviceAuthToken } from "./device-pairing-token-utils.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
+import type { EngineConnection } from "./sql-connection.js";
+import { stageSqliteTransactionState } from "./sqlite-post-commit.js";
+
+const confirmedRotationUses = new WeakMap<EngineConnection, Set<string>>();
 
 export function verifyDeviceTokenInWorker(params: {
   deviceId: string;
@@ -41,22 +47,42 @@ export function verifyDeviceTokenInWorker(params: {
   requiredSharedGatewaySessionGeneration?: string;
   nowMs: number;
 }): DeviceTokenVerification {
-  return updatePairedDeviceInTransaction<DeviceTokenVerification>(params.deviceId, (device) => {
+  return updatePairedDeviceInTransaction<DeviceTokenVerification>(params.deviceId, (device, db) => {
     const value = verifyPairedDeviceToken(device, params);
     if (!value.ok || !device) {
       return { value };
     }
     const role = params.role.trim();
+    const entry = device.tokens![role]!;
     const nowMs = Date.now();
-    if (!shouldRecordDeviceTokenUse(device.tokens![role]!, params.nowMs, nowMs)) {
+    const due = deviceTokenActivityDue(entry, params.nowMs, nowMs);
+    const useKey = (atMs: number) =>
+      sha256Base64Url(
+        JSON.stringify([device.deviceId, role, entry.token, entry.rotatedAtMs, atMs]),
+      );
+    const touch =
+      due === "due" ||
+      (due === "rotation" && !confirmedRotationUses.get(db)?.has(useKey(entry.lastUsedAtMs!)));
+    const lastSeen = device.lastSeenAtMs ?? 0;
+    const updateSeen = lastSeen > nowMs || (touch && lastSeen <= params.nowMs);
+    if (!touch && !updateSeen) {
       return { value };
     }
-    const lastSeen = device.lastSeenAtMs ?? 0;
+    if (touch && entry.rotatedAtMs !== undefined && params.nowMs <= entry.rotatedAtMs) {
+      const key = useKey(params.nowMs);
+      stageSqliteTransactionState(db, {
+        commit: () => {
+          const keys = confirmedRotationUses.get(db) ?? new Set<string>();
+          rememberBoundedKey(keys, key, 1024);
+          confirmedRotationUses.set(db, keys);
+        },
+      });
+    }
     return {
       value,
       patch: {
-        tokenUse: { role, atMs: params.nowMs },
-        ...((lastSeen <= params.nowMs || lastSeen > nowMs) && {
+        ...(touch && { tokenUse: { role, atMs: params.nowMs } }),
+        ...(updateSeen && {
           lastSeenAtMs: params.nowMs,
           lastSeenReason: "device-token-auth",
         }),

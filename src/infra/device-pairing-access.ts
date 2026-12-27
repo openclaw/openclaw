@@ -5,19 +5,18 @@ export type DevicePairingAccessIdentity = Pick<PairedDevice, "publicKey" | "appr
 
 const ACTIVITY_INTERVAL_MS = 60_000;
 
-export function shouldRecordDeviceTokenUse(
-  entry: DeviceAuthToken,
-  usedAtMs: number,
-  nowMs = usedAtMs,
-): boolean {
+export function deviceTokenActivityDue(entry: DeviceAuthToken, usedAtMs: number, nowMs = usedAtMs) {
   const last = entry.lastUsedAtMs;
-  const rotated = entry.rotatedAtMs ?? 0;
-  return (
+  if (
     last === undefined ||
     last > Math.max(usedAtMs, nowMs) ||
-    (last < rotated && rotated <= usedAtMs) ||
     usedAtMs - last >= ACTIVITY_INTERVAL_MS
-  );
+  ) {
+    return "due";
+  }
+  return entry.rotatedAtMs !== undefined && last <= entry.rotatedAtMs && last < usedAtMs
+    ? "rotation"
+    : undefined;
 }
 
 export function pairedDeviceMetadataChanged(
