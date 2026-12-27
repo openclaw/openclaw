@@ -64,7 +64,24 @@ extension OpenClawChatViewModel {
         self.reportChatLoadFailure(failure, catchingUp: !self.messages.isEmpty)
     }
 
-    func dismissChatLoadFailure() {
+    func settleChatLoadFailure() {
+        guard let failure = self.chatLoadFailure else { return }
+        guard let error = self.liveUpdatesError else {
+            self.dismissChatLoadFailure()
+            return
+        }
+        let catchingUp = !self.messages.isEmpty
+        guard self.errorText == failure.errorText, failure.catchingUp != catchingUp else { return }
+        self.reportChatLoadFailure(error, catchingUp: catchingUp)
+    }
+
+    func recordLiveUpdates(error: (any Error)?) {
+        let wasMissing = self.liveUpdatesError != nil
+        self.liveUpdatesError = error
+        if wasMissing, error == nil { self.dismissChatLoadFailure() }
+    }
+
+    private func dismissChatLoadFailure() {
         guard let failure = self.chatLoadFailure else { return }
         self.chatLoadFailure = nil
         if self.errorText == failure.errorText { self.errorText = nil }

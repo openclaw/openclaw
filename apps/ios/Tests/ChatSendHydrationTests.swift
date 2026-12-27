@@ -600,7 +600,8 @@ final class ChatSendHydrationTests: XCTestCase {
                 model.detachTransport()
                 app.voiceWake.stop()
             }
-            model.sessionId = loadedBefore ? "empty-chat" : nil
+            XCTAssertNil(model.sessionId)
+            model.hasAppliedLiveHistory = loadedBefore
             app.apply(.dropped, to: .operator, route: nil)
             app.chatPresentation.sync(appModel: app)
             if recovering { model.recoverAfterReconnect() }

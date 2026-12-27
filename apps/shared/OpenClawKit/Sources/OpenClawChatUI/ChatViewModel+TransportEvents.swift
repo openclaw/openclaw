@@ -174,9 +174,8 @@ extension OpenClawChatViewModel {
                 session: context.session,
                 history: history,
                 healthConfirmed: healthConfirmed && history.applied)
-            guard case let .failure(error)? = await subscription?.result, !(error is CancellationError),
-                  history.applied,
-                  await self.transport.subscriptionCanReturnHistory(sessionKey: context.session.key) else { return }
+            guard case .failure? = await subscription?.result, history.applied,
+                  let error = self.liveUpdatesError else { return }
             await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
         }
     }

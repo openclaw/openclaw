@@ -4174,6 +4174,9 @@ struct ChatViewModelTests {
         #expect(vm.errorText == "Couldn’t load newer messages.")
         #expect(vm.messages.count == 1)
 
+        await vm.resumeFromForeground().value
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+
         refusing.withLock { $0 = false }
         let retry = try #require(vm.catchUpRetry(for: vm.errorText))
         retry()
@@ -4192,6 +4195,11 @@ struct ChatViewModelTests {
 
         refusing.withLock { $0 = true }
         await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+
+        vm.refresh()
+        await vm.bootstrapTask?.value
         #expect(vm.chatLoadFailure?.reason == .timedOut)
         #expect(vm.errorText == "Couldn’t load this chat.")
 

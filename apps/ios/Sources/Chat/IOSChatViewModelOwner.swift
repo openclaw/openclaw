@@ -134,7 +134,7 @@ final class IOSChatViewModelOwner {
             } else if reconnected {
                 let recovering = viewModel.transportRecoveryCount != self.recoveriesBeforeReconnect
                 if viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
-                    if !recovering || viewModel.sessionId == nil { viewModel.refresh() }
+                    if !recovering || !viewModel.hasAppliedLiveHistory { viewModel.refresh() }
                 } else if !recovering {
                     viewModel.recoverAfterReconnect()
                 }

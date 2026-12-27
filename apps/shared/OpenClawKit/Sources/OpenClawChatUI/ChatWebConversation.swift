@@ -257,12 +257,19 @@ extension OpenClawChatViewModel {
             } catch {
                 attached = .failure(error)
             }
+            var liveUpdatesError: (any Error)?
+            if case let .failure(error) = attached,
+               await transport.subscriptionCanReturnHistory(sessionKey: target.key)
+            {
+                liveUpdatesError = error
+            }
             if self.usesWebConversation || self.isTransportDetached {
                 await transport.releaseActiveSessionSubscription()
                 return nil
             }
             let current = self.currentSessionSnapshot()
             guard current.key != target.key || current.deliveryAgentID != target.deliveryAgentID else {
+                if !(liveUpdatesError is CancellationError) { self.recordLiveUpdates(error: liveUpdatesError) }
                 return try attached.get()
             }
             requestPage = false

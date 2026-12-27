@@ -173,6 +173,7 @@ public final class OpenClawChatViewModel {
     public var errorText: String?
     /// The last failed history read, while `errorText` still shows its text.
     var chatLoadFailure: ChatLoadFailure?
+    @ObservationIgnored var liveUpdatesError: (any Error)?
     public var attachments: [OpenClawPendingAttachment] = [] {
         didSet { self.composerAttachmentsChanged(from: oldValue) }
     }
@@ -392,7 +393,7 @@ public final class OpenClawChatViewModel {
     var showsLatestRowsOnly = false
     /// Guard the cache pre-paint: once a live response applied (even an empty
     /// one), a slow cache read must never paint stale rows over it.
-    var hasAppliedLiveHistory = false
+    public internal(set) var hasAppliedLiveHistory = false
     /// Canonical identity reported by accepted history, not the displayed alias. Display reuse only.
     @ObservationIgnored
     var transcriptPresentationTarget: OpenClawChatSessionTarget?
@@ -1316,6 +1317,10 @@ extension OpenClawChatViewModel {
         if self.errorText != OpenClawChatTransportUpgradeMessage.progressCardAgentScope {
             self.errorText = nil
         }
+        guard self.chatLoadFailure != nil, self.liveUpdatesError != nil,
+              await self.transport.hasLiveConnection() != false, self.isCurrentBootstrap(context),
+              self.chatLoadFailure != nil, let error = self.liveUpdatesError else { return }
+        self.reportChatLoadFailure(error, catchingUp: !self.messages.isEmpty)
     }
 
     func fetchSessions(limit: Int?, sessionSnapshot: SessionSnapshot? = nil) async {
