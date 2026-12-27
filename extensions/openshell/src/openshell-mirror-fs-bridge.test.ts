@@ -746,12 +746,40 @@ it("excludes read-only skill mounts from published workspace listings", async ()
   await fs.mkdir(path.join(agentDir(), "skills"), { recursive: true });
   await fs.writeFile(path.join(agentDir(), "skills", "SKILL.md"), "agent skill");
   await seedLocal("readme.txt", "ok");
+  bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
   await expect(
     bridge.copySourceAdmission.readDirectory({
       filePath: "/sandbox",
       expectedPolicyPath: "/sandbox",
     }),
   ).resolves.toEqual([{ name: "readme.txt", isDirectory: false, isFile: true }]);
+});
+
+it("includes published materialized skills in mirror copy listings over workspace shadows", async () => {
+  const skillsWorkspaceDir = local("materialized");
+  await seedLocal("materialized/skills/demo/SKILL.md", "# published skills");
+  await seedLocal(".openclaw/sandbox-skills/skills/demo/SKILL.md", "# shadow skills");
+  bridge = createBridge({ skillsWorkspaceDir, workspaceAccess: "rw" });
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "sandbox-skills", isDirectory: true, isFile: false }]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw/sandbox-skills",
+      expectedPolicyPath: "/sandbox/.openclaw/sandbox-skills",
+    }),
+  ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+  const filePath = "/sandbox/.openclaw/sandbox-skills/skills/demo/SKILL.md";
+  await expect(bridge.copySourceAdmission.resolvePolicyPaths({ filePath })).resolves.toContain(
+    filePath,
+  );
+  await expect(bridge.statCopySource({ filePath })).resolves.toMatchObject({ type: "file" });
+  await expect(bridge.readFile({ filePath, expectedPolicyPath: filePath })).resolves.toEqual(
+    Buffer.from("# published skills"),
+  );
 });
 
 it("reuses validated mirror directory inventories across copy checks", async () => {

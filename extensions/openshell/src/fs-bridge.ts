@@ -23,6 +23,7 @@ import {
   isOpenShellRemotePathInside,
   orderOpenShellWorkspaceRoots,
   resolveOpenShellWorkspaceRoot,
+  resolveRemoteMaterializedSkillsWorkspaceDir,
   workspaceShadowPaths,
   type OpenShellWorkspaceRoot,
 } from "./workspace-roots.js";
@@ -128,6 +129,33 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
+  private mirrorPolicyMounts(
+    containerMounts: OpenShellWorkspaceRoot<{ hostRoot: string; writable: boolean }>[],
+  ): OpenShellWorkspaceRoot<{ hostRoot: string; writable: boolean }>[] {
+    const publishedMounts = this.mirrorPublishRoots().map((root) => ({
+      remote: root.remote,
+      owner: root.owner,
+      value: {
+        hostRoot: path.resolve(root.value),
+        writable:
+          root.owner === "workspace"
+            ? this.sandbox.workspaceAccess !== "ro"
+            : this.sandbox.workspaceAccess === "rw",
+      },
+    }));
+    return [
+      ...containerMounts,
+      ...publishedMounts.filter(
+        (published) =>
+          !containerMounts.some(
+            (mount) =>
+              mount.remote === published.remote &&
+              path.resolve(mount.value.hostRoot) === path.resolve(published.value.hostRoot),
+          ),
+      ),
+    ];
+  }
+
   private mirrorMountMayNameSource(
     mount: MirrorPolicyRoot,
     target: ResolvedMountPath,
@@ -171,7 +199,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   ): Promise<[string, ...string[]]> {
     const target = this.resolveCopySourceTarget(params);
     const containerMounts = this.containerMounts();
-    const policyRoots = await this.expandMirrorPolicyMounts(containerMounts);
+    const policyRoots = await this.expandMirrorPolicyMounts(
+      this.mirrorPolicyMounts(containerMounts),
+    );
     const targetMount = policyRoots.find(
       (mount) =>
         mount.value.hostRoot === target.mountHostRoot &&
@@ -360,9 +390,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private mirrorPublishRoots(): OpenShellWorkspaceRoot<string>[] {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const agentRoot = path.resolve(this.sandbox.agentWorkspaceDir);
+    const remoteWorkspaceDir = this.sandbox.containerWorkdir.replace(/\\/g, "/");
     const roots: OpenShellWorkspaceRoot<string>[] = [
       {
-        remote: normalizeMirrorContainerPath(this.sandbox.containerWorkdir.replace(/\\/g, "/")),
+        remote: normalizeMirrorContainerPath(remoteWorkspaceDir),
         owner: "workspace",
         value: workspaceRoot,
       },
@@ -376,7 +407,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         value: agentRoot,
       });
     }
-    return orderOpenShellWorkspaceRoots(roots);
+    const orderedRoots = orderOpenShellWorkspaceRoots(roots);
+    if (this.sandbox.workspaceAccess === "rw" && this.sandbox.skillsWorkspaceDir) {
+      orderedRoots.push({
+        remote: normalizeMirrorContainerPath(
+          resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir),
+        ),
+        owner: "workspace",
+        value: path.resolve(this.sandbox.skillsWorkspaceDir),
+      });
+    }
+    return orderedRoots;
   }
 
   private mirrorShadowPathsForRoot(hostRoot: string): string[] {
@@ -386,10 +427,20 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (index < 0) {
       return [];
     }
-    return workspaceShadowPaths(
-      roots[index]!.remote,
-      roots.slice(index + 1).map((root) => ({ remote: root.remote })),
-    );
+    const root = roots[index]!;
+    const laterRoots = roots.slice(index + 1).map((later) => ({ remote: later.remote }));
+    if (
+      index === roots.length - 1 &&
+      this.sandbox.workspaceAccess === "rw" &&
+      this.sandbox.skillsWorkspaceDir &&
+      path.resolve(this.sandbox.skillsWorkspaceDir) === normalizedHostRoot
+    ) {
+      return laterRoots
+        .filter(({ remote }) => isOpenShellRemotePathInside(root.remote, remote))
+        .map(({ remote }) => path.posix.relative(root.remote, remote))
+        .filter(Boolean);
+    }
+    return workspaceShadowPaths(root.remote, laterRoots);
   }
 
   private mirrorPublishedRootFor(containerPath: string):
@@ -400,25 +451,24 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         writable: boolean;
       }
     | undefined {
-    const mounts = this.containerMounts();
-    const currentRoot = resolveOpenShellWorkspaceRoot(mounts, containerPath);
+    const currentRoot = resolveOpenShellWorkspaceRoot(this.containerMounts(), containerPath);
     if (!currentRoot) {
       return undefined;
     }
-    const sameRoots = mounts.filter(
-      (mount) =>
-        mount.remote === currentRoot.remote &&
-        (mount.owner === "workspace" || mount.owner === "agent"),
-    );
-    const publishedRoot = sameRoots.at(-1) ?? currentRoot;
-    if (publishedRoot.value.hostRoot === currentRoot.value.hostRoot) {
+    const publishedRoot = this.mirrorPublishRoots()
+      .toReversed()
+      .find((root) => isOpenShellRemotePathInside(root.remote, containerPath));
+    if (!publishedRoot) {
       return undefined;
     }
     return {
       remote: publishedRoot.remote,
       owner: publishedRoot.owner,
-      hostRoot: publishedRoot.value.hostRoot,
-      writable: publishedRoot.value.writable,
+      hostRoot: path.resolve(publishedRoot.value),
+      writable:
+        publishedRoot.owner === "workspace"
+          ? this.sandbox.workspaceAccess !== "ro"
+          : this.sandbox.workspaceAccess === "rw",
     };
   }
 

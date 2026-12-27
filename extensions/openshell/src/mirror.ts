@@ -65,6 +65,7 @@ type MirrorResolvedEntry = {
 };
 type MirrorDirectoryNameCacheEntry = {
   names: string[];
+  nameSet: Set<string>;
   dev: bigint;
   ino: bigint;
   mtimeNs: bigint;
@@ -85,7 +86,10 @@ function cacheMirrorDirectoryNames(parentDir: string, entry: MirrorDirectoryName
   }
 }
 
-async function mirrorReadDirectoryNames(parentDir: string, refresh = false): Promise<string[]> {
+async function mirrorReadDirectoryNames(
+  parentDir: string,
+  refresh = false,
+): Promise<{ names: string[]; nameSet: Set<string> }> {
   try {
     const stats = await fs.lstat(parentDir, { bigint: true });
     const cached = refresh ? undefined : mirrorDirectoryNameCache.get(parentDir);
@@ -96,17 +100,18 @@ async function mirrorReadDirectoryNames(parentDir: string, refresh = false): Pro
       cached.mtimeNs === stats.mtimeNs &&
       cached.ctimeNs === stats.ctimeNs
     ) {
-      return cached.names;
+      return cached;
     }
     const names = await fs.readdir(parentDir);
     cacheMirrorDirectoryNames(parentDir, {
       names,
+      nameSet: new Set(names),
       dev: stats.dev,
       ino: stats.ino,
       mtimeNs: stats.mtimeNs,
       ctimeNs: stats.ctimeNs,
     });
-    return names;
+    return { names, nameSet: new Set(names) };
   } catch (error) {
     mirrorDirectoryNameCache.delete(parentDir);
     throw error;
@@ -150,19 +155,19 @@ async function mirrorResolveEntry(
     throw error;
   }
   const entries = await mirrorReadDirectoryNames(parentDir);
-  if (entries.includes(requestedName)) {
+  if (entries.nameSet.has(requestedName)) {
     return { name: requestedName, stats: requestedStats };
   }
-  const matched = await mirrorFindEntryByIdentity(parentDir, entries, requestedStats);
+  const matched = await mirrorFindEntryByIdentity(parentDir, entries.names, requestedStats);
   if (matched) {
     return matched;
   }
   const refreshed = await mirrorReadDirectoryNames(parentDir, true);
-  if (refreshed.includes(requestedName)) {
+  if (refreshed.nameSet.has(requestedName)) {
     return { name: requestedName, stats: requestedStats };
   }
   return (
-    (await mirrorFindEntryByIdentity(parentDir, refreshed, requestedStats)) ?? {
+    (await mirrorFindEntryByIdentity(parentDir, refreshed.names, requestedStats)) ?? {
       name: requestedName,
       stats: requestedStats,
     }
@@ -303,7 +308,7 @@ export async function listMirrorAdmittedDirectory(params: {
     const removedShadowPrefixes = params.shadowPaths
       ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
       : [];
-    for (const name of (await mirrorReadDirectoryNames(params.directoryPath)).toSorted()) {
+    for (const name of (await mirrorReadDirectoryNames(params.directoryPath)).names.toSorted()) {
       if (await isExcluded(name)) {
         continue;
       }

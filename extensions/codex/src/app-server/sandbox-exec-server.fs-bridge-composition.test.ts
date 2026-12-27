@@ -53,6 +53,14 @@ function rewriteMountArgs(args: string[] | undefined, mountDir: string): string[
   );
 }
 
+function translateFixtureRootOutput(output: Buffer, mountDir: string): Buffer {
+  const text = output.toString("utf8");
+  if (!text.includes(mountDir)) {
+    return output;
+  }
+  return Buffer.from(text.split(mountDir).join(SANDBOX_MOUNT), "utf8");
+}
+
 async function runLocalShellScript(
   command: SandboxBackendCommandParams,
   mountDir: string,
@@ -75,8 +83,8 @@ async function runLocalShellScript(
   child.stdin?.end(command.stdin);
   const [code] = await closed;
   return {
-    stdout: Buffer.concat(stdout),
-    stderr: Buffer.concat(stderr),
+    stdout: translateFixtureRootOutput(Buffer.concat(stdout), mountDir),
+    stderr: translateFixtureRootOutput(Buffer.concat(stderr), mountDir),
     code: typeof code === "number" ? code : 0,
   };
 }

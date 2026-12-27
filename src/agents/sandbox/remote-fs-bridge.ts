@@ -394,33 +394,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     if (fatalIndex >= 0) {
       throw new Error(tokens[fatalIndex + 1] ?? canonicalizationError().message);
     }
-    const pathFromRemoteOutput = (token: string): string => {
-      const normalized = normalizeContainerPath(token);
-      if (resolveRemoteMountByContainerPath(mounts, normalized)) {
-        return normalized;
-      }
-      const localMounts = mounts
-        .map((mount) => ({ mount, localRoot: normalizeContainerPath(mount.localRoot) }))
-        .toSorted((left, right) => right.localRoot.length - left.localRoot.length);
-      for (const { mount, localRoot } of localMounts) {
-        const relative = path.posix.relative(localRoot, normalized);
-        if (
-          relative === "" ||
-          (relative !== ".." && !relative.startsWith("../") && !path.posix.isAbsolute(relative))
-        ) {
-          return normalizeContainerPath(
-            relative ? path.posix.join(mount.containerRoot, relative) : mount.containerRoot,
-          );
-        }
-      }
-      return normalized;
-    };
     const paths: string[] = [];
     for (const token of tokens) {
       if (!token) {
         continue;
       }
-      const normalized = pathFromRemoteOutput(token);
+      const normalized = normalizeContainerPath(token);
       if (!paths.includes(normalized)) {
         paths.push(normalized);
       }
