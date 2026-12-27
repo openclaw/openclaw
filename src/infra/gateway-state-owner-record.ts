@@ -7,23 +7,20 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getCliParentPid } from "../../cli-parent-lifetime.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
-import {
-  getFileLockProcessStartTime,
-  getProcessStartTime,
-  isPidAlive,
-} from "../shared/pid-alive.js";
+import { getFileLockProcessStartTime, isPidAlive } from "../shared/pid-alive.js";
 import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-db.paths.js";
-import { readProcessMachineIdentity } from "./current-machine-identity.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
   describeGatewayLockHolder,
   LockPayloadSchema,
   GatewayLockNamespaceError,
   parseGatewayLockPayload,
-  readGatewayLockProcessNamespace,
   type LockPayload,
 } from "./gateway-lock-payload.js";
-import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
+import {
+  classifyGatewayLockProcessNamespace,
+  readGatewayLockProcessEvidence,
+} from "./gateway-lock-recovery-namespace.js";
 import { classifyOpenClawArgv } from "./gateway-process-argv.js";
 import {
   ensureOwnerDirectory,
@@ -160,9 +157,7 @@ export function defaultPayload(databasePath: string): LockPayload {
     stateDir,
     configPath: path.join(stateDir, "openclaw.json"),
     role: "sqlite-maintenance",
-    processNamespace: readGatewayLockProcessNamespace(),
-    pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
-    machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
+    ...readGatewayLockProcessEvidence(),
     ...(parentPid === undefined ? {} : { parentPid }),
     ...(parentStartTime === null ? {} : { parentStartTime }),
     ...(startTime === null ? {} : { startTime }),

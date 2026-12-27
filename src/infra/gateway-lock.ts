@@ -10,7 +10,7 @@ import {
 import { resolveConfigPath, resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getProcessStartTime, isPidAlive, isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { isPidAlive, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import {
   createOpenClawDatabaseMaintenanceScope,
   getOpenClawDatabaseMaintenanceScope,
@@ -19,7 +19,6 @@ import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-cont
 import { ensureOpenClawStatePermissions } from "../state/openclaw-state-db-permissions.js";
 import { acquireWithWait } from "./acquire-with-wait.js";
 import { sha256HexPrefixCore } from "./crypto-digest.js";
-import { readProcessMachineIdentity } from "./current-machine-identity.js";
 import {
   assertDatabasePortRecoveryAllowed,
   assertDatabasePortStartupAllowed,
@@ -37,13 +36,15 @@ import {
   type LockPayload,
   LockPayloadSchema,
   parseGatewayLockPayload,
-  readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
 import {
   readGatewayLockProcessCmdline,
   readGatewayLockProcessStartTime,
 } from "./gateway-lock-process.js";
-import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
+import {
+  classifyGatewayLockProcessNamespace,
+  readGatewayLockProcessEvidence,
+} from "./gateway-lock-recovery-namespace.js";
 import { drainGatewayLockResources } from "./gateway-lock-release.js";
 import {
   acquireGatewayOwnerLease,
@@ -446,9 +447,7 @@ export async function acquireGatewayLock(
     configPath: paths.configPath,
     stateDir: paths.stateDir,
     role,
-    processNamespace: readGatewayLockProcessNamespace(),
-    pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
-    machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
+    ...readGatewayLockProcessEvidence(),
     ...(role === "gateway" ? { cronOwnerProjection: "dynamic-default-v1" as const } : {}),
     ...(typeof opts.port === "number" &&
     Number.isInteger(opts.port) &&

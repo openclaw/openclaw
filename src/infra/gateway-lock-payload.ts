@@ -219,6 +219,7 @@ export const LockPayloadSchema = z.object({
   processNamespace: GatewayProcessNamespaceSchema.nullable().optional(),
   pidNsInitStartTicks: z.number().int().nonnegative().optional(),
   machineIdentity: MachineIdentitySchema.nullable().optional(),
+  processInstance: z.string().min(1).optional(),
 });
 
 export type LockPayload = z.infer<typeof LockPayloadSchema>;
