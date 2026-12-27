@@ -171,6 +171,10 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
             sourceFilePath: gatewayCatalogPath,
             resourceScope: "file" as const,
           },
+          {
+            ...usagePath("hidden-workspace", gatewayCanonicalPath),
+            resourceScope: "file" as const,
+          },
           ...flatPaths.map(({ name, file }) => ({
             ...usagePath(name, file),
             resourceScope: "file" as const,
@@ -183,6 +187,7 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
           ...snapshot.skills,
           { name: "hidden" },
           { name: "hidden-gateway", gatewayFilePath: gatewayCatalogPath },
+          { name: "hidden-workspace" },
           ...flatPaths.map(({ name }) => ({ name })),
         ],
         resolvedSkills: [workspaceSkill, gatewaySkill],
@@ -212,11 +217,6 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       const companion = `workspace-skill://workspace/${name}/references/setup.md`;
       expect(remapSkillReferencePaths(companion, runtime.skillUsagePaths)).toBe(companion);
     }
-    for (const reference of [gatewayCatalogPath, gatewayCanonicalPath]) {
-      expect(remapSkillReferencePaths(reference, runtime.skillUsagePaths)).toBe(
-        deliveredPath("hidden-gateway"),
-      );
-    }
     for (const reference of [
       gatewayCatalogPath + ".bak",
       "/host/plugin/agents/other.md",
@@ -234,14 +234,34 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       ["demo-2", hostSkillPath, "workspace"],
       ["gateway-demo", hostSkillPath, "gateway"],
       ["hidden-2", hiddenSkillPath, "workspace"],
+      ["hidden-gateway", gatewayCanonicalPath, "gateway"],
+      ["hidden-workspace", gatewayCanonicalPath, "workspace"],
     ] as const;
-    const remapped = selections.map(([name, filePath, host]) =>
-      remapExplicitSkillSelectionPath(
-        recordExplicitSkillSelectionFileHost({ name, path: filePath }, host),
-        runtime.skillUsagePaths,
-      ),
-    );
-    expect(remapped).toEqual(["demo", "gateway-demo", "hidden"].map((name) => deliveredPath(name)));
+    for (const paths of [runtime.skillUsagePaths, runtime.skillUsagePaths?.toReversed()]) {
+      for (const reference of [gatewayCatalogPath, gatewayCanonicalPath]) {
+        expect
+          .soft(remapSkillReferencePaths(reference, paths))
+          .toBe(deliveredPath("hidden-gateway"));
+      }
+      expect
+        .soft(
+          remapSkillReferencePaths("workspace-skill://workspace/hidden-workspace/SKILL.md", paths),
+        )
+        .toBe(deliveredPath("hidden-workspace"));
+      const remapped = selections.map(([name, filePath, host]) =>
+        remapExplicitSkillSelectionPath(
+          recordExplicitSkillSelectionFileHost({ name, path: filePath }, host),
+          paths,
+        ),
+      );
+      expect
+        .soft(remapped)
+        .toEqual(
+          ["demo", "gateway-demo", "hidden", "hidden-gateway", "hidden-workspace"].map((name) =>
+            deliveredPath(name),
+          ),
+        );
+    }
   });
 
   it.each([

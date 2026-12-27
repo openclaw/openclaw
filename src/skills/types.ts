@@ -51,6 +51,7 @@ export type SkillTelemetrySource = "bundled" | "unknown" | "workspace";
 
 export type SkillUsagePath = {
   readPath: string;
+  fileHost?: Skill["fileHost"];
   sourceReadPath?: string;
   sourceFilePath?: string;
   resourceScope?: Skill["resourceScope"];
