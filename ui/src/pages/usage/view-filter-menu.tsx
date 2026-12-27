@@ -219,10 +219,7 @@ export function UsageFilterMenu(props: { model: UsageFilterFields; loading: bool
   };
   const items = createMemo((): MenuEntry[] => [
     queryEntry,
-    ...(/\S$/u.test(props.model.ctx.props.filters.queryDraft)
-      ? props.model.ctx.suggestions()
-      : []
-    ).map((suggestion): MenuItem => ({
+    ...props.model.ctx.suggestions().map((suggestion): MenuItem => ({
       id: `suggest:${suggestion.value}`,
       label: suggestion.label,
       class: "usage-filter-menu__suggestion",

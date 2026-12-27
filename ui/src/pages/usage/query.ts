@@ -83,7 +83,9 @@ const buildQuerySuggestions = (
   label: string;
   value: string;
 }[] => {
-  if (!query.trim()) {
+  // Suggestions complete the active (last) token, so pause once a term is
+  // finished with whitespace; otherwise picking one replaces that term.
+  if (!/\S$/u.test(query)) {
     return [];
   }
   const lastTerm = terms.at(-1);
