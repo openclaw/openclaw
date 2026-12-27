@@ -37,12 +37,28 @@ export type AdmittedDirectoryEntry = {
   isFile: boolean;
 };
 
+/**
+ * Opt-in canonical source-admission contract for restricted Codex copies.
+ * Bridges expose it only when they can resolve the source policy paths and
+ * enforce the resulting `expectedPolicyPath` on later source reads/listings.
+ */
 export type CopySourceAdmission = {
+  /**
+   * Resolve the non-empty logical policy paths that identify the copy source.
+   * Callers require an allowed policy entry before reading or listing. The
+   * returned paths must use the same container policy namespace as the caller.
+   */
   resolvePolicyPaths(params: {
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
   }): Promise<[string, ...string[]]>;
+  /**
+   * Enumerate a restricted recursive-copy directory from the admitted source
+   * view. Implementations must fail if the directory or source changed after
+   * authorization, reject entry names that cannot be represented losslessly in
+   * UTF-8, and keep this view aligned with `expectedPolicyPath` reads.
+   */
   readDirectory(params: {
     filePath: string;
     cwd?: string;
@@ -62,9 +78,12 @@ export type SandboxFsBridge = {
   /**
    * Opt-in contract for canonical copy source admission. Implementers supply a
    * non-empty policy path list and must honor `expectedPolicyPath` in streaming
-   * `copyFile` and buffered `readFile` reads for admitted copies. Bridges that
-   * omit this capability retain the legacy behavior, so callers must not assume
-   * canonical copy-source enforcement unless the bridge opts in.
+   * `copyFile`, buffered `readFile`, and admitted `readDirectory` reads for
+   * restricted recursive copies. This capability is required for a bridge to
+   * provide the canonical copy-source guarantee; bridges that omit it retain
+   * legacy behavior, and callers must not assume enforcement unless the bridge
+   * opts in. The hook is additive so existing bridge implementations remain
+   * source-compatible.
    */
   copySourceAdmission?: CopySourceAdmission;
   resolvePinnedMutationTarget?(params: {
