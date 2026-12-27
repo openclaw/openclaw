@@ -87,6 +87,8 @@ describe("CronService restart catch-up with dynamic cadence", () => {
   it("stops a request that never fits after three empty throttles across restart", async () => {
     const { storePath } = await makeStorePath();
     const { original, restarted } = pacedServices(storePath, async () => {
+      await observeLearningResponse(new Response(null, { status: 400 }));
+      await observeLearningResponse(new Response(null, { status: 200 }));
       await throttle();
       return { status: "error", provider: "openai", error: "429 Too Many Requests" };
     });
@@ -122,7 +124,10 @@ describe("CronService restart catch-up with dynamic cadence", () => {
             progress.saved = true;
           }
         }
-        await throttle(undefined, runs === 1 ? { "retry-after": "95" } : {});
+        await throttle(
+          undefined,
+          runs === 1 ? { "retry-after": "95" } : { "retry-after": "0", "retry-after-ms": "0" },
+        );
         return {
           status: "error",
           provider: "openai",
@@ -144,6 +149,34 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           state: { nextRunAtMs: due, consecutiveErrors: runs },
         });
       }
+    } finally {
+      cron.stop();
+    }
+  });
+  it("breaks the empty throttle streak on an ordinary failed batch", async () => {
+    const { storePath } = await makeStorePath();
+    let runs = 0;
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => {
+        if (++runs === 2) {
+          return { status: "error", error: "503 Service unavailable" };
+        }
+        await throttle();
+        return { status: "error", provider: "openai", error: "429 Too Many Requests" };
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      for (let i = 0; i < 4; i++) {
+        await cron.run(job.id, "if-enabled");
+        vi.setSystemTime(Date.now() + MINUTE);
+      }
+      expect(await cron.readJob(job.id)).toMatchObject({
+        enabled: true,
+        state: { consecutiveErrors: 4 },
+      });
     } finally {
       cron.stop();
     }

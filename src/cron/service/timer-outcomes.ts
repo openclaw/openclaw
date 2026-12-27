@@ -247,13 +247,16 @@ export function applyJobResult(
     !result.parentUnavailable &&
     !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
-  if (result.learningSaved || (learning && result.status === "ok")) {
-    delete job.state.learningEmptyThrottles;
-  }
   const learningLimit =
     learning && runFailed
       ? learningLimitOutcome(result, job.state, previousConsecutiveErrors + 1)
       : undefined;
+  if (
+    result.learningSaved ||
+    (learning && (result.status === "ok" || (runFailed && typeof learningLimit !== "number")))
+  ) {
+    delete job.state.learningEmptyThrottles;
+  }
   const computeNaturalNext = (
     restartInterval: boolean,
     fromMs = Math.max(result.endedAt, retryFloorMs - 1),

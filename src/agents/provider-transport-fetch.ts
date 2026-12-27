@@ -215,9 +215,7 @@ export async function observeLearningResponse(response: Response) {
     return;
   }
   if (response.ok) {
-    if (progress.throughputRetryAt === null) {
-      progress.conflictingFailure = true;
-    }
+    progress.conflictingFailure = false;
     progress.throughputRetryAt = undefined;
     return;
   }
@@ -242,7 +240,7 @@ export async function observeLearningResponse(response: Response) {
     { "retry-after": headers.get("retry-after"), "retry-after-ms": headers.get("retry-after-ms") },
     now,
   );
-  if (!delay || !Number.isFinite(delay)) {
+  if (delay === undefined || !Number.isFinite(delay)) {
     return;
   }
   try {

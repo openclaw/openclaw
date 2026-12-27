@@ -20,6 +20,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { toPublicCronJob } from "../public-job.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -171,7 +172,7 @@ async function deliverPrimaryWebhook(
       event: {
         jobId: job.id,
         action: "finished",
-        job,
+        job: job.state.learningEmptyThrottles === undefined ? job : toPublicCronJob(job),
         ...(typeof startedAt === "number" ? { runAtMs: startedAt } : {}),
         ...(typeof startedAt === "number"
           ? { durationMs: Math.max(0, state.deps.nowMs() - startedAt) }
@@ -578,6 +579,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       reportEffect = effectReported?.resolve;
       return {
         ...result,
+        ...(learning?.saved && { learningSaved: true }),
         ...(cancelled && {
           sessionId: settledRestartSessionId(result, progress.completedCoreResult),
         }),
