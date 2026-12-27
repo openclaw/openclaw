@@ -136,8 +136,15 @@ export function resolveDraftModelControls(params: {
   const recoveredLevels = recovered?.thinkingLevels?.filter(
     (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
   );
-  const nothingLeft = recoveredLevels?.length === 0;
-  const thinkingProfile = nothingLeft ? submissionProfile : recovered;
+  const saved = selection.thinkingLevel
+    ? normalizeThinkingOptionValue(selection.thinkingLevel)
+    : undefined;
+  const useSubmission =
+    recoveredLevels?.length === 0 ||
+    Boolean(
+      saved && recoveredLevels?.every((level) => normalizeThinkingOptionValue(level.id) !== saved),
+    );
+  const thinkingProfile = useSubmission ? submissionProfile : recovered;
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -173,7 +180,7 @@ export function resolveDraftModelControls(params: {
       model: defaultTarget?.model ?? null,
       contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
       agentRuntime: thinkingProfile?.agentRuntime,
-      thinkingLevels: nothingLeft ? submissionProfile?.thinkingLevels : recoveredLevels,
+      thinkingLevels: useSubmission ? submissionProfile?.thinkingLevels : recoveredLevels,
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
     thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
