@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -353,7 +354,7 @@ struct IOSGatewayChatTransportTests {
         extraMethods: [String] = [],
         config: String? = nil,
         mainSessionKey: String? = nil,
-        withholdsReply: @escaping @Sendable (RecordedRequest) -> Bool = { _ in false },
+        beforeReply: @escaping @Sendable (RecordedRequest) async -> Void = { _ in },
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -366,7 +367,7 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
-                if withholdsReply(request) { return }
+                await beforeReply(request)
                 if request.method == "chat.send" {
                     // A run can end before its chat.send acknowledgement reaches the client.
                     let runId = try #require(request.params["idempotencyKey"]?.value as? String)
@@ -660,24 +661,33 @@ struct IOSGatewayChatTransportTests {
     func `switching chats does not wait for a slow opening page`() async throws {
         let slow = "agent:reviewer:slow"
         let next = "agent:reviewer:next"
-        try await self.withSessionTransport(
-            withholdsReply: { $0.params["initialHistory"] != nil && $0.params["key"]?.value as? String == slow })
-        { transport, recorder in
+        let observed = Mutex<Set<String>>([])
+        let (admission, admit) = AsyncStream.makeStream(of: Void.self)
+        try await self.withSessionTransport(beforeReply: { request in
+            guard let key = request.params["key"]?.value as? String else { return }
+            if request.params["initialHistory"] != nil { for await _ in admission {} }
+            switch request.method {
+            case "sessions.messages.subscribe": observed.withLock { _ = $0.insert(key) }
+            case "sessions.messages.unsubscribe": observed.withLock { _ = $0.remove(key) }
+            default: break
+            }
+        }, { transport, recorder in
             let opening = Task { try await transport.subscribeWithOpeningPage(sessionKey: slow) }
             while await !recorder.all().contains(where: { $0.params["initialHistory"] != nil }) {
                 await Task.yield()
             }
-            let clock = ContinuousClock()
-            let start = clock.now
             try await transport.setActiveSessionKey(next)
-            #expect(clock.now - start < .seconds(5))
             await #expect(throws: CancellationError.self) { _ = try await opening.value }
-            let requests = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
-            #expect(requests.map(\.method) == [
-                "sessions.messages.subscribe", "sessions.messages.subscribe", "sessions.messages.unsubscribe",
-            ])
-            #expect(requests.map { $0.params["key"]?.value as? String } == [slow, next, slow])
-        }
+            #expect(observed.withLock { $0 } == [next])
+            #expect(await !recorder.all().contains { $0.method == "sessions.messages.unsubscribe" })
+
+            admit.finish()
+            while await !recorder.all().contains(where: { $0.method == "sessions.messages.unsubscribe" }) {
+                await Task.yield()
+            }
+            try await transport.setActiveSessionKey(next)
+            #expect(observed.withLock { $0 } == [next])
+        })
     }
 
     @Test func `history waits for a subscription only when that chat still has to subscribe`() async throws {

@@ -4019,6 +4019,26 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: [true, false])
+    @MainActor func `a failed catch-up says which messages are missing`(hasMessages: Bool) async {
+        let reads = AsyncCounter()
+        let saved = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Saved"]], "timestamp": 1,
+        ] as [String: Any])
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload(messages: hasMessages ? [saved] : [])],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == (hasMessages
+                ? "Couldn’t load newer messages. Reopen the chat to try again." : "Couldn’t load this chat."))
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == nil)
+    }
+
+    @Test(arguments: [true, false])
     @MainActor func `an empty chat drops its failed catch-up once history loads`(unrelatedError: Bool) async {
         let reads = AsyncCounter()
         let (_, vm) = await makeViewModel(

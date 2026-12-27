@@ -197,7 +197,7 @@ extension OpenClawChatViewModel {
     private func reportFailedRecovery(_ error: any Error, recoveryID: UUID, session: SessionSnapshot) async {
         guard await self.transport.hasLiveConnection() != false,
               self.pendingTransportRecoveryID == recoveryID, self.isCurrentSession(session) else { return }
-        self.reportChatLoadFailure(error)
+        self.reportChatLoadFailure(error, catchingUp: !self.messages.isEmpty)
     }
 
     /// Transcript recovery gets the first round trip. A newer reconnect replaces

@@ -17,7 +17,7 @@ extension OpenClawChatViewModel {
 
     /// A lost connection keeps its own wording, which the first-connection notice recognizes. Any other
     /// failure is recorded with its reason before the error is reduced to plain words.
-    func reportChatLoadFailure(_ error: any Error) {
+    func reportChatLoadFailure(_ error: any Error, catchingUp: Bool = false) {
         let errorDescription = error.localizedDescription
         chatUILogger.error("chat load failed: \(errorDescription, privacy: .public)")
         self.chatLoadFailure = nil
@@ -33,7 +33,9 @@ extension OpenClawChatViewModel {
             self.errorText = errorDescription
             return
         }
-        let text = String(localized: "Couldn’t load this chat.")
+        let text = catchingUp
+            ? String(localized: "Couldn’t load newer messages. Reopen the chat to try again.")
+            : String(localized: "Couldn’t load this chat.")
         self.errorText = text
         self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error)
     }
