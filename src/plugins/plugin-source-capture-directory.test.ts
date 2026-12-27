@@ -170,6 +170,11 @@ it.each(["generation-first", "native-first"] as const)(
 it("uses the ordinary canonical state parent when compact placement is redirected", async () => {
   const redirected = temp.make("redirected-capture-volume-");
   fs.symlinkSync(redirected, path.join(stateDir, "tmp"), "junction");
+  const unavailable = path.join(redirected, "unavailable-temp");
+  fs.writeFileSync(unavailable, "occupied");
+  for (const key of ["TMPDIR", "TEMP", "TMP"]) {
+    vi.stubEnv(key, unavailable);
+  }
   const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
   cleanups.push(() => instance.releaseAsync());
   const capture = instance.createDirectory("p");

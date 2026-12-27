@@ -5,7 +5,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
-import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
 import * as placement from "../plugins/plugin-source-capture-path.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { DoctorSqliteMaintenanceLockUnavailableError } from "./doctor-sqlite-maintenance-lock.js";
@@ -192,7 +191,7 @@ it.each(["selected", "other", "absent"])(
     if (profile !== "absent") {
       const owner = profile === "selected" ? stateDir : path.join(stateDir, "other-profile");
       await fs.mkdir(
-        path.join(systemTmp, `${resolvePluginSourceCaptureFallbackPrefix(owner)}fixture`),
+        path.join(systemTmp, `${placement.resolvePluginSourceCaptureFallbackPrefix(owner)}fixture`),
       );
     }
     await cleanupStartupPluginSourceCaptures({ OPENCLAW_STATE_DIR: selected });
