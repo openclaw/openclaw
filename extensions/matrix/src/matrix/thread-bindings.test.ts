@@ -1146,7 +1146,7 @@ describe("matrix thread bindings", () => {
       accountId,
       env: process.env,
     });
-    const manager = await createBindingManager();
+    await createBindingManager();
     const state = getMatrixRuntime().state;
     const openStore = state.openKeyedStoreV2;
     const metaCounts = { observe: 0, compareAndApply: 0 };
