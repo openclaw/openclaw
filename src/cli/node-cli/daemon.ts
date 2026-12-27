@@ -82,11 +82,12 @@ import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import {
+  checkNodeServiceConfig,
   classifyNodeRunLauncher,
-  formatNodeServiceConfigMismatch,
   formatNodeStateSelectors,
   gatewayComparisonUrl,
   readInstalledGatewayEndpoint,
+  relativeConfigPath,
   resolveStartupEnv,
   resolveUnsavedNodeWrapper,
 } from "./daemon.install-context.js";
@@ -356,11 +357,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     );
     return;
   }
-  const configMismatch = existingManagedCommand
-    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand, existingServiceCommand)
-    : undefined;
-  if (configMismatch) {
-    fail(configMismatch.message, configMismatch.hints);
+  const configCheck = existingManagedCommand
+    ? checkNodeServiceConfig(serviceEnv, existingManagedCommand, existingServiceCommand)
+    : "new";
+  if (typeof configCheck === "object") {
+    fail(configCheck.message, configCheck.hints);
     return;
   }
   const shellConfig = resolveConfigPath(process.env);
@@ -428,6 +429,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   });
   const shellCaEnv = omitProcessLocalServiceEnv(process.env);
   const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const relative = relativeConfigPath(installEnv);
+  const configFromDotEnv =
+    !installedEnv.OPENCLAW_CONFIG_PATH?.trim() && relative === relativeConfigPath(freshShellEnv);
+  const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
@@ -451,6 +456,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
+      OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       ...(wrapperPath ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
