@@ -541,8 +541,13 @@ export async function stopCloudWorker(
   if (!requireSessionMutationAccess(deps, scope, stopAction)) {
     return;
   }
-  const current = scope.sessions.state.result?.sessions.find((row) => row.key === session.key);
-  if (stopAction.discardsUnsaved && !isSameCloudWorkerStopTarget(stopAction, current?.placement)) {
+  if (
+    stopAction.discardsUnsaved &&
+    !isSameCloudWorkerStopTarget(
+      stopAction,
+      scope.sessions.state.result?.sessions.find((row) => row.key === session.key)?.placement,
+    )
+  ) {
     deps.sessionData.publishSessionMutationError(
       scope,
       t("sessionsView.stopCloudWorkerStale", { session: session.label }),
