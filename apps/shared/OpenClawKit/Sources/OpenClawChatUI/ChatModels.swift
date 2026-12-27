@@ -1019,7 +1019,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.openclawAutomation = try? container.decode(Automation.self, forKey: .openclawAutomation)
         self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
-        self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
+        self.customType = wireCustomType
         let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
         self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
