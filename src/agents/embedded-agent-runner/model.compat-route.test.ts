@@ -1172,6 +1172,40 @@ describe("model route compatibility", () => {
     expect(request.reasoning?.effort).toBe(capped && !limited ? "low" : "high");
   });
 
+  it.each([
+    { name: "raw config", materialize: false },
+    { name: "materialized config", materialize: true },
+  ])(
+    "keeps runtime-discovered input over a defaulted configured input in $name",
+    async ({ materialize }) => {
+      const fixture = createCatalogFixture();
+      const { catalogModel, metadataSnapshot } = fixture;
+      await withPluginRuntimeGenerationScope({ metadataSnapshot }, async () => {
+        const { input: _input, ...rowWithoutInput } = configuredModel;
+        const source = providerConfig(catalogRoute, [rowWithoutInput]);
+        const config = materialize
+          ? materializeRuntimeConfig(source, {
+              manifestRegistry: metadataSnapshot.manifestRegistry,
+            })
+          : source;
+        if (materialize) {
+          expect(config.models?.providers?.[provider]?.models?.[0]?.input).toEqual(["text"]);
+        }
+        const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
+          ...createResolutionOptions(config, fixture),
+          authProfileMode: "api_key",
+          runtimeHooks: {
+            ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+            shouldPreferProviderRuntimeResolvedModel: () => true,
+            runProviderDynamicModel: () => ({ ...catalogModel, input: ["text", "image"] }),
+          },
+        });
+        expect(resolved.error).toBeUndefined();
+        expect(resolved.model?.input).toEqual(["text", "image"]);
+      });
+    },
+  );
+
   async function expectOpenRouterRequest(
     model: Model,
     reasoning: "off" | "high" | "xhigh" | "max",

@@ -126,6 +126,10 @@ export function resolveExplicitModelWithRegistry(params: {
     discoveredModel,
     providerConfig,
     providerMetadataOwners,
+    preferDiscoveredModelMetadata: shouldCompareProviderRuntimeResolvedModel({
+      ...params,
+      runtimeHooks: params.runtimeHooks ?? resolveRuntimeHooks(),
+    }),
     preferDiscoveredTransport: Boolean(inlineModel),
     inlineRegistryModel,
     staticCatalogModel,
