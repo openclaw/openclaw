@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 extension ControlUIDocumentHost {
@@ -36,11 +37,7 @@ extension ControlUIDocumentHost {
             completionHandler(nil)
             return
         }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = parameters.allowsDirectories
-        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.resolvesAliases = true
+        let panel = self.makeOpenPanel(parameters: parameters)
         if let window = parent {
             panel.beginSheetModal(for: window) { response in
                 completionHandler(response == .OK ? panel.urls : nil)
@@ -50,6 +47,26 @@ extension ControlUIDocumentHost {
         panel.begin { response in
             completionHandler(response == .OK ? panel.urls : nil)
         }
+    }
+
+    static func makeOpenPanel(parameters: WKOpenPanelParameters) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.resolvesAliases = true
+        panel.allowedContentTypes = self.acceptedContentTypes(for: parameters)
+        return panel
+    }
+
+    /// WebKit resolves the input's `accept` attribute but exposes the result only through this private property.
+    /// An empty result leaves the panel unrestricted.
+    private static func acceptedContentTypes(for parameters: WKOpenPanelParameters) -> [UTType] {
+        let key = "_allowedFileExtensions"
+        guard parameters.responds(to: NSSelectorFromString(key)),
+              let extensions = parameters.value(forKey: key) as? [String]
+        else { return [] }
+        return extensions.compactMap { UTType(filenameExtension: $0) }
     }
 
     static func makeJavaScriptConfirmAlert(
