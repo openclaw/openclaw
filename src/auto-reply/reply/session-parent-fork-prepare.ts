@@ -30,23 +30,6 @@ export async function prepareReplySessionParentFork(params: {
   if (!parentEntry?.sessionId) {
     return params.sessionEntry;
   }
-  const forkParams = {
-    config: params.config,
-    parentSessionKey: params.parentSessionKey,
-    parentEntry,
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    targetSessionId: params.sessionEntry.sessionId,
-    storePath: params.storePath,
-  };
-  const decision = await resolveParentForkDecision(forkParams);
-  if (decision.status === "skip") {
-    params.warn(
-      `skipping parent fork (parent too large): parentKey=${params.parentSessionKey} → sessionKey=${params.sessionKey} ` +
-        `parentTokens=${decision.parentTokens} maxTokens=${decision.maxTokens}`,
-    );
-    return { ...params.sessionEntry, forkedFromParent: true };
-  }
   const { sessionId } = params.sessionEntry;
   if (
     sessionId !== parentEntry.sessionId &&
@@ -72,6 +55,23 @@ export async function prepareReplySessionParentFork(params: {
       assertCurrentSessionTranscriptHeader(header);
       return params.sessionEntry;
     }
+  }
+  const forkParams = {
+    config: params.config,
+    parentSessionKey: params.parentSessionKey,
+    parentEntry,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    targetSessionId: params.sessionEntry.sessionId,
+    storePath: params.storePath,
+  };
+  const decision = await resolveParentForkDecision(forkParams);
+  if (decision.status === "skip") {
+    params.warn(
+      `skipping parent fork (parent too large): parentKey=${params.parentSessionKey} → sessionKey=${params.sessionKey} ` +
+        `parentTokens=${decision.parentTokens} maxTokens=${decision.maxTokens}`,
+    );
+    return { ...params.sessionEntry, forkedFromParent: true };
   }
   const fork = await forkSessionFromParent(forkParams);
   if (!fork) {

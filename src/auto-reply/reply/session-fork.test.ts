@@ -745,15 +745,18 @@ it.each([undefined, "another-parent"])(
     ]);
     const before = await loadTranscriptEvents(target);
     expect(before).toHaveLength(2);
-    const prepared = prepareReplySessionParentFork({
-      ...scope,
-      parentSessionKey,
-      sessionEntry: child,
-      alreadyForked: false,
-      config: {},
-      readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
-      warn: () => {},
-    });
+    const prepare = (entry = child, sessionKey = scope.sessionKey) =>
+      prepareReplySessionParentFork({
+        ...scope,
+        sessionKey,
+        parentSessionKey,
+        sessionEntry: entry,
+        alreadyForked: false,
+        config: {},
+        readEntry: (key) => loadSessionEntry({ ...scope, sessionKey: key }),
+        warn: () => {},
+      });
+    const prepared = prepare();
     if (parentSession) {
       await expect(prepared).rejects.toThrow(
         "Parent fork target already contains another transcript",
@@ -775,6 +778,25 @@ it.each([undefined, "another-parent"])(
       ...before,
       expect.objectContaining({ id: "reply", parentId: "post" }),
     ]);
+
+    await appendTranscriptMessage(
+      { ...scope, sessionKey: parentSessionKey, sessionId: "channel" },
+      {
+        eventId: "large-turn",
+        parentId: "q",
+        message: {
+          role: "assistant",
+          content: "Channel update",
+          timestamp: Date.now(),
+          usage: { contextUsage: { state: "available", totalTokens: 150_000 } },
+        },
+      },
+    );
+    const fresh = { sessionId: "fresh-thread", updatedAt: 3 };
+    const freshKey = `${parentSessionKey}:thread:fresh`;
+    await replaceSessionEntry({ ...scope, sessionKey: freshKey }, fresh);
+    expect((await prepare(fresh, freshKey)).forkedFromParent).toBe(true);
+    expect(await prepare()).toEqual(child);
   },
 );
 
