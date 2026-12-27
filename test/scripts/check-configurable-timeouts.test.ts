@@ -28,6 +28,60 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "server-default",
+      'import http from "node:http";const srv=http.createServer(); srv.setTimeout(5000);srv.listen(port)',
+      true,
+    ],
+    [
+      "ts",
+      "server-destroy",
+      'import http from "node:http";const srv=http.createServer(); srv.setTimeout(5000, socket=>socket.destroy());',
+      true,
+    ],
+    [
+      "ts",
+      "server-notify",
+      'import http from "node:http";const srv=http.createServer(); srv.setTimeout(5000, () => log("idle"));',
+      false,
+    ],
+    [
+      "ts",
+      "server-listener",
+      'import http from "node:http";const srv=http.createServer(); srv.on("timeout",log);srv.setTimeout(5000)',
+      false,
+    ],
+    [
+      "ts",
+      "declared-handler",
+      'import net from "node:net";const s=net.connect(443); function stop(){s.destroy()} s.setTimeout(5000,stop);',
+      true,
+    ],
+    [
+      "ts",
+      "declared-listener",
+      'import net from "node:net";const s=net.connect(443); function stop(){s.destroy()} s.once("timeout",stop);s.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "fake-rejection",
+      'import net from "node:net";const s=net.connect(443); const reject=()=>log("idle");s.setTimeout(5000,()=>reject())',
+      false,
+    ],
+    [
+      "ts",
+      "real-settlement",
+      'import net from "node:net";const s=net.connect(443); new Promise((resolve,fail)=>s.setTimeout(5000,()=>fail(new Error("timeout"))))',
+      true,
+    ],
+    [
+      "ts",
+      "nested-observer",
+      'import net from "node:net";const s=net.connect(443); s.setTimeout(5000,()=>{function later(){s.destroy()} log(later);});',
+      false,
+    ],
+    [
+      "ts",
       "socket-notification",
       'import net from "node:net"; const socket = net.connect(443); socket.setTimeout(5000);',
       false,

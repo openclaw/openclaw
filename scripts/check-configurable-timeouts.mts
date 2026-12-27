@@ -1231,39 +1231,85 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         );
     return supported ? value : undefined;
   }
-  function endsWait(callback: ts.Expression | undefined, receiver: ts.Expression) {
-    if (!callback) {
+  const listeners = new Map<ts.Expression, ts.Expression[]>();
+  function isPromiseSettlement(name: ts.Identifier) {
+    const parameter = checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
+    if (!parameter || !ts.isParameterDeclaration(parameter)) {
       return false;
     }
-    const handler = ts.isIdentifier(callback)
-      ? (constantAt(callback, constants, checker) ?? callback)
-      : callback;
-    if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
-      return false;
-    }
-    function terminates(node: ts.Node): boolean | undefined {
-      if (ts.isFunctionLikeDeclaration(node)) {
-        return undefined;
-      }
-      if (ts.isCallExpression(node)) {
-        const target = node.expression;
-        if (ts.isIdentifier(target) && target.text === "reject") {
-          return true;
-        }
-        if (
-          ts.isPropertyAccessExpression(target) &&
-          ts.isIdentifier(target.expression) &&
-          /^(?:abort|destroy|close|end)$/u.test(target.name.text) &&
-          resolveObjectInitializer(target.expression) === receiver
-        ) {
-          return true;
-        }
-      }
-      return node.forEachChild(terminates);
-    }
-    return Boolean(terminates(handler.body));
+    const executor = parameter.parent;
+    const call = executor.parent;
+    return (
+      (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) &&
+      executor.parameters.slice(0, 2).includes(parameter) &&
+      ts.isNewExpression(call) &&
+      call.arguments?.[0] === executor &&
+      ts.isIdentifier(call.expression) &&
+      call.expression.text === "Promise" &&
+      !checker.getSymbolAtLocation(call.expression)?.declarations?.length
+    );
   }
-  const deadlineListeners = new Map<ts.Expression, Set<ts.Node>>();
+  function enforcesDeadline(node: ts.CallExpression, name: ts.Identifier) {
+    const receiver = deadlineReceiver(name);
+    if (!receiver) {
+      return false;
+    }
+    const server = /^https?\.createServer$/u.test(timerMember(receiver.expression) ?? "");
+    const callbacks = (listeners.get(receiver) ?? []).filter((cb) => blockOf(cb) === blockOf(node));
+    if (node.arguments[1]) {
+      callbacks.push(node.arguments[1]);
+    }
+    if (!callbacks.length) {
+      return server;
+    }
+    return callbacks.some((callback) => {
+      if (ts.isIdentifier(callback) && isPromiseSettlement(callback)) {
+        return true;
+      }
+      const handler = ts.isIdentifier(callback)
+        ? (constantAt(callback, constants, checker) ??
+          checker.getSymbolAtLocation(callback)?.valueDeclaration?.resolve())
+        : callback;
+      if (
+        !handler ||
+        (!ts.isArrowFunction(handler) &&
+          !ts.isFunctionExpression(handler) &&
+          !ts.isFunctionDeclaration(handler)) ||
+        !handler.body
+      ) {
+        return false;
+      }
+      const socket = server ? handler.parameters[0] : undefined;
+      function terminates(child: ts.Node): boolean | undefined {
+        if (ts.isFunctionLikeDeclaration(child)) {
+          return undefined;
+        }
+        if (ts.isCallExpression(child)) {
+          const target = child.expression;
+          if (ts.isIdentifier(target) && isPromiseSettlement(target)) {
+            return true;
+          }
+          if (
+            ts.isPropertyAccessExpression(target) &&
+            ts.isIdentifier(target.expression) &&
+            /^(?:abort|destroy|close|end)$/u.test(target.name.text)
+          ) {
+            if (
+              socket &&
+              checker.getSymbolAtLocation(target.expression)?.valueDeclaration?.resolve() === socket
+            ) {
+              return true;
+            }
+            if (!server && resolveObjectInitializer(target.expression) === receiver) {
+              return true;
+            }
+          }
+        }
+        return child.forEachChild(terminates);
+      }
+      return Boolean(terminates(handler.body));
+    });
+  }
   function optionIndex(node: ts.CallExpression | ts.NewExpression) {
     const callee = unwrapExpression(node.expression);
     const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
@@ -1363,10 +1409,10 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         node.arguments[0].text === "timeout"
       ) {
         const receiver = deadlineReceiver(node.expression.expression);
-        if (receiver && endsWait(node.arguments[1], receiver)) {
-          const scopes = deadlineListeners.get(receiver) ?? new Set<ts.Node>();
-          scopes.add(blockOf(node));
-          deadlineListeners.set(receiver, scopes);
+        if (receiver && node.arguments[1]) {
+          const callbacks = listeners.get(receiver) ?? [];
+          callbacks.push(node.arguments[1]);
+          listeners.set(receiver, callbacks);
         }
       }
       const options = optionIndex(node);
@@ -1459,12 +1505,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         node.expression.name.text === "setTimeout" &&
         !["window", "globalThis"].includes(node.expression.expression.text)
       ) {
-        const receiver = deadlineReceiver(node.expression.expression);
-        const endsOperation =
-          receiver &&
-          (endsWait(node.arguments[1], receiver) ||
-            deadlineListeners.get(receiver)?.has(blockOf(node)));
-        check(callee, node.arguments[0], !endsOperation);
+        check(callee, node.arguments[0], !enforcesDeadline(node, node.expression.expression));
       } else if (
         /^(?:(?:globalThis|window)\.)?set(?:Safe)?Timeout$/u.test(callee) &&
         cancelsWork(node.arguments[0])
