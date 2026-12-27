@@ -32,6 +32,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   createOperationalRunInstanceRef,
@@ -44,6 +45,7 @@ import {
   rewrapToolWithBeforeToolCallHook,
   runBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
+import * as channelTools from "../channel-tools.js";
 import { commandResult } from "../github-identity.test-support.js";
 import {
   clearNativeGitHubTokenCache,
@@ -89,6 +91,30 @@ afterEach(() => {
 });
 
 describe("agent harness host capability", () => {
+  it("uses the recorded channel account for message hints on WebChat continuations", async () => {
+    const { attempt } = await admittedAttempt("hints", {
+      messageChannel: "webchat",
+      agentAccountId: "other",
+      sessionPromptDelivery: normalizeSessionDeliveryState({
+        context: { channel: "telegram", accountId: "work", to: "-100123" },
+        origin: { provider: "telegram", chatType: "group" },
+      }),
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    const resolve = vi
+      .spyOn(channelTools, "resolveChannelMessageToolHints")
+      .mockReturnValue(["hint"]);
+    try {
+      expect(host.capabilities.messageToolHints?.()).toEqual(["hint"]);
+      expect(resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: "telegram", accountId: "work" }),
+      );
+    } finally {
+      resolve.mockRestore();
+      host.close();
+    }
+  });
+
   it("captures a participant's read-only ceiling before the harness starts", async () => {
     const host = await createAdmittedHostCapabilityTestFixture(
       {

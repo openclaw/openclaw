@@ -117,6 +117,9 @@ export async function buildTurnStartParams(
   }
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
+  const hints = options.messageToolAvailable
+    ? params.hostCapabilities.messageToolHints?.()
+    : undefined;
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
@@ -143,6 +146,11 @@ export async function buildTurnStartParams(
           requireExplicitMessageTarget: options.requireExplicitMessageTarget,
           messageToolFinalByDefault: params.messageToolFinalByDefault,
         }),
+        hints?.length
+          ? ["Current message tool channel guidance (replaces earlier guidance):", ...hints].join(
+              "\n",
+            )
+          : "Current message tool channel guidance: none. Ignore earlier channel guidance.",
         ...flattenCodexDynamicToolFunctions(options.taskSuggestionTools?.specs)
           .filter(({ name }) => name === "suggest_task" || name === "dismiss_task")
           .map(({ name }) =>
