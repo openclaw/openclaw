@@ -778,6 +778,7 @@ const runIdleSummary = async (key: string) => {
   const due = { ...candidate, dueAtMs: 0 };
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
   promptCacheKeepWarmState.recovered = true;
+  vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   const idle = runPromptCacheKeepWarm(signal);
   // The Gateway's own pass must not take the same chat.
   due.dueAtMs = Infinity;
@@ -897,6 +898,23 @@ it.each([false, true])(
   },
   180_000,
 );
+
+it("saves notes again when an early summary replaces an idle one", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:early-replaces";
+  summaries = "write";
+  await fill(key, 160_000);
+  requests.length = 0;
+  const { idle } = await runIdleSummary(key);
+  await idle;
+  await until(() => expect(requests).toEqual(["summary", "notes"]));
+  await summaryReady(key);
+  requests.length = 0;
+  await send(key, "Asked much later", 300_000);
+  await until(() => expect(requests).toEqual(["answer", "summary", "notes"]));
+  await summaryReady(key);
+}, 180_000);
 
 it("saves notes again when an idle summary replaces the early one", async () => {
   contextWindow = 400_000;

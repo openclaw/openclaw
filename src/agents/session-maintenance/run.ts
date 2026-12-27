@@ -409,7 +409,7 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              const { areEarlySummaryNotesDue, settleEarlySummaryNotes } =
+                              const { areEarlySummaryNotesDue, settleSummaryNotes } =
                                 await import("../prompt-cache-keep-warm.js");
                               const candidate = {
                                 agentId: sourceTarget.agentId ?? followupRun.run.agentId,
@@ -440,12 +440,11 @@ export function scheduleSessionMaintenance(
                               });
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
-                              if (earlySummaryReady && !notesFailed) {
-                                await settleEarlySummaryNotes(
-                                  candidate,
-                                  outcome === "completed",
-                                  operationSignal,
-                                );
+                              if (
+                                (earlySummaryReady || request.compactionPending) &&
+                                outcome !== "failed"
+                              ) {
+                                await settleSummaryNotes(candidate, outcome, operationSignal);
                               }
                             });
                           } finally {

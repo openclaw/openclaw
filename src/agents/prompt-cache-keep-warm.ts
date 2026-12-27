@@ -1743,21 +1743,24 @@ export async function areEarlySummaryNotesDue(
   return Boolean(session && state.held.get(session.key, session.target)?.notesDue);
 }
 
-/** Stores the early summary once no notes attempt remains for this compaction: saved, not needed or given up. */
-export async function settleEarlySummaryNotes(
+/** Stores a held summary once no notes attempt remains for this compaction: saved, not needed or given up. */
+export async function settleSummaryNotes(
   candidate: Omit<Candidate, "dueAtMs">,
-  saved: boolean,
+  outcome: "skipped" | "completed" | "exhausted",
   signal: AbortSignal,
 ): Promise<void> {
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
-  const idle = session && state.held.get(session.key, session.target);
+  if (!session) {
+    return;
+  }
+  if (outcome === "completed") {
+    state.earlyNotes.set(session.key, session.entry.compactionCount ?? 0);
+  } else if (outcome === "exhausted") {
+    state.earlyNotes.delete(session.key);
+  }
+  const idle = state.held.get(session.key, session.target);
   if (idle?.notesDue) {
     delete idle.notesDue;
-    if (saved) {
-      state.earlyNotes.set(session.key, session.entry.compactionCount ?? 0);
-    } else {
-      state.earlyNotes.delete(session.key);
-    }
     await persistIdleSummary(idle);
   }
 }
