@@ -276,9 +276,10 @@ it.each([
   await withTestChannelRegistry(createDiscordForkPlugin(), () =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const fixture = await createAdminIngressFixture(state, "role", "discord");
-      using _ = { [Symbol.dispose]: () => fixture.unregister() };
+      using _ = new DisposableStack();
+      _.defer(() => fixture.unregister());
       const catalog = await prepareUserProfileCatalog();
-      using catalogLease = { [Symbol.dispose]: () => catalog.release() };
+      _.defer(() => catalog.release());
       registerSessionBindingAdapterV2({
         version: 2,
         channel: "discord",
