@@ -206,44 +206,73 @@ it.each(["unavailable", "not delivered"] as const)(
   },
 );
 
-it("keeps the one-time channel renewal instructions without a model turn if posting fails", async () => {
-  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
-  const { context, job, resolver } = await createNoticeFixture({
-    runIsolatedAgentJob: async () => ({
-      status: "error",
-      error: "missing creator channel",
-      errorClassification: { kind: "missing-creator-channel" },
-      failureNotificationDetail: { kind: "missing-creator-channel" },
-    }),
-    enqueueSessionEvent: enqueue,
-  });
-  await context.cron.update(job.id, {
-    schedule: { kind: "at", at: new Date().toISOString() },
-    failureAlert: { after: 1 },
-  });
-  enqueue.mockImplementation(resolver.enqueueSessionEvent);
-  using post = vi
-    .spyOn(sessionNotice, "postSessionNotice")
-    .mockResolvedValue({ status: "failed", stage: "transcript", error: "synthetic post failure" });
-  using handoff = vi
-    .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
-    .mockImplementation(() => {
-      throw new Error("Renewing a creator channel requires its owner");
+it.each([
+  { explicit: false, failedPost: false },
+  { explicit: false, failedPost: true },
+  { explicit: true, failedPost: false },
+  { explicit: true, failedPost: true },
+])(
+  "keeps one-time channel renewal instructions out of model turns ($explicit, $failedPost)",
+  async ({ explicit, failedPost }) => {
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async ({ onDeliverySettled }) => {
+        await onDeliverySettled({ delivered: false, status: "not-delivered" });
+      },
+    );
+    const { context, job, resolver } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "missing creator channel",
+        errorClassification: { kind: "missing-creator-channel" },
+        failureNotificationDetail: { kind: "missing-creator-channel" },
+      }),
+      enqueueSessionEvent: enqueue,
+      sendCronFailureAlert: send,
     });
-  try {
-    expect(await context.cron.run(job.id, "due")).toEqual({ ok: true, ran: true });
-    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
-    await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
-    expect(post).toHaveBeenCalledOnce();
-    expect(handoff).not.toHaveBeenCalled();
-    const text = enqueue.mock.calls[0]?.[0];
-    expect(text).toContain('toolsAllowMode to "exact"');
-    expect(text).toContain("enable this one-time automation again");
-    expect(peekSystemEvents(SESSION)).toEqual([text]);
-  } finally {
-    drainSystemEvents(SESSION);
-  }
-});
+    await context.cron.update(job.id, {
+      sessionKey: SESSION,
+      schedule: { kind: "at", at: new Date().toISOString() },
+      failureAlert: explicit ? { after: 1, channel: "whatsapp", to: "owner" } : { after: 1 },
+    });
+    enqueue.mockImplementation(resolver.enqueueSessionEvent);
+    using post = vi.spyOn(sessionNotice, "postSessionNotice");
+    if (failedPost) {
+      post.mockResolvedValue({
+        status: "failed",
+        stage: "transcript",
+        error: "synthetic post failure",
+      });
+    }
+    using handoff = vi
+      .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+      .mockImplementation(() => {
+        throw new Error("Renewing a creator channel requires its owner");
+      });
+    try {
+      expect(await context.cron.run(job.id, "due")).toEqual({ ok: true, ran: true });
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      expect(send).toHaveBeenCalledTimes(explicit ? 1 : 0);
+      if (explicit) {
+        expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "whatsapp", to: "owner" });
+      }
+      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+      expect(post).toHaveBeenCalledOnce();
+      expect(handoff).not.toHaveBeenCalled();
+      const text = enqueue.mock.calls[0]?.[0];
+      expect(text).toContain('toolsAllowMode to "exact"');
+      expect(text).toContain("enable this one-time automation again");
+      expect(peekSystemEvents(SESSION)).toEqual(failedPost ? [text] : []);
+      if (!failedPost) {
+        expect(await readProjectedMessages(SESSION)).toMatchObject([
+          { role: "assistant", content: [{ type: "text", text }] },
+        ]);
+      }
+    } finally {
+      drainSystemEvents(SESSION);
+    }
+  },
+);
 
 it("preserves the sign-in repair handoff when direct posting fails", async () => {
   const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();

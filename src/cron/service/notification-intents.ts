@@ -135,11 +135,14 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
   includeSkipped: boolean;
 };
 
-type CronFailureAlertNotification = {
-  kind: "failure-alert";
+type CronSessionNotice = {
   skipRepairAfterPost?: true;
   plainOnly?: true;
-  hadPotentialSideEffects?: true;
+};
+
+type CronFailureAlertNotification = CronSessionNotice & {
+  kind: "failure-alert";
+  skipSessionFallback?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;
@@ -147,13 +150,7 @@ type CronFailureAlertNotification = {
 };
 
 export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
-  | {
-      kind: "auto-disabled";
-      job: CronNotificationJob;
-      text: string;
-      skipRepairAfterPost?: true;
-      plainOnly?: true;
-    }
+  | (CronSessionNotice & { kind: "auto-disabled"; job: CronNotificationJob; text: string })
   | {
       kind: "failure-repair";
       job: CronNotificationJob;

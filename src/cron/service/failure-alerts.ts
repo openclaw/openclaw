@@ -1057,12 +1057,11 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  let plainOnly =
-    params.hadPotentialSideEffects === true ||
-    params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let transportOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     params.status === "error" &&
-    !plainOnly &&
+    !transportOnly &&
+    !params.hadPotentialSideEffects &&
     canRequestOwnerRepair(params.job, alertConfig, terminal);
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
@@ -1089,14 +1088,19 @@ function maybeEmitFailureAlert(
     if (!notification) {
       return;
     }
-    plainOnly ||= notification === "retry";
+    transportOnly ||= notification === "retry";
   }
   const job = cronNotificationJob(params.job);
+  const sessionNotice =
+    missingCreatorChannel || params.hadPotentialSideEffects || transportOnly
+      ? { plainOnly: true as const }
+      : ownerConversation
+        ? { skipRepairAfterPost: true as const }
+        : {};
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(plainOnly ? { plainOnly: true as const } : {}),
-    ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
-    ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
+    ...sessionNotice,
+    ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -1134,11 +1138,10 @@ function maybeEmitFailureAlert(
   if (params.hadPotentialSideEffects) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
-  if (ownerConversation && needsOwnerAction && !plainOnly) {
+  if (ownerConversation && needsOwnerAction && !transportOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
-      // Only the creator can renew a channel. A failed post must not start a repair turn.
-      ...(missingCreatorChannel ? { plainOnly: true } : { skipRepairAfterPost: true }),
+      ...sessionNotice,
       job,
       text: alert.payload.text ?? "",
     });
@@ -1266,7 +1269,7 @@ export function finalizeCronFailureNotifications(
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
-      ...(notification === "retry" ? { plainOnly: true as const } : {}),
+      ...(notification === "retry" ? { skipSessionFallback: true } : {}),
       job,
       payload,
       runAtMs: params.result.startedAt,
