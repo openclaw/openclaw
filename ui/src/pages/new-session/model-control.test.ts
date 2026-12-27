@@ -830,6 +830,57 @@ it("keeps a saved draft effort that arrives after the catalog read failed", asyn
   expect(control.draftSelection("main")?.thinkingLevel).toBe("high");
 });
 
+it.each([
+  { models: [], refreshFailed: true },
+  { models: [], pendingProviders: ["openai"] },
+  { models: effortModels, pendingProviders: ["openai"] },
+])("keeps a saved effort while the first catalog answer holds no real row %#", async (answer) => {
+  const { control, load, request, publish, stored, save, offered } = setupRemembered({
+    ...rememberedAgent,
+    thinkingLevels: levels(["low", "high"]),
+  });
+  request.mockResolvedValue(answer);
+  save({ thinkingLevel: "high" });
+
+  load();
+
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  await waitForFast(() => expect(request).toHaveBeenCalled());
+  flush();
+  expect(control.thinkingLevel).toBe("high");
+  expect(offered().thinkingDefaults?.thinkingLevels?.map((level) => level.id)).toEqual([
+    "low",
+    "high",
+  ]);
+  expect(stored()).toBe("high");
+
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+  expect(stored()).toBe("high");
+});
+
+it("does not move an effort to the default model when a restricted model is revoked", async () => {
+  const { control, load, request, emitCatalogChanged, choose } = setupRemembered();
+  const restricted = (models: ModelCatalogEntry[]) => ({
+    models,
+    modelSelectionPolicy: { restricted: true, defaultModel: "openai/gpt-5.6-sol" },
+  });
+  request.mockResolvedValue(restricted([...rememberedCatalog(["low", "high"]), ...effortModels]));
+  load();
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  await waitForFast(() => expect(request).toHaveBeenCalled());
+  flush();
+  control.selectModel("demo/deep");
+  choose("high");
+  expect(control.thinkingLevel).toBe("high");
+
+  request.mockResolvedValue(restricted(rememberedCatalog(["low", "high"])));
+  emitCatalogChanged();
+
+  await waitForFast(() => expect(control.selected).toBe(""));
+  expect(control.thinkingLevel).toBe("");
+});
+
 it("remembers an effort that a restricted catalog withdraws", async () => {
   const { control, load, request, emitCatalogChanged, choose, stored, save } = setupRemembered();
   const restricted = (ids: string[]) => ({

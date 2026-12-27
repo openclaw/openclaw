@@ -148,7 +148,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 modelSelectionPolicy: result.modelSelectionPolicy,
                 catalog: result.models,
               });
-              this.applyModelSelection({ ...selection, thinkingLevel: this.thinkingLevel });
+              this.applyModelSelection(selection);
+              if (!selection.model) {
+                this.clearThinkingLevel();
+              }
             }
             this.reconcileCurrentThinking();
             this.restoringPreference = false;
@@ -526,15 +529,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private reconcileCurrentThinking() {
-    if (!this.metadataState.hasSnapshot || this.metadataState.displayOnly) {
-      return;
-    }
     this.reconcileThinkingLevel(
       {
         agent: this.pendingAgent,
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
         catalog: this.catalog,
+        metadata: this.metadataState,
       },
       this.effectiveModel,
     );
@@ -553,6 +554,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: policy,
         catalog: this.catalog,
+        metadata: this.metadataState,
         linkedModel,
       },
       !linkedModel &&
@@ -656,6 +658,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
         catalog: this.catalog,
+        metadata: this.metadataState,
       });
       this.clearDraftAccount();
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });

@@ -55,6 +55,24 @@ type DraftModelControlSelection = {
   fastMode?: FastMode;
 };
 
+export function isDraftCatalogAnswered(
+  metadata: NewSessionModelMetadata,
+  target: DraftModelTarget | null,
+): boolean {
+  const pending = metadata.pendingProviders ?? [];
+  if (!metadata.hasSnapshot || metadata.displayOnly) {
+    return false;
+  }
+  if (!metadata.catalog.length && (metadata.refreshFailed || pending.length)) {
+    return false;
+  }
+  return !(
+    !target?.entry &&
+    target?.provider &&
+    pending.some((provider) => normalizeChatModelProviderId(provider) === target.provider)
+  );
+}
+
 export function resolveDraftDefaultModelTarget(params: {
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
@@ -121,7 +139,7 @@ export function resolveDraftModelControls(params: {
   const inherited = resolveDraftInheritedThinking(
     defaultTarget,
     metadata.catalog,
-    metadata.hasSnapshot && !metadata.displayOnly,
+    isDraftCatalogAnswered(metadata, defaultTarget),
     policy?.restricted ? undefined : agent,
     policy?.restricted ? undefined : defaults,
   );

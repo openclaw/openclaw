@@ -22,6 +22,8 @@ import {
   resolveDraftDefaultModelTarget,
   resolveDraftDevicePlacementUnsupportedReason,
   resolveDraftCloudRuntimeUnsupportedReason,
+  isDraftCatalogAnswered,
+  type NewSessionModelMetadata,
 } from "./model-target.ts";
 import type { NewSessionPreference } from "./preferences.ts";
 
@@ -59,6 +61,11 @@ function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): stri
   }
   return buildQualifiedChatModelValue(legacy.id, legacy.provider);
 }
+
+type ThinkingReconcileOptions = Omit<
+  Parameters<typeof reconcileDraftModelSelection>[0],
+  "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
+> & { metadata: NewSessionModelMetadata };
 
 export abstract class NewSessionModelSelection {
   abstract accessProgramForSubmission(): CyberAccessProgram | undefined;
@@ -296,10 +303,7 @@ export abstract class NewSessionModelSelection {
 
   protected restoreModelPreference(
     preference: NewSessionPreference | null | undefined,
-    options: Omit<
-      Parameters<typeof reconcileDraftModelSelection>[0],
-      "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
-    >,
+    options: ThinkingReconcileOptions,
     persistRepair: boolean,
   ) {
     if (!preference) {
@@ -326,15 +330,17 @@ export abstract class NewSessionModelSelection {
     return changed;
   }
 
-  protected reconcileThinkingLevel(
-    options: Omit<
-      Parameters<typeof reconcileDraftModelSelection>[0],
-      "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
-    >,
-    model = this.selected,
-  ): void {
+  protected clearThinkingLevel(): void {
+    this.thinkingLevel = "";
+    this.withheldThinkingLevel = "";
+  }
+
+  protected reconcileThinkingLevel(options: ThinkingReconcileOptions, model = this.selected): void {
     const remembered = this.rememberedThinkingLevel;
-    if (!remembered) {
+    const target = model
+      ? resolveDraftModelTarget(model, undefined, options.catalog, this.agentRuntime)
+      : resolveDraftDefaultModelTarget(options);
+    if (!remembered || !isDraftCatalogAnswered(options.metadata, target)) {
       return;
     }
     const { thinkingLevel } = reconcileDraftModelSelection({
