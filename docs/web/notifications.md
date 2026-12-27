@@ -111,7 +111,7 @@ Without named operator roles (`gateway.roles`), chat apps get only alerts that n
 - You are viewing the session in the Control UI.
 - [Approval forwarding](/tools/exec-approvals) or the channel's own approval messages cover that account.
 
-When the agent asks a question in your linked chat, OpenClaw sends the notification there as well.
+When the agent asks a question in that direct message, you get the notification there as well.
 
 Approval alerts go to the person who asked and to administrators. OpenClaw does not send another message when an approval is resolved.
 
