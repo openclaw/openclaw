@@ -52,7 +52,7 @@ export type SessionForceKillReceipt =
 
 export class SessionForceKillAccessLostError extends Error {
   constructor() {
-    super("Your admin access changed before force-kill started, so nothing was stopped.");
+    super("Your admin access ended before force-kill could start, so nothing was stopped.");
     this.name = "SessionForceKillAccessLostError";
   }
 }
