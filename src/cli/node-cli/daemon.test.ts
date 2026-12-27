@@ -458,6 +458,21 @@ describe("runNodeDaemonInstall", () => {
       },
     ],
     [
+      "the unit names the shell's config file through a symlink",
+      () => {
+        const dir = launcherDirs.make("openclaw-node-config-");
+        writeFileSync(path.join(dir, "live.json"), "{}");
+        symlinkSync(path.join(dir, "live.json"), path.join(dir, "seed.json"));
+        return {
+          shell: path.join(dir, "live.json"),
+          command: {
+            programArguments: directLaunch,
+            environment: { OPENCLAW_CONFIG_PATH: path.join(dir, "seed.json") },
+          },
+        };
+      },
+    ],
+    [
       "a saved wrapper may replace the unit's config path",
       () => ({
         command: {

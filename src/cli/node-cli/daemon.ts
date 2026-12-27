@@ -194,8 +194,12 @@ function formatNodeServiceConfigMismatch(
       ? path.resolve(managed.workingDirectory, selector)
       : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
-  const canonical = (file: string) =>
-    path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
+  const canonical = (file: string) => {
+    const real = normalizePathForComparison(file);
+    return real !== path.resolve(file)
+      ? real
+      : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
+  };
   if (canonical(serviceConfig) === canonical(shellConfig)) {
     return undefined;
   }
