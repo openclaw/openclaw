@@ -239,6 +239,43 @@ describe("memory maintenance reindex backoff", () => {
     expect(indexedModel()).toMatchObject({ model: "mock-embed" });
   });
 
+  it("keeps the failure guidance while a deferred upgrade stays blocked", async () => {
+    const cfg = fixture.createConfig({
+      provider: "auto",
+      sources: ["memory"],
+      minScore: 0,
+      cacheEnabled: false,
+    });
+    let manager = await fixture.getPersistentManager(cfg);
+    await manager.sync({ reason: "baseline", force: true });
+    memoryIndexFixtureWriter(manager).exec(oldChunking);
+    await manager.close();
+    await memory.closeAllMemorySearchManagers();
+    const unavailable = Promise.reject(new Error("No API key found"));
+    unavailable.catch(() => {});
+    fixture.provider.providerInitGate = unavailable;
+    const time = clock();
+    manager = await fixture.getFreshManager(cfg);
+    const guidance = () => resolveMemorySearchStaleness(manager.status(), "main")?.warning;
+    const settle = () =>
+      (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+    expect(await manager.search("zebra")).not.toEqual([]);
+    await vi.waitFor(() => expect(manager.status().lastSyncError).toBeTruthy(), {
+      timeout: 10_000,
+    });
+    await settle();
+    const seen: Array<string | undefined> = [];
+    for (let round = 0; round < 6; round += 1) {
+      expect(await manager.search("zebra")).not.toEqual([]);
+      seen.push(guidance());
+      if (round % 2) {
+        await settle();
+        time.now += 31_000;
+      }
+    }
+    expect(seen).toEqual(seen.map(() => expect.stringContaining("Memory index repair failed")));
+  });
+
   it("builds the first index on search after background passes fail in an outage", async () => {
     const time = clock();
     failEmbedding("provider outage");

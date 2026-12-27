@@ -446,7 +446,8 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   protected isIndexRebuildActive(): boolean {
     return this.sessionBackgroundIndexing
       ? this.sessionFullSyncActive
-      : performance.now() >= Math.max(this.sessionRecoveryAt, this.sessionRetryAt);
+      : !this.syncOutcomes.lastError &&
+          performance.now() >= Math.max(this.sessionRecoveryAt, this.sessionRetryAt);
   }
 
   private scheduleSessionIndexPass(): void {
