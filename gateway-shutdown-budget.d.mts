@@ -1,5 +1,7 @@
 export const GATEWAY_SHUTDOWN_RESERVE_MS: number;
 export const AGENT_EXEC_RETIRE_TIMEOUT_MS: number;
+export const AGENT_EXEC_CANCEL_TIMEOUT_MS: number;
+export const CLI_OUTPUT_DRAIN_TIMEOUT_MS: number;
 export const GATEWAY_SUPERVISOR_EXIT_MARGIN_MS: number;
 export const GATEWAY_SHUTDOWN_TIMEOUT_MS: number;
 export const GATEWAY_SERVICE_STOP_TIMEOUT_MS: number;

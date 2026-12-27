@@ -49,12 +49,18 @@ it.runIf(process.platform === "win32").each(["entry", "launcher"])(
       { stdio: ["ignore", "pipe", "inherit", "ipc"] },
     );
     const closed = once(wrapper, "close");
+    const stdout = wrapper.stdout!;
     let output = "";
-    wrapper.stdout.on("data", (chunk) => {
+    stdout.on("data", (chunk) => {
       output += chunk.toString();
     });
     try {
-      await once(wrapper.stdout, "data");
+      await Promise.race([
+        once(stdout, "data", { signal: AbortSignal.timeout(10_000) }),
+        closed.then(() => {
+          throw new Error("Respawn closed before worker readiness");
+        }),
+      ]);
       wrapper.send({ type: "openclaw.cli.agent-exec.cancel", signal: "SIGINT" });
       expect(await closed).toEqual([130, null]);
       expect(output).toBe("readydisposed");

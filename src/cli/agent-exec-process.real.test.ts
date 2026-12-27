@@ -27,6 +27,12 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
           // The finite timer also retires this fixture if an older supervisor leaves it alive.
           const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {stdio:"ignore"});
           child.once("spawn", () => { writeFileSync(process.argv[6], String(child.pid)); child.unref(); });
+        } else if (mode === "held-terminal" || mode === "natural-status" || mode === "undelivered") {
+          writeFileSync(process.argv[6], String(process.pid));
+          if (mode === "held-terminal") setTimeout(() => {}, 10_000);
+          if (mode === "natural-status") process.exitCode = 2;
+          process.send({type:"openclaw.agent-exec.terminal", token: start.token,
+            code: mode === "held-terminal" ? 2 : 0, drained: mode !== "undelivered"});
         } else {
           process.exitCode = Number(mode);
         }
@@ -55,4 +61,10 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
   const pid = Number(await fs.readFile(receipt, "utf8"));
   expect(pid).toBeGreaterThan(1);
   expect(isPidDefinitelyDead(pid)).toBe(true);
+  expect(await run("natural-status")).toBe(2);
+  const held = performance.now();
+  expect(await run("held-terminal")).toBe(2);
+  expect(performance.now() - held).toBeLessThan(8_000);
+  expect(isPidDefinitelyDead(Number(await fs.readFile(receipt, "utf8")))).toBe(true);
+  await expect(run("undelivered")).rejects.toThrow("could not confirm delivery");
 }, 30_000);

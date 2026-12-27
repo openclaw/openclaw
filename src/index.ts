@@ -34,7 +34,7 @@ const isMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
 });
 const packageRootUrl = new URL("../", import.meta.url);
-const reportRetained =
+const supervisor =
   isMain && process.argv[2] === AGENT_EXEC_WORKER_ARG
     ? await (await import("./cli/agent-exec-process.js")).admitAgentExecWorker(process.argv)
     : undefined;
@@ -149,7 +149,7 @@ const compileCacheDirectory = shouldRunCli
   : undefined;
 const compileCacheRespawnEnv =
   shouldRunCli &&
-  !reportRetained &&
+  !supervisor &&
   !isForegroundGmailRunArgv(process.argv) &&
   !shouldKeepNativeHookRelayInProcess(process.argv, process.platform)
     ? resolveOpenClawCompileCacheRespawnEnv({
@@ -172,12 +172,7 @@ if (compileCacheRespawnEnv) {
     }),
   );
 }
-if (
-  shouldRunCli &&
-  !compileCacheRespawnEnv &&
-  !reportRetained &&
-  isStandaloneAgentExec(process.argv)
-) {
+if (shouldRunCli && !compileCacheRespawnEnv && !supervisor && isStandaloneAgentExec(process.argv)) {
   const { runSupervisedAgentExec } = await import("./cli/agent-exec-process.js");
   process.exitCode = await runSupervisedAgentExec(process.argv);
 } else if (shouldRunCli && !compileCacheRespawnEnv) {
@@ -213,7 +208,7 @@ if (
   installCliUncaughtExceptionHandler();
 
   void runCliWithExitFinalization({
-    reportRetained,
+    supervisor,
     run: () =>
       withCliProcessScope(() =>
         runLegacyCliEntry(process.argv, undefined, {

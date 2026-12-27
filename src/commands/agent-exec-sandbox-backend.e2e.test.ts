@@ -48,6 +48,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           failCleanup: { enum: ["error", "falsy"] },
           failRegistration: { type: "boolean" },
           slowDisposal: { type: "boolean" },
+          parkedDisposal: { type: "boolean" },
         },
       },
     }),
@@ -76,8 +77,16 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         cleanup({reason}) { record("gateway cleanup " + reason); },
         dispose() {
           unregister(); record("released");
-          if (api.pluginConfig?.failCleanup === "error") throw new Error("fixture release failed");
+          if (api.pluginConfig?.failCleanup === "error") {
+            record("rejected disposal " + process.pid);
+            setInterval(() => {}, 30_000);
+            throw new Error("fixture release failed");
+          }
           if (api.pluginConfig?.failCleanup === "falsy") return Promise.reject(false);
+          if (api.pluginConfig?.parkedDisposal) {
+            record("parked disposal " + process.pid);
+            return new Promise(() => { setInterval(() => {}, 30_000); });
+          }
           if (api.pluginConfig?.slowDisposal) {
             return new Promise((resolve) => setTimeout(() => {
               record("slow disposal complete " + process.pid);
@@ -97,7 +106,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
   `,
   );
   const configFile = path.join(state, "openclaw.json");
-  const launch = (args: string[], input?: string) => {
+  const launch = (args: string[], input?: string, cleanupTimeoutMs = 5_000) => {
     const running = promisify(execFile)(process.execPath, [cli, ...args], {
       cwd,
       timeout: 60_000,
@@ -108,7 +117,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         VITEST: undefined,
         VITEST_POOL_ID: undefined,
         VITEST_WORKER_ID: undefined,
-        OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: "5000",
+        OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: String(cleanupTimeoutMs),
         OPENCLAW_STATE_DIR: state,
         OPENCLAW_CONFIG_PATH: configFile,
         TMPDIR: temp,
@@ -167,18 +176,18 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         }),
       );
       await launch(["plugins", "install", "--link", "--force", "--accept-capabilities", plugin]);
-      const review = (...args: string[]) =>
-        launch([
-          "agent",
-          "exec",
-          "Review without tools.",
-          "--cwd",
-          cwd,
-          "--json",
-          "--code-mode",
-          "direct",
-          ...args,
-        ]);
+      const reviewArgs = (...args: string[]) => [
+        "agent",
+        "exec",
+        "Review without tools.",
+        "--cwd",
+        cwd,
+        "--json",
+        "--code-mode",
+        "direct",
+        ...args,
+      ];
+      const review = (...args: string[]) => launch(reviewArgs(...args));
       const coldStart = performance.now();
       const { stdout } = await launch(
         ["agent", "exec", "--message-file", "-", "--cwd", cwd, "--json", "--code-mode", "direct"],
@@ -238,6 +247,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         failCleanup?: "error" | "falsy";
         failRegistration?: boolean;
         slowDisposal?: boolean;
+        parkedDisposal?: boolean;
       }) => override({ plugins: { entries: { [id]: { config } } } });
       expect(await declined(...pluginConfig({ durable: true }))).toMatchObject({
         status: "error",
@@ -295,6 +305,9 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       const retained = (await fs.readdir(temp)).filter((name) =>
         name.startsWith("openclaw-agent-exec-"),
       );
+      const rejected = (await fs.readFile(receipt, "utf8")).match(/^rejected disposal (\d+)$/m);
+      expect(rejected).toBeTruthy();
+      expect(isPidDefinitelyDead(Number(rejected![1]))).toBe(true);
       expect(retained).toHaveLength(2);
       for (const name of retained) {
         await inspectRetained(path.join(temp, name));
@@ -341,7 +354,15 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           ] as const) {
             pendingModel = createDeferredCore();
             const beforeSignal = await fs.readFile(receipt, "utf8");
-            const running = review(...pluginConfig({ slowDisposal: true }));
+            const beforeState = await fs.readdir(temp);
+            const parked = signal === "SIGTERM";
+            const running = launch(
+              reviewArgs(
+                ...pluginConfig(parked ? { parkedDisposal: true } : { slowDisposal: true }),
+              ),
+              undefined,
+              parked ? 30_000 : 5_000,
+            );
             const result = running.then(
               () => undefined,
               (error: unknown) => error,
@@ -353,11 +374,26 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
               }),
             ]);
             expect(running.child.kill(signal)).toBe(true);
-            expect(await result).toMatchObject({ code, signal: null });
+            const outcome = await result;
+            expect(outcome).toMatchObject({ code, signal: null, stderr: expect.any(String) });
             const afterSignal = (await fs.readFile(receipt, "utf8")).slice(beforeSignal.length);
-            const worker = afterSignal.match(/^slow disposal complete (\d+)$/m);
+            const worker = afterSignal.match(
+              parked ? /^parked disposal (\d+)$/m : /^slow disposal complete (\d+)$/m,
+            );
             expect(worker).toBeTruthy();
             expect(isPidDefinitelyDead(Number(worker![1]))).toBe(true);
+            if (parked) {
+              const remains = (await fs.readdir(temp)).filter(
+                (name) => name.startsWith("openclaw-agent-exec-") && !beforeState.includes(name),
+              );
+              expect(remains).toHaveLength(1);
+              const stderr = (outcome as { stderr: string }).stderr;
+              expect(
+                stderr.split(
+                  `Inspect this state directory if present: ${path.join(temp, remains[0]!)}`,
+                ),
+              ).toHaveLength(2);
+            }
           }
         }
       } finally {

@@ -6,7 +6,6 @@ import {
   requireSandboxBackendFactory,
 } from "../agents/sandbox/backend.js";
 import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
-import { retainOneShotProcessWork } from "../cli/one-shot-exit.js";
 import { withStateDirectory } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -94,9 +93,6 @@ export async function withAgentExecSandboxBackend<T>(
         } catch (error) {
           factories.clear();
           params.onCleanupError(error);
-          if (work.hasPendingWork) {
-            retainOneShotProcessWork(() => work.hasPendingWork);
-          }
         }
       }),
     );

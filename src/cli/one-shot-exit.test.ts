@@ -15,7 +15,7 @@ import {
 import {
   exitCliAfterOutput,
   requestExitAfterOneShotOutput,
-  retainOneShotProcessWork,
+  reportAgentExecState,
   runCliWithExitFinalization,
 } from "./one-shot-exit.js";
 import {
@@ -106,21 +106,29 @@ describe("one-shot CLI completion", () => {
     expect(process.exitCode).toBe(0);
   });
 
-  it("finishes normally when retained work settles during independent finalization", async () => {
-    let pending = true;
-    const reportRetained = vi.fn(async () => {});
+  it("reports command state and drained exit status after independent finalization", async () => {
+    const events: unknown[] = [];
+    const directory = "invocation state";
     await runCliWithExitFinalization({
       run: async () => {
-        retainOneShotProcessWork(() => pending);
+        await reportAgentExecState({ disposition: "temporary", directory });
         throw new ExitError(2);
       },
       finalize: async () => {
-        pending = false;
+        events.push("finalized");
       },
-      reportRetained,
+      supervisor: {
+        state: async (state) => {
+          events.push(state);
+        },
+        terminal: async (code, drained) => {
+          events.push([code, drained]);
+        },
+      },
       onError: ignoreError,
     });
-    expect(reportRetained).not.toHaveBeenCalled();
+    expect(events).toEqual([{ disposition: "temporary", directory }, "finalized", [2, true]]);
+    expect(reportAgentExecState({ disposition: "removed" })).toBeUndefined();
     expect(process.exitCode).toBe(2);
   });
 

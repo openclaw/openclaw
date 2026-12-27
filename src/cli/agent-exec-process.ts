@@ -1,30 +1,34 @@
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import {
   bindAgentExecParentSignals,
   requestCliParentTermination,
 } from "../../cli-parent-lifetime.mjs";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   AGENT_EXEC_RETIRE_TIMEOUT_MS,
+  AGENT_EXEC_CANCEL_TIMEOUT_MS,
   GATEWAY_SHUTDOWN_RESERVE_MS,
+  RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
 } from "../infra/gateway-shutdown-budget.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { AGENT_EXEC_WORKER_ARG, isStandaloneAgentExec } from "./argv-invocation.js";
+import type { AgentExecState, AgentExecSupervisor } from "./one-shot-exit.js";
 
 const readyType = "openclaw.agent-exec.ready";
 const startType = "openclaw.agent-exec.start";
-const retainedType = "openclaw.agent-exec.retained";
+const terminalType = "openclaw.agent-exec.terminal";
+const stateType = "openclaw.agent-exec.state";
 const signalType = "openclaw.agent-exec.signal";
 const unhandledSignalType = "openclaw.agent-exec.unhandled-signal";
 
 /** Consume the one-child role before command parsing, discovery or plugin evaluation. */
-export async function admitAgentExecWorker(
-  argv: string[],
-): Promise<(code: number) => Promise<void>> {
+export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSupervisor> {
   if (
     argv[2] !== AGENT_EXEC_WORKER_ARG ||
     !isStandaloneAgentExec(argv.toSpliced(2, 1)) ||
@@ -63,7 +67,6 @@ export async function admitAgentExecWorker(
     process.off("disconnect", disconnected);
     process.off("message", admit);
   }
-  const reportRetained = (code: number) => deliver({ type: retainedType, token, code });
   process.once("disconnect", requestCliParentTermination);
   process.on("message", (message: unknown) => {
     if (
@@ -81,7 +84,10 @@ export async function admitAgentExecWorker(
     }
   });
   process.channel?.unref();
-  return reportRetained;
+  return {
+    state: (state) => deliver({ type: stateType, token, ...state }),
+    terminal: (code, drained) => deliver({ type: terminalType, token, code, drained }),
+  };
 }
 
 export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
@@ -163,6 +169,9 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
   const token = randomUUID();
   let admitted = false;
   let reportedCode: number | undefined;
+  let state: Exclude<AgentExecState, { disposition: "removed" }> | undefined;
+  let forcedTerminal = false;
+  let forcedCancel = false;
   let interrupted: NodeJS.Signals | undefined;
   let cancellationTimer: NodeJS.Timeout | undefined;
   const controlFailure = (error: Error | null) => {
@@ -178,27 +187,47 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     if (message.type === readyType && !admitted && !interrupted) {
       admitted = true;
       child.send({ type: startType, token }, controlFailure);
-    } else if (
-      interrupted &&
-      admitted &&
-      message.type === unhandledSignalType &&
-      message.token === token
-    ) {
+      return;
+    }
+    if (!admitted || message.token !== token || reportedCode !== undefined) {
+      return;
+    }
+    if (interrupted && message.type === unhandledSignalType) {
       stop();
+    } else if (message.type === stateType) {
+      if (message.disposition === "removed") {
+        state = undefined;
+      } else if (
+        (message.disposition === "temporary" ||
+          message.disposition === "durable" ||
+          message.disposition === "retained") &&
+        typeof message.directory === "string" &&
+        path.isAbsolute(message.directory)
+      ) {
+        state = {
+          disposition: message.disposition,
+          directory: sanitizeTerminalText(message.directory),
+        };
+      }
     } else if (
-      admitted &&
-      message.type === retainedType &&
-      message.token === token &&
-      reportedCode === undefined &&
+      message.type === terminalType &&
+      typeof message.drained === "boolean" &&
       typeof message.code === "number" &&
       Number.isInteger(message.code) &&
       message.code >= 0 &&
       message.code <= 255
     ) {
-      // The command has drained its public output and retained its recovery state.
-      // Terminate only this invocation's still-running resources.
       reportedCode = message.code;
-      stop();
+      if (!message.drained) {
+        failure ??= new Error("Agent exec could not confirm delivery of its output before exit.");
+      }
+      // No further command work is admitted. Prefer natural close but a rejecting
+      // disposer may have stopped tracking its promise while leaving a live handle.
+      clearTimeout(cancellationTimer);
+      cancellationTimer = setTimeout(() => {
+        forcedTerminal = true;
+        stop();
+      }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
     }
   });
   const listeners = new Map<NodeJS.Signals, () => void>();
@@ -217,7 +246,12 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
       } else {
         child.kill(signal);
       }
-      cancellationTimer = setTimeout(stop, GATEWAY_SHUTDOWN_RESERVE_MS);
+      if (reportedCode === undefined) {
+        cancellationTimer = setTimeout(() => {
+          forcedCancel = true;
+          stop();
+        }, AGENT_EXEC_CANCEL_TIMEOUT_MS);
+      }
     };
     process.on(signal, receive);
     listeners.set(signal, receive);
@@ -230,13 +264,24 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     stop();
     await stopping;
     if (interrupted) {
+      if (state?.disposition === "retained") {
+        process.stderr.write(`Retained state: ${state.directory}\n`);
+      } else if (forcedCancel) {
+        process.stderr.write(
+          state
+            ? `Agent exec cleanup exceeded its cancellation deadline. Inspect this state directory if present: ${state.directory}\n`
+            : "Agent exec cleanup exceeded its cancellation deadline. Inspect the invocation state before retrying.\n",
+        );
+      }
       return 128 + constants.signals[interrupted];
     }
     if (failure) {
       throw failure;
     }
     return (
-      reportedCode ?? result.code ?? (result.signal ? 128 + constants.signals[result.signal] : 1)
+      (forcedTerminal ? reportedCode : undefined) ??
+      result.code ??
+      (result.signal ? 128 + constants.signals[result.signal] : 1)
     );
   } finally {
     clearTimeout(cancellationTimer);

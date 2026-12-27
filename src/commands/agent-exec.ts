@@ -12,6 +12,7 @@ import {
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
+import { reportAgentExecState } from "../cli/one-shot-exit.js";
 import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import {
   getInstallationTarget,
@@ -130,6 +131,9 @@ export async function agentExecCommand(
       ? await requireDirectory(opts.stateDir, "State directory")
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
+    if (temporaryStateDir) {
+      await reportAgentExecState({ disposition: "temporary", directory: temporaryStateDir });
+    }
     configIo = await import("../config/io.js");
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
     const previousRuntimeConfigSourceSnapshot = configIo.getRuntimeConfigSourceSnapshot();
@@ -360,7 +364,10 @@ export async function agentExecCommand(
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
             signal: abortSignal,
             getLocalWorkRetirement: () => retireSandbox,
-            runLocal: run,
+            runLocal: async () => {
+              await reportAgentExecState({ disposition: "durable", directory: stateDir });
+              return run();
+            },
           }),
     );
     signal.throwIfAborted();
@@ -445,6 +452,7 @@ export async function agentExecCommand(
   if (temporaryStateDir && !cleanupError) {
     try {
       await fs.rm(temporaryStateDir, { recursive: true, force: true });
+      await reportAgentExecState({ disposition: "removed" });
     } catch (error) {
       cleanupError ??= error;
     }
@@ -452,9 +460,17 @@ export async function agentExecCommand(
   const receivedSignal = signalBridge?.getReceivedSignal();
   if (cleanupError) {
     recordAgentCleanupFailure();
+    // The standalone parent reports a cancelled invocation’s directory once, including
+    // when its deadline prevents this worker from reaching the diagnostic below.
+    const recovery =
+      receivedSignal && temporaryStateDir
+        ? reportAgentExecState({ disposition: "retained", directory: temporaryStateDir })
+        : undefined;
+    await recovery;
     const cleanupFailure = new Error(
       `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
-        ((sandboxCleanupError || receivedSignal || runtimeCleanup.outcome === "uncertain") &&
+        (!recovery &&
+        (sandboxCleanupError || receivedSignal || runtimeCleanup.outcome === "uncertain") &&
         temporaryStateDir
           ? ` Retained state: ${temporaryStateDir}`
           : ""),

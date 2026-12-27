@@ -18,6 +18,7 @@ import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/containe
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
+import type { AgentExecSupervisor } from "./cli/one-shot-exit.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
@@ -140,7 +141,7 @@ if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.u
   }
 }
 
-async function runEntryMain(reportRetained?: (code: number) => Promise<void>): Promise<void> {
+async function runEntryMain(supervisor?: AgentExecSupervisor): Promise<void> {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
   watchCliRespawnParent();
   if (isUpdateAdmissionInvocation(resolveCliArgvInvocation(process.argv))) {
@@ -182,7 +183,7 @@ async function runEntryMain(reportRetained?: (code: number) => Promise<void>): P
   gatewayEntryStartupTrace.mark("bootstrap");
 
   const waitingForCompileCacheRespawn =
-    !reportRetained &&
+    !supervisor &&
     !isNodeHostLauncherChild() &&
     (await respawnWithoutOpenClawCompileCacheIfNeeded({
       currentFile: entryFile,
@@ -226,7 +227,7 @@ async function runEntryMain(reportRetained?: (code: number) => Promise<void>): P
       return true;
     }
 
-    if (reportRetained || !(await ensureCliRespawnReady())) {
+    if (supervisor || !(await ensureCliRespawnReady())) {
       await assertSupportedRuntime(undefined, undefined, process.argv, true, inheritedRuntimeEnv);
       if (!shouldPreserveGatewayProcessArgv(process.argv)) {
         process.title = "openclaw";
@@ -258,7 +259,7 @@ async function runEntryMain(reportRetained?: (code: number) => Promise<void>): P
       gatewayEntryStartupTrace.mark("argv");
 
       if (!tryHandleRootVersionFastPath(process.argv)) {
-        if (!reportRetained && isStandaloneAgentExec(process.argv)) {
+        if (!supervisor && isStandaloneAgentExec(process.argv)) {
           const { runSupervisedAgentExec } = await import("./cli/agent-exec-process.js");
           process.exitCode = await runSupervisedAgentExec(process.argv);
           return;
@@ -268,7 +269,7 @@ async function runEntryMain(reportRetained?: (code: number) => Promise<void>): P
           return withCliProcessScope(() =>
             runMainOrRootHelp(process.argv, {
               finalize,
-              reportRetained,
+              supervisor,
             }),
           );
         };
@@ -391,7 +392,7 @@ export async function runMainOrRootHelp(
   argv: string[],
   options: {
     finalize?: () => Promise<void>;
-    reportRetained?: (code: number) => Promise<void>;
+    supervisor?: AgentExecSupervisor;
   } = {},
 ): Promise<void> {
   let commandStarted = false;
@@ -400,7 +401,7 @@ export async function runMainOrRootHelp(
     await import("./cli/one-shot-exit.js");
   await runCliWithExitFinalization({
     finalize: options.finalize,
-    reportRetained: options.reportRetained,
+    supervisor: options.supervisor,
     run: async () => {
       if (isNativeHookRelayArgv(argv) && !argv.includes("--help") && !argv.includes("-h")) {
         const { runNativeHookRelayCliFromArgv } = await import("./cli/native-hook-relay-cli.js");
