@@ -18,6 +18,7 @@ import {
 } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -281,8 +282,8 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
-  const sourcePreviews =
-    actionOwner &&
+  const sourcePreviews = actionOwner &&
+    /https?:|www\.|\][(:]/iu.test(extractTextCached(actionOwner.message) ?? "") &&
     replyGroups.some(
       (group) =>
         group.runId === frame.runId &&
@@ -296,15 +297,13 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
                 resolveToolCardOutcome(card, false) === "succeeded",
             ),
         ),
-    )
-      ? {
-          groups: replyGroups,
-          answer: actionOwner.message,
-          runId: frame.runId,
-          basePath: opts.basePath,
-          sessionPublicOrigin: opts.sessionPublicOrigin,
-        }
-      : null;
+    ) && {
+      groups: replyGroups,
+      answer: actionOwner.message,
+      runId: frame.runId,
+      basePath: opts.basePath,
+      sessionPublicOrigin: opts.sessionPublicOrigin,
+    };
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
   const runParts = fragment
