@@ -43,10 +43,10 @@ be too high and generation can look nearly instantaneous. The HTTP content type
 alone does not identify replay. See the [provider stream contract](/plugins/sdk-provider-plugins/runtime-hooks).
 
 `openclaw.model_call.generation_duration_ms` measures from that fragment to the
-last observed provider activity, excluding later result settlement. Failed or
-cancelled calls keep the request duration and any observed first-output time,
-but omit generation duration because the end of generation is unknown. Both
-timing values are client-observed and include network and client overhead.
+last observed provider activity, excluding later result settlement. Only a
+confirmed successful end yields a generation duration. If the call fails or the
+reader closes early, the span keeps the request duration and any known first-output
+time or bound. These client-side measurements include network and client overhead.
 TTFT includes any observed backoff, queueing and prefill; it cannot separate those
 without server timing.
 

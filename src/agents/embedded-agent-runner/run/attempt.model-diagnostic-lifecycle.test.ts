@@ -956,6 +956,62 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it("keeps first output but not generation when the reader closes before completion", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const events = await collect(async () => {
+      const source = createAssistantMessageEventStream();
+      const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+      const reader = stream[Symbol.asyncIterator]();
+      now += 60;
+      source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
+      await reader.next();
+      now += 30;
+      source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
+      await reader.next();
+      await reader.return?.();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, durationMs: 90 });
+    expect(events[1]).not.toHaveProperty("generationDurationMs");
+  });
+
+  it.each([true, false])(
+    "bounds a snapshot-only failure only for observed output (populated=%s)",
+    async (populated) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        now += 30;
+        const error = makeAssistantMessageFixture({
+          stopReason: "error",
+          content: [],
+          diagnostics: [
+            {
+              type: "provider_response_buffered",
+              timestamp: now,
+              ...(populated ? { details: { outputObserved: true } } : {}),
+            },
+          ],
+        });
+        now += 60;
+        source.push({ type: "error", reason: "error", error });
+        source.end(error);
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({ type: "model.call.error", durationMs: 90 });
+      if (populated) {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+      }
+      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("generationDurationMs");
+    },
+  );
+
   it.each(["error", "aborted"] as const)(
     "retains total and first output but omits generation after a stalled read (%s)",
     async (reason) => {

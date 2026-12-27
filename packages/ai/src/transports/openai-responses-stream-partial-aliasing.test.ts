@@ -136,6 +136,7 @@ it.each(["refusal", "output_text"] as const)(
     expect(output.diagnostics).toContainEqual({
       type: "provider_response_buffered",
       timestamp: expect.any(Number),
+      details: { outputObserved: true },
     });
   },
 );

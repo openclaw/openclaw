@@ -37,7 +37,7 @@ type ModelCallObservationState = {
   lastStreamActivityAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
-  bufferedResponse?: { observedAtMs?: number };
+  bufferedResponse?: { observedAtMs?: number; outputObserved: boolean };
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -212,7 +212,10 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
         )
       : undefined;
     if (isRecord(buffered)) {
-      state.bufferedResponse ??= { observedAtMs: asNonNegativeFiniteNumber(buffered.timestamp) };
+      state.bufferedResponse ??= {
+        observedAtMs: asNonNegativeFiniteNumber(buffered.timestamp),
+        outputObserved: isRecord(buffered.details) && buffered.details.outputObserved === true,
+      };
     }
     const timing = Array.isArray(value.diagnostics)
       ? value.diagnostics.findLast(
@@ -495,13 +498,18 @@ export function createModelObserver(params: {
         state.timeToFirstTokenUpperBoundMs ??
         (state.bufferedResponse ? state.timeToFirstTokenMs : undefined);
       const observedAt = state.bufferedResponse?.observedAtMs;
-      const upperBound =
-        deliveryBound !== undefined && observedAt !== undefined && observedAt >= startedAt
-          ? Math.min(deliveryBound, observedAt - startedAt)
-          : deliveryBound;
+      let upperBound = deliveryBound;
+      if (observedAt !== undefined && observedAt >= startedAt && observedAt <= Date.now()) {
+        const elapsed = observedAt - startedAt;
+        if (deliveryBound !== undefined) {
+          upperBound = Math.min(deliveryBound, elapsed);
+        } else if (state.bufferedResponse?.outputObserved) {
+          upperBound = elapsed;
+        }
+      }
       return {
         ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
-        ...(first !== undefined && completed
+        ...(first !== undefined && completed && state.terminalSucceeded
           ? {
               generationDurationMs: Math.max(
                 0,

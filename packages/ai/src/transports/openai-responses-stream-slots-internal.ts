@@ -131,6 +131,7 @@ export function createResponsesOutputTracker(
         appendAssistantMessageDiagnostic(message, {
           type: "provider_response_buffered",
           timestamp: Date.now(),
+          details: { outputObserved: true },
         });
       }
     },
