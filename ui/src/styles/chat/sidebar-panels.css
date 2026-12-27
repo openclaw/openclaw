@@ -912,7 +912,6 @@ button.sidebar-image-view__image {
   display: grid;
   grid-template-columns: 42px 16px minmax(max-content, 1fr);
   align-items: baseline;
-  min-width: 0;
 }
 
 .session-diff-split__side {

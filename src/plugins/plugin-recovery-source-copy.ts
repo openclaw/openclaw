@@ -11,7 +11,7 @@ import type {
   PluginNativeNamespaceFact,
 } from "./plugin-source-admission.types.js";
 import type { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
-import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
+import { hashPluginSourceFile, pluginSourceCopyIdentity } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
 
 export type PluginRecoveryCopyInput = {
@@ -95,18 +95,19 @@ export function* copyPluginRecoveryFiles(
     // Verification only grants a shortcut; any failure leaves the file to the receipt's full read.
     try {
       const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
-      if (!before?.isFile()) {
+      const identity = before?.isFile() && pluginSourceCopyIdentity(before);
+      // Without a stable identity only the receipt can verify the file it will use.
+      if (!identity) {
         continue;
       }
       const content = hashPluginSourceFile(target, directory);
       hashReadBytes += content.sizeBytes;
       const after = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
-      const identity = after && pluginSourceStatIdentity(after);
       if (
-        identity &&
+        after &&
         content.contentHash === fact.contentHash &&
         content.sizeBytes === fact.sizeBytes &&
-        pluginSourceStatIdentity(before) === identity
+        pluginSourceCopyIdentity(after) === identity
       ) {
         capturedIdentities.set(file, identity);
       }

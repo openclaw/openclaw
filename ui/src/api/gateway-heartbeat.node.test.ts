@@ -47,6 +47,77 @@ function probes(ws: MockWebSocket): { id: string; method: string; params: unknow
 }
 
 describe("GatewayBrowserClient heartbeat recovery", () => {
+  it.each([
+    ["complete", 11, 2400, 0],
+    ["retained cancel", 11, 2400, 0],
+    ["stall", 4, 6000, 26000],
+    ["cancel", 4, 6000, 26000],
+    ["unconfirmed", 3, 6000, 20000],
+    ["absolute", 9, 6000, 60000],
+    ["expiry with ticks", 19, 3000, 60000],
+    ["late parts after cancel", 2, 500, 60000],
+    ["late parts after timeout", 2, 500, 60000],
+    ["late final fragment after cancel", 2, 500, 60000],
+    ["late final fragment after timeout", 2, 500, 60000],
+    ["late reply after cancel", 2, 500, 60500],
+    ["late reply after timeout", 2, 500, 60500],
+  ] as const)("bounds subscription progress: %s", async (scenario, count, interval, deadline) => {
+    const cap = "session-reply-parts-v1";
+    const onRequestTiming = vi.fn();
+    const client = createClient({ clientName: "openclaw-control-ui", onRequestTiming });
+    const ws = await connect(client, 30_000, scenario === "unconfirmed" ? [] : [cap]);
+    const received = vi.fn();
+    const abort = new AbortController();
+    const late = scenario.startsWith("late");
+    const tick = { type: "event", event: "tick" };
+    const timeoutMs = scenario === "expiry with ticks" ? 30_000 : late ? 1000 : undefined;
+    const retainSentResultOnAbort = scenario === "retained cancel";
+    const options = { signal: abort.signal, timeoutMs, retainSentResultOnAbort };
+    const request = client.request("sessions.messages.subscribe", { key: "main" }, options);
+    const pending = request.then(received, () => {});
+    const { id } = JSON.parse(ws.sent.at(-1)!);
+    const payload = "x".repeat(scenario.startsWith("late final") ? 9000 : 87_300);
+    const text = JSON.stringify(gatewaySuccessFrame(id, payload));
+    for (let i = 0; i < count; i++) {
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(received).not.toHaveBeenCalled();
+      expect(ws.lastClose).toBeNull();
+      const offset = scenario === "stall" ? 0 : i * 8192;
+      const part = [cap, id, offset, text.length, text.slice(offset, offset + 8192)];
+      ws.emitMessage(scenario === "expiry with ticks" ? tick : part);
+      if (late && !i) {
+        void client.request("chat.send", {}).catch(() => {});
+      }
+      if (scenario.endsWith("cancel") && !i) {
+        abort.abort();
+      }
+    }
+    if (late) {
+      await expect(request).rejects.toThrow();
+      ws.emitMessage(scenario.startsWith("late reply") ? gatewaySuccessFrame(id, payload) : tick);
+    }
+    if (scenario === "expiry with ticks") {
+      await expect(request).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+      expect(ws.sent).toHaveLength(2);
+    }
+    if (deadline) {
+      await vi.advanceTimersByTimeAsync(deadline - count * interval - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      const reason = deadline >= 60000 ? "gateway first reply" : "inbound silence probe";
+      expect(ws.lastClose).toEqual({ code: 4000, reason: `${reason} timeout` });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wsInstances).toHaveLength(2);
+      await pending;
+      expect(received).not.toHaveBeenCalled();
+    } else {
+      await pending;
+      expect(received).toHaveBeenCalledExactlyOnceWith(payload);
+    }
+    expect(onRequestTiming.mock.calls.filter(([timing]) => timing.id === id)).toHaveLength(1);
+    expect(JSON.parse(ws.sent[0]!).params.caps).toContain(cap);
+  });
+
   it("pings immediately, confirms silence, and keeps pinging without an advertisement after reconnect", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, [], ["health", "health.ping"]);
