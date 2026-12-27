@@ -999,8 +999,12 @@ an earlier warning can still be visible while the item is protected.
   verified review on the new head, including when the review history is the
   only record of the head change, not the older label date. Generic blocked
   history does not prove a prior wait. A confirming review keeps the age of
-  an uninterrupted bot-applied proof status on the same head. When a review
-  replaces a blocked assignment, Barnacle checks the [outgoing status and review date](https://github.com/openclaw/clawsweeper/blob/27f1202b8b6edb0bdde4f6f8eca397920a31dd5d/docs/pr-review-comments.md#L1097-L1100)
+  an uninterrupted bot-applied proof status on the same head. If a label
+  survives a push, ClawSweeper can supply the first typed assignment time
+  on the new head. This dates reminders only. The new head's verified activity
+  still sets the contributor deadline when older reviews leave the history.
+  When a review replaces a blocked assignment, Barnacle checks the
+  [outgoing status and review date](https://github.com/openclaw/clawsweeper/blob/27f1202b8b6edb0bdde4f6f8eca397920a31dd5d/docs/pr-review-comments.md#L1097-L1100)
   against the matching label interval. Those fields alone do not start or end
   a wait. A known unpaired label is ignored;
   ambiguous history preserves the PR without asserting a handback.
@@ -1009,9 +1013,9 @@ an earlier warning can still be visible while the item is protected.
   repository and branch, and PR number when GitHub supplies it. Without a PR
   number, the source must uniquely identify the PR unless all matching runs
   were explicitly skipped. Ambiguous runs do not establish an approval or a
-  release. Failed, queued,
-  waiting and skipped runs do not establish an approval block. A completed,
-  deliberately skipped run needs no execution proof. If a skip supersedes a
+  release. An ambiguous skip does not clear a verified approval wait for this PR.
+  Failed, queued, waiting and skipped runs do not establish an approval block.
+  A deliberately skipped run needs no execution proof. If a skip supersedes a
   verified approval wait, the first replacement starts the new window. Later
   skips do not move it or erase an earlier execution. GitHub can update a
   fork run in place or start a new attempt after approval. Barnacle reads

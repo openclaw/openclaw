@@ -155,7 +155,7 @@ function reviewAssignment(line, version, state, decision) {
     return state !== "blocked" ? {} : decision ? { ownership: "legacy" } : null;
   }
   const verdict =
-    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision))?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
+    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision)(?: handoff_since=(?<since>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?)?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
       line,
     )?.groups;
   if (
@@ -196,7 +196,11 @@ function reviewAssignment(line, version, state, decision) {
   const ownership =
     REVIEW_STATUS.get(verdict.incoming) ??
     (decision && verdict.hold === "maintainer_decision" ? "legacy" : "unassigned");
-  return { ownership, handback, prior };
+  const assignmentStart = time(verdict.since);
+  if (verdict.since && (!assignmentStart || assignmentStart > time(verdict.reviewed))) {
+    return null;
+  }
+  return { ownership, handback, prior, assignmentStart };
 }
 
 function reviewMarker(snapshot) {
@@ -385,6 +389,24 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
     first = marker.prior;
   }
   if (status !== READY_FOR_MAINTAINER) {
+    if (!outgoing && marker.ownership === status && marker.assignmentStart) {
+      const start = Math.max(since, marker.assignmentStart);
+      const returned = Math.max(
+        snapshot.changeRequestedAt ?? 0,
+        labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
+        marker.handback === status ? marker.prior : 0,
+      );
+      if (
+        start <= end &&
+        marker.assignmentStart >= time(snapshot.pr.created_at) &&
+        returned < start &&
+        (!marker.previousHeadAt || marker.assignmentStart > marker.previousHeadAt) &&
+        !reviews.some((review) => review.at >= start && !review.blocked)
+      ) {
+        return start;
+      }
+      return first ? Math.max(since, first) : end;
+    }
     if (
       (outgoing || marker.ownership === status) &&
       assignedBySweeper(snapshot, status, since) &&
@@ -485,13 +507,12 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   if (
     marker.state !== "needs-changes" ||
     marker.handback ||
-    !marker.previousHeadAt ||
     !marker.reviews.every((review) => review.returned)
   ) {
     return null;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
-  return headAt > Math.max(applied, marker.previousHeadAt) &&
+  return headAt > Math.max(applied, marker.previousHeadAt ?? 0) &&
     headAt <= firstReview &&
     witnesses[0].source !== "warning-head"
     ? { released: headAt }

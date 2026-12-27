@@ -695,6 +695,45 @@ describe("Barnacle maintainer handoffs", () => {
     }
   });
 
+  it("retains a typed proof start on a new head without inheriting a generic block", async () => {
+    const h = harness(handOff(snapshot(), DECISION, firstProof));
+    h.state.timeline[0].created_at = "2026-09-01T00:00:00Z";
+    h.state.comments.shift();
+    h.state.workflowRuns[0].created_at = "2026-09-30T00:00:00Z";
+    const marker = h.state.comments[0];
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+    const due = Date.parse(firstProof) + 7 * DAY;
+    const initial = await scan(due);
+    assert.equal(initial[0]?.since, firstProof);
+    marker.updated_at = "2026-10-05T00:00:00.000Z";
+    const confirmed = marker.body.replaceAll(firstProof, marker.updated_at);
+    marker.body = reviewHistory(firstProof) + confirmed;
+    assert.deepEqual(await scan(due), []);
+    const typed = confirmed.replace(" hold=", ` handoff_since=${firstProof} hold=`);
+    marker.body = reviewHistory(firstProof) + typed;
+    assert.deepEqual(await scan(due - 1), []);
+    assert.deepEqual(await scan(due), initial);
+    marker.body = typed;
+    assert.deepEqual(await scan(due), initial);
+    marker.body = typed.replace(firstProof, RECENT);
+    assert.equal(
+      (await runStaleLifecycle(h.options)).decisions[0].reason,
+      "unknown-maintainer-handoff",
+    );
+    marker.body = typed;
+    h.state.timeline.push(statusEvent("status: ⏳ waiting on author", "2026-10-02T00:00:00Z"));
+    assert.deepEqual(await scan(due), []);
+    h.state.timeline.pop();
+    h.state.timeline.push(
+      statusEvent(DECISION, "2026-10-02T00:00:00Z", "unlabeled"),
+      statusEvent(DECISION, "2026-10-03T00:00:00Z"),
+    );
+    assert.deepEqual(await scan(due), []);
+    assert.equal((await scan(due + 2 * DAY))[0]?.since, "2026-10-03T00:00:00.000Z");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps the uninterrupted proof reminder through a same-head confirmation", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
@@ -1025,6 +1064,19 @@ describe("Barnacle maintainer handoffs", () => {
           `- reviewed ${first} sha ${current} :: needs changes before merge. :: none\n</details>`,
         ) + authorVerdict(review.updated_at, "").replaceAll(HEAD, current);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    review.updated_at = "2026-10-19T00:00:00Z";
+    const confirmations = Array.from({ length: 8 }, (_, index) => {
+      const at = new Date(Date.parse(first) + (index * DAY) / 2).toISOString();
+      return `- reviewed ${at} sha ${current} :: needs changes before merge. :: none`;
+    });
+    review.body = [
+      "<details>",
+      "<!-- clawsweeper-review-history v=1 total=9 -->",
+      ...confirmations,
+      "</details>",
+      authorVerdict(review.updated_at, "").replaceAll(HEAD, current),
+    ].join("\n");
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     assert.equal((await scan(deadline)).action, "warn");
     h.state.comments.push(comment(100, noticeBody(h.state.pr), new Date(deadline).toISOString()));
     assert.equal((await scan(deadline + 7 * DAY - 1)).reason, "warning-grace");
@@ -1271,6 +1323,19 @@ describe("Barnacle maintainer handoffs", () => {
     h.run.pull_requests = [{ number: 12 }];
     pending.pull_requests = [{ number: 10 }];
     assert.equal((await scan()).task, "authorize CI");
+    h.run.pull_requests = [];
+    const queue = (await runStaleLifecycle(h.options)).maintainerQueue;
+    assert.partialDeepStrictEqual(queue[0], {
+      task: "authorize CI",
+      since: new Date(pending.created_at).toISOString(),
+    });
+    h.state.workflowRuns.unshift({
+      ...h.run,
+      id: 901,
+      created_at: RECENT,
+      pull_requests: [{ number: 10 }],
+    });
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
     assert.deepEqual(h.reads, []);
     assert.deepEqual(h.writes, []);
   });

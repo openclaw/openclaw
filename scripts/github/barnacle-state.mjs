@@ -519,17 +519,19 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   ) {
     return unknown;
   }
-  if (
-    !uniqueSource &&
-    (!run.pull_requests?.length || (replacement && !replacement.pull_requests?.length))
-  ) {
+  if (!uniqueSource && !run.pull_requests?.length) {
     return { ...unknown, needsSourceCheck: true };
   }
   if (required(run)) {
     const since = time(run.created_at);
-    return replacement
-      ? { released: time(replacement.created_at), approvalSince: since }
+    const needsSourceCheck = !uniqueSource && replacement && !replacement.pull_requests?.length;
+    const successor = needsSourceCheck
+      ? matching.slice(0, index).findLast((candidate) => candidate.pull_requests?.length)
+      : replacement;
+    const confirmed = successor
+      ? { released: time(successor.created_at), approvalSince: since }
       : { task: "authorize CI", since };
+    return needsSourceCheck ? { ...confirmed, needsSourceCheck: true } : confirmed;
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
     return { forkRun: run };
