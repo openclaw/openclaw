@@ -416,9 +416,10 @@ function parkGoal(
         !direct ||
         direct.some(
           (input) =>
-            input.protocolRunId &&
             !commandInputs.has(input) &&
-            !resultRuns.has(JSON.stringify([parked.turn.sessionKey, input.protocolRunId])),
+            (input.protocolRunId
+              ? !resultRuns.has(JSON.stringify([parked.turn.sessionKey, input.protocolRunId]))
+              : input.sourceAdapter?.projectSessionActive !== false),
         )
       ) {
         dropIfCurrent(parked);
