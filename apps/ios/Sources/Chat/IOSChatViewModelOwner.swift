@@ -198,10 +198,7 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
-        viewModel.openNewChat = { [weak appModel, weak viewModel] onAccepted in
-            guard let appModel, let viewModel else { return false }
-            return appModel.requestNewChat(from: viewModel, onAccepted: onAccepted)
-        }
+        self.installNewChatHandler(on: viewModel, appModel: appModel)
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
@@ -241,6 +238,13 @@ final class IOSChatViewModelOwner {
                 guard let appModel else { return }
                 self.sync(appModel: appModel)
             }
+        }
+    }
+
+    private func installNewChatHandler(on viewModel: OpenClawChatViewModel, appModel: NodeAppModel) {
+        viewModel.openNewChat = { [weak appModel, weak viewModel] onAccepted in
+            guard let appModel, let viewModel else { return false }
+            return appModel.requestNewChat(from: viewModel, onAccepted: onAccepted)
         }
     }
 
