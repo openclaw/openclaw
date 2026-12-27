@@ -26,6 +26,7 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
 import {
+  matchesNativeSessionScope,
   nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
   selectedRuntimeRejectsRecording,
@@ -33,7 +34,6 @@ import {
   supportsRecordingInput,
   supportsRecordingRuntime,
 } from "../../agents/model-input.js";
-import { splitTrailingAuthProfile as splitProfile } from "../../agents/model-ref-profile.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -809,9 +809,8 @@ export async function prepareModelsListResult({
               const row = snapshotEntries.find(matches) ?? { id, name, provider };
               const variants = preparedCatalog.variantsOf(row) ?? snapshotEntries.filter(matches);
               if (native) {
-                const { profile } = splitProfile(id);
                 const entry = variants.find(
-                  (v) => v.nativeRuntime === preferred && splitProfile(v.id).profile === profile,
+                  (v) => v.nativeRuntime === preferred && matchesNativeSessionScope(v, id),
                 );
                 if (!entry || entry.inference?.chat === false) {
                   return undefined;

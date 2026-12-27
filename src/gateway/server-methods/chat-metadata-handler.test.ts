@@ -547,9 +547,8 @@ describe("chat metadata dispatch authority", () => {
                 message: expect.stringContaining("not found"),
               }),
             );
-            const compact = fixture.dispatch({ sessionKey, mode: "composer" });
-            await compact.pending;
-            expect(compact.respond.mock.calls).toEqual(respond.mock.calls);
+            const compact = await fixture.request({ sessionKey, mode: "composer" });
+            expect(compact.mock.calls).toEqual(respond.mock.calls);
             expect(fixture.readChatMetadata).not.toHaveBeenCalled();
           }
         },

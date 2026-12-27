@@ -526,7 +526,8 @@ it("shares native selection revisions with rows without borrowing host auth", as
         expect(current.payload).not.toHaveProperty("models.0.available");
         const input: ["text", "image", "audio"] = ["text", "image", "audio"];
         const route = { ...model, input, provider: "OpenAI", nativeRuntime: "catalog-native" };
-        f.snapshot.routeVariants.push({ ...route, id: id + "@other" });
+        const alt = { ...route, [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: "B" };
+        f.snapshot.routeVariants.push({ ...route, id: id + "@other" }, alt);
         const other = (await preview()).currentModel;
         expect(other?.agentRuntime?.id).toBe("catalog-native");
         expect(other).not.toHaveProperty("input");
@@ -535,7 +536,7 @@ it("shares native selection revisions with rows without borrowing host auth", as
         expect((await preview()).currentModel).toMatchObject(expected);
         const unavailable = { currentModel: null, recording: { supported: false } };
         expect(await preview(blocked)).toMatchObject(unavailable);
-        f.snapshot.routeVariants.splice(-2);
+        f.snapshot.routeVariants.splice(-3);
       }
       expect(current.revision).not.toBe(revision);
       revision = current.revision;

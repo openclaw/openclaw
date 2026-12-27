@@ -188,6 +188,10 @@ function selectedRecordingIdentity(profileId: string | undefined, auth: Recordin
     : undefined;
 }
 
+export const matchesNativeSessionScope = (entry: ModelCatalogEntry, id: string) =>
+  !(nativeCatalogProfile in entry || nativeCatalogAccount in entry) &&
+  splitTrailingAuthProfile(entry.id).profile === splitTrailingAuthProfile(id).profile;
+
 export function nativeRuntimeRejectsAudio(
   variant:
     | (ModelCatalogEntry & {

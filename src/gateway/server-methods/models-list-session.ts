@@ -120,10 +120,9 @@ export async function prepareSessionModelsList({
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
       const { recording, ...selection } = recordingDecision({
-        present: (row) => {
-          const target = scope ?? { agentId };
-          const models = projectSessionModelCatalog(target, [row], currentConfig, owner);
-          return (policy ? policy.catalog({ models }).models : models)[0];
+        present: (m) => {
+          const rows = projectSessionModelCatalog(scope ?? { agentId }, [m], currentConfig, owner);
+          return (policy ? policy.catalog({ models: rows }).models : rows)[0];
         },
         nativeAuth: auth === "native",
         waiting: projected.pendingProviders,
