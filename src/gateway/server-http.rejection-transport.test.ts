@@ -230,9 +230,14 @@ it("delivers an upgrade rejection after an ordinary response on a reused connect
   expect(end.mock.calls.map(([status]) => status)).toEqual([200, 503]);
 });
 
-it.each([true, false])(
-  "only continues HTTP and upgrade traces from a configured proxy (trusted: %s)",
-  async (trusted) => {
+it.each([
+  { proxy: "127.0.0.1", enrolled: "127.0.0.1", trusted: true },
+  { proxy: "127.0.0.1", enrolled: undefined, trusted: false },
+  { proxy: "127.0.0.1", enrolled: "192.0.2.10", trusted: false },
+  { proxy: "192.0.2.10", enrolled: "127.0.0.1", trusted: false },
+])(
+  "continues HTTP and upgrade traces only for an enrolled proxy ($proxy, $enrolled)",
+  async ({ proxy, enrolled, trusted }) => {
     const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
     const parentSpanId = "00f067aa0ba902b7";
     const traceparent = `00-${traceId}-${parentSpanId}-00`;
@@ -250,7 +255,8 @@ it.each([true, false])(
       previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
     );
     setRuntimeConfigSnapshot({
-      gateway: { trustedProxies: trusted ? ["127.0.0.1"] : ["192.0.2.10"] },
+      gateway: { trustedProxies: [proxy] },
+      ...(enrolled ? { diagnostics: { otel: { httpTraceparentProxies: [enrolled] } } } : {}),
     });
     fixture.upgrade({
       shouldEnforcePluginGatewayAuth: () => false,
