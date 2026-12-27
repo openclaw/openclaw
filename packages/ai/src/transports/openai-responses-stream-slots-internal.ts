@@ -195,7 +195,12 @@ export function createResponsesOutputTracker(
           }
           return;
         }
-        if (projected !== undefined && partEnds) {
+        if (
+          projected !== undefined &&
+          partEnds &&
+          partEnds.at(-1) === projected.length &&
+          partEnds.every((end, index) => Number.isInteger(end) && end >= (partEnds[index - 1] ?? 0))
+        ) {
           let start = 0;
           for (const end of partEnds) {
             if (end > start) {
@@ -211,11 +216,14 @@ export function createResponsesOutputTracker(
       }
       if (!update && parts.length > 1) {
         for (const part of parts) {
-          if (part) {
-            this.observeSnapshot(item, part);
+          const fragment = options?.projectSnapshotText?.(part) ?? part;
+          if (fragment && visible.includes(fragment)) {
+            this.observeSnapshot(item, fragment);
           }
         }
-        return;
+        if (visible === seed) {
+          return;
+        }
       }
       this.observeSnapshot(item, visible, update?.completed);
     },

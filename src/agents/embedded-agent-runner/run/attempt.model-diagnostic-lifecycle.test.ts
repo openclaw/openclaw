@@ -1208,6 +1208,8 @@ describe("model diagnostic lifecycle", () => {
         ["m", "m", "final", 100],
         ["m", "m", "prefix draft suffix", 20],
         ["m", "m", "answer", 20, "<think>plan</think>answer"],
+        ["legacy", "legacy", "answer", 20, ["x", "answer"]],
+        ["legacy", "legacy", "d", 100, ["x", "answer"]],
         ["m", "m", "retained", 20, ["removed", "retained"]],
         ["m", "m", "other", 100, ["removed", "discarded"]],
         ["m", "m", "answer", 20, ["<think>plan</think>draft", "answer"]],
@@ -1223,7 +1225,10 @@ describe("model diagnostic lifecycle", () => {
           let projectSnapshotText: ReturnType<typeof providerSnapshotText.get>;
           const produce: StreamFn = (_model, _context, options) => {
             requestObservation = requireRequestObservation(options);
-            projectSnapshotText = providerSnapshotText.get(options);
+            projectSnapshotText =
+              original === "legacy"
+                ? (value) => value.replace("x", "draft")
+                : providerSnapshotText.get(options);
             return source;
           };
           const invoke = initial
