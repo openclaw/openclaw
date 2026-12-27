@@ -8,6 +8,7 @@ import {
   useNodeFakeTimers,
   wsInstances,
 } from "../../api/gateway-socket.test-support.ts";
+import { GatewayBrowserClient } from "../../api/gateway.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -44,7 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps the initial transcript and buffered streaming final exactly once in the real pane", async () => {
+it("keeps the buffered final once and pipelines the cursor on token reconnect", async () => {
   const key = "agent:main:current";
   const runId = "boot-stream-run";
   const row = {
@@ -56,14 +57,17 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     activeRunIds: [runId],
     status: "running" as const,
   };
+  const cursor = "saved-cursor";
   const history: ChatHistoryResult = {
     messages: [untimedMessage("user", "Initial question", { id: "boot-question", seq: 1 })],
     sessionId: row.sessionId,
     sessionInfo: row,
+    deltaCursor: cursor,
     inFlightRun: { runId, text: "", startedAt: 1 },
   };
+  const hello = sessionMutationGatewayHello();
   const request = makeRequestMock({
-    connect: sessionMutationGatewayHello(),
+    connect: { ...hello, auth: { ...hello.auth, method: "token", recoveryScope: "account" } },
     "agents.list": makeBootRoster(),
     "sessions.list": sessionsResult([row], 1),
     "sessions.describe": { session: row },
@@ -166,4 +170,26 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     ),
   ).toHaveLength(1);
   expect(wsInstances).toHaveLength(1);
+  expect(pane.state.chatHistoryCursor?.cursor).toBe("saved-cursor");
+  socket.emitClose(1006, "disconnected");
+  const snapshot = pane.context.gateway.snapshot;
+  const next = new GatewayBrowserClient({ ...options, offlineRecoveryScope: "account" });
+  onTestFinished(() => next.stop());
+  for (const client of [early.client, next]) {
+    if (client === next) {
+      next.inheritReconnectState(early.client);
+      next.start();
+    }
+    pane.applyGatewaySnapshot({ ...snapshot, client, phase: "reconnecting", hello: null });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const retry = getLatestWebSocket();
+    retry.emitOpen();
+    const capabilities = ["chat-cursor-subscribe-pipeline-v1"];
+    retry.emitConnectChallenge({ nonce: "retry", ts: Date.now(), capabilities });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { method: "connect", params: { auth: { token: options.token } } },
+      { method: "sessions.messages.subscribe", params: { key, initialHistory: { cursor } } },
+    ]);
+  }
 });

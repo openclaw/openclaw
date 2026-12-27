@@ -133,13 +133,13 @@ describe("warm boot profile validation", () => {
     });
     const runtime = bootstrapApplication();
     expect(runtime.warmBoot).toBe(true);
-    expect(runtime.context.credentialBoundBootScope).toBeUndefined();
     const { gateway, agents } = runtime.context;
     expect(gateway.snapshot).toMatchObject({ phase: "stopped", hello: null });
     const client = new GatewayBrowserClient({
       url: loadSettings().gatewayUrl,
       offlineRecoveryScope: "account-a",
     });
+    expect(client.canPipelineHistory).toBe(false);
     const request = vi.spyOn(client, "request");
     gateway.snapshot.client = client;
     const create = (sessionKey: string) =>
@@ -296,7 +296,6 @@ describe("warm boot profile validation", () => {
       );
       const runtime = bootstrapApplication();
       expect(runtime.warmBoot).toBe(true);
-      expect(runtime.context.credentialBoundBootScope).toBe("cached-account");
       if (credentialsChanged) {
         connectionRevision += 1;
       }
@@ -304,9 +303,7 @@ describe("warm boot profile validation", () => {
       expect(clearSnapshots).not.toHaveBeenCalled();
 
       publish("connected");
-      expect(runtime.context.credentialBoundBootScope).toBe(
-        credentialsChanged || clears > 0 ? undefined : "cached-account",
-      );
+      expect(runtime.warmBoot).toBe(!credentialsChanged && !clears);
       expect(clearSnapshots).toHaveBeenCalledTimes(clears);
       if (clears > 0) {
         expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
@@ -398,10 +395,8 @@ describe("warm boot profile validation", () => {
     resolved = "account-b";
     publish("connected");
     expect(runtime.warmBoot).toBe(false);
-    expect(clear).toHaveBeenCalledExactlyOnceWith(
-      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
-      "cache-eviction",
-    );
+    const previousScope = `scope:${JSON.stringify([scope, "account-a"])}\u0000`;
+    expect(clear).toHaveBeenCalledExactlyOnceWith(previousScope, "cache-eviction");
     expect(client.offlineRecoveryRetired).toBe(false);
   });
 

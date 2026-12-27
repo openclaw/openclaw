@@ -103,6 +103,7 @@
         var s, settingsKey;
         try {
           var bootScope = location.origin.replace("http", "ws") + bootBase;
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
           function readSettings(scope) {
             settingsKey = "openclaw.control.settings.v1:" + scope;
             return JSON.parse(localStorage.getItem(settingsKey));
@@ -118,24 +119,23 @@
               signals.length > 0 &&
               signals.every((type) => ["push", "replace", "navigate", 0].includes(type));
           } catch (e) {}
-          if (!freshNavigation) {
-            root.toggleAttribute("data-openclaw-boot-reload", true);
-            var bootRecord = "openclaw.control.bootRecord.v1:" + bootScope;
-            if (
-              bootRoute === "chat" &&
-              (localStorage.getItem(bootRecord) || localStorage.getItem(bootRecord + "#token"))
-            ) {
-              var warmFrame = "data-openclaw-warm-frame";
-              root.setAttribute(warmFrame, "holding");
-              var warmDeadline = performance.now() + 450;
-              requestAnimationFrame(function expireWarmFrame() {
-                if (root.getAttribute(warmFrame) !== "holding") return;
-                if (performance.now() >= warmDeadline) root.setAttribute(warmFrame, "fallback");
-                else requestAnimationFrame(expireWarmFrame);
-              });
+          if (!freshNavigation) root.toggleAttribute("data-openclaw-boot-reload", true);
+          if (
+            !freshNavigation &&
+            bootRoute === "chat" &&
+            (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
+              localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
+          ) {
+            root.setAttribute("data-openclaw-warm-frame", "holding");
+            var warmDeadline = performance.now() + 450;
+            function expireWarmFrame() {
+              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
+              if (performance.now() >= warmDeadline)
+                root.setAttribute("data-openclaw-warm-frame", "fallback");
+              else requestAnimationFrame(expireWarmFrame);
             }
+            requestAnimationFrame(expireWarmFrame);
           }
-          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
           if (selected) {
             var target = new URL(selected, location.href);
             s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));

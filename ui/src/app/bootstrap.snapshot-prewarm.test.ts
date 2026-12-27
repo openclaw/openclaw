@@ -104,27 +104,23 @@ it.each([
   }
 });
 
-it.each([true, false])(
-  "uses the selected Gateway's saved chat without a page record (reload: %s)",
-  (reload) => {
-    const root = document.documentElement;
-    root.toggleAttribute("data-openclaw-boot-reload", reload);
-    onTestFinished(() => root.removeAttribute("data-openclaw-boot-reload"));
-    window.history.replaceState({}, "", "/chat/main/~key/notes");
-    const settings = configure({ gatewayUrl: "wss://selected.example.test" });
-    const scope = gatewayCredentialScope(settings.gatewayUrl);
-    const record = bootRecord(scope, { recoveryScope: "account-a" });
-    localStorage.setItem(BOOT_RECORD_PREFIX + scope, JSON.stringify(record));
-    const read = spyPrewarm();
-    const startup = prepareApplicationStartup();
-    expect(startup.bootRecord?.scope).toBe(scope);
-    expect(root.hasAttribute("data-openclaw-warm-frame")).toBe(false);
-    startup.prewarmChatSnapshot();
-    expect(read).toHaveBeenCalledExactlyOnceWith(
-      'scope:["wss://selected.example.test","account-a"]\u0000agent:main:notes',
-    );
-  },
-);
+it.each([true, false])("prewarms the selected Gateway without a page record (%s)", (reload) => {
+  const root = document.documentElement;
+  root.toggleAttribute("data-openclaw-boot-reload", reload);
+  onTestFinished(() => root.removeAttribute("data-openclaw-boot-reload"));
+  window.history.replaceState({}, "", "/chat/main/~key/notes");
+  const settings = configure({ gatewayUrl: "wss://selected.example.test" });
+  const scope = gatewayCredentialScope(settings.gatewayUrl);
+  const record = bootRecord(scope, { recoveryScope: "account-a" });
+  localStorage.setItem(BOOT_RECORD_PREFIX + scope, JSON.stringify(record));
+  const read = spyPrewarm();
+  const startup = prepareApplicationStartup();
+  expect(startup.bootRecord?.scope).toBe(scope);
+  expect(root.hasAttribute("data-openclaw-warm-frame")).toBe(false);
+  startup.prewarmChatSnapshot();
+  const key = 'scope:["wss://selected.example.test","account-a"]\u0000agent:main:notes';
+  expect(read).toHaveBeenCalledExactlyOnceWith(key);
+});
 
 it.each([
   { authMethod: "token", token: "changed-token", warm: false, retained: true },

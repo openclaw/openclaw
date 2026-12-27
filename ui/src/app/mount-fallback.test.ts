@@ -184,36 +184,28 @@ describe("Control UI document shell", () => {
     { name: "push/back", navigation: "push", timing: "back_forward", hold: true },
     { name: "conflicting legacy traversal", timing: "navigate", legacy: 2, hold: true },
     { name: "fresh replace", navigation: "replace", timing: "navigate", legacy: 0, hold: false },
-    {
-      name: "timing exception on reload",
-      navigation: "reload",
-      timing: () => {
-        throw new Error("Navigation timing unavailable");
-      },
-      hold: true,
-    },
+    { name: "timing exception on reload", navigation: "reload", throws: true, hold: true },
   ])(
     "preserves cached chat startup for $name",
-    ({ navigation, timing, legacy, hold, settings }) => {
+    ({ navigation, timing, legacy, hold, settings, throws }) => {
       const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved");
       try {
-        Object.defineProperty(win, "navigation", {
-          value: navigation ? { activation: { navigationType: navigation } } : undefined,
-        });
-        if (settings !== undefined) {
-          win.localStorage.setItem(
-            "openclaw.control.settings.v1:wss://gateway.example.test",
-            settings,
-          );
-        } else {
-          Object.defineProperty(win.performance, "navigation", {
-            value: legacy === undefined ? undefined : { type: legacy },
-          });
-          Object.defineProperty(win.performance, "getEntriesByType", {
-            value: typeof timing === "function" ? timing : () => (timing ? [{ type: timing }] : []),
-          });
+        const scope = "wss://gateway.example.test";
+        const activation = navigation && { navigationType: navigation };
+        Object.defineProperty(win, "navigation", { value: activation && { activation } });
+        if (settings) {
+          win.localStorage.setItem("openclaw.control.settings.v1:" + scope, settings);
         }
-        win.localStorage.setItem("openclaw.control.bootRecord.v1:wss://gateway.example.test", "{}");
+        Object.assign(win.performance, {
+          navigation: legacy === undefined ? undefined : { type: legacy },
+          getEntriesByType() {
+            if (throws) {
+              throw new Error("Navigation timing unavailable");
+            }
+            return timing ? [{ type: timing }] : [];
+          },
+        });
+        win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
         installShell(win, "__zod_globalConfig");
         const root = win.document.documentElement;
         expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(hold);

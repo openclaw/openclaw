@@ -461,12 +461,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     this.refreshBoardSubscriptions();
     const routeSessionKey = this.sessionKey.trim();
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
-    const savedScope = snapshot.client?.offlineRecoveryScope;
     if (
       snapshot.client &&
-      (state.connected ||
-        ((!savedScope || savedScope === this.context.credentialBoundBootScope) &&
-          (snapshot.phase === "connecting" || snapshot.phase === "reconnecting"))) &&
+      (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {
