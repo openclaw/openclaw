@@ -2,11 +2,11 @@
 import type { AgentProfileV2Resource } from "agentprofiles";
 
 const OPENAI_GPT5_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/gpt-5","appliesTo":{"providers":["openai"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/gpt-5","appliesTo":{"providers":["openai","clawrouter"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const OPENAI_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/base","appliesTo":{"providers":["openai"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/base","appliesTo":{"providers":["openai","clawrouter"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE = JSON.parse(
@@ -115,6 +115,14 @@ const KIMI_K3_256K_MODEL_PROFILE = JSON.parse(
 
 const KIMI_K3_1_PRO_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3-1-pro","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/c70c6fa3f85232e7ae13fd5721a46e8bb1e85487/extensions/kimi-coding/openclaw.plugin.json#L112-L156","revision":"c70c6fa3f85232e7ae13fd5721a46e8bb1e85487"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const KIMI_K3_2_FLASH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3-2-flash","sources":[{"uri":"https://www.kimi.com/code/docs/en/kimi-code/models.html","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const KIMI_K2_8_PREVIEW_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k2-8-preview","sources":[{"uri":"https://www.kimi.com/code/docs/en/kimi-code/models.html","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const KIMI_CODING_MODEL_PROFILE = JSON.parse(
@@ -333,7 +341,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_256K_MODEL_PROFILE, { canonicalModelId: "k3-256k" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
-  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
+  [KIMI_K3_2_FLASH_MODEL_PROFILE, { canonicalModelId: "k3.2-flash" }],
+  [KIMI_K2_8_PREVIEW_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
   [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.6" }],
   [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code" }],

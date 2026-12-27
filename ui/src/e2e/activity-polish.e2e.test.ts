@@ -3,7 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
 import { expectCount, expectText } from "./activity-assertions.test-support.ts";
 import {
@@ -51,6 +51,7 @@ suite.define(() => {
       await expectCount(rows).toBe(4);
       const input = activity.getByRole("searchbox", { name: "Search sessions…" });
       await page.clock.install();
+      await pauseVirtualClock(page);
       for (const query of ["r", "re", "rel", "rele", "relea", "releas", "release"]) {
         await input.fill(query);
         await page.clock.runFor(20);

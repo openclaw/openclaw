@@ -94,12 +94,18 @@ it.each([
 
     // The reader prevents WAL reset. PASSIVE can copy all frames only when
     // the reader's snapshot contains the last write.
-    expect(maintenance.reclaimFreePages({ maxPages: 0 })).toMatchObject({
+    const inspection = vi.spyOn(fs, "readdirSync");
+    const admit = vi.fn();
+    expect(maintenance.reclaimFreePages({ maxPages: 0, beforeMutation: admit })).toMatchObject({
       checkpointCalls: 2,
       checkpointIncomplete: incomplete,
       checkpointCompleted: completed,
       vacuumPasses: 0,
     });
+    expect(admit).toHaveBeenCalledTimes(2);
+    if (process.platform === "linux") {
+      expect(inspection.mock.calls.filter(([dir]) => dir === "/proc/self/fd")).toHaveLength(2);
+    }
     expect(writer.prepare("PRAGMA busy_timeout").get()?.timeout).toBe(5_000);
   },
 );

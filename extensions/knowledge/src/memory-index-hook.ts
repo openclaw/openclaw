@@ -226,7 +226,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         appendContext: `${intro} both records ${ids.join(" and ")} before answering. ${read} ${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
       };
     },
-    { requiresToolAuthority: "after-prefilter", timeoutMs: 1_000 },
+    { requiresToolAuthority: "after-prefilter", timeoutMs: 1_000, registrationId: "claim-search" },
   );
   api.on(
     "before_prompt_build",

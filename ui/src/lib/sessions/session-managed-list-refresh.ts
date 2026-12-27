@@ -11,6 +11,7 @@ import {
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
   coalesceSessionRefresh,
@@ -93,7 +94,7 @@ export function publishManagedList(
     if (!isCurrent() || entry.snapshot !== snapshot) {
       return;
     }
-    listener(snapshot);
+    deliverToSessionListener(() => listener(snapshot));
   }
 }
 
@@ -116,7 +117,7 @@ export function createSessionManagedListRefresh(
       "accept" | "stageObservedRows" | "mergeRows" | "rowRevision"
     >;
     nextRevision: () => number;
-    isPageActive: () => boolean;
+    isPageActive: (entry?: ManagedSessionList) => boolean;
     publishPrimary: (result: SessionsListResult | null) => void;
     release: (entry: ManagedSessionList) => void;
     primary: {
@@ -146,7 +147,7 @@ export function createSessionManagedListRefresh(
     ownsManagedRead(read) &&
     (!read.params.pageSize ||
       (read.generation === read.entry.readGeneration &&
-        isPageActive() &&
+        isPageActive(read.entry) &&
         read.entry.listeners.size > 0));
 
   const acceptManaged = (
@@ -352,7 +353,7 @@ export function createSessionManagedListRefresh(
       const managed = read.managed;
       if (managed) {
         const queued = entry.queued;
-        if (readIsCurrent(read) && isPageActive() && queued && !queued.background) {
+        if (readIsCurrent(read) && isPageActive(entry) && queued && !queued.background) {
           entry.queued = null;
           admit(entry, queued, managed.completion);
         } else {
@@ -360,7 +361,7 @@ export function createSessionManagedListRefresh(
             entry.pending = null;
           }
           managed.completion.resolve();
-          if (queued?.background && readIsCurrent(read) && isPageActive()) {
+          if (queued?.background && readIsCurrent(read) && isPageActive(entry)) {
             entry.coordinator.schedule();
           }
         }
@@ -512,8 +513,12 @@ export function createSessionManagedListRefresh(
       return;
     }
     const client = host.snapshot().client;
+    // Sends wait for a settings change to reconcile, so it cannot wait for the pane to be ready.
     const foreground =
-      next.bootstrap && client && pendingReconnectReply(client) ? requestedRoster : next.foreground;
+      next.completions.some((waiter) => waiter.reconcile) ||
+      (next.bootstrap && client && pendingReconnectReply(client)
+        ? requestedRoster
+        : next.foreground);
     if (next.intent !== "explicit" && !foreground) {
       void host.background(next, () => admitPrimary());
     } else {
@@ -654,7 +659,7 @@ export function createSessionManagedListRefresh(
       }
       return host.background(entry, async () => {
         if (isCurrent() && managedLists.get(entry.key) === entry && entry.listeners.size > 0) {
-          if (!isPageActive()) {
+          if (!isPageActive(entry)) {
             entry.coordinator.setActive(false, true);
             return;
           }

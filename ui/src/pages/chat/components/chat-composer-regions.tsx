@@ -32,10 +32,11 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
           canAbort={view.showAbortableUi}
           canRemoveServerQueued={canAct()}
           onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
-          onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}
+          onQueueSteer={view.composer.onQueueSteer}
+          availability={view.composer}
           onQueueMove={view.composer.onQueueMove}
           pausedQueueIds={view.composer.pausedQueueIds}
-          onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
+          onQueueResume={view.composer.onQueueResume}
           onQueueClear={view.composer.onQueueClear}
           queuedEdit={view.composer.queuedEdit}
           sendShortcut={view.composer.sendShortcut}

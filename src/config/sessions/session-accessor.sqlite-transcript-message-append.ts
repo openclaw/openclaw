@@ -70,6 +70,7 @@ import {
 } from "./session-transcript-append-postimage.js";
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import type { TranscriptPathSelection } from "./session-transcript-index.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import { normalizeTranscriptJsonValue } from "./transcript-json-normalize.js";
 import { messagesMatchForIdempotentReplay } from "./transcript-message-equality.js";
@@ -399,7 +400,11 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     supersedesEntryId?: string;
   },
   preparedMessage?: PreparedTranscriptMessageAppend<TMessage>,
-  projection?: { scheduleProjectionReconcile?: boolean; onProjectionReconcileNeeded?: () => void },
+  projection?: {
+    scheduleProjectionReconcile?: boolean;
+    onProjectionReconcileNeeded?: () => void;
+    pathSelection?: TranscriptPathSelection;
+  },
   turn?: TranscriptMessageTurnContext,
   deferMentionInvitations?: (commit: SessionMentionInvitationCommit) => void,
 ): TranscriptMessageCommit<TMessage> | undefined {

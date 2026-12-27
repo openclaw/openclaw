@@ -19,7 +19,6 @@ export function RecoveryKitPanel(props: {
   accountEmail?: string | null;
   saved: boolean;
   onSaved: (saved: boolean) => void;
-  onExported?: () => void;
 }) {
   let copyLabel!: HTMLSpanElement;
   const [downloaded, setDownloaded] = createSignal(false);
@@ -28,7 +27,6 @@ export function RecoveryKitPanel(props: {
     try {
       if (await action()) {
         onSuccess?.();
-        props.onExported?.();
       } else {
         showToast({ severity: "error", message: t("openclawId.kitActionUnavailable") });
       }

@@ -1,4 +1,5 @@
 import { getRuntimeContextDataRanges, setRuntimeContextDataRanges } from "@openclaw/llm-core/types";
+import { expectDefined } from "@openclaw/normalization-core";
 import type { AssistantMessageEvent, Context, Model, ToolCall } from "openclaw/plugin-sdk/llm";
 import { expect, it } from "vitest";
 import { mergePluginTextTransforms, wrapStreamFnTextTransforms } from "./plugin-text-transforms.js";
@@ -41,6 +42,37 @@ async function runTransform(
   }
   return { input, events, result: await stream.result() };
 }
+
+it("retains an accepted recording only when the input transform preserves its text", async () => {
+  const { createReadAudioReceiver, isReadAudioBlock } = await import("./read-audio.js");
+  const receive = expectDefined(
+    createReadAudioReceiver(new AbortController().signal, true, true),
+    "audio receiver",
+  );
+  const clip = receive({ data: Buffer.from("clip"), mimeType: "audio/wav" });
+  const { input } = await runTransform(
+    { input: [{ from: "unrelated", to: "changed" }] },
+    {
+      messages: [
+        {
+          role: "toolResult",
+          toolCallId: "clip",
+          toolName: "read",
+          content: [clip, { type: "text", text: "unrelated" }],
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    },
+    [{ type: "done", reason: "stop", message: makeAssistantMessage("done") }],
+  );
+  const message = input?.messages[0];
+  if (message?.role !== "toolResult" || message.content[0]?.type !== "text") {
+    throw new Error("missing tool result");
+  }
+  expect(isReadAudioBlock(message.content[0])).toBe(true);
+  expect(message.content[1]).toEqual({ type: "text", text: "changed" });
+});
 
 it.each([undefined, false])(
   "transforms transport text with system prompt option %s",

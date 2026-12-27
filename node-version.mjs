@@ -143,7 +143,10 @@ export function emitNodeSecurityWarning(
   const warning = formatNodeSecurityWarning(value);
   if (warning && !globalThis[securityWarningPrinted]) {
     globalThis[securityWarningPrinted] = true;
-    write(securityWarningPrefix + warning);
+    const upgradeLink = process.stderr.isTTY
+      ? "\nopenclaw: To upgrade Node.js, see https://docs.openclaw.ai/install/node"
+      : "";
+    write(securityWarningPrefix + warning + upgradeLink);
   }
 }
 

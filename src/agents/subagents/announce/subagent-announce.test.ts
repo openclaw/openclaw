@@ -332,7 +332,9 @@ describe("subagent announce seam flow", () => {
         expect(trigger).toContain("send it through an available, permitted messaging tool");
       } else {
         expect(trigger).not.toContain("messaging tool");
-        expect(trigger).toContain("Your final reply is recorded in this session for the requester");
+        expect(trigger).toContain(
+          "Nobody sees your final reply, so never put a question or an update there",
+        );
         expect(trigger).toContain("no messaging send is needed");
       }
     },

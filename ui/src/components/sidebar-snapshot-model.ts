@@ -1,7 +1,7 @@
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
-import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import { isIncognitoInboxEntry, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import type { SidebarSnapshotSession, SidebarSnapshotModel } from "./sidebar-snapshot-data.ts";
 
 export {
@@ -13,17 +13,7 @@ export {
 export type SidebarPluginTab = Omit<SidebarSnapshotModel["plugins"][number], "key">;
 
 export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): number {
-  return entries.filter((entry) => {
-    const keys =
-      entry.type === "outbox"
-        ? [entry.sessionKey]
-        : entry.type === "approval"
-          ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
-          : entry.type === "mention"
-            ? [entry.mention.sessionKey]
-            : [];
-    return entry.requiresAction && !keys.some((key) => isIncognitoSessionKey(key));
-  }).length;
+  return entries.filter((entry) => entry.requiresAction && !isIncognitoInboxEntry(entry)).length;
 }
 
 function containsIncognito(rows: readonly SidebarRecentSession[]): boolean {
@@ -95,7 +85,6 @@ export function snapshotSessions(
         hasAutomation: row.hasAutomation || undefined,
         status: row.status !== "done" ? row.status : undefined,
         workSession: row.workSession || undefined,
-        acpSession: row.acpSession || undefined,
         workspaceKind: row.workspaceKind,
         attention: snapshotAttention(
           privateChildren ? (row.ownAttention ?? { kind: "none" }) : row.attention,
@@ -134,25 +123,28 @@ export function snapshotSections(
   collapsedSections: ReadonlySet<string>,
   presentation?: Parameters<typeof snapshotSessions>[1],
 ) {
-  const sections = source.flatMap((section) => {
-    const rows = snapshotSessions(section.rows, presentation);
-    if (section.rows.length > 0 && rows.length === 0) {
-      return [];
-    }
-    return [
-      {
-        ...section,
-        rows,
-        ...(rows.length !== section.rows.length
-          ? {
-              totalRowCount: rows.length,
-              visibleRowCount: Math.min(section.visibleRowCount, rows.length),
-              collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
-            }
-          : {}),
-      },
-    ];
-  });
+  const sections = source.flatMap(
+    ({ hiddenIncognitoCount = 0, collapsedRunning: _running, ...section }) => {
+      const rows = snapshotSessions(section.rows, presentation);
+      if (section.rows.length > 0 && rows.length === 0) {
+        return [];
+      }
+      return [
+        {
+          ...section,
+          totalRowCount:
+            section.totalRowCount - hiddenIncognitoCount - (section.rows.length - rows.length),
+          rows,
+          ...(rows.length !== section.rows.length
+            ? {
+                visibleRowCount: Math.min(section.visibleRowCount, rows.length),
+                collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
+              }
+            : {}),
+        },
+      ];
+    },
+  );
   const retained = new Set<string>(sections.map((section) => section.id));
   return {
     sections,
@@ -162,19 +154,14 @@ export function snapshotSections(
   };
 }
 
-export function restoreSnapshotSession(
-  row: SidebarSnapshotSession,
-  selected: string,
-): SidebarRecentSession {
+export function restoreSnapshotSession(row: SidebarSnapshotSession): SidebarRecentSession {
   const state = row.state;
-  const children = row.children.map((child) => restoreSnapshotSession(child, selected));
+  const children = row.children.map(restoreSnapshotSession);
   return {
     ...row,
     ...state,
     snapshot: state ?? {},
     renameValue: row.label,
-    active: row.key === selected,
-    visuallyActive: row.key === selected,
     hasActiveRun: false,
     modelSelectionLocked: true,
     pinnable: false,
@@ -198,9 +185,6 @@ export function restoreSnapshotSession(
     childLoadParentKeys: row.childLoadParentKeys ?? [],
     children,
     loadingChildren: false,
-    containsActiveDescendant: children.some(
-      (child) => child.visuallyActive || child.containsActiveDescendant,
-    ),
     runningChildCount: state?.runningChildCount ?? 0,
   };
 }

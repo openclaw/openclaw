@@ -16,10 +16,10 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
-import { isBangCommandInput } from "./bash-command-input.js";
 import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 import { stripMentions } from "./mentions.js";
@@ -293,6 +293,7 @@ export async function handleBashChatCommand(params: {
     const execTool = createExecTool({
       scopeKey,
       agentId,
+      spillOwner: entrySessionId ? { agentId, sessionId: entrySessionId } : undefined,
       allowBackground: true,
       timeoutSec,
       sessionKey: params.sessionKey,

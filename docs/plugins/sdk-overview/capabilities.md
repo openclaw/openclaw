@@ -9,9 +9,8 @@ read_when:
   - You are implementing a storage location transport
 ---
 
-The capability registrars on `OpenClawPluginApi`, and the runtime contracts a
-worker, storage, or embedding provider must satisfy. Part of the
-[Plugin SDK overview](/plugins/sdk-overview).
+How to register providers, and the contract each worker, storage, embedding, or
+decision provider must meet. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Capability registration
 
@@ -37,10 +36,9 @@ worker, storage, or embedding provider must satisfy. Part of the
 | `api.registerWebFetchProvider(...)`              | Web fetch / scrape provider                                                       |
 | `api.registerWebSearchProvider(...)`             | Web search                                                                        |
 
-`openclaw/plugin-sdk/speech-provider` exports `buildGradiumSpeechRequestBody`,
-`DEFAULT_GRADIUM_VOICE_ID`, and `resolveGradiumSpeechPlaybackFormat` for native
-unary Gradium speech. The payload keeps `only_audio: true`, the native voice and
-output format, and padding settings. Voice notes use Opus.
+For native Gradium speech, `openclaw/plugin-sdk/speech-provider` exports
+`buildGradiumSpeechRequestBody`, `DEFAULT_GRADIUM_VOICE_ID`, and
+`resolveGradiumSpeechPlaybackFormat`.
 
 Model-specific generation limits:
 
@@ -50,14 +48,16 @@ Model-specific generation limits:
 | `validateMusicGenerationDuration` from `openclaw/plugin-sdk/music-generation` | Enforces the same constraint for direct calls before network I/O. Returns whether the model has an exact constraint.                                           |
 | Image `supportsGeometryByModel[model]: false`                                 | Rejects explicit size, aspect-ratio, and resolution overrides, and omits inferred resolution.                                                                  |
 
-Transcript source providers that share an account namespace with an inbound
-channel declare an `accountOwnership` descriptor with that channel id and a
-shared account resolver. OpenClaw then uses the trusted inbound account for
-same-channel capture instead of a model-selected account id. The resolver picks
-an omitted account, validates an already-bound one without redirecting it, and
-returns a typed error when no unique capable account exists. Configured
-auto-start must supply a nonempty source account or resolve one this way. Do not
-use provider aliases in the descriptor.
+A transcript source provider that shares accounts with an inbound channel declares
+an `accessControl` descriptor. OpenClaw then uses the inbound account instead of one
+the model selects.
+
+- `channelId`: the channel's id, not a provider alias.
+- `resolveAccountId({ cfg, source })`: picks an omitted account, checks an
+  already-bound one, and returns an error when no single account fits. Configured
+  auto-start fails when no account can be resolved.
+- `authorize({ action, caller, cfg, source })`: decides whether the caller may run each
+  transcript action. An error result refuses it.
 
 ### Storage providers
 
@@ -95,41 +95,33 @@ the race. Honor abort signals throughout streaming and keep memory bounded. Keys
 are at most 512 bytes: slash-separated segments of ASCII letters, digits, `.`,
 `_`, and `-`, with no `.`, `..`, or empty segments, leading slash, or backslash.
 
-Providers store opaque bytes. Core owns location markers, namespacing,
-encryption, and health; consumers own retention. Do not create or interpret
-location markers, or expose credentials in `displayTarget` or errors. See
+Providers store opaque bytes. Do not create or interpret location markers, or expose
+credentials in `displayTarget` or errors. See
 [Storage locations](/concepts/storage-locations).
 
 ### Repository preparation integrations
 
-A deployment can select a repository policy with `gateway.repositoryIntegration`.
-The plugin declares `contracts.repositoryIntegrations: ["repository"]` and calls
-`api.registerRepositoryIntegration(...)` with the version 1
-`RepositoryIntegration` contract from `openclaw/plugin-sdk/plugin-entry`.
-Registration alone does not select it. If the selected owner is missing,
-disabled, unloaded, or disposed, admission is blocked with no fallback.
+`gateway.repositoryIntegration` selects a plugin that decides which repositories a
+worker may prepare. The plugin declares
+`contracts.repositoryIntegrations: ["repository"]` and calls
+`api.registerRepositoryIntegration(...)` with the version 1 `RepositoryIntegration`
+contract from `openclaw/plugin-sdk/plugin-entry`. If the selected plugin is missing,
+disabled, or unloaded, repository access is blocked.
 
-- The integration admits source access for worker repository preparation with
-  native, GitHub App, and managed OAuth or PAT credentials. Admission runs before
-  credential refresh or profile lookup, so a managed profile does not bypass policy.
-- `withIdentity` receives the original caller, exact session and request binding,
-  current profile reader, and a live `assertCurrent` guard. Check the guard after
-  awaited work and immediately before effects.
-- Policy receives only public App selection facts, never signing keys.
-- Returned credential callbacks stop working when the plugin instance is
-  disposed. Callbacks from a finished request cannot be reused.
+- The policy covers native, GitHub App, and managed OAuth or PAT credentials. It
+  receives public App facts, never signing keys.
+- `withIdentity` receives the original caller, session and request binding, current
+  profile reader, and a live `assertCurrent` guard. Check the guard after awaited
+  work and immediately before effects.
+- Returned credential callbacks work only for that request.
 - `preparedCapacity` is `"image"` or `"repository"`.
-
-Without a selected integration, native credential and trusted-proxy behavior is
-unchanged.
 
 ### Worker providers
 
-Declare the provider id in `contracts.workerProviders`. Core persists intent
-before each lifecycle call and passes the frozen settings snapshot, so calls
-still work after a Gateway restart or after the named profile changes or is
-removed. In every hook, forward `signal`, recheck `assertCurrent()` after awaits
-and immediately before effects, and settle owned commands before rejecting.
+Declare the provider id in `contracts.workerProviders`. Each call receives the
+profile settings from when the worker was created, even after the profile changes. In
+every hook, forward `signal`, recheck `assertCurrent()` after awaits and immediately
+before effects, and wait for your commands to finish before you reject.
 
 | Hook                                                                                                                | Contract                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,8 +157,7 @@ or declare a local structural type.
 `supportedExecutionModes` must be exactly `["worker-turn"]`, `["remote-exec"]`,
 or `["worker-turn", "remote-exec"]`. `worker-turn` needs a node lease;
 `remote-exec` accepts a node or SSH lease. Omission advertises no placement
-modes. Creating an environment without a session supplies no execution mode; the
-bundled Crabbox provider then uses `worker-turn`.
+modes.
 
 | Situation                                                   | Throw                                                                             |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -182,13 +173,10 @@ proves that a child process exited or a lease was released.
 
 #### Teardown
 
-A provider can set `supportsCleanupAcceptance: true` and call
-`onCleanupAccepted()` once cleanup is accepted and no longer needs the session,
-or once a provider-owned teardown capture is claimed. The Gateway may then finish
-reclaim while the environment stays `destroying`. The callback only notifies; a
-later rejection is recorded as a retryable cleanup failure. Rejecting `destroy`
-keeps the lease and cleanup intent for retry. Direct environment destruction
-still waits for confirmation.
+`destroy` keeps the environment in `destroying` until it confirms teardown. To let
+the Gateway finish earlier, set `supportsCleanupAcceptance: true` and call
+`onCleanupAccepted()` once cleanup no longer needs the session. A later rejection is
+recorded as a cleanup failure and retried.
 
 #### Node enrollment
 
@@ -281,38 +269,30 @@ The optional retained lifecycle uses the `WorkerRetentionPolicy`,
 `WorkerRetentionOperation`, and `WorkerRetentionObservation` types from
 `openclaw/plugin-sdk/plugin-entry`. Provision, inspect, and destroy inputs carry
 `retention?: WorkerRetentionPolicy`: version `1`, an immutable `ownerBinding`, and
-finite positive `computeWindowSeconds`. Keep the policy unchanged on every replay.
+finite positive `computeWindowSeconds`. Keep the policy unchanged on every retry.
 Retention requires the original `WorkerResourceReceipt` and cannot adopt a
 replacement disk.
 
 Providers may implement `setRetainedState({ leaseId, profile, resourceReceipt,
-retention, operation, assertCurrent, signal? })`, returning an observation with
-`claimRevision`, `state`, `computeExpiresAtMs`, and an optional operation with
-phase `pending` or `observed`. The operation has `id`, `action` (`pause` or
-`resume`), and `expectedClaimRevision`. After an uncertain reply, retry the same
-operation. Confirm completion by reading the resource and policy back.
+retention, operation, assertCurrent, signal? })`. The operation has `id`, `action`
+(`pause` or `resume`), and `expectedClaimRevision`. Return an observation with
+`claimRevision`, `state`, `computeExpiresAtMs`, and an optional operation with phase
+`pending` or `observed`. After an uncertain reply, retry the same operation.
 
-Inspection returns `retention?: WorkerRetentionObservation`. Only a verified
-`running` observation inside the compute window is `active`. `suspended`,
+`inspect` returns `retention?: WorkerRetentionObservation`. Report `active` only for a
+verified `running` observation inside the compute window. `suspended`,
 `transitioning`, `expired`, and `unavailable` are `dormant`. Throw on malformed or
-mismatched evidence. Inspection and activity never extend the compute window, and
-compute expiry never authorizes disk deletion.
-
-The bundled Crabbox adapter requires `session-disk-retention-v1` and
-`pause-resume` support for Linux Azure Sandbox before allocation, and uses the
-`crabbox.session-disk.v1` contract. Crabbox 0.80.0 metadata alone does not prove
-end-to-end retention support.
+mismatched evidence. Activity never extends the compute window, and compute expiry
+never authorizes disk deletion.
 
 ### Embedding providers
 
 List providers registered with `api.registerEmbeddingProvider(...)` in
-`contracts.embeddingProviders`. Memory search uses this same surface; the older
-memory-specific registrar was removed.
+`contracts.embeddingProviders`. Memory search uses the same providers.
 
-Bundled providers can receive an optional `acquireLocalService` hook with the
-`PluginRuntime["llm"]["acquireLocalService"]` shape. Forward the caller's signal,
-observe readiness through `onReadinessWait`, and release the lease when the
-request settles.
+Bundled providers can receive an optional `acquireLocalService` hook. Forward the
+caller's signal, observe readiness through `onReadinessWait`, and release the lease
+when the request settles.
 
 Type `batchEmbed(...)` with `EmbeddingProviderBatchRuntime` from
 `openclaw/plugin-sdk/embedding-provider-runtime-contract`. Batches are per file
@@ -323,10 +303,8 @@ upload JSONL must split jobs before both their upload-size and request-count cap
 
 ## Versioned decision data
 
-`openclaw/plugin-sdk/decisions` provides V2 data types plus pure validation and
-conversion helpers for adapters and saved fixtures. They run no provider, HTTP,
-auth, or accounting, and a validated result is never permission to act. The V1
-`api.runtime.decisions.evaluate` contract remains available.
+`openclaw/plugin-sdk/decisions` provides V2 data types and pure validation and
+conversion helpers. A validated result is never permission to act.
 
 `DecisionContentV2` accepts text, JSON, stable-ID lists, or one inline attachment.
 For `image`, `audio`, `video`, or `document`, send a base64 `dataUri` and optional
@@ -362,14 +340,11 @@ purpose, rubric version, deadline, signal, and model selection as V1. Optional
 `reasoning` must match the model's declared modes. An explicit `@profile`
 selection never falls through to another account.
 
-- V2 providers receive private prepared model and auth facts and a required
-  `isAdmissible()` predicate. Check it when the request starts, after a queue
-  wait, and before a retry. False closes the request; one that passed may finish.
-- The host holds the request until provider cleanup settles, even after
-  cancellation or plugin reload, and validates output before returning it.
-- V1 and V2 calls record validated usage once, after the caller's final checks.
-  Rejected or cancelled results record nothing. Reported USD costs, including
-  zero, win over token rates; unknown pricing stays unknown.
+- V2 providers receive prepared model and auth facts and a required
+  `isAdmissible()` predicate. Check it when the request starts, after a queue wait,
+  and before a retry. False closes the request.
+- Usage is recorded once per successful call. Reported USD costs, including zero, win
+  over token rates; unknown pricing stays unknown.
 
 The core `decision_evaluate` tool uses V2 execution. Omit `contractVersion` for
 the Boolean/Choice/Score input shape, or set `contractVersion: 2` for the
@@ -379,20 +354,14 @@ edges; check presence with a separate Boolean question.
 
 V1 and V2 callers can use either provider version when the batch and result
 convert without loss. Abstention, images, and sort/tag/box questions return
-`unsupported-input` across the V1 boundary. External plugins can adopt V2 only
-after a host release exports the V2 SDK surface.
-
-### Provider implementation boundaries
-
-Provider plugins own model eligibility, native input limits, answer semantics,
-and HTTP or worker execution. The host owns consumer identity, model policy,
-credentials, capacity, deadlines, circuit state, and usage recording. Keep codecs
-free of credentials, routing, I/O, and accounting.
+`unsupported-input` across the V1 boundary.
 
 For HTTP adapters, use `createProviderCredentialMatcher` from
 `openclaw/plugin-sdk/provider-http` with the complete request metadata to detect
-reflected credentials; result validation cannot. Await response and transport
-release before settling.
+credentials reflected in the response. Release the response and transport before you
+settle.
+
+<a id="provider-implementation-boundaries" />
 
 ## Decision models (contract version 1)
 
@@ -428,26 +397,22 @@ Unset or empty means off. `agents.entries.<id>.decisionModel` overrides it; an
 empty agent value disables decisions for that agent. There is no fallback to the
 conversational model. Evidence sent to the provider may incur its usage charges.
 
-The [ONNX plugin](/plugins/onnx) supplies local classifiers; the
-[TypeSafe AI plugin](/plugins/typesafe) supplies hosted Jev and local System One
-adapters, including Kev. Both need separate installation, setup, and role
-selection.
+The [ONNX plugin](/plugins/onnx) supplies local classifiers. The
+[TypeSafe AI plugin](/plugins/typesafe) supplies hosted and local models.
 
 ### Calling from a third-party plugin
 
 `api.runtime.decisions.evaluate` lets a plugin use the host-configured provider
 without its SDK, API key, or a provider registration. The operator must enable the
 provider plugin and select `agents.defaults.decisionModel` or an agent override.
-Your plugin owns its feature's activation, evidence selection, and permission to
-send that evidence. Having credentials alone must not start background collection
-or spending.
+Get permission in your plugin before you send evidence. Do not start background
+collection or spending only because credentials exist.
 
-The host applies your plugin's `allowedCompletionModels` policy from
+The host applies `allowedCompletionModels` from
 `plugins.entries.<consumer-id>.llm`. An empty or invalid-only list denies all
-models; `["*"]` permits any. Omitting `agentId` selects the global decision role,
-even inside an agent operation. `allowAgentIdOverride`, `allowModelOverride`,
-`allowedModels`, and the agent's `modelPolicy.allow` do not gate decisions.
-Gateway operator model policy still applies. Authorization failures throw.
+models; `["*"]` permits any. Omitting `agentId` selects the global decision model.
+`allowAgentIdOverride`, `allowModelOverride`, `allowedModels`, and the agent's
+`modelPolicy.allow` do not affect decisions. Authorization failures throw.
 
 Call from a live plugin tool, hook, or other owned operation, with its signal:
 
@@ -476,17 +441,16 @@ const outcome = await api.runtime.decisions.evaluate(
 );
 ```
 
-An `ok` outcome contains validated answers, model and usage, and provenance. It is
-evidence, not permission to perform an effect. An `unavailable` outcome carries a
-reason for your fallback. Do not turn cancellation or closed-authority errors into
-fallback work.
+An `ok` outcome contains validated answers, model, and usage. It is evidence, not
+permission to act. An `unavailable` outcome carries a reason for your fallback. Do not
+start a fallback after cancellation.
 
 Limits and failure behavior:
 
 | Topic                            | Behavior                                                                                                                                                                                      |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Capacity                         | At most four requests, no queue. Slots are held until the provider physically settles, including after cancellation.                                                                          |
-| Deadline                         | 30-second maximum. `timeoutMs` includes preparation; physical cleanup can outlive it.                                                                                                         |
+| Capacity                         | At most four requests, no queue. A cancelled request keeps its slot until the provider finishes.                                                                                              |
+| Deadline                         | 30-second maximum. `timeoutMs` includes preparation.                                                                                                                                          |
 | `priority`                       | Defaults to `"requested"`. `"optional"` returns `overloaded` when three requests are in flight.                                                                                               |
 | Circuit                          | Three transport, rate-limit, or invalid-response failures open a ten-second circuit; recovery admits one trial. Authentication failures do not open it. Retry-After is bounded to one minute. |
 | Retries                          | No host retries or health checks.                                                                                                                                                             |
@@ -494,19 +458,16 @@ Limits and failure behavior:
 | Model profile mismatch           | The promise rejects if the profile is unknown, excludes decisions, or requires unsupported behavior.                                                                                          |
 | Cancellation or closed authority | Rejects. Do not start a fallback.                                                                                                                                                             |
 
-Providers receive the selected `model` and optional `agentId`. Those that perform
-external I/O call `context.isAdmissible()` when the request starts, after a queue
-wait, and before a retry. A false result closes that evaluation. Omission keeps
-explicit `decision_evaluate` calls and older hosts working. Honor the composed
-abort signal and settle transport cleanup. Turning off the Labs opt-in stops
-future automatic evaluations, not work already dispatched.
+Providers receive the selected `model` and optional `agentId`. If yours calls an
+external service, call `context.isAdmissible()` when the request starts, after a
+queue wait, and before a retry. Stop when it returns false. Honor the abort signal.
 
 Declare credentials with `configContracts.secretInputs` and SecretRefs.
 `getPreparedPluginSecretInput(pluginId, path)` from
-`openclaw/plugin-sdk/secret-input-runtime` reads only a prepared snapshot; it never
-resolves a cold reference or reads ambient environment credentials. Call it only
-from an active invocation, treat a missing value as unavailable, and never keep a
-value across reload. Refresh with `secrets.reload`.
+`openclaw/plugin-sdk/secret-input-runtime` reads a prepared value; it never resolves a
+reference or reads environment credentials. Call it only during a request, treat a
+missing value as unavailable, and do not keep a value across a reload. Refresh with
+`secrets.reload`.
 
 `plugins.inspect` reports configuration, readiness, last success, usage, latency,
 and unavailable counts. For V1, `credentialReady: true` means `isReady()` confirmed

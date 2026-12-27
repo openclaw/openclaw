@@ -505,6 +505,7 @@ const CLAUDE_TURN_STOP_REASONS = new Set([
 
 export function readClaudeTerminalFailure(
   parsed: Record<string, unknown>,
+  preserveTerminalFailure = false,
 ): CliTerminalFailure | undefined {
   const subtype = typeof parsed.subtype === "string" ? parsed.subtype.trim() : "";
   const terminalReason =
@@ -517,7 +518,8 @@ export function readClaudeTerminalFailure(
     if (
       parsed.type !== "result" ||
       !CLAUDE_TURN_STOP_REASONS.has(stopTerminalReason) ||
-      unwrapNestedCliResultText(collectCliText(parsed.result)).trim() ||
+      (!preserveTerminalFailure &&
+        unwrapNestedCliResultText(collectCliText(parsed.result)).trim()) ||
       collectExplicitCliErrorText(parsed)
     ) {
       return undefined;
@@ -708,12 +710,13 @@ export function parseClaudeCliJsonlResult(params: {
   parsed: Record<string, unknown>;
   sessionId?: string;
   usage?: CliUsage;
+  preserveTerminalFailure?: boolean;
 }): CliOutput | null {
   if (!supportsCliJsonlToolEvents(params) || params.parsed.type !== "result") {
     return null;
   }
   const terminalFailure = isClaudeStreamJsonDialect(params)
-    ? readClaudeTerminalFailure(params.parsed)
+    ? readClaudeTerminalFailure(params.parsed, params.preserveTerminalFailure)
     : undefined;
   const errorText = resolveCliTerminalErrorText(params.parsed, terminalFailure);
   let text = "";

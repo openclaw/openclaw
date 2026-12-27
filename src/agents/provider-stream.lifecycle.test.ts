@@ -1,4 +1,5 @@
 import { createApiRegistry, createLlmRuntime } from "@openclaw/ai";
+import { resolveWrappedOutputReservation } from "@openclaw/ai/transports";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -108,6 +109,19 @@ describe("provider stream lifecycle registration", () => {
     expect(await stream?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
       maxTokens: 1_200,
       contextWindow: 7_999,
+      outputClamp: { contextWindow: 7_999, minimumTokens: 16 },
+    });
+    expect(await stream?.resolveOutputTokens?.(model, { hasTools: true })).toMatchObject({
+      outputClamp: { contextWindow: 7_999, minimumTokens: 375 },
+    });
+    const overridden = resolveWrappedOutputReservation(
+      stream?.resolveOutputTokens,
+      (_model, _options, limit) =>
+        limit && typeof limit === "object" ? { ...limit, maxTokens: 6_000 } : limit,
+    );
+    expect(await overridden?.(model, { maxTokens: 1_200 })).toEqual({
+      contextWindow: 7_999,
+      maxTokens: 6_000,
     });
     vi.mocked(resolveProviderStreamFn).mockReturnValueOnce(undefined);
     const wrapped = registerProviderStreamForModel({ model, wrapProviderStream: true });

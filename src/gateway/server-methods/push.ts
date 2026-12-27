@@ -28,7 +28,6 @@ import type {
 } from "../../infra/push-web-store.records.js";
 import {
   WebPushSubscriptionBindingError,
-  broadcastWebPush,
   clearBoundWebPushSubscription,
   withBoundWebPushSubscriptionByEndpoint,
   registerWebPushSubscription,
@@ -46,6 +45,7 @@ import { prepareDeviceTokenBindingLookup } from "../openclaw-id/device-token-bin
 import { openClawIdGrantPrincipalSchema } from "../openclaw-id/tunnel-principal-schema.js";
 import { isOpenClawIdTunnelPrincipalCurrent } from "../openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
+import { sendWebPushTest } from "../web-push-authority.js";
 import { resolveNodePushTransport } from "./node-push-transport.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -452,14 +452,18 @@ export const pushHandlers = {
   "push.web.test": defineValidatedGatewayHandler(
     "push.web.test",
     validateWebPushTestParams,
-    async ({ params, respond }) => {
+    async ({ params, respond, context }) => {
       const title = normalizeOptionalString(params.title) ?? "OpenClaw";
       const body = normalizeOptionalString(params.body) ?? "Web push test notification";
 
       await respondUnavailableOnThrow(respond, async () => {
-        const results = await broadcastWebPush({ title, body });
+        const results = await sendWebPushTest(context.getRuntimeConfig, { title, body });
         if (results.length === 0) {
-          respondError(respond, ErrorCodes.INVALID_REQUEST, "no web push subscriptions registered");
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "No browsers can receive a test notification.",
+          );
           return;
         }
         if (!results.some((result) => result.ok)) {

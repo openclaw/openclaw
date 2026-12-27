@@ -19,6 +19,10 @@ export type TuiAutocompleteOptions = {
   emojiShortcodesEnabled?: boolean;
 };
 
+export function isTuiEmojiCompletion(item: AutocompleteItem): boolean {
+  return emojiCompletionValue in item;
+}
+
 function sanitizeSuggestions(
   suggestions: AutocompleteSuggestions,
   markEmoji = false,
@@ -85,8 +89,8 @@ export function createTuiAutocompleteProvider(
       return sanitizeSuggestions(suggestions);
     },
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
-      const emoji = Reflect.get(item, emojiCompletionValue) as string | undefined;
-      if (emoji && emojiResolver) {
+      const emoji: unknown = Reflect.get(item, emojiCompletionValue);
+      if (typeof emoji === "string" && emoji && emojiResolver) {
         return applyTuiEmojiCompletion(emojiResolver, lines, cursorLine, cursorCol, emoji, prefix);
       }
       return inner.applyCompletion(

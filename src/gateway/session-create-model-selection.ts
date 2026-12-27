@@ -173,6 +173,9 @@ export function projectSessionCreateSpawnModelSelection(params: {
   }
   return {
     modelOverrideSource: "auto",
+    ...(selection.authProfileOverrideSource && params.entry.authProfileOverride
+      ? { authProfileOverrideSource: selection.authProfileOverrideSource }
+      : {}),
     ...(selection.hasFallbackOrigin
       ? {
           modelOverrideFallbackOriginProvider: params.entry.providerOverride,

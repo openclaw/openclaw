@@ -67,6 +67,10 @@ export type ProviderPolicyNotice = {
   fallbackModel?: string;
 };
 
+export function isProviderPolicyError(notice: ProviderPolicyNotice | null | undefined) {
+  return notice?.state === "blocked" || notice?.state === "unavailable";
+}
+
 export type CompactionStatus = {
   phase: "active" | "retrying" | "complete";
   runId: string | null;
@@ -77,7 +81,11 @@ export type CompactionStatus = {
 };
 
 /** The switch view the run's request was sent, until a saved reply records it. */
-export type ChatContextHandoff = ContextHandoffFact & { runId: string; sentAt: number };
+export type ChatContextHandoff = ContextHandoffFact & {
+  runId: string;
+  sentAt: number;
+  reason?: string;
+};
 
 export type FallbackStatus = {
   requestedFastMode?: import("../../api/types.ts").FastMode;
@@ -116,6 +124,7 @@ export type ToolStreamHost = {
   activityEventSeqById?: Map<string, number>;
   chatToolMessages: Record<string, unknown>[];
   guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   compactionStatus?: CompactionStatus | null;
   compactionClearTimer?: number | null;

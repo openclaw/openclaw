@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -16,6 +17,8 @@ import type {
 } from "./device-pairing-read.types.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
+type NodeLifetimes = Map<string, Readonly<{ digest: string }>>;
+
 type Publication = {
   identity: string;
   canonicalPath: string;
@@ -27,6 +30,7 @@ type Publication = {
   rows: Map<string, DevicePairingBinding | null>;
   devices: Record<string, PairedDevice | null>;
   nodes?: DevicePairingNodeSnapshot;
+  nodeLifetimes: NodeLifetimes;
   pending: Set<() => void>;
 };
 
@@ -80,6 +84,25 @@ function discardPublication(publication: Publication) {
   }
 }
 
+const nodeLifetimesByDatabase = resolveGlobalSingleton(
+  Symbol.for("openclaw.devicePairingNodeLifetimes"),
+  () => new WeakMap<SharedArrayBuffer, { epoch: bigint; nodes: NodeLifetimes }>(),
+);
+
+function nodeLifetimesForDatabase(admission: OpenClawStateDatabaseReadAdmission): NodeLifetimes {
+  const lifetime = admission.captureIntegrity?.().lifetime;
+  if (!lifetime) {
+    return new Map();
+  }
+  const held = nodeLifetimesByDatabase.get(lifetime.revision);
+  if (held?.epoch === lifetime.epoch) {
+    return held.nodes;
+  }
+  const nodes: NodeLifetimes = new Map();
+  nodeLifetimesByDatabase.set(lifetime.revision, { epoch: lifetime.epoch, nodes });
+  return nodes;
+}
+
 export function captureDevicePairingPublication(admission: OpenClawStateDatabaseReadAdmission) {
   const path = admission.databasePath;
   const { identity } = admission;
@@ -96,6 +119,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       blocked: false,
       complete: false,
       rows: new Map(),
+      nodeLifetimes: nodeLifetimesForDatabase(admission),
       devices: Object.create(null),
       pending: new Set(),
     };
@@ -107,6 +131,10 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   const epoch = captured.epoch;
   const install = (rows: readonly DevicePairingBindingFact[]) => {
     for (const row of rows) {
+      const held = captured.nodeLifetimes.get(row.deviceId);
+      if (held && held.digest !== nodeLifetimeDigest(row.device, row.binding)) {
+        captured.nodeLifetimes.delete(row.deviceId);
+      }
       captured.rows.set(row.deviceId, row.binding ? { ...row.binding } : null);
       captured.devices[row.deviceId] = structuredClone(row.device);
     }
@@ -181,6 +209,13 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       }
       captured.revision = revision;
       install(rows);
+      if (complete) {
+        for (const id of captured.nodeLifetimes.keys()) {
+          if (!captured.rows.has(id)) {
+            captured.nodeLifetimes.delete(id);
+          }
+        }
+      }
       captured.complete ||= complete;
       captured.blocked = false;
       return true;
@@ -212,6 +247,12 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             captured.mutation = undefined;
             captured.epoch++;
           } else {
+            // A later delta cannot establish which rows survived an uncertain commit.
+            captured.rows.clear();
+            captured.devices = Object.create(null);
+            captured.nodes = undefined;
+            captured.revision = undefined;
+            captured.complete = false;
             captured.blocked = true;
             void nativeStopped?.then(() => {
               if (captured.mutation === mutation) {
@@ -254,6 +295,61 @@ export function getPublishedPairedDeviceBinding(
   const publication = currentDevicePublication(deviceId, baseDir);
   const binding = publication.rows.get(deviceId);
   return binding ? { ...binding } : null;
+}
+
+function nodeLifetimeDigest(
+  device: PairedDevice | null | undefined,
+  binding: DevicePairingBinding | null | undefined,
+): string | undefined {
+  if (!device || !binding?.generation) {
+    return undefined;
+  }
+  const node = device.tokens?.node;
+  const operator = device.tokens?.operator;
+  return sha256Hex(
+    JSON.stringify([
+      binding.identity,
+      binding.generation,
+      node?.person?.profileId,
+      node?.approval?.peerKey,
+      node?.issuer?.generation,
+      operator?.person?.profileId,
+      operator?.approval?.peerKey,
+      operator?.issuer?.generation,
+    ]),
+  );
+}
+
+function confirmedHeldLifetime(publication: Publication | undefined, deviceId: string) {
+  return publication?.rows.has(deviceId) ? publication.nodeLifetimes.get(deviceId) : undefined;
+}
+
+export function peekPublishedNodePairingLifetime(deviceId: string) {
+  return confirmedHeldLifetime(publications.get(resolveOpenClawStateSqlitePath()), deviceId);
+}
+
+export function findPublishedNodePairingLifetime(
+  deviceId: string,
+  databasePath = resolveOpenClawStateSqlitePath(),
+) {
+  const publication = publications.get(databasePath);
+  for (const service of publication?.pending ?? []) {
+    service();
+  }
+  if (!publication || publication.blocked || publication.mutation) {
+    return undefined;
+  }
+  const held = confirmedHeldLifetime(publication, deviceId);
+  if (held) {
+    return held;
+  }
+  const digest = nodeLifetimeDigest(publication.devices[deviceId], publication.rows.get(deviceId));
+  if (!digest) {
+    return undefined;
+  }
+  const lifetime = Object.freeze({ digest });
+  publication.nodeLifetimes.set(deviceId, lifetime);
+  return lifetime;
 }
 
 function resolvePublishedPairedDeviceTokenExact(

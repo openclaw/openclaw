@@ -79,10 +79,9 @@ function resolveResponsesStrictToolSetting(
   if (compat && "supportsStrictMode" in compat && compat.supportsStrictMode !== undefined) {
     return compat.supportsStrictMode ? false : undefined;
   }
-  const { defaults, capabilities } = detectOpenAICompletionsCompat(model);
+  const { defaults, route } = detectOpenAICompletionsCompat(model);
   return defaults.supportsStrictMode ||
-    (resolveOpenAIThinkingApi(model.api) === "openai-responses" &&
-      (capabilities.endpointClass === "custom" || capabilities.endpointClass === "local"))
+    (resolveOpenAIThinkingApi(model.api) === "openai-responses" && route.customOrLocal)
     ? false
     : undefined;
 }

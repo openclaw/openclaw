@@ -146,10 +146,28 @@ export const placementTurnClaimOperations = {
     "placementTurns.claimReclaimResult",
     (
       runtime,
-      input: { claim: WorkerTurnClaimInput; gatewayInstanceId: string; nowMs?: number },
+      input: {
+        claim: WorkerTurnClaimInput;
+        resumeFailedGeneration?: number;
+        gatewayInstanceId: string;
+        nowMs?: number;
+      },
     ) => {
+      const resumed =
+        input.resumeFailedGeneration === undefined
+          ? undefined
+          : createPlacementTransitionOps(runtime).transition({
+              sessionId: input.claim.sessionId,
+              from: "failed",
+              to: "active",
+              expectedGeneration: input.resumeFailedGeneration,
+              patch: { recoveryError: null },
+            });
       const claim = createPlacementTurnClaimOps(runtime).claimReclaimWorkspaceResult(input.claim);
-      return { claim, placement: getRequired(runtime.read(), claim.sessionId) };
+      if (resumed) {
+        createPlacementWorkspaceResultOps(runtime).handoffWorkspaceResultRecovery(claim);
+      }
+      return { ...resumed, claim, placement: getRequired(runtime.read(), claim.sessionId) };
     },
   ),
   "placementTurns.claimMutationResult": operation(

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
 import {
   formatThemeValidationError,
@@ -9,6 +9,7 @@ import {
   createImportedCustomThemeFixture as createImportedTheme,
   createTweakcnThemePayload as createTweakcnPayload,
 } from "../test-helpers/custom-theme.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import {
   describeThemeLabel,
   parseImportedCustomTheme,
@@ -91,10 +92,7 @@ describe("custom theme localized validation", () => {
 
 beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function createResponse(
   body: string,

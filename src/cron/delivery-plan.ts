@@ -236,10 +236,7 @@ export function resolveFailureDestination(
   }
 
   if (mode === "webhook") {
-    if (!to || (delivery?.mode === "webhook" && normalizeOptionalString(delivery.to) === to)) {
-      return null;
-    }
-    return { mode, channel: undefined, to, accountId };
+    return to ? { mode, channel: undefined, to, accountId } : null;
   }
 
   // When both routes use defaults, inherit the full primary route, including its topic.
@@ -254,7 +251,7 @@ export function resolveFailureDestination(
   // resolveFailureAlert compares chats after inheriting the primary account and thread.
   return {
     mode: "announce",
-    channel: resolveAnnounceChannel({ channel, to }),
+    channel: channel || to ? resolveAnnounceChannel({ channel, to }) : undefined,
     ...(threadId !== undefined ? { threadId } : {}),
     to,
     accountId,

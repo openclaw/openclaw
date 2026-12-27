@@ -139,6 +139,17 @@ export function captureGitHubPublicationActionAuthority(requester: GitHubPublica
         throw new OperatorRefusalError("role-denies", { action: "work on another person's PR" });
       }
     },
+    requirePersonalOwner: () => {
+      requester.assertCurrent();
+      const { actor } = requester.snapshot;
+      if (actor.kind !== "operator") {
+        throw new OperatorRefusalError("channel-unverified", { action: "publish a PR as you" });
+      }
+      if (!operatorWrite) {
+        throw new OperatorRefusalError("role-denies", { action: "publish a PR as you" });
+      }
+      return actor.profileId;
+    },
   };
 }
 

@@ -1,16 +1,16 @@
-import { it, type TestContext } from "vitest";
+import { expect, it, type TestContext } from "vitest";
 import {
   objectFieldEquals,
   startTuiFixture,
   waitForSynchronizedFrameRows,
 } from "./tui-pty-harness-fixture-test-support.js";
 
-async function emojiFixture(context: TestContext) {
+async function emojiFixture(context: TestContext, size = { cols: "100", rows: "30" }) {
   const fixture = await startTuiFixture({
     env: {
       TERM_PROGRAM: "vscode",
-      OPENCLAW_TUI_PTY_COLS: "100",
-      OPENCLAW_TUI_PTY_ROWS: "30",
+      OPENCLAW_TUI_PTY_COLS: size.cols,
+      OPENCLAW_TUI_PTY_ROWS: size.rows,
     },
   });
   context.onTestFinished(fixture.cleanup);
@@ -66,4 +66,26 @@ it("converts closing shortcodes, suggests on prefix, and respects /settings togg
     (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", "raw :heart:"),
     context.signal,
   );
+}, 45_000);
+
+it("opens emoji suggestions above an input that does not move", async (context) => {
+  const fixture = await emojiFixture(context, { cols: "60", rows: "18" });
+  const inputRow = (rows: string[]) => rows.findIndex((row) => row.startsWith("ship it"));
+  for (const message of ["one", "two", "three"]) {
+    await fixture.write(`${message}\r`);
+    await fixture.row((row) => row.includes(`PTY_RESPONSE: ${message}`));
+  }
+  await fixture.frame((rows) => rows.some((row) => row.includes("local ready | idle")));
+  await fixture.write("ship it");
+  const before = await fixture.frame((rows) => inputRow(rows) >= 0);
+
+  await fixture.write(" :he");
+  const open = await fixture.frame((rows) => rows.some((row) => row.startsWith("→ ")));
+  expect(inputRow(open)).toBe(inputRow(before));
+  expect(open.findIndex((row) => row.startsWith("→ "))).toBeLessThan(inputRow(open));
+  expect(open.slice(inputRow(open) + 2)).toEqual([]);
+
+  await fixture.write("\x1b");
+  const closed = await fixture.frame((rows) => !rows.some((row) => row.startsWith("→ ")));
+  expect(closed.with(inputRow(closed), "")).toEqual(before.with(inputRow(before), ""));
 }, 45_000);

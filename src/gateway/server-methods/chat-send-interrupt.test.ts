@@ -285,8 +285,12 @@ it("cancels an earlier admission before it owns a reply operation", async () => 
     adapter: { cancel: cancelled },
   });
   fixture.params.queueMode = "interrupt";
+  const decide = vi.fn(() => pending.abortSignal.aborted);
   try {
-    const respond = await fixture.send();
+    const respond = await fixture.send(undefined, {
+      takeSessionInterventionDecision: vi.fn().mockReturnValueOnce(decide),
+    });
+    expect(decide.mock.results).toMatchObject([{ type: "return", value: true }]);
     expect(cancelled).toHaveBeenCalledOnce();
     expect(pending.abortSignal.aborted).toBe(true);
     expect(respond.mock.calls[0]).toMatchObject({

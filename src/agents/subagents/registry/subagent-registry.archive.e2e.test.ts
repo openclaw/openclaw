@@ -6,21 +6,27 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
-import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import {
+  resolvePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../../config/sessions/session-store-path.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { callGateway } from "../../../gateway/call.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   captureSubagentCompletionReply,
   runSubagentAnnounceFlow,
 } from "../announce/subagent-announce.js";
+import { releaseKeptSubagentResults } from "./subagent-kept-results.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { restoreSubagentRunMetadata } from "./subagent-registry-restore-metadata.js";
 import { registerArchiveCancellationTests } from "./subagent-registry.archive-cancellation.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -304,10 +310,9 @@ describe("subagent registry archive behavior", () => {
     },
   );
 
-  async function addExpiredRun(attachments?: {
-    attachmentsDir: string;
-    attachmentsRootDir: string;
-  }) {
+  async function addExpiredRun(
+    overrides?: Partial<Parameters<typeof mod.addSubagentRunForTests>[0]>,
+  ) {
     await replaceSessionEntry(
       { agentId: "main", sessionKey: "agent:main:subagent:expired" },
       {
@@ -330,7 +335,7 @@ describe("subagent registry archive behavior", () => {
       createdAt: Date.now() - 60_000,
       endedAt: Date.now() - 1,
       archiveAtMs: Date.now(),
-      ...attachments,
+      ...overrides,
     });
   }
 
@@ -361,6 +366,51 @@ describe("subagent registry archive behavior", () => {
       timeoutMs: 10_000,
     });
   }
+
+  it("keeps a result Stop left out until its retention ends", async () => {
+    const stoppedAt = Date.now();
+    await addExpiredRun({
+      delivery: { status: "not_required", discardedAt: stoppedAt },
+      suppressCompletionDelivery: true,
+      archiveAtMs: stoppedAt + 60 * 60_000,
+    });
+
+    await sweepAndSettleCleanup();
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
+
+    vi.setSystemTime(stoppedAt + 61 * 60_000);
+    await sweepAndSettleCleanup();
+    expectSingleDelete();
+    await waitForNoRequesterRuns();
+  });
+
+  it("removes a result Stop left out once its parent chat is deleted, also after a restart", async () => {
+    currentConfig = { agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } } };
+    setRuntimeConfigSnapshot(currentConfig);
+    const parent = { agentId: "main", sessionKey: "agent:main:main" };
+    await addExpiredRun({
+      requesterStorePath: resolvePhysicalSessionStorePath(parent),
+      delivery: { status: "not_required", discardedAt: Date.now() },
+      cleanupCompletedAt: Date.now() - 10 * 60_000,
+      archiveAtMs: undefined,
+    });
+    await sweepAndSettleCleanup();
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
+
+    await releaseKeptSubagentResults("agent:main:main", "main", "/other/store.sqlite");
+    expect(subagentRuns.get("run-expired")?.delivery?.discardedAt).toBeDefined();
+    await releaseKeptSubagentResults(
+      parent.sessionKey,
+      parent.agentId,
+      resolveSessionStorePathForScope(parent),
+    );
+    await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);
+    await sweepAndSettleCleanup();
+    expectSingleDelete();
+    await waitForNoRequesterRuns();
+  });
 
   it("keeps archived delete-mode runs for retry when sessions.delete fails", async () => {
     const onSubagentEnded = vi.fn(async () => undefined);

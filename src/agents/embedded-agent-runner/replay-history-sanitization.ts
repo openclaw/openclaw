@@ -23,7 +23,7 @@ import {
 import { stripStaleAssistantUsageBeforeLatestCompaction } from "../compaction-usage.js";
 import type { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
 import {
-  dropStaleOpenAIReasoning,
+  dropOpenAIReasoning,
   normalizeOpenAIResponsesToolCallIds,
 } from "../embedded-agent-helpers/openai.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -406,7 +406,19 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
     total = input + output + cacheRead + cacheWrite,
   ] = values;
   const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
-  return { input, output, cacheRead, cacheWrite, total, ...(totalOrigin ? { totalOrigin } : {}) };
+  const status =
+    cost.status === "complete" || cost.status === "partial" || cost.status === "unavailable"
+      ? cost.status
+      : undefined;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    total,
+    ...(status ? { status } : {}),
+    ...(totalOrigin ? { totalOrigin } : {}),
+  };
 }
 
 function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[] {
@@ -629,9 +641,7 @@ export async function sanitizeGenericReplayHistory(
     pairing: (messages) =>
       sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi),
     openAI: (messages) =>
-      normalizeOpenAIResponsesToolCallIds(
-        dropStaleOpenAIReasoning(messages, params.latestModelSwitchTimestamp ?? undefined),
-      ),
+      normalizeOpenAIResponsesToolCallIds(dropOpenAIReasoning(messages, params.route)),
     ids: (messages) =>
       sanitizeToolCallIdsForCloudCodeAssist(messages, policy.toolCallIdMode, {
         preserveNativeAnthropicToolUseIds: policy.preserveNativeAnthropicToolUseIds,

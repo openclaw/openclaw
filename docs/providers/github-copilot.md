@@ -7,19 +7,13 @@ read_when:
 title: "GitHub Copilot"
 ---
 
-GitHub Copilot is GitHub's AI coding assistant. It provides access to Copilot
-models for your GitHub account and plan. OpenClaw can use Copilot as a model
-provider or agent runtime in three different ways.
+OpenClaw can use GitHub Copilot as a model provider or agent runtime in three ways.
 
 ## Three ways to use Copilot in OpenClaw
 
 <Tabs>
   <Tab title="Built-in provider (github-copilot)">
-    Use the native device-login flow to obtain a GitHub token. By default,
-    OpenClaw puts the token in its protected local secret store and saves only a
-    `tokenRef` in the auth profile. When OpenClaw runs, it validates Copilot access
-    and resolves the account-specific Copilot API endpoint. This is the **default**
-    and simplest path because it does not require VS Code.
+    The default and simplest path. It does not need VS Code.
 
     <Steps>
       <Step title="Run the login command">
@@ -51,7 +45,7 @@ provider or agent runtime in three different ways.
 
   <Tab title="Copilot SDK harness plugin (copilot)">
     Install the external `@openclaw/copilot` plugin when you want GitHub's
-    Copilot CLI and SDK to own the low-level agent loop for selected
+    Copilot CLI and SDK to run agent turns for selected
     `github-copilot/*` models.
 
     ```bash
@@ -75,11 +69,8 @@ provider or agent runtime in three different ways.
     }
     ```
 
-    Choose this when you want native Copilot CLI sessions, SDK-managed thread
-    state, and Copilot-owned compaction for those agent turns. Without the
-    explicit `agentRuntime` opt-in, `github-copilot/*` models keep using the
-    built-in provider. See [Copilot SDK harness](/plugins/copilot) for the full
-    runtime contract.
+    Without this `agentRuntime` setting, `github-copilot/*` models keep using the
+    built-in provider. See [Copilot SDK harness](/plugins/copilot).
 
   </Tab>
 
@@ -105,84 +96,37 @@ provider or agent runtime in three different ways.
 
 ## GitHub Enterprise (data residency)
 
-If your organization uses a data-residency GitHub Enterprise tenant (a
-`*.ghe.com` host such as `your-org.ghe.com`), Copilot lives on tenant-local
-endpoints rather than public `github.com`. OpenClaw exposes this as a
-first-class auth choice so you do not have to hand-edit URLs.
+If your organization uses a data-residency tenant (a
+`*.ghe.com` host such as `your-org.ghe.com`), sign in to that tenant:
 
-<Steps>
-  <Step title="Pick the Enterprise auth choice">
-    In onboarding or `openclaw models auth`, choose
-    **GitHub Copilot (Enterprise / data residency)**. You will be prompted for
-    your Enterprise domain (for example `your-org.ghe.com`), then the device
-    login runs against that tenant.
+```bash
+openclaw models auth login --provider github-copilot --method device-enterprise
+```
 
-    Enter the tenant root only (`your-org.ghe.com`). Derived service hosts such
-    as `api.your-org.ghe.com` or `copilot-api.your-org.ghe.com` are not accepted;
-    OpenClaw derives those endpoints from the tenant root automatically.
+In onboarding, choose **GitHub Copilot (Enterprise / data residency)**. Enter
+the tenant root only (`your-org.ghe.com`), not a service host such as
+`api.your-org.ghe.com`. OpenClaw saves it to config:
 
-    ```bash
-    openclaw models auth login --provider github-copilot --method device-enterprise
-    ```
+```json5
+{
+  models: {
+    providers: {
+      "github-copilot": { params: { githubDomain: "your-org.ghe.com" } },
+    },
+  },
+}
+```
 
-  </Step>
-  <Step title="Domain is persisted to config">
-    The chosen host is stored under the provider params so later account
-    validation and completions target the tenant automatically:
+Sign-in and Copilot requests then stay on the tenant's endpoints.
 
-    ```json5
-    {
-      models: {
-        providers: {
-          "github-copilot": { params: { githubDomain: "your-org.ghe.com" } },
-        },
-      },
-    }
-    ```
-
-  </Step>
-</Steps>
-
-The device flow and account validation use the tenant's GitHub endpoints, and
-Copilot requests use `https://copilot-api.your-org.ghe.com`. This keeps both
-authentication and inference on the configured data-residency tenant instead of
-the public endpoints.
-
-<Note>
-Switching domains always re-runs the device login. If you already have a stored
-Copilot token and pick a different domain (public `github.com` ↔ a `*.ghe.com`
-tenant, or one tenant to another), OpenClaw will not reuse the existing token —
-it forces a fresh login so the token is scoped to the domain being written to
-config. Re-running login for the *same* domain still offers to reuse the current
-token. Switching back to public `github.com` clears the persisted
-`githubDomain` so config returns to the default.
-
-Agents share Copilot credentials only when their normalized, supported tenant
-scopes match; Doctor preserves credentials for different tenants, so authenticate
-each affected agent for its intended tenant instead of deleting its local credential.
-</Note>
-
-<Note>
-The `COPILOT_GITHUB_DOMAIN` environment variable overrides the resolved domain
-for every Copilot path that resolves it — the Enterprise device login
-(`--method device-enterprise`), the standalone
-`openclaw models auth login-github-copilot` shortcut, account validation,
-embeddings, and completions. Set it to your `*.ghe.com` host for fully headless
-or CI setups. Leave it unset (and the config param absent) to use public `github.com`.
-Logins persist the domain they minted the token for (and clear it when logging
-in against public `github.com`), so routing stays correct even after the
-environment variable is unset.
-</Note>
+- Switching to a different domain requires a new sign-in. Switching back to public `github.com` clears `githubDomain`.
+- `COPILOT_GITHUB_DOMAIN` overrides the domain everywhere. Set it for headless or CI setups.
 
 ### Tenant request identity
 
-OpenClaw uses the `copilot-developer-cli` request identity by default, including
-for data-residency tenants. First confirm that your enterprise permits Copilot
-CLI and the selected model. A `*.ghe.com` hostname does not imply a different
-integration policy.
-
-If your tenant administrator or GitHub support requires a different identity,
-use the existing provider header setting:
+OpenClaw identifies itself to Copilot as `copilot-developer-cli`. Confirm that your
+enterprise permits Copilot CLI and the model you want. If your tenant administrator or
+GitHub support requires a different identity, set this header:
 
 ```json5
 {
@@ -197,12 +141,9 @@ use the existing provider header setting:
 }
 ```
 
-The provider identity applies to model selection during setup, live model
-discovery, inference, and embeddings. Header names are case-insensitive; `request.headers` takes precedence
-over provider `headers`. Embedding-specific `memory.search.remote.headers` still
-takes precedence for embedding discovery and requests. Unrelated provider headers
-are not forwarded to the catalog or embedding endpoints. Changing the identity
-does not grant access to models or clients disabled by your organization's policy.
+`request.headers` takes precedence over provider `headers`, and
+`memory.search.remote.headers` takes precedence for embeddings. This header
+does not grant access to models or clients that your organization has disabled.
 
 ## Optional flags
 
@@ -231,20 +172,13 @@ openclaw onboard --non-interactive --accept-risk \
   --skip-channels --skip-health
 ```
 
-You can also omit `--auth-choice`; passing `--github-copilot-token` infers the
-GitHub Copilot provider auth choice. If the flag is omitted, onboarding falls
-back to `COPILOT_GITHUB_TOKEN`. Generic `GH_TOKEN` and `GITHUB_TOKEN` do not
-enable or authenticate the provider. Use
-`--secret-input-mode ref` with `COPILOT_GITHUB_TOKEN` set to store an env-backed
-`tokenRef` instead of plaintext in the auth profile store.
+Without the flag, onboarding uses `COPILOT_GITHUB_TOKEN`. It ignores `GH_TOKEN` and
+`GITHUB_TOKEN`. To store a reference to the environment variable instead of plaintext, add
+`--secret-input-mode ref`.
 
-Fresh non-interactive setup validates the token before saving it. When setup
-must choose a default, it also checks the live Copilot model catalog. OpenClaw
-prefers the provider's current general-purpose model when that model is
-enabled for the account; otherwise it chooses an eligible fallback using a fixed order.
-Setup fails without writing a new auth profile if the account has no
-picker-visible model that supports streaming and tool calls. An explicitly
-configured default model is never replaced.
+If no default model is set, setup picks one that your account can use. It
+fails if your account has no model that supports streaming and tool calls. It never
+replaces a default model you configured.
 
 <AccordionGroup>
   <Accordion title="Interactive TTY required">
@@ -253,119 +187,41 @@ configured default model is never replaced.
   </Accordion>
 
   <Accordion title="Model availability depends on your plan">
-    Copilot model availability depends on your GitHub plan and organization
-    policy. Interactive onboarding uses the live catalog for its model picker,
-    while non-interactive onboarding selects an eligible model automatically. See
-    GitHub's [supported models per Copilot plan](https://docs.github.com/en/copilot/reference/ai-models/supported-models#supported-ai-models-per-copilot-plan)
-    for the current model list.
-  </Accordion>
-
-  <Accordion title="Live catalog refresh from the Copilot API">
-    Once the device-login (or env-var) auth path has resolved a GitHub token,
-    OpenClaw refreshes the model catalog on demand from `${baseUrl}/models`
-    (the same endpoint VS Code Copilot uses) so the runtime tracks
-    per-account entitlement and accurate context windows without manifest
-    churn. The visible live catalog excludes models hidden from GitHub's picker
-    or disabled by account policy. Automatic setup defaults additionally require
-    streaming and tool-call support.
-    Newly published Copilot models become visible without an OpenClaw upgrade,
-    and context windows reflect the real per-model limits
-    (e.g. 400k for the gpt-5.x series, 1M for the internal
-    `claude-opus-*-1m` variants).
-
-    Failed refreshes report the failure and retain the last successful inventory,
-    or bundled models before the first success. A successful empty response clears
-    discovered models. Missing Copilot credentials makes no live request.
-    Copilot requires explicit provider configuration, a saved Copilot auth
-    profile, or `COPILOT_GITHUB_TOKEN`, within the agent's model scope.
-    The old `plugins.entries.github-copilot.config.discovery.enabled` switch
-    is retired. Config loading ignores it, and Doctor removes it when saving
-    the config. It no longer prevents live requests for configured Copilot auth.
-
-  </Accordion>
-
-  <Accordion title="Transport selection">
-    Claude model IDs use the Anthropic Messages transport automatically.
-    Gemini models use the OpenAI Chat Completions transport; GPT and o-series
-    models keep the OpenAI Responses transport. The bundled static catalog
-    includes these transports and request compatibility settings, so Gemini
-    keeps using Chat Completions when live discovery is unavailable. When your
-    account's model list names the endpoints a model supports and the default
-    transport is not among them, OpenClaw uses a listed endpoint instead, so
-    Chat Completions-only models such as `kimi-k3` work.
+    The list depends on your GitHub plan and organization policy. See
+    GitHub's [supported models per Copilot plan](https://docs.github.com/en/copilot/reference/ai-models/supported-models#supported-ai-models-per-copilot-plan).
+    OpenClaw gets the list and context windows from Copilot, so new models appear without
+    an OpenClaw upgrade. If a refresh fails, it keeps the last list.
   </Accordion>
 
   <Accordion title="Thinking levels">
-    Use `/think xhigh` or `/think max` when the selected model exposes that
-    level. Copilot's live catalog determines the supported efforts for your
-    account, and OpenClaw preserves those efforts in Responses requests.
-    When a Responses model starts its native effort range at `low`, `minimal`
-    maps to `low` instead of sending an unsupported value.
-    Explicit live limits take precedence over the bundled catalog. Gemini's
-    Chat Completions transport does not expose `max`. A Claude model whose live
-    entry lists `xhigh` uses adaptive thinking even before OpenClaw recognizes
-    its model ID.
+    Use `/think xhigh` or `/think max` when the selected model offers that
+    level. Copilot decides the levels for your account. Gemini models do not offer `max`.
     See [Thinking levels](/tools/thinking) for session and per-message controls.
   </Accordion>
 
-  <Accordion title="Request compatibility">
-    OpenClaw sends Copilot-compatible request headers with a Copilot CLI request
-    identity, marks tool-result follow-up turns as agent-initiated, and sets the
-    Copilot vision header when a turn carries image input.
-  </Accordion>
-
   <Accordion title="Environment credentials">
-    `COPILOT_GITHUB_TOKEN` is the only automatic environment credential for
-    this provider. Generic `GH_TOKEN` and `GITHUB_TOKEN` remain available to
-    other GitHub tools and remain covered by secret auditing and cleanup.
-    Doctor reports the activation change once when only generic GitHub auth
-    is present, with instructions to sign in or set `COPILOT_GITHUB_TOKEN`.
-
-    The device-login flow stores a protected-store `tokenRef` in the Copilot
-    auth profile. An explicitly selected profile stays selected; an unscoped
-    lookup can use `COPILOT_GITHUB_TOKEN` before saved profiles. Otherwise, model
-    discovery follows the configured account order and normal credential
-    eligibility, skipping inactive setup replacements and expired tokens.
-
+    `COPILOT_GITHUB_TOKEN` is the only environment variable that activates
+    this provider. If you have only `GH_TOKEN` or `GITHUB_TOKEN`, sign in or set
+    `COPILOT_GITHUB_TOKEN`. A profile you select explicitly stays selected; otherwise the
+    variable can be used before saved profiles.
   </Accordion>
 
   <Accordion title="Token storage">
-    By default, device login stores the GitHub token in OpenClaw's protected local
-    secret store and writes only a `tokenRef` to the auth profile (profile id
-    `github-copilot:github`). The built-in store does not require a configured
-    external secret provider. If OpenClaw cannot write the store, login stops
-    before replacing the auth profile and reports that the state-directory or
-    database permissions need repair.
+    Device login stores the token in OpenClaw's local secret store, and the
+    auth profile (`github-copilot:github`) holds only a `tokenRef`. If login reports that it cannot write
+    the store, repair the state-directory or database permissions.
 
-    Interactive onboarding honors an explicit `--secret-input-mode plaintext`
-    choice for compatibility. That mode stores the token inline, reports the
-    choice, and remains visible to `openclaw secrets audit --check`.
-
-    The protected store is write-only through OpenClaw's user-facing secret APIs,
-    but it is not encrypted at rest; its SQLite file relies on state-directory
-    permissions. At runtime, OpenClaw resolves the reference, validates Copilot
-    access, resolves the account-specific API endpoint, and uses the GitHub token
-    for Copilot requests. You do not need to manage runtime authentication
-    manually.
-
-    Usage checks also use the selected profile's GitHub token. For OAuth profiles
-    that carry a tenant domain, usage follows that domain before the provider's
-    configured domain. `COPILOT_GITHUB_DOMAIN` still takes precedence.
+    The store is not encrypted at rest; it relies on state-directory
+    permissions. `--secret-input-mode plaintext` stores the token inline instead, and
+    `openclaw secrets audit --check` reports it.
 
   </Accordion>
 </AccordionGroup>
 
 ## Memory search embeddings
 
-GitHub Copilot can also serve as an embedding provider for
-[memory search](/concepts/memory-search). If you have a Copilot subscription and
-have logged in, OpenClaw can use it for embeddings without a separate API key.
-
-### Config
-
-Set `memory.search.provider` explicitly to use GitHub Copilot embeddings. If a
-GitHub token is available, OpenClaw discovers available embedding models from
-the Copilot API and picks the best one automatically.
+If you have logged in to Copilot, you can use it for
+[memory search](/concepts/memory-search) embeddings without a separate API key:
 
 ```json5
 {
@@ -379,20 +235,13 @@ the Copilot API and picks the best one automatically.
 }
 ```
 
-### How it works
+<a id="config" />
+<a id="how-it-works" />
 
-1. OpenClaw resolves your GitHub token (from env vars or auth profile).
-2. Validates Copilot access and resolves the account-specific API endpoint.
-3. Queries the Copilot `/models` endpoint to discover available embedding models,
-   with a 10-second deadline that includes reading the response body.
-4. Picks the best model (preference order: `text-embedding-3-small`,
-   `text-embedding-3-large`, `text-embedding-ada-002`).
-5. Sends embedding requests to the Copilot `/embeddings` endpoint.
-
-Model availability depends on your GitHub plan. If discovery fails or no
-embedding models are available, OpenClaw uses `memory.search.fallback` only
-when you explicitly configure another provider. Otherwise, setup reports the
-error instead of silently selecting a different provider.
+Without `model`, OpenClaw picks the first available of `text-embedding-3-small`,
+`text-embedding-3-large`, and `text-embedding-ada-002`. Availability depends on your GitHub plan.
+If none is available, setup reports the error, unless you configured
+`memory.search.fallback`.
 
 ## Related
 
