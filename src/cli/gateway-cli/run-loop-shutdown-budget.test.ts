@@ -58,6 +58,44 @@ describe("Gateway stop deadline independent of restart ownership", () => {
     expect(execUser).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["shorter launcher", "4241:3000", "330s", 2_600, 1_300],
+    ["unlimited unit", "4241:3000", "infinity", 2_600, 1_300],
+    ["shorter unit", "4241:398000", "90s", 84_600, 10_000],
+    ["default launcher and unit", "4241:328000", "330s", 324_600, 10_000],
+    ["unwrapped Gateway", undefined, "330s", 324_600, 10_000],
+    ["inherited marker from a different parent", "1234:3000", "330s", 324_600, 10_000],
+  ] as const)(
+    "allocates drain and cleanup for %s",
+    async (_case, launcher, unit, timeoutMs, reserveMs) => {
+      vi.stubGlobal("process", {
+        ...process,
+        ppid: 4241,
+        env: {
+          OPENCLAW_TIMEOUTS: '{"gateway.service-stop":5000}',
+          OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "1",
+          OPENCLAW_GATEWAY_LAUNCHER_ESCALATION: launcher,
+        },
+      });
+      execSystem.mockResolvedValue({
+        code: 0,
+        stdout: `LoadState=loaded\nTimeoutStopUSec=${unit}`,
+        stderr: "",
+      });
+      const startup = await resolveBudget();
+      vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const shutdown = await resolveBudget("external", { previous: startup, acceptedAtMs: 600 });
+      if (launcher === "4241:3000") {
+        shutdown.log("shutdown");
+        expect(info).toHaveBeenCalledExactlyOnceWith(
+          "shutdown budget at shutdown: drain=1300ms shutdown=2600ms reserve=1300ms exitMargin=1000ms; source=Node recovery launcher SIGKILL=4000ms",
+        );
+      }
+      expect(startup.timeoutMs).toBe(timeoutMs + 400);
+      expect(shutdown).toMatchObject({ timeoutMs, reserveMs, nativeStopBudget: true });
+    },
+  );
+
   it("warns before using a conservative fallback when inspection fails", async () => {
     process.env.INVOCATION_ID = "own";
     execSystem.mockResolvedValue({ code: 1, stdout: "", stderr: "permission denied" });

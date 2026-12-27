@@ -48,6 +48,10 @@ import {
   parseWorkerConnectionEndpoint,
   type WorkerConnectionEndpoint,
 } from "./worker-connection-endpoint.js";
+import {
+  WorkerConnectionTimeoutsSchema,
+  type WorkerConnectionTimeouts,
+} from "./worker-connection-timeouts.js";
 import { WorkerProcessRequesterSchema } from "./worker-process-observation.js";
 
 const LAUNCH_VERSION = 4;
@@ -77,6 +81,7 @@ export type WorkerLaunchPlan = {
 };
 
 export type WorkerLaunchDescriptor = WorkerLaunchPlan & {
+  connectionTimeouts?: WorkerConnectionTimeouts;
   connectionEndpoint: WorkerConnectionEndpoint;
 };
 
@@ -358,7 +363,11 @@ export function parseWorkerLaunchPlan(value: unknown): WorkerLaunchPlan {
 export function parseWorkerLaunchDescriptor(value: unknown): WorkerLaunchDescriptor {
   if (
     !isRecord(value) ||
-    !hasExactOwnKeys(value, ["version", "connectionEndpoint", "admission", "assignment"])
+    !hasExactOwnKeys(
+      value,
+      ["version", "connectionEndpoint", "admission", "assignment"],
+      ["connectionTimeouts"],
+    )
   ) {
     throw new Error("invalid worker launch descriptor");
   }
@@ -368,8 +377,15 @@ export function parseWorkerLaunchDescriptor(value: unknown): WorkerLaunchDescrip
     assignment: value.assignment,
   });
   const connectionEndpoint = parseWorkerConnectionEndpoint(value.connectionEndpoint);
-  if (!connectionEndpoint) {
+  const connectionTimeouts = WorkerConnectionTimeoutsSchema.optional().safeParse(
+    value.connectionTimeouts,
+  );
+  if (!connectionEndpoint || !connectionTimeouts.success) {
     throw new Error("invalid worker launch descriptor");
   }
-  return { ...plan, connectionEndpoint };
+  return {
+    ...plan,
+    connectionEndpoint,
+    ...(connectionTimeouts.data && { connectionTimeouts: connectionTimeouts.data }),
+  };
 }

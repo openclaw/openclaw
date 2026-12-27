@@ -192,6 +192,7 @@ export async function runWorkerDescriptor(
   const connection = createWorkerConnection({
     endpoint: descriptor.connectionEndpoint,
     connectParams: buildWorkerConnectParams(descriptor),
+    ...descriptor.connectionTimeouts,
     heartbeatParams: () => (githubGeneration === undefined ? {} : { githubGeneration }),
     onHeartbeat: async (result, assertCurrent) => {
       if (

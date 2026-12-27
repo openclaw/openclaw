@@ -1,5 +1,8 @@
 import path from "node:path";
-import { NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
+  NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -184,6 +187,12 @@ class NodeWorkerSupervisor {
     const descriptor: WorkerLaunchDescriptor = {
       ...input.descriptor,
       connectionEndpoint: parsedEndpoint,
+      ...(input.connectionTimeouts &&
+      input.descriptor.admission.handshake.protocolFeatures.includes(
+        WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
+      )
+        ? { connectionTimeouts: input.connectionTimeouts }
+        : {}),
     };
     const claimInput: NodeWorkerLaunchClaim = {
       launchId: input.launchId,

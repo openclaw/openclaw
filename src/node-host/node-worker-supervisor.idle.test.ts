@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
+  WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
   WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -87,31 +88,45 @@ describe("node worker idle retention", () => {
   );
 
   it.each([true, false])(
-    "requests terminal evidence on launch and reuse only from a supporting bundle (supported=%s)",
+    "sends terminal evidence and current deadlines on launch and reuse only to a supporting bundle (supported=%s)",
     async (supported) => {
       await using f = fixture();
-      const withBundleSupport = (value: ReturnType<typeof input>) => {
+      const withBundleSupport = (value: ReturnType<typeof input>, requestTimeoutMs: number) => {
         if (!supported) {
           value.descriptor.admission.handshake.protocolFeatures =
             value.descriptor.admission.handshake.protocolFeatures.filter(
-              (feature) => feature !== WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+              (feature) =>
+                feature !== WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE &&
+                feature !== WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
             );
         }
-        return value;
+        return {
+          ...value,
+          connectionTimeouts: {
+            requestTimeoutMs,
+            admissionDeadlineMs: 120_000,
+            toolAdmissionTimeoutMs: 1_280_000,
+            execApprovalTimeoutMs: 1_810_000,
+          },
+        };
       };
-      const owner = await f.retained(withBundleSupport(input("first")));
-      await f.supervisor.launch(withBundleSupport(input("second")), TEST_WORKER_ENDPOINT);
+      const owner = await f.retained(withBundleSupport(input("first"), 5_000));
+      await f.supervisor.launch(withBundleSupport(input("second"), 90_000), TEST_WORKER_ENDPOINT);
       expect(mocks.prepare).toHaveBeenCalledTimes(1);
       const turns = mocks.send.mock.calls
         .filter(([adapter]) => adapter === owner.adapter)
         .map(([, message]) => message as Record<string, unknown>)
         .filter((message) => message.type === "turn");
       expect(turns).toHaveLength(2);
-      for (const turn of turns) {
+      for (const [index, turn] of turns.entries()) {
         if (supported) {
-          expect(turn).toMatchObject({ terminalEvidence: true });
+          expect(turn).toMatchObject({
+            terminalEvidence: true,
+            descriptor: { connectionTimeouts: { requestTimeoutMs: index === 0 ? 5_000 : 90_000 } },
+          });
         } else {
           expect(turn).not.toHaveProperty("terminalEvidence");
+          expect(turn).not.toHaveProperty("descriptor.connectionTimeouts");
         }
       }
     },

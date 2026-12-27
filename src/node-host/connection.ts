@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
+  WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
   WORKER_BUNDLE_PREWARM_VERSION,
   WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
@@ -363,6 +364,9 @@ export function startNodeHostConnection({
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP)
                 ? { requesterProcessStop: NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION }
+                : {}),
+              ...(gatewayCapabilities.has(WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE)
+                ? { connectionTimeouts: true as const }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT)
                 ? { statusWait: NODE_WORKER_STATUS_WAIT_VERSION }

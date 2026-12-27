@@ -77,16 +77,20 @@ export const runRespawnedChild = ({ command, args, env }) => {
   // supervisor's exit margin, after that owner has had its full shutdown budget.
   // An already-running older macOS launcher can still enforce its shorter timer;
   // the serving Gateway retains that cap until it can identify the parent version.
+  const foreground = isForegroundGatewayRunArgv(process.argv);
   const launcherStopTimeoutMs = resolveLauncherStopTimeoutMs({
     platform: process.platform,
-    foreground: isForegroundGatewayRunArgv(process.argv),
+    foreground,
     update: isUpdateCommandArgv(process.argv),
   });
   const signalExitGraceMs = launcherStopTimeoutMs - respawnSignalForceKillGraceMs;
   const stdioIsTerminal = process.stdin.isTTY || process.stdout.isTTY;
   const child = spawn(command, args, {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
-    env,
+    env:
+      foreground && process.platform === "linux"
+        ? { ...env, OPENCLAW_GATEWAY_LAUNCHER_ESCALATION: `${process.pid}:${signalExitGraceMs}` }
+        : env,
     windowsHide: !stdioIsTerminal,
   });
   const sendToChild = (message) => child.connected && child.send(message, () => {});

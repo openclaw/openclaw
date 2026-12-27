@@ -28,6 +28,9 @@ openclaw gateway discover --json | jq '.beacons[].wsUrl'
 | `--timeout <ms>` | `2000`  | Time allowed for browsing and resolving. |
 | `--json`         | off     | Print JSON, with no colors or spinner.   |
 
+Set `timeouts["cli.gateway.discover"]` in `openclaw.json` to change the default
+without passing a flag. An explicit `--timeout` takes precedence.
+
 In JSON, `wsUrl` comes from the resolved service address, not from the TXT hints.
 
 Each gateway publishes these TXT hints:

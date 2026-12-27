@@ -636,6 +636,31 @@ describe("gateway-cli coverage", () => {
     expect(fs.existsSync(outputPath)).toBe(false);
   });
 
+  it.each([
+    { configured: undefined, flag: undefined, expected: 2_000 },
+    { configured: 450, flag: undefined, expected: 450 },
+    { configured: 8_000, flag: undefined, expected: 8_000 },
+    { configured: 450, flag: "9500", expected: 9_500 },
+  ])(
+    "browses with the discovery timeout (setting=$configured, flag=$flag)",
+    async ({ configured, flag, expected }) => {
+      const stateDir = tempDirs.make("openclaw-gateway-discover-");
+      const configPath = path.join(stateDir, "openclaw.json");
+      writeFixtureJsonSync(configPath, { timeouts: { "cli.gateway.discover": configured } });
+      await withEnvAsync(
+        {
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_TIMEOUTS: undefined,
+        },
+        () => runGatewayCommand(["discover", "--json", ...(flag ? ["--timeout", flag] : [])]),
+      );
+      expect(discoverGatewayBeacons).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
+
   it.each<[DiscoveredBeacon, string | null]>([
     [
       {

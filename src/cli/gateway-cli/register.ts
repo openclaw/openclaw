@@ -670,11 +670,7 @@ export function registerGatewayCli(program: Command) {
   gateway
     .command("discover")
     .description("Discover gateways via Bonjour (local + wide-area if configured)")
-    .option(
-      "--timeout <ms>",
-      "Per-command timeout in ms",
-      String(resolveTimeoutMs("cli.gateway.discover", 2000)),
-    )
+    .option("--timeout <ms>", "Override the configured discovery timeout in ms")
     .option("--json", "Output JSON", false)
     .action(
       gatewayAction(async (opts: GatewayDiscoverOpts) => {
@@ -697,7 +693,7 @@ export function registerGatewayCli(program: Command) {
         });
         const timeoutMs = parseTimeoutMsWithFallback(
           opts.timeout,
-          resolveTimeoutMs("cli.gateway.discover", 2000),
+          resolveTimeoutMs("cli.gateway.discover", 2000, cfg),
           {
             invalidType: "error",
           },
