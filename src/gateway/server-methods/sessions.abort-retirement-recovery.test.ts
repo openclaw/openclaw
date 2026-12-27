@@ -205,7 +205,7 @@ it("full-session Stop retires a wake rearmed during retirement preparation", asy
       expect(subagentRuns.get(childRunId)?.requesterSettleWake?.rearmGeneration).toBe(
         oldGeneration + 1,
       );
-      await retire(entry, assertCurrent, options);
+      return await retire(entry, assertCurrent, options);
     });
   await expectStop();
   expect(gate).toHaveBeenCalledOnce();

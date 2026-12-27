@@ -68,7 +68,7 @@ import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../version.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
 import { resolvePluginCapabilityConsentCliOptions } from "./plugin-capability-consent.js";
 import { createPluginInstallLogger } from "./plugins-command-helpers.js";
@@ -684,7 +684,9 @@ async function runPluginUpdateCommandUnlocked(
         logger.warn(migration.activationWarning);
       }
       await settlePluginInstallTransactions(deferredInstallTransactions, "commit").catch(() =>
-        logger.warn("Plugin update committed, but cleanup failed. Run openclaw plugins doctor."),
+        logger.warn(
+          `Plugin update committed, but cleanup failed. Run ${formatRecoveryCommand("openclaw plugins doctor")}.`,
+        ),
       );
       if (pluginResult.changed) {
         await refreshPluginRegistryAfterConfigMutation({
@@ -703,7 +705,9 @@ async function runPluginUpdateCommandUnlocked(
     if (getRetainedPluginInstallPublication(error)) {
       packageUpdatePersisted = true;
       await settlePluginInstallTransactions(deferredInstallTransactions, "commit").catch(() =>
-        logger.warn("Plugin update was retained, but cleanup failed. Run openclaw plugins doctor."),
+        logger.warn(
+          `Plugin update was retained, but cleanup failed. Run ${formatRecoveryCommand("openclaw plugins doctor")}.`,
+        ),
       );
     }
     throw error;

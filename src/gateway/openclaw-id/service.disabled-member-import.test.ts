@@ -16,6 +16,7 @@ import {
   setDeviceTokenBindingOwner,
   setDeviceTokenBindingsLoading,
 } from "./device-token-binding.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { withMissingMemberRolePresets } from "./member-role-presets.js";
 import {
   legacyMemberSnapshot,
@@ -40,13 +41,7 @@ it.each(["startup", "profile preparation"])(
       const peerKey = `iroh:${"a".repeat(64)}` as const;
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: accountId,
-            role: "operator",
-            peer_keys: [peerKey],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition(accountId, "operator", [peerKey], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });

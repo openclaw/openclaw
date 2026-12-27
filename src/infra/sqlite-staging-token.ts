@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasErrnoCode } from "./errors.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { readSqliteDatabaseAdmissionIdentity } from "./sqlite-database-admission-record.js";
@@ -71,20 +72,32 @@ function acquireStagingToken(
     return stat;
   };
   const directoryIdentity = readIdentity(directory, "directory");
-  const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
-    fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
-  );
-  const existing = family[0];
-  if (
-    family.some(
-      (file) => file && (!file.isFile() || (process.getuid && file.uid !== process.getuid())),
-    ) ||
-    (!existing && mode !== "create" && !options.allowMissing)
-  ) {
+  const readExistingToken = () => {
+    const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
+      fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
+    );
+    if (
+      family.some(
+        (file) => file && (!file.isFile() || (process.getuid && file.uid !== process.getuid())),
+      )
+    ) {
+      throw new Error("SQLite snapshot token ownership is unknown");
+    }
+    return family[0];
+  };
+  let existing = readExistingToken();
+  if (!existing && mode !== "create" && !options.allowMissing) {
     throw new Error("SQLite snapshot token ownership is unknown");
   }
   if (mode === "create" && !existing) {
-    fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
+    try {
+      fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
+    } catch (error) {
+      if (!hasErrnoCode(error, "EEXIST")) {
+        throw error;
+      }
+      existing = readExistingToken();
+    }
   }
   const tokenExists = existing !== undefined || mode === "create";
   const existingIdentity = tokenExists ? readIdentity(location, "file") : undefined;

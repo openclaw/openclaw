@@ -1,5 +1,16 @@
 import type { EventLoopUtilization } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "./diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import { onWorkerRequestMetrics, trackWorkerRequest } from "./worker-request-diagnostics.js";
 
 const { report } = vi.hoisted(() => ({ report: vi.fn() }));
@@ -25,11 +36,12 @@ function workerLoop() {
 }
 
 it.each([
-  { deliveryMs: 4_944, reported: true },
-  { deliveryMs: 999, reported: false },
+  { deliveryMs: 4_944, reported: true, overlap: undefined },
+  { deliveryMs: 4_944, reported: true, overlap: 3_150 },
+  { deliveryMs: 999, reported: false, overlap: 900 },
 ])(
-  "names the worker loop state behind a $deliveryMs ms delivery",
-  async ({ deliveryMs, reported }) => {
+  "names the worker loop state behind a $deliveryMs ms delivery with $overlap ms of checkpoint overlap",
+  async ({ deliveryMs, reported, overlap }) => {
     const stop = onWorkerRequestMetrics(() => {});
     try {
       const loop = workerLoop();
@@ -41,6 +53,7 @@ it.each([
       observation.started(14, loop.performance);
       Object.assign(observation.timing!, {
         posted: 1_000,
+        walCheckpointOverlapMs: overlap,
         received: 1_000 + deliveryMs,
         executeStarted: 1_001 + deliveryMs,
         executeFinished: 1_360 + deliveryMs,
@@ -61,9 +74,38 @@ it.each([
         workerActiveMs: 5_303,
         workerIdleMs: 5,
         workerActiveOutsideExecuteMs: 4_944,
+        ...(overlap !== undefined ? { walCheckpointOverlapMs: overlap } : {}),
       });
     } finally {
       stop();
     }
   },
 );
+
+it("reports worker request completion under the trace that tracked the request", async () => {
+  const previous = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const events: DiagnosticEventPayload[] = [];
+  const stop = onTrustedInternalDiagnosticEvent((event) => events.push(event), {
+    include: ["worker.request"],
+  });
+  try {
+    const trace = createDiagnosticTraceContext();
+    const observation = runWithDiagnosticTraceContext(trace, () =>
+      trackWorkerRequest("sqlite_writer", "session.actor.appendTranscriptEvent"),
+    );
+    observation.started();
+    runWithDiagnosticTraceContext(createDiagnosticTraceContext(), observation.completed);
+    await waitForDiagnosticEventsDrained();
+    expect(
+      events.map((event) => [event.type === "worker.request" && event.phase, event.trace]),
+    ).toEqual([
+      ["queued", trace],
+      ["started", trace],
+      ["completed", trace],
+    ]);
+  } finally {
+    stop();
+    setDiagnosticsEnabledForProcess(previous);
+  }
+});

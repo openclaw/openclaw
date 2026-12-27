@@ -3153,6 +3153,96 @@
       "chunks": [
 
       ]
+    },
+    {
+      "version": "2026.12.15",
+      "buildId": "2026.12.15-release-5a832c27afe8-2026-12-17T14-55-38.000Z",
+      "commit": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
+      "integrity": "sha512-8e/vK3xsGpHcLPp8Z8uU9LnukZPRVeAIt1qoe981jOQTRpbB/jp3/qm+9I6w6aqA8J5XcmuM3aidCrpjBPxAEA==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.16",
+      "buildId": "2026.12.16-release-012a4574c4f1-2026-12-19T04-27-25.000Z",
+      "commit": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "integrity": "sha512-mhLE3PUWgGa3Uemsh3ZMEGFV382XaVJAp+ithRkh4kGlp7Rc8fkNzsQ3JOP7PquJGr8n/bcGkNoicWlB/mnQXw==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.18-beta.2",
+      "buildId": "2026.12.18-beta.2-release-f433ad417a1f-2026-12-19T05-27-46.000Z",
+      "commit": "f433ad417a1f3d80d124ae6fc0afcc935647c9b9",
+      "integrity": "sha512-EQN1Ums5wZ822Mc1ebTi3F2REeXFsN9oqAnCpMtNFXIEGuWf4vetAITdrsa3ZiHn+gQb11uDlRl+TTX/c+RUpA==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.17",
+      "buildId": "2026.12.17-release-db01929db97d-2026-12-21T06-37-40.000Z",
+      "commit": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "integrity": "sha512-UnEfFQuaYms7DV8h7JqOp11KeHwE+UB/4SQ9OhVjkpTs9ENOcRTYL5CMfA9urCJ8zCv7ymj174O63U52RzyXJg==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.18-beta.3",
+      "buildId": "2026.12.18-beta.3-release-0ad63f16054f-2026-12-21T01-38-58.000Z",
+      "commit": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "integrity": "sha512-3BwSC2xi6sm3X2FQ2oFGSCNqAtK4OiyLmHAsZ2l762GsWw37D1v+9SbC0m67l+ahA7HUYQ+errXIXefUzvwIpQ==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.18",
+      "buildId": "2026.12.18-release-1cb84450d50a-2026-12-22T13-23-17.000Z",
+      "commit": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "integrity": "sha512-owbcqPP3Elnyk5Uj/aMMAKTKTv/LTa/18nzYGK5/JkrGpfICEGf4s/nQ2rUNOLBR1TnZj4I3izrLtJ63A4gOeA==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.19",
+      "buildId": "2026.12.19-release-52db31dfe20c-2026-12-23T12-32-14.000Z",
+      "commit": "52db31dfe20cd9f0021df2f2d87cd6956f94a407",
+      "integrity": "sha512-YzSnxv4wzOxoQ9VNMrM0BFWfgo++LQ/cmsj/sSm7DfqR7SzuqdAQdGfH5lF7qz4E0EebW77GNbD9UBWsApko7g==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.20",
+      "buildId": "2026.12.20-release-23b5b23cd946-2026-12-24T07-57-42.000Z",
+      "commit": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "integrity": "sha512-L0Go1zZ8hd5skk9X3yxk0kkjv+tPNn1CJAj/T4Cguuii4i6qQ74xiV7WjvNOqgvo+9svAlIhQJii5lPdiiSJ7A==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
+    },
+    {
+      "version": "2026.12.21",
+      "buildId": "2026.12.21-release-65b513ad4024-2026-12-25T07-14-20.000Z",
+      "commit": "65b513ad40242d1357f02104f3d2a30d1681f6d6",
+      "integrity": "sha512-+Yx0FFD8/CSCXBvWAU6N4GCFBD1w7L0tQYNkcWv0u7vsW2CzVFXrcsRVI7HdeLxSYA4rhm/M/apg41J0r+bCjQ==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
     }
   ]
 }

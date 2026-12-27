@@ -15,7 +15,10 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "Chat content context copy" });
+const suite = createControlUiE2eSuite({
+  name: "Chat content context copy",
+  browserLaunchOptions: { headless: true },
+});
 const userMarkdown = "Please preserve **this formatting**.\n\nSecond paragraph.";
 const code =
   "\n  const lines = [\n" +

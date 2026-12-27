@@ -14,6 +14,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "./i18n/index.js";
+import {
+  runWizardStepWithBackFromFirstPrompt,
+  runWizardWithPromptNavigationScope,
+} from "./navigation-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority } from "./setup.shared.js";
 
@@ -223,10 +227,6 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
 
-    nextConfig = replacementBaseConfig;
-    authProfiles = [];
-    persistAuthProfiles = async () => {};
-
     if (authChoice === "custom-api-key") {
       const [
         { promptCustomApiConfig },
@@ -237,16 +237,26 @@ export async function runSetupModelAuthStep(params: {
         import("../system-agent/setup-inference-custom.js"),
         import("../plugins/provider-auth-persistence.js"),
       ]);
-      const customResult = await promptCustomApiConfig({
-        prompter,
-        runtime,
-        config: nextConfig,
-        target,
-        secretInputMode: opts.secretInputMode,
-        setAsPrimary: !params.preserveExistingModelSelection,
-        verification: "deferred",
-      });
-      const custom = prepareCustomSetupCredentials(customResult);
+      const promptCustom = (customPrompter: WizardPrompter) =>
+        promptCustomApiConfig({
+          prompter: customPrompter,
+          runtime,
+          config: replacementBaseConfig,
+          target,
+          secretInputMode: opts.secretInputMode,
+          setAsPrimary: !params.preserveExistingModelSelection,
+          verification: "deferred",
+        });
+      const runCustom = params.stagedCandidate
+        ? runWizardStepWithBackFromFirstPrompt
+        : runWizardWithPromptNavigationScope;
+      const outcome = authChoiceFromPrompt
+        ? await runCustom(prompter, promptCustom)
+        : { status: "completed" as const, value: await promptCustom(prompter) };
+      if (outcome.status === "back") {
+        continue;
+      }
+      const custom = prepareCustomSetupCredentials(outcome.value);
       nextConfig = custom.config;
       authProfiles = custom.profiles;
       persistAuthProfiles = async (profiles = custom.profiles) => {
@@ -260,6 +270,12 @@ export async function runSetupModelAuthStep(params: {
       prompter.disableBackNavigation?.();
       break;
     }
+
+    const previous = { nextConfig, authProfiles, persistAuthProfiles };
+    nextConfig = replacementBaseConfig;
+    authProfiles = [];
+    persistAuthProfiles = async () => {};
+
     if (authChoice === "skip") {
       if (authChoiceFromPrompt) {
         const { promptDefaultModel } = await import("../flows/model-picker.js");
@@ -308,23 +324,42 @@ export async function runSetupModelAuthStep(params: {
     let authResult: PreparedAuthChoiceResult;
     try {
       assertCurrent?.();
-      authResult = await prepareAuthChoice({
-        authChoice,
-        config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
-        prompter,
-        runtime,
-        agentId: target.agentId,
-        agentDir: params.agentDir ?? target.agentDir,
-        workspaceDir: target.workspaceDir,
-        setDefaultModel: true,
-        preserveExistingDefaultModel: true,
-        env,
-        assertCurrent,
-        opts: {
-          ...opts,
-          token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
-        },
-      });
+      const selectedAuthChoice = authChoice;
+      const prepare = async (
+        authPrompter: WizardPrompter,
+        beforePersistentEffect?: () => Promise<void>,
+      ) =>
+        await prepareAuthChoice({
+          authChoice: selectedAuthChoice,
+          config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
+          prompter: authPrompter,
+          runtime,
+          agentId: target.agentId,
+          agentDir: params.agentDir ?? target.agentDir,
+          workspaceDir: target.workspaceDir,
+          setDefaultModel: true,
+          preserveExistingDefaultModel: true,
+          env,
+          assertCurrent,
+          ...(beforePersistentEffect ? { beforePersistentEffect } : {}),
+          opts: {
+            ...opts,
+            token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
+          },
+        });
+      if (authChoiceFromPrompt) {
+        const outcome = await runWizardStepWithBackFromFirstPrompt(
+          prompter,
+          async (authPrompter, lockBack) => await prepare(authPrompter, async () => lockBack()),
+        );
+        if (outcome.status === "back") {
+          ({ nextConfig, authProfiles, persistAuthProfiles } = previous);
+          continue;
+        }
+        authResult = outcome.value;
+      } else {
+        authResult = await prepare(prompter);
+      }
     } catch (error) {
       if (
         error instanceof WizardCancelledError ||

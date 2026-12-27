@@ -8,6 +8,8 @@ scenario:
   execution:
     kind: flow
     channel: matrix
+    suiteIsolation: isolated
+    isolationReason: Checks the first unmentioned turn in a secondary room without inheriting account or room state from encryption recovery probes.
     timeoutMs: 45000
     retryCount: 0
     config:

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import {
@@ -43,6 +44,12 @@ const scopes = resolveGlobalSingleton(Symbol.for("openclaw.sqliteReusableSnapsho
   depth: 0,
   retiring: new Set<Promise<unknown>>(),
 }));
+
+export type LentSqliteSnapshot = SqliteSnapshotLeaseBase & { path: string; fingerprint: string };
+const lentImages = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteLentSnapshots"),
+  () => new AsyncLocalStorage<LentSqliteSnapshot>(),
+);
 
 export async function withSqliteSnapshotReuse<T>(operation: () => Promise<T>): Promise<T> {
   scopes.depth += 1;
@@ -161,7 +168,21 @@ export function leaseReusableSqliteSnapshot(
   const key = canonicalKey(pathname);
   const image = key ? images.get(key) : undefined;
   if (!key || !image) {
-    return undefined;
+    const lent = lentImages.getStore();
+    return key &&
+      lent?.path === key &&
+      !expectedIdentity &&
+      readSource(key)?.fingerprint === lent.fingerprint &&
+      fs.existsSync(lent.location)
+      ? {
+          location: lent.location,
+          cleanupRoot: lent.cleanupRoot,
+          privateFamily: lent.privateFamily,
+          cleanup: () => true,
+          cleanupAsync: async () => true,
+          startCleanup: () => completed(true),
+        }
+      : undefined;
   }
   if (readSource(key)?.fingerprint !== image.fingerprint || !fs.existsSync(image.location)) {
     retire(key, image);
@@ -178,6 +199,33 @@ export function leaseReusableSqliteSnapshot(
     }
   }
   return lend(key, image);
+}
+
+export function lendReusableSqliteSnapshot(
+  pathname: string,
+): { image: LentSqliteSnapshot; release: () => boolean } | undefined {
+  const lease = leaseReusableSqliteSnapshot(pathname);
+  if (!lease) {
+    return undefined;
+  }
+  const key = canonicalKey(pathname);
+  const image = key ? images.get(key) : undefined;
+  if (!key || !image || image.location !== lease.location) {
+    lease.cleanup();
+    return undefined;
+  }
+  const { location, cleanupRoot, privateFamily, fingerprint } = image;
+  return {
+    image: { path: key, location, cleanupRoot, privateFamily, fingerprint },
+    release: lease.cleanup,
+  };
+}
+
+export function withLentSqliteSnapshot<T>(
+  image: LentSqliteSnapshot | undefined,
+  operation: () => T,
+): T {
+  return image ? lentImages.run(image, operation) : operation();
 }
 
 export function captureReusableSqliteSource(pathname: string): SqliteSnapshotSource | undefined {

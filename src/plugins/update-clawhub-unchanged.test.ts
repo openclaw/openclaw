@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as artifacts from "../infra/clawhub-artifacts.js";
+import { ClawHubRequestError } from "../infra/clawhub-client.js";
 import * as packages from "../infra/clawhub-packages.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { clawHubSecurityResponse, clawHubVersionMetadata } from "./clawhub.test-fixtures.js";
@@ -18,7 +19,10 @@ import {
 import { updateNpmInstalledPlugins } from "./update-installed.js";
 
 const createArchive = createClawHubArchiveFactory(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const bundleManifest = ".cursor-plugin/plugin.json";
 
@@ -76,7 +80,7 @@ async function mockRelease(
     sha256Hex: Buffer.from(archive.integrity.slice("sha256-".length), "base64").toString("hex"),
     cleanup: async () => {},
   });
-  return { integrity: archive.integrity, security };
+  return { ...archive, security };
 }
 
 async function prepareBundle(state: OpenClawTestState, latestVersion = "1.2.4") {
@@ -248,5 +252,253 @@ it.each([
         DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"],
       );
     }
+  });
+});
+
+const nativeEntries = (version?: string) => ({
+  ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
+  "package.json": JSON.stringify({
+    name: "demo",
+    version,
+    openclaw: { extensions: ["./index.js"] },
+  }),
+});
+const auxiliaryBundleEntries = {
+  ...bundleEntries("2026.12.13"),
+  "package.json": JSON.stringify({ name: "demo", version: "2026.12.12" }),
+};
+
+it.each<{
+  name: string;
+  spec?: string;
+  installed: Record<string, string>;
+  recorded?: string;
+  release?: Record<string, string>;
+  refused?: string;
+  status?: "updated" | "unchanged";
+}>([
+  {
+    name: "refuses a ClawPack whose package.json names an older version",
+    installed: nativeEntries("2026.12.12"),
+    recorded: "2026.12.12",
+    release: nativeEntries("2026.12.11"),
+    refused: "2026.12.11",
+  },
+  {
+    name: "refuses a ClawPack that contains a bundle",
+    installed: nativeEntries("2026.12.12"),
+    recorded: "2026.12.12",
+    release: {
+      ...bundleEntries("2026.12.11"),
+      "package.json": JSON.stringify({ name: "demo", version: "2026.12.13" }),
+    },
+    refused: "no native plugin",
+  },
+  {
+    name: "keeps a newer beta for a bare spec",
+    installed: nativeEntries("2026.12.14-beta.1"),
+    recorded: "2026.12.14-beta.1",
+  },
+  {
+    name: "keeps a newer beta for @latest",
+    spec: "clawhub:demo@latest",
+    installed: nativeEntries("2026.12.14-beta.1"),
+    recorded: "2026.12.14-beta.1",
+  },
+  {
+    name: "updates an older code plugin",
+    installed: nativeEntries("2026.12.12"),
+    recorded: "2026.12.12",
+    status: "updated",
+  },
+  {
+    name: "keeps the newest compatible code plugin as current",
+    installed: nativeEntries("2026.12.13"),
+    recorded: "2026.12.13",
+    status: "unchanged",
+  },
+  { name: "keeps a code plugin without a version", installed: nativeEntries() },
+  {
+    name: "keeps a code plugin whose files and record disagree",
+    installed: nativeEntries("2026.12.12"),
+    recorded: "2026.12.14-beta.1",
+  },
+  {
+    name: "keeps a bundle whose ClawHub candidate carries an older manifest version",
+    installed: bundleEntries("2026.12.12"),
+    recorded: "2026.12.12",
+    release: bundleEntries("2026.12.11"),
+  },
+  {
+    name: "keeps a bundle with an older auxiliary package.json",
+    installed: auxiliaryBundleEntries,
+    recorded: "2026.12.13",
+    release: auxiliaryBundleEntries,
+  },
+])("compatible ClawHub update fallback $name", async (scenario) => {
+  await withPluginState("clawhub-compatible-update", async (state) => {
+    vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.14");
+    const { spec = "clawhub:demo", installed, recorded, status = "error" } = scenario;
+    const isBundle = bundleManifest in installed;
+    const installPath = await writeInstalledFiles(state, installed);
+    const { integrity, archivePath } = await mockRelease(
+      scenario.release ?? nativeEntries("2026.12.13"),
+      "2026.12.15",
+      { officialBundle: isBundle },
+    );
+    const sha256Hex = Buffer.from(integrity.slice("sha256-".length), "base64").toString("hex");
+    vi.spyOn(packages, "fetchClawHubPackageArtifact").mockImplementation(async (request) => {
+      const version = request.version === "latest" ? "2026.12.15" : request.version;
+      return clawHubVersionMetadata({
+        version,
+        ...(isBundle
+          ? { sha256hash: integrity }
+          : { artifact: { kind: "npm-pack", format: "tgz", sha256: sha256Hex } }),
+        compatibility: { pluginApiRange: `>=${version}` },
+      });
+    });
+    if (!isBundle) {
+      vi.spyOn(artifacts, "downloadClawHubPackageArchive").mockResolvedValue({
+        archivePath,
+        integrity,
+        artifact: "clawpack",
+        sha256Hex,
+        clawpackHeaderSha256: sha256Hex,
+        cleanup: async () => {},
+      });
+    }
+    vi.spyOn(packages, "fetchClawHubPackageSecurity").mockImplementation(
+      async ({ name, version }) => clawHubSecurityResponse(name, version),
+    );
+    vi.spyOn(packages, "listClawHubPackageVersions").mockResolvedValue({
+      items: ["2026.12.15", "2026.12.14-beta.1", "2026.12.13", "2026.12.12"].map((version) => ({
+        version,
+      })),
+      nextCursor: null,
+    });
+    const config = singleInstallConfig("demo", {
+      source: "clawhub",
+      spec,
+      version: recorded,
+      installPath,
+      clawhubUrl: "https://clawhub.ai",
+      clawhubPackage: "demo",
+      clawhubFamily: isBundle ? "bundle-plugin" : "code-plugin",
+      artifactKind: isBundle ? "legacy-zip" : "npm-pack",
+      integrity,
+    });
+    const versionFile = isBundle ? bundleManifest : "package.json";
+    const warn = vi.fn();
+    const update = (dryRun: boolean) =>
+      updateNpmInstalledPlugins({
+        config,
+        dryRun,
+        updateChannel: "beta",
+        onCapabilityConsent: acceptCapabilities,
+        logger: { warn },
+      });
+    const preview = await update(true);
+    expect(preview.outcomes).toMatchObject([{ status }]);
+    expect(await fs.readFile(path.join(installPath, versionFile), "utf8")).toBe(
+      installed[versionFile],
+    );
+    const result = await update(false);
+    const updated = status === "updated";
+    if (scenario.refused) {
+      const refusal = `Keeping the installed plugin: ClawHub release demo@2026.12.13 does not contain native plugin version 2026.12.13 (found ${scenario.refused}).`;
+      expect(warn.mock.calls.filter(([message]) => message === refusal)).toHaveLength(2);
+    }
+    expect(await fs.readFile(path.join(installPath, versionFile), "utf8")).toBe(
+      updated ? nativeEntries("2026.12.13")["package.json"] : installed[versionFile],
+    );
+    expect(result.config.plugins?.installs?.demo).toMatchObject({
+      spec,
+      version: updated ? "2026.12.13" : recorded,
+    });
+    expect(result.outcomes).toMatchObject([
+      status === "error"
+        ? {
+            status,
+            message: expect.stringContaining(
+              "requires plugin API >=2026.12.15, but this OpenClaw runtime exposes 2026.12.14",
+            ),
+          }
+        : { status, nextVersion: "2026.12.13" },
+    ]);
+    expect(result.changed).toBe(updated);
+  });
+});
+
+it("applies the stable channel floor before it selects a compatible ClawHub release", async () => {
+  await withPluginState("clawhub-stable-floor", async (state) => {
+    vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.14");
+    const name = "@openclaw/firecrawl-plugin";
+    const manifest = JSON.stringify({
+      name,
+      version: "2026.12.12",
+      openclaw: { extensions: ["./index.js"] },
+    });
+    await state.writeText("extensions/firecrawl/package.json", manifest);
+    vi.spyOn(packages, "fetchClawHubPackageDetail").mockResolvedValue({
+      package: {
+        name,
+        displayName: "Firecrawl",
+        family: "code-plugin",
+        channel: "official",
+        isOfficial: true,
+        createdAt: 0,
+        updatedAt: 0,
+        latestVersion: "2026.12.15",
+      },
+    });
+    vi.spyOn(packages, "fetchClawHubPackageArtifact").mockImplementation(async (request) => {
+      const version = request.version === "latest" ? "2026.12.15" : request.version;
+      if (version === "2026.12.14") {
+        throw new ClawHubRequestError({ path: "/versions/2026.12.14", status: 404, body: "" });
+      }
+      return clawHubVersionMetadata({
+        version,
+        artifact: { kind: "npm-pack", format: "tgz", sha256: "a".repeat(64) },
+        compatibility: { pluginApiRange: `>=${version}` },
+      });
+    });
+    vi.spyOn(packages, "listClawHubPackageVersions").mockResolvedValue({
+      items: [{ version: "2026.12.15" }, { version: "2026.12.13" }],
+      nextCursor: null,
+    });
+    const download = vi
+      .spyOn(artifacts, "downloadClawHubPackageArchive")
+      .mockRejectedValue(new Error("unexpected download"));
+    const warn = vi.fn();
+    const result = await updateNpmInstalledPlugins({
+      config: singleInstallConfig("firecrawl", {
+        source: "clawhub",
+        spec: `clawhub:${name}@latest`,
+        version: "2026.12.12",
+        installPath: state.statePath("extensions", "firecrawl"),
+        clawhubUrl: "https://clawhub.ai",
+        clawhubPackage: name,
+        clawhubFamily: "code-plugin",
+        clawhubChannel: "official",
+      }),
+      updateChannel: "stable",
+      coreVersion: "2026.12.14",
+      onCapabilityConsent: acceptCapabilities,
+      logger: { warn },
+    });
+    expect(result.outcomes).toMatchObject([
+      {
+        status: "error",
+        message: expect.stringContaining(
+          "requires plugin API >=2026.12.15, but this OpenClaw runtime exposes 2026.12.14",
+        ),
+      },
+    ]);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("using newest compatible"));
+    expect(download).not.toHaveBeenCalled();
+    expect(result.changed).toBe(false);
+    expect(await fs.readFile(state.statePath("extensions/firecrawl/package.json"), "utf8")).toBe(
+      manifest,
+    );
   });
 });

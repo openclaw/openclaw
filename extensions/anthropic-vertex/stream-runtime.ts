@@ -36,12 +36,21 @@ const googleAuthFetch: typeof globalThis.fetch = (input, init) => {
   ) as unknown as ReturnType<typeof globalThis.fetch>;
 };
 
+type AnthropicVertexClientFactory = (options: {
+  fetch?: typeof globalThis.fetch;
+  maxRetries: number;
+}) => unknown;
+
 type AnthropicVertexTransportOptions = ProviderStreamOptions &
-  Parameters<typeof applyAnthropicThinkingOptions>[1] & { client?: unknown };
+  Parameters<typeof applyAnthropicThinkingOptions>[1] & {
+    createClient: AnthropicVertexClientFactory;
+  };
 
 type AnthropicVertexClientOptions = {
   baseURL?: string;
+  fetch?: typeof globalThis.fetch;
   googleAuth: GoogleAuth;
+  maxRetries: number;
   projectId?: string;
   region: string;
 };
@@ -92,7 +101,7 @@ export function createAnthropicVertexStreamFn(
   region: string,
   baseURL?: string,
   deps: AnthropicVertexStreamDeps = defaultAnthropicVertexStreamDeps,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): StreamFn {
   const adcConfig = resolveAnthropicVertexAdcCredentials(env);
   const googleAuth = new deps.GoogleAuth({
@@ -102,17 +111,21 @@ export function createAnthropicVertexStreamFn(
       transporterOptions: { fetchImplementation: googleAuthFetch },
     },
   });
-  const client = new deps.AnthropicVertex({
-    googleAuth,
-    region,
-    ...(baseURL ? { baseURL } : {}),
-    ...(projectId ? { projectId } : {}),
-  });
+  // Core supplies the guarded model fetch; the shared GoogleAuth keeps its token cache.
+  const createClient: AnthropicVertexClientFactory = ({ fetch, maxRetries }) =>
+    new deps.AnthropicVertex({
+      googleAuth,
+      region,
+      maxRetries,
+      ...(fetch ? { fetch } : {}),
+      ...(baseURL ? { baseURL } : {}),
+      ...(projectId ? { projectId } : {}),
+    });
 
   return (model, context, options) => {
     const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
     const opts: AnthropicVertexTransportOptions = copyProviderAcceptanceObserver(options, {
-      client,
+      createClient,
       ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...reply,
       signal: options?.signal,
@@ -152,7 +165,7 @@ function resolveAnthropicVertexSdkBaseUrl(baseUrl?: string): string | undefined 
 
 export function createAnthropicVertexStreamFnForModel(
   model: { baseUrl?: string },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   deps?: AnthropicVertexStreamDeps,
 ): StreamFn {
   return createAnthropicVertexStreamFn(

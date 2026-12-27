@@ -193,7 +193,7 @@ extension OpenClawChatViewModel {
         else { return }
         self.updateActiveSessionRunWithoutChatSnapshot(
             entry.hasActiveRun == true && self.activeSessionRunIDs.isEmpty && self.pendingRuns.isEmpty &&
-                Self.hasUnansweredLatestUser(in: self.messages))
+                Self.hasUnansweredLatestUser(in: self.conversationMessages))
     }
 
     func ownsLiveTelemetryRun(_ runID: String) -> Bool {
@@ -477,7 +477,7 @@ extension OpenClawChatViewModel {
             current: current)
     }
 
-    func matchesCurrentSessionKey(incoming: String, agentId: String?, current: String) -> Bool {
+    public func matchesCurrentSessionKey(incoming: String, agentId: String?, current: String) -> Bool {
         Self.matchesCurrentSessionKey(
             incoming: incoming,
             agentId: agentId,

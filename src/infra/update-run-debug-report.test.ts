@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { expectText } from "../test-utils/text-assertions.js";
 import { buildUpdateRunDebugReport } from "./update-run-debug-report.js";
 import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 
@@ -93,8 +94,7 @@ describe("buildUpdateRunDebugReport", () => {
         stderrTail: `${"fetch ".repeat(100)}${url}${after}`,
       },
     ]);
-    expect(report).toContain("<redacted-host>");
-    expect(report).not.toContain("corp.internal");
+    expectText(report, ["<redacted-host>"], ["corp.internal"]);
   });
 
   it("caps the report at 8 KB by truncating the oldest stderr first", () => {
@@ -105,9 +105,6 @@ describe("buildUpdateRunDebugReport", () => {
       { step: "check-release", status: "failed", stderrTail: `${"d".repeat(1990)} latest` },
     ]);
     expect(Buffer.byteLength(report)).toBeLessThanOrEqual(8 * 1024);
-    expect(report).toContain("latest");
-    expect(report).toContain("newer");
-    expect(report).toContain("[truncated]");
-    expect(report).not.toContain("old ");
+    expectText(report, ["latest", "newer", "[truncated]"], ["old "]);
   });
 });

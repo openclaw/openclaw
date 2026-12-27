@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -20,8 +21,11 @@ import {
   resolveUserPath,
   withUserPathBaseDirectory,
 } from "../infra/home-dir.js";
+import { readPackageName } from "../infra/package-json.js";
+import { inspectNpmLauncher } from "../infra/update-npm-prefix.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { GATEWAY_SERVICE_KIND } from "./constants.js";
+import { resolveDurableLayout } from "./durable-service-entrypoint.js";
 import { hasGatewayServiceMarker } from "./inspect-markers.js";
 import { isGeneratedLaunchAgentEnvironmentWrapper } from "./launchd-env-wrapper.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
@@ -37,14 +41,128 @@ import {
   resolveLaunchAgentEnvironmentReadOptions,
   resolveLaunchAgentPlistPath,
 } from "./launchd-service-files.js";
+import { macosAppCliScripts } from "./macos-app-cli-scripts.js";
+import { resolveMacosAppCliBinDir } from "./macos-app-cli.js";
 import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveGatewayServiceInstallationIdentity } from "./service-installation-identity.js";
 import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
-export async function readLaunchAgentGatewayForRemoval(
+async function resolveRemovalCommand(
+  plist: Record<string, unknown>,
   env: GatewayServiceEnv,
-): Promise<LoadedLaunchAgentState> {
+  label: string,
+) {
+  const { args } = readLaunchAgentCommandFields(plist);
+  if (plist.Program !== undefined && typeof plist.Program !== "string") {
+    throw new Error("Invalid LaunchAgent program");
+  }
+  const effectiveArgs = [plist.Program ?? args[0] ?? "", ...args.slice(1)];
+  const readOptions = resolveLaunchAgentEnvironmentReadOptions(env, label);
+  const layout = resolveGeneratedEnvWrapperLayout(effectiveArgs, readOptions);
+  const wrapper = layout && effectiveArgs[layout.commandStartIndex - 2];
+  const pair =
+    wrapper === readOptions.expectedEnvironmentWrapperPath &&
+    layout?.envFilePath === readOptions.expectedEnvironmentFilePath
+      ? { envFile: layout.envFilePath, wrapper }
+      : undefined;
+  if (wrapper && !isGeneratedLaunchAgentEnvironmentWrapper(await fs.readFile(wrapper, "utf8"))) {
+    throw new Error("Unrecognized LaunchAgent environment wrapper");
+  }
+  const command = await resolveLaunchAgentProgramArguments(
+    { ...plist, ProgramArguments: effectiveArgs },
+    resolveLaunchAgentPlistPath(env),
+    { ...readOptions, requireEffective: true },
+  );
+  const saved = command.environment?.OPENCLAW_WRAPPER?.trim();
+  const configuredWrapper =
+    saved &&
+    path.isAbsolute(saved) &&
+    hasGatewayServiceMarker(command.environment) &&
+    (await fs.realpath(saved)) === (await fs.realpath(command.programArguments[0]!))
+      ? saved
+      : undefined;
+  return { command, pair, configuredWrapper };
+}
+
+function loadedLaunchAgentDefinition(label: string, job: LoadedLaunchAgentState["launchAgent"]) {
+  if (!job) {
+    return undefined;
+  }
+  return {
+    Label: label,
+    Program: job.program,
+    ProgramArguments: [...job.programArguments],
+    WorkingDirectory: job.workingDirectory,
+    EnvironmentVariables: job.environment,
+  };
+}
+
+async function resolveLaunchAgentEntries(env: GatewayServiceEnv, stateDir: string) {
+  const label = resolveLaunchAgentLabel(env);
+  const saved = await readExistingLaunchAgentPlist(resolveLaunchAgentPlistPath(env));
+  const loaded = await readLoadedLaunchAgentState(env);
+  const entries = new Set<string>();
+  for (const plist of [
+    saved && (await decodeLaunchdPlistMetadata(saved.contents)),
+    loadedLaunchAgentDefinition(label, loaded.launchAgent),
+  ]) {
+    if (plist?.Label !== label) {
+      continue;
+    }
+    const { pair, command, configuredWrapper } = await resolveRemovalCommand(plist, env, label);
+    if (configuredWrapper) {
+      entries.add(configuredWrapper);
+      entries.add(command.programArguments[0]!);
+    }
+    if (pair) {
+      entries.add(pair.envFile);
+      entries.add(pair.wrapper);
+    } else if (plist.WorkingDirectory === stateDir) {
+      entries.add(stateDir);
+    }
+  }
+  return entries;
+}
+
+export async function resolveMacosInstallationPaths(
+  env: GatewayServiceEnv,
+  preserve: "cli" | "service",
+) {
+  const stateDir = resolveStateDir(env);
+  if (!(await fs.lstat(stateDir).catch(ignoreMissingPath))) {
+    return {};
+  }
+  const entries =
+    preserve === "service" ? await resolveLaunchAgentEntries(env, stateDir) : new Set<string>();
+  const preserveInstallations: string[] = [];
+  const { layout, packageRoot: npmRoot } = resolveDurableLayout(env);
+  if ((await readPackageName(npmRoot)) === "openclaw") {
+    preserveInstallations.push(npmRoot);
+    const { launcher, launcherTarget } = await inspectNpmLauncher(layout);
+    const entry = await fs.realpath(path.join(npmRoot, "openclaw.mjs")).catch(ignoreMissingPath);
+    if (entry && launcherTarget === entry) {
+      entries.add(launcher);
+    }
+  }
+  const cli = macosAppCliScripts(stateDir, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
+  const bin = await resolveMacosAppCliBinDir({ root: cli.packageRoot, env });
+  if (bin) {
+    entries.add(path.join(bin, "openclaw"));
+    entries.add(cli.serviceBun);
+    preserveInstallations.push(cli.current);
+  }
+  if (await fs.lstat(cli.releaseLauncher).catch(ignoreMissingPath)) {
+    const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+    if (await isManagedReleaseLauncher(cli.releaseLauncher, env)) {
+      preserveInstallations.push(path.dirname(cli.releaseLauncher));
+    }
+  }
+  return { preserveEntries: [...entries], preserveInstallations };
+}
+
+export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
+  let environmentFiles: { envFile: string; wrapper: string } | undefined;
   const label = resolveLaunchAgentLabel(env);
   const plistPath = resolveLaunchAgentPlistPath(env);
   const failure =
@@ -65,51 +183,14 @@ export async function readLaunchAgentGatewayForRemoval(
   };
   const verify = async (
     plist: Record<string, unknown>,
-    sourcePath: string,
     inheritedEnvironment: Record<string, string> = {},
   ) => {
     if (plist.Label !== label) {
       throw new Error(failure);
     }
-    const { args: rawArgs } = readLaunchAgentCommandFields(plist);
-    if (plist.Program !== undefined && typeof plist.Program !== "string") {
-      throw new Error(failure);
-    }
-    const readOptions = resolveLaunchAgentEnvironmentReadOptions(env, label);
-    const rawProgram = typeof plist.Program === "string" ? plist.Program : (rawArgs[0] ?? "");
-    const effectiveArgs = [rawProgram, ...rawArgs.slice(1)];
-    const layout = resolveGeneratedEnvWrapperLayout(effectiveArgs, readOptions);
-    if (
-      layout &&
-      !isGeneratedLaunchAgentEnvironmentWrapper(
-        await fs.readFile(effectiveArgs[layout.commandStartIndex - 2]!, "utf8"),
-      )
-    ) {
-      throw new Error(failure);
-    }
-    let executable: string | undefined;
-    const command = await resolveLaunchAgentProgramArguments(
-      { ...plist, ProgramArguments: effectiveArgs },
-      sourcePath,
-      {
-        ...readOptions,
-        requireEffective: true,
-        onEffectiveExecutable: (value) => {
-          executable = value;
-        },
-      },
-    );
-    const args = [
-      executable ?? command.programArguments[0] ?? "",
-      ...command.programArguments.slice(1),
-    ];
-    const savedWrapper = command.environment?.OPENCLAW_WRAPPER?.trim();
-    const configuredWrapper = Boolean(
-      savedWrapper &&
-      path.isAbsolute(savedWrapper) &&
-      hasGatewayServiceMarker(command.environment) &&
-      (await fs.realpath(savedWrapper)) === (await fs.realpath(args[0]!)),
-    );
+    const { command, configuredWrapper, pair } = await resolveRemovalCommand(plist, env, label);
+    environmentFiles ??= pair;
+    const args = command.programArguments;
     const selected = { ...inheritedEnvironment, ...command.environment };
     const standalone =
       !configuredWrapper && selected.BUN_BE_BUN !== "1" && isStandaloneRuntimeExecutable(args[0]);
@@ -273,26 +354,16 @@ export async function readLaunchAgentGatewayForRemoval(
       if (!plist) {
         throw new Error(failure);
       }
-      await verify(plist, plistPath);
+      await verify(plist);
     } else if (await fs.lstat(plistPath).catch(ignoreMissingPath)) {
       throw new Error(failure);
     }
     const loaded = await readLoadedLaunchAgentState(env);
-    if (loaded.launchAgent) {
-      const job = loaded.launchAgent;
-      await verify(
-        {
-          Label: label,
-          Program: job.program,
-          ProgramArguments: [...job.programArguments],
-          WorkingDirectory: job.workingDirectory,
-          EnvironmentVariables: job.environment,
-        },
-        job.sourcePath,
-        loaded.command?.environment,
-      );
+    const definition = loadedLaunchAgentDefinition(label, loaded.launchAgent);
+    if (definition) {
+      await verify(definition, loaded.command?.environment);
     }
-    return loaded;
+    return { loaded, environmentFiles };
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;

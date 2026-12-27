@@ -1,7 +1,7 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
@@ -11,9 +11,11 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore,
   readSessionTranscriptWatermark,
   readTranscriptRawDelta,
+  rewindSessionToMessage,
   SessionTranscriptProjectionUnavailableError,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
@@ -23,6 +25,8 @@ import {
 } from "../../config/sessions/session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
+import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -30,10 +34,20 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
+import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
+import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
+import * as reloads from "./session-manager-reload.js";
+import {
+  withSessionManagerWrite,
+  withSessionManagerWriteAssertion,
+} from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
+import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const { uuidQueue } = vi.hoisted(() => ({ uuidQueue: [] as string[] }));
 
@@ -47,15 +61,7 @@ vi.mock("node:crypto", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    for (const dir of tempDirs.dirs) {
-      await closeOpenClawAgentDatabasesAsync(dir);
-      closeOpenClawAgentDatabasesForTest(dir);
-    }
-    cleanup();
-  }),
-);
+const tempDirs = useAgentDatabaseDirectories();
 
 async function createSessionScope(sessionId: string, filename = "sessions.json") {
   const dir = tempDirs.make("openclaw-session-manager-");
@@ -71,7 +77,12 @@ async function createSessionScope(sessionId: string, filename = "sessions.json")
         agentId: scope.agentId,
         path: resolveSessionTranscriptDatabasePath(scope),
       }),
-    appendText: (eventId: string, role: "user" | "assistant", content: string, parentId?: string) =>
+    appendText: (
+      eventId: string,
+      role: "user" | "assistant",
+      content: string,
+      parentId?: string | null,
+    ) =>
       appendTranscriptMessage(scope, {
         cwd: dir,
         eventId,
@@ -782,6 +793,76 @@ it.each([
   expect(() => openWindow(4)).not.toThrow();
 });
 
+it.each(["a revised answer", "rejected thinking"])(
+  "keeps a large chat readable after %s",
+  async (cause) => {
+    const { dir, scope, openDatabase } = await createSessionScope("large-go-back");
+    const manager = await SessionManager.openAsync(scope, dir);
+    const question = await manager.appendMessageAsync(
+      makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+    );
+    assert(question);
+    await manager.appendMessageAsync({
+      ...buildAssistantMessage("answer"),
+      content: [
+        { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+        { type: "text", text: "answer" },
+      ],
+    });
+    if (cause === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: question, appendParentId: question });
+    }
+
+    expect(
+      openDatabase()
+        .db.prepare(
+          "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+        )
+        .get(scope.sessionId),
+    ).toEqual({ needs_rebuild: 0, leaf_event_id: manager.getLeafId() });
+    const context = readSessionTranscriptBoundedActiveContextCore(scope, {
+      maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
+      maxEvents: 4,
+    });
+    expect(
+      context.events.flatMap((event) => {
+        const { message } = event as { message?: { role: string; content: unknown } };
+        return message?.role === "assistant" ? [message.content] : [];
+      }),
+    ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
+    expect(context.activeLeafEntryId).toBe(manager.getLeafId());
+  },
+);
+
+it("rewinds a large chat that began with a captured reply without a rebuild", async () => {
+  const { scope, openDatabase, appendText } = await createSessionScope("captured-reply-first");
+  await appendTranscriptEvent(scope, {
+    type: "custom",
+    id: "captured",
+    appendMode: "side",
+    customType: "openclaw.conversation-turn-reply",
+  });
+  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1));
+  await appendText("answer", "assistant", "kept answer");
+  await appendText("next", "user", "rewound question");
+  await reconcile(scope);
+
+  expect(await rewindSessionToMessage({ ...scope, entryId: "next" })).toMatchObject({
+    status: "created",
+  });
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId),
+  ).toEqual({ needs_rebuild: 0, leaf_event_id: "answer" });
+});
+
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {
   const { dir, scope, openWindow, appendText } = await createSessionScope("bounded-branch-session");
   const root = await appendText("root", "user", "root");
@@ -852,4 +933,237 @@ it("preserves explicit reset retention of excluded user input in a bounded reope
       ).toMatchObject([{ content: "explicitly retained" }]);
     },
   );
+});
+
+async function prepareBoundedBranch() {
+  const { scope } = await createSessionScope("bounded-append-rebuild");
+  const writer = await SessionManager.openAsync(scope);
+  const root = await writer.appendMessageAsync(makeUserMessage("current", 1));
+  if (!root) {
+    throw new Error("Missing branch root");
+  }
+  await writer.appendMessageAsync(buildAssistantMessage("previous"));
+  const manager = await SessionManager.openBoundedAsync(scope, { maxBytes: 4096, maxEvents: 4 });
+  await manager.branchAsync(root);
+  await writer.appendMessageAsync(makeUserMessage("concurrent", 2));
+  return { manager, root, scope };
+}
+
+it.each(["worker", "actor"] as const)(
+  "adopts one committed %s message when the branch projection rebuilds",
+  async (owner) => {
+    const { manager, root, scope } = await prepareBoundedBranch();
+    const reply = owner === "actor" ? toolResult("result") : buildAssistantMessage("replacement");
+    const append = () => manager.appendMessageWithTranscriptAnchorAsync(reply);
+    const result =
+      owner === "actor" ? await withSelectedTranscriptReader(scope, append, true) : await append();
+    expect(result.appended).toBe(true);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([root, result.entryId]);
+    const stored = await SessionManager.openAsync(scope);
+    expect(stored.getBranch()).toEqual(manager.getBranch());
+    expect(stored.getEntries()).toHaveLength(4);
+    expect(stored.getEntry(result.entryId)).toMatchObject({ message: reply, parentId: root });
+  },
+);
+
+it("adopts a staged user message under its stored ID when the branch projection rebuilds", async () => {
+  const { manager, root, scope } = await prepareBoundedBranch();
+  const staged = await stageSessionPendingInput(scope, {
+    runId: "staged-steer",
+    message: { ...makeUserMessage("one more thing", 3), idempotencyKey: "staged-steer:user" },
+    assertCurrent() {},
+  });
+  if (!staged) {
+    throw new Error("Expected a staged input");
+  }
+  try {
+    const result = await staged.run(() =>
+      manager.appendMessageWithTranscriptAnchorAsync(staged.message),
+    );
+    expect(result.appended).toBe(true);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([root, result.entryId]);
+    const stored = await SessionManager.openAsync(scope);
+    expect(stored.getEntry(result.entryId)).toMatchObject({
+      message: { content: "one more thing" },
+      parentId: root,
+    });
+  } finally {
+    staged.release();
+    await staged.settled?.();
+  }
+});
+
+it("preserves a newer published branch while recovering a committed message", async () => {
+  const { manager, scope } = await prepareBoundedBranch();
+  const read = reloads.readCommittedSessionManagerReload;
+  using _ = vi
+    .spyOn(reloads, "readCommittedSessionManagerReload")
+    .mockImplementationOnce(async (...args) => {
+      await manager.reloadPersistedTranscriptAsync();
+      await manager.appendMessageAsync(makeUserMessage("later", 3));
+      return read(...args);
+    });
+  const result = await manager.appendMessageWithTranscriptAnchorAsync(
+    buildAssistantMessage("replacement"),
+  );
+  expect(result.viewWasSuperseded).toBe(true);
+  const reopened = await SessionManager.openAsync(scope);
+  expect(reopened.getEntries()).toHaveLength(5);
+  expect(manager.getBranch()).toEqual(reopened.getBranch());
+});
+
+it.each([
+  ["writer", "current"],
+  ["writer", "replaced"],
+  ["owner", "current"],
+  ["owner", "replaced"],
+] as const)("checks a %s %s claim during committed recovery", async (mode, claim) => {
+  const { manager, scope } = await prepareBoundedBranch();
+  const authority = { assertCurrent() {}, authorize() {} };
+  const adopt = (runId: string) =>
+    withSelectedTranscriptReader(
+      scope,
+      async (actor) => {
+        const entry = actor?.snapshot(authority)?.entry;
+        if (!actor || !entry) {
+          throw new Error("Expected a durable actor and session");
+        }
+        const result = await actor.adoptRun(
+          {
+            commandId: `adopt-${runId}`,
+            phaseId: "turn",
+            sessionId: scope.sessionId,
+            expectedState: buildSessionTranscriptTurnExpectedState(entry),
+            lifecycle: {},
+            runId,
+          },
+          authority,
+        );
+        expect(result.kind).toBe("committed");
+        return actor.snapshot(authority)?.entry?.lifecycleRevision;
+      },
+      true,
+    );
+  const lifecycleRevision = await adopt("first");
+  const read = reloads.readCommittedSessionManagerReload;
+  using reload = vi
+    .spyOn(reloads, "readCommittedSessionManagerReload")
+    .mockImplementationOnce(async (...args) => {
+      if (claim === "replaced") {
+        await adopt("second");
+      }
+      return read(...args);
+    });
+  const target =
+    mode === "owner"
+      ? { ...scope, expectedOwner: { lifecycleRevision, activeWriterRunId: "first" } }
+      : { ...scope, expectedWriterRunId: "first" };
+  const append = withSelectedTranscriptReader(
+    target,
+    () => manager.appendMessageWithTranscriptAnchorAsync(toolResult("result")),
+    true,
+  );
+  if (claim === "replaced") {
+    await expect(append).rejects.toMatchObject({
+      name: "SessionMessageCommittedError",
+      cause: { name: "SessionTranscriptWriterClaimReboundError" },
+    });
+  } else {
+    await expect(append).resolves.toMatchObject({ appended: true });
+  }
+  expect(reload).toHaveBeenCalledOnce();
+  expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+});
+
+it.each(["stopped", "stale", "missing"] as const)(
+  "rejects a %s committed message reload without replay",
+  async (reason) => {
+    const { manager, scope } = await prepareBoundedBranch();
+    const read = reloads.readCommittedSessionManagerReload;
+    const controller = new AbortController();
+    const stop = new Error("Stopped during recovery");
+    const reload = vi
+      .spyOn(reloads, "readCommittedSessionManagerReload")
+      .mockImplementationOnce(async (...args) => {
+        const current = await read(...args);
+        if (reason === "stopped") {
+          controller.abort(stop);
+        } else if (reason === "stale") {
+          current.snapshot.version = { ...current.snapshot.version, generation: "other" };
+        } else {
+          current.snapshot.events = current.snapshot.events.slice(0, -1);
+        }
+        return current;
+      });
+    try {
+      const failure = await withSessionManagerWriteAssertion(
+        manager,
+        () => controller.signal.throwIfAborted(),
+        () => manager.appendMessageAsync(buildAssistantMessage("replacement")),
+      ).catch((error: unknown) => error);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(failure).toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause:
+          reason === "stopped" ? stop : expect.any(SessionTranscriptProjectionUnavailableError),
+      });
+      expect(isRecordedModelFallbackStop(failure)).toBe(true);
+      expect(() => manager.getEntries()).toThrow("Session entry committed");
+      expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+    } finally {
+      reload.mockRestore();
+    }
+  },
+);
+
+it("releases captured database executions when queued write admission rejects before callback entry", async () => {
+  const { scope } = await createSessionScope("queued-write-rejection-release");
+  const manager = await SessionManager.openAsync(scope);
+  const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+  let acquired = 0;
+  let released = 0;
+  using _ = vi
+    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const handle = await capture(...args);
+      acquired += 1;
+      const release = handle.release.bind(handle);
+      return {
+        ...handle,
+        release: async () => {
+          released += 1;
+          return release();
+        },
+      };
+    });
+
+  const entered = createDeferred();
+  const unblock = createDeferred();
+  const first = withSessionManagerWrite(manager, async () => {
+    entered.resolve();
+    await unblock.promise;
+    return "first";
+  });
+  await entered.promise;
+
+  let revoked = false;
+  const revokedError = new Error("Queued writer revoked");
+  const secondCallback = vi.fn(async () => "second");
+  const second = withSessionManagerWriteAssertion(
+    manager,
+    () => {
+      if (revoked) {
+        throw revokedError;
+      }
+    },
+    () => withSessionManagerWrite(manager, secondCallback),
+  );
+  await vi.waitFor(() => expect(acquired).toBe(2));
+  revoked = true;
+  unblock.resolve();
+
+  await expect(first).resolves.toBe("first");
+  await expect(second).rejects.toBe(revokedError);
+  expect(secondCallback).not.toHaveBeenCalled();
+  expect(released).toBe(2);
 });

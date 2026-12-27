@@ -1,7 +1,7 @@
 import { Virtualizer } from "@tanstack/virtual-core";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { createMcpAppUnmountGate } from "../../../components/mcp-app-unmount.ts";
-import { cancelLayout } from "../../../lib/layout-frame.ts";
+import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
@@ -61,7 +61,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly renderer = new ChatTranscriptRenderer();
   readonly offsetState = new TranscriptOffsetState();
   readonly entryAnimations = new ChatMessageEntryAnimations();
-  readonly messageElements = createTranscriptMessageElements(this.entryAnimations.refFor);
+  readonly messageElements = createTranscriptMessageElements(
+    this.entryAnimations.refFor,
+    (indicator) => this.#position.holdIndicator(indicator),
+  );
   expandedAssistantMessages = new Map<string, AssistantMessageExpansionState>();
   readonly #positionRail: ReturnType<typeof createPositionRailGutter>;
   readonly virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;
@@ -449,6 +452,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#renderPreviousRows = null;
     this.#messageReveal.clear();
     cancelLayout(this.#scrollRestoreHost);
+    cancelLayout(this.#completeLayout);
     this.#threadInnerElement = null;
     this.connected = false;
     this.#stopGeometry?.();
@@ -650,7 +654,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   cancelScroll(preserveEnd = false): void {
-    this.#position.release();
+    this.#position.release(preserveEnd);
     if (preserveEnd) {
       this.initialRange.finishEndWhenSettled();
       this.#endAnchor.capture(this.scrollElement);
@@ -744,7 +748,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  readonly #completeLayout = () => {
+  readonly #completeLayout = (afterHistoryFrame = false): void => {
     if (!this.connected || this.virtualizer.scrollElement !== this.scrollElement) {
       return;
     }
@@ -779,10 +783,18 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
     if (isTranscriptRangeCommitted(this.#threadInnerElement, this.virtualizer)) {
       if (
+        !afterHistoryFrame &&
         this.canFollowEnd &&
         !this.offsetState.touchActive &&
         this.callbacks.deferInitialReveal?.()
       ) {
+        scheduleLayout(this.#completeLayout, () => () => {
+          this.renderer.queueAfterCommit(() => {
+            if (this.initialRange.pending) {
+              this.#completeLayout(true);
+            }
+          });
+        });
         return;
       }
       applyRail?.();

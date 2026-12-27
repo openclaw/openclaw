@@ -10,6 +10,7 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 
 const execFileAsync = promisify(execFile);
@@ -19,9 +20,10 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
       await cleanupFixture?.();
+      await closeOpenClawStateDatabaseAsync();
+      cleanupDirs();
     } finally {
       cleanupFixture = undefined;
-      cleanupDirs();
     }
   }),
 );

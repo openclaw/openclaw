@@ -71,9 +71,12 @@ describeLive("agent exec clean-install Code Mode with environment authentication
           path.join(installedRoot, "dist", "entry.js"),
           "agent",
           "exec",
-          "Use the filesystem read and write tools to read input.txt, then write " +
-            "output.txt containing exactly the input bytes followed by processed and a newline. " +
-            "Do not use a shell command. Reply with exactly DONE after the write completes.",
+          "In one Code Mode cell, use only the filesystem tools read and write. " +
+            'First await read({ path: "input.txt" }), then use its text, preserving the trailing newline, ' +
+            'as the start of the content for write({ path: "output.txt", content }). ' +
+            "Append exactly processed and a newline to the input bytes. Await the write. " +
+            "Do not probe output.txt, run shell commands, or make other tool calls. " +
+            "Reply with exactly DONE after the write completes.",
           "--auth-env-only",
           "--model",
           "openai/gpt-5.6-luna",

@@ -12,7 +12,7 @@ export const GATEWAY_RUN_VALUE_FLAGS = new Set([
   "--tailscale",
   "--ws-log",
   "--raw-stream-path",
-  "--dangerously-allow-sessions-as-user",
+  "--dangerously-allow-worker-messages-as-user",
 ]);
 
 export const GATEWAY_RUN_BOOLEAN_FLAGS = new Set([

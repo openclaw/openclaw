@@ -273,7 +273,8 @@ export function resolveLoginFailureFeedback(
     return buildFeedback(rawError, "login.failure.pairing", {
       kind: "pairing-required",
       tone: "pending",
-      docsHref: "https://docs.openclaw.ai/web/control-ui#device-pairing-first-connection",
+      docsHref:
+        "https://docs.openclaw.ai/web/control-ui/connect-and-pair#device-pairing-first-connection",
       titleKey: copy.titleKey,
       summaryKey: copy.summaryKey,
       primaryCommand: `openclaw ${approve}`,
@@ -311,7 +312,7 @@ export function resolveLoginFailureFeedback(
   if (shouldShowInsecureContextHint(rawError, lastErrorCode)) {
     return buildFeedback(rawError, "login.failure.insecure", {
       kind: "insecure-context",
-      docsHref: "https://docs.openclaw.ai/web/control-ui#insecure-http",
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair#insecure-http",
       stepKeys: ["stepHttps", "stepAvoidDisable"],
     });
   }

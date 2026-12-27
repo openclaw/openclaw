@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { isHttpsOrHttpLoopback } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
 import { CONTROL_UI_ENVIRONMENT_COLORS } from "../gateway/control-ui-bootstrap-contract.js";
 import { normalizeGitHubLogin } from "../utils/github-login.js";
@@ -11,6 +12,7 @@ import {
   GatewayOperatorRoleDefinitionSchema,
   OperatorScopeSchema,
 } from "./zod-schema.gateway-roles.js";
+import { ExecMachineNameSchema } from "./zod-schema.node-host.js";
 import {
   GatewayRemoteConfigSchema,
   ResponsesEndpointUrlFetchShape,
@@ -66,15 +68,13 @@ const CloudflareAccessIssuerSchema = z
     /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.cloudflareaccess\.com$/u,
     "Expected a Cloudflare Access HTTPS issuer origin without a trailing slash",
   );
-const GATEWAY_HTTP_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const GatewayHttpImagesSchema = z.strictObject(ResponsesEndpointUrlFetchShape).optional();
 
 function validateGatewayPublicOrigin(value: string): boolean {
   if (!validateHttpOrigin(value)) {
     return false;
   }
-  const url = new URL(value);
-  return url.protocol === "https:" || GATEWAY_HTTP_LOOPBACK_HOSTS.has(url.hostname);
+  return isHttpsOrHttpLoopback(new URL(value));
 }
 
 const GatewayConfigObjectSchema = z
@@ -182,6 +182,7 @@ const GatewayConfigObjectSchema = z
             customPlugins: z.boolean().optional(),
             templates: z.boolean().optional(),
             chatBubbles: z.boolean().optional(),
+            audioRecordings: z.boolean().optional(),
             composerPredictions: z
               .strictObject({
                 enabled: z.boolean().optional(),
@@ -454,6 +455,16 @@ const GatewayConfigObjectSchema = z
       .optional(),
     nodes: z
       .strictObject({
+        ssh: z
+          .record(
+            ExecMachineNameSchema,
+            z.strictObject({
+              host: z.union([z.hostname(), z.ipv4(), z.ipv6()]),
+              user: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/),
+              port: z.number().int().min(1).max(65535),
+            }),
+          )
+          .optional(),
         browser: z
           .strictObject({
             mode: z.union([z.literal("auto"), z.literal("manual"), z.literal("off")]).optional(),

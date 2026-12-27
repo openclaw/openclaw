@@ -19,15 +19,7 @@ export async function ensureDir(dir: string) {
   await fs.promises.mkdir(dir, { recursive: true });
 }
 
-export function clampNumber(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
-export function clampInt(value: number, min: number, max: number): number {
-  return clampNumber(Math.floor(value), min, max);
-}
-
-export const clamp = clampNumber;
+export { clamp, clampInt, clampNumber } from "@openclaw/normalization-core/number-coercion";
 
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- JSON parsing helper lets callers ascribe the expected payload type.
 export function tryParseJson<T>(raw: string): T | null {

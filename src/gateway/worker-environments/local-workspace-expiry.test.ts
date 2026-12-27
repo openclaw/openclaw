@@ -32,17 +32,20 @@ it.each([
   { receipt: false, accepted: "old", differentSize: "longer edit", sameSize: "new" },
   { receipt: true, accepted: "accepted", differentSize: "old", sameSize: "modified" },
 ])(
-  "rejects missing, added and resized retired files before hashing and verifies equal sizes (receipt=$receipt)",
+  "stops hashing edited retired files and fully verifies restored contents (receipt=$receipt)",
   async ({ receipt, accepted, differentSize, sameSize }) => {
     const root = await fs.realpath(dirs.make("workspace-expiry-"));
     const repoRoot = receipt ? await fs.realpath(dirs.make("workspace-repo-")) : root;
     const base = "a".repeat(40);
-    const first = fileNode("first.txt", "old");
-    const original = [first, fileNode("last.txt", "old")];
-    const current = [first, fileNode("last.txt", accepted)];
+    const files = Array.from({ length: 8 }, (_, index) => fileNode(`file-${index}.txt`, "old"));
+    const original = [...files, fileNode("last.txt", "old")];
+    const current = [...files, fileNode("last.txt", accepted)];
     const records = createLocalWorkspaceManifestTree(original);
     const changed = path.join(root, "last.txt");
-    await fs.writeFile(path.join(root, "first.txt"), "old");
+    const writeFiles = async (contents: string) => {
+      await Promise.all(files.map((file) => fs.writeFile(path.join(root, file.path), contents)));
+    };
+    await writeFiles("old");
     const pending = receipt ? workerWorkspaceResultRef("expiry") : null;
     if (pending) {
       await fs.writeFile(changed, accepted);
@@ -85,7 +88,7 @@ it.each([
     }
     await expect(check()).rejects.toThrow("unaccepted edits");
     expect(metrics.contentHashCount).toBe(0);
-    expect(await fs.readFile(path.join(root, "first.txt"), "utf8")).toBe("old");
+    expect(await fs.readFile(path.join(root, "file-0.txt"), "utf8")).toBe("old");
     await fs.writeFile(changed, accepted);
     const added = path.join(root, "unsaved.txt");
     await fs.writeFile(added, "keep");
@@ -98,11 +101,21 @@ it.each([
     expect(metrics.contentHashCount).toBe(0);
     await fs.writeFile(changed, sameSize);
     await expect(check()).rejects.toThrow("unaccepted edits");
-    expect(metrics.contentHashCount).toBe(2);
+    expect(metrics.contentHashCount).toBeGreaterThan(0);
     expect(await fs.readFile(changed, "utf8")).toBe(sameSize);
+
+    // Change every file so discovery order cannot affect the short circuit.
+    await writeFiles("new");
+    metrics.contentHashCount = 0;
+    await expect(check()).rejects.toThrow("unaccepted edits");
+    expect(metrics.contentHashCount).toBeGreaterThan(0);
+    expect(metrics.contentHashCount).toBeLessThan(current.length);
+
+    metrics.contentHashCount = 0;
+    await writeFiles("old");
     await fs.writeFile(changed, accepted);
     const result = await check();
-    expect(metrics.contentHashCount).toBe(4);
+    expect(metrics.contentHashCount).toBe(current.length);
     if (receipt) {
       expect(result).toMatchObject({ kind: "expire", accepted: { entries: current } });
     } else {

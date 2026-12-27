@@ -17,6 +17,7 @@ import {
 } from "../../scripts/perf/team-shape-stress-receipts.ts";
 import {
   compareStressRuns,
+  countStressRpcAttempt,
   summarizeStressRun,
   type StressRun,
 } from "../../scripts/perf/team-shape-stress-report.ts";
@@ -495,6 +496,7 @@ it("rejects overflowing timer intervals before connecting", async () => {
 it("retains more than 100,000 refusals without ending the requested replay", async () => {
   let clock = 1000;
   const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const monotonicNow = vi.spyOn(performance, "now").mockImplementation(() => clock);
   pauses.override = async (ms) => {
     clock += ms;
   };
@@ -522,6 +524,7 @@ it("retains more than 100,000 refusals without ending the requested replay", asy
             return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
           }
           if (++calls === 100_001) {
+            clock += 5;
             enough.resolve();
           }
           return {
@@ -543,6 +546,7 @@ it("retains more than 100,000 refusals without ending the requested replay", asy
     await recorder?.dispose();
     pauses.override = undefined;
     now.mockRestore();
+    monotonicNow.mockRestore();
   }
 });
 
@@ -1836,6 +1840,69 @@ it("compares swapped pairs without mixing A/A controls or averaging tiny-base pe
     pairs: 0,
     context: "inconclusive: missing paired metric",
   });
+});
+
+it("fails the stress run only on an RPC's final failure and names its error", () => {
+  const summarize = (methods: Record<string, unknown>) => {
+    const resultDir = temporary.make("team-stress-rpc-failures-");
+    fs.writeFileSync(
+      path.join(resultDir, "result.json"),
+      JSON.stringify({
+        completedTurns: 1,
+        teamStress: { committedWrites: 1, prometheusScrapes: 1, rpcMinutes: [{ methods }] },
+        memorySamples: [],
+        samples: [
+          {
+            toolCalls: 1,
+            toolResults: 1,
+            rpc: Object.fromEntries(
+              [
+                "sessions.list",
+                "chat.history",
+                "chat.startup",
+                "sessions.diff",
+                "connect",
+                "chat.inject",
+              ].map((method) => [method, { latenciesMs: [1] }]),
+            ),
+          },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(resultDir, "stress-telemetry.json"),
+      JSON.stringify({
+        mode: "untraced-timing",
+        durationMs: 600_000,
+        mainThreadCpuPercent: 1,
+        sampledAllocatedBytesPerSecond: null,
+        gc: {},
+        eventLoop: { count: 1, p95Ms: 1, p99Ms: 1, maxMs: 1 },
+        stalls: { count: 0, totalMs: 0, maxMs: 0 },
+        lastSample: { memory: { rss: 1024 ** 2, heapUsed: 1024 ** 2 } },
+      }),
+    );
+    return () =>
+      summarizeStressRun({ resultDir, side: "base", pair: 1, mode: "timing", smoke: false });
+  };
+  const unavailable = `chat.history: ${JSON.stringify({
+    code: "UNAVAILABLE",
+    message: "session run changed while reading history; reload the conversation",
+    retryable: true,
+    retryAfterMs: 250,
+  })}`;
+  // The stress poll retries this read, then the retry succeeds.
+  const recovered = { errors: 0, retries: 0, errorSamples: [] as string[] };
+  countStressRpcAttempt(recovered, { message: unavailable, retried: true });
+  countStressRpcAttempt(recovered);
+  expect(recovered).toEqual({ errors: 0, retries: 1, errorSamples: [`retried: ${unavailable}`] });
+  expect(summarize({ "chat.history": recovered })).not.toThrow();
+
+  const failed = { errors: 0, retries: 0, errorSamples: [] as string[] };
+  countStressRpcAttempt(failed, { message: "sessions.list: socket closed", retried: false });
+  expect(summarize({ "sessions.list": failed })).toThrow(
+    "Stress workload contains failed RPCs: sessions.list x1: sessions.list: socket closed",
+  );
 });
 
 it.each([false, true])("keeps partial worker evidence (%s)", (worktreeToolChurn) => {

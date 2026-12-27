@@ -22,12 +22,12 @@ const sourceInputs = [
   path.join(path.dirname(fileURLToPath(import.meta.url)), "control-ui-boot-modules.json"),
 ];
 
-function moduleKey(id: string): string {
+function moduleKey(id: string, storeInstance = false): string {
   const query = id.match(/[?#].*$/u)?.[0] ?? "";
-  const physical = id
-    .replace(/[?#].*$/u, "")
-    .replace(/\\/g, "/")
-    .replace(/\/node_modules\/\.pnpm\/[^/]+\/node_modules\//gu, "/node_modules/");
+  const unqueried = id.replace(/[?#].*$/u, "").replace(/\\/g, "/");
+  const physical = storeInstance
+    ? unqueried
+    : unqueried.replace(/\/node_modules\/\.pnpm\/[^/]+\/node_modules\//gu, "/node_modules/");
   const first = physical.indexOf("/node_modules/");
   if (first !== -1 && first !== physical.lastIndexOf("/node_modules/")) {
     return physical.slice(first + 1) + query;
@@ -35,11 +35,11 @@ function moduleKey(id: string): string {
   return controlUiBootManifestKey(id) + query;
 }
 
-function chunkKey(chunk: Chunk): string {
-  return JSON.stringify([chunk.name, chunk.moduleIds.map(moduleKey)]);
+function chunkKey(chunk: Chunk, keys: ReadonlyMap<string, string>): string {
+  return JSON.stringify([chunk.name, chunk.moduleIds.map((id) => keys.get(id) ?? moduleKey(id))]);
 }
 
-function staticClosure(chunks: ChunkGraph): Chunk[] {
+function staticClosure(chunks: ChunkGraph, keys: ReadonlyMap<string, string>): Chunk[] {
   const found = new Map<string, Chunk>();
   const visit = (chunk: ChunkGraph[string] | undefined) => {
     if (!chunk || chunk.type === "asset" || found.has(chunk.fileName)) {
@@ -54,7 +54,7 @@ function staticClosure(chunks: ChunkGraph): Chunk[] {
     }
   }
   return [...found.values()].toSorted((left, right) =>
-    chunkKey(left).localeCompare(chunkKey(right)),
+    chunkKey(left, keys).localeCompare(chunkKey(right, keys)),
   );
 }
 
@@ -68,9 +68,9 @@ function stableName(file: string, index: number): string {
   return `${path.posix.dirname(file)}/${prefix.padEnd(stem.length, "_")}${extension}`;
 }
 
-function jsMapping(chunks: ChunkGraph): Map<string, string> {
+function jsMapping(chunks: ChunkGraph, keys: ReadonlyMap<string, string>): Map<string, string> {
   return new Map(
-    staticClosure(chunks)
+    staticClosure(chunks, keys)
       .filter((chunk) => chunk.name !== "rolldown-runtime")
       .map((chunk, index) => [chunk.fileName, stableName(chunk.fileName, index)]),
   );
@@ -99,6 +99,7 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
   let configIdentity = "";
   let shape: string | undefined;
   let renderMapped: Map<string, string> | undefined;
+  const keys = new Map<string, string>();
   const affected = new Set<string>();
   return [
     {
@@ -136,19 +137,28 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
       renderStart() {
         shape = undefined;
         renderMapped = undefined;
+        keys.clear();
         affected.clear();
       },
       renderChunk(code, chunk, _options, { chunks }) {
         if (!shape) {
-          const identities = new Map<string, string>();
+          const instances = new Map<string, Set<string>>();
           for (const item of Object.values(chunks)) {
             for (const id of item.moduleIds) {
               const key = moduleKey(id);
+              instances.set(key, (instances.get(key) ?? new Set()).add(id));
+            }
+          }
+          const identities = new Map<string, string>();
+          for (const [shared, ids] of instances) {
+            for (const id of ids) {
+              const key = ids.size === 1 ? shared : moduleKey(id, true);
               const previous = identities.get(key);
               if (previous && previous !== id) {
                 this.error(`Ambiguous Control UI module identity: ${key}`);
               }
               identities.set(key, id);
+              keys.set(id, key);
             }
           }
           shape = createHash("sha256")
@@ -157,12 +167,12 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
               JSON.stringify(
                 Object.values(chunks)
                   .map((item) => ({
-                    id: chunkKey(item),
+                    id: chunkKey(item, keys),
                     imports: item.imports.map((file) =>
-                      chunks[file] ? chunkKey(chunks[file]) : file,
+                      chunks[file] ? chunkKey(chunks[file], keys) : file,
                     ),
                     dynamicImports: item.dynamicImports.map((file) =>
-                      chunks[file] ? chunkKey(chunks[file]) : file,
+                      chunks[file] ? chunkKey(chunks[file], keys) : file,
                     ),
                   }))
                   .toSorted((left, right) => left.id.localeCompare(right.id)),
@@ -170,7 +180,7 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
             )
             .digest("hex");
         }
-        renderMapped ??= jsMapping(chunks);
+        renderMapped ??= jsMapping(chunks, keys);
         const rewritten = replaceReferences(
           code,
           [...renderMapped].map(([real, stable]) => [
@@ -179,17 +189,17 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
           ]),
         );
         if (rewritten !== code || code.includes("__VITE_PRELOAD__")) {
-          affected.add(chunkKey(chunk));
+          affected.add(chunkKey(chunk, keys));
         }
         return rewritten === code ? null : { code: rewritten, map: null };
       },
       augmentChunkHash(chunk) {
-        return affected.has(chunkKey(chunk)) ? shape : undefined;
+        return affected.has(chunkKey(chunk, keys)) ? shape : undefined;
       },
       generateBundle: {
         order: "pre",
         handler(_options, bundle) {
-          const mapped = jsMapping(bundle);
+          const mapped = jsMapping(bundle, keys);
           for (const chunk of Object.values(bundle)) {
             if (chunk.type === "chunk") {
               chunk.code = replaceReferences(
@@ -211,7 +221,7 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
       generateBundle: {
         order: "post",
         handler(_options, bundle) {
-          const mapped = jsMapping(bundle);
+          const mapped = jsMapping(bundle, keys);
           if (!mapped.size) {
             return;
           }
@@ -249,7 +259,7 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
           }
           const cssFiles = [
             ...new Set(
-              staticClosure(bundle).flatMap((chunk) =>
+              staticClosure(bundle, keys).flatMap((chunk) =>
                 Array.from(chunk.viteMetadata?.importedCss ?? []),
               ),
             ),
@@ -274,7 +284,7 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
                 [`/${real}`, `/${stable}`] as const,
               ]),
             );
-            if (rewritten !== chunk.code && !affected.has(chunkKey(chunk))) {
+            if (rewritten !== chunk.code && !affected.has(chunkKey(chunk, keys))) {
               this.error(`Control UI final rewrite lacks hash coverage: ${chunk.fileName}`);
             }
             chunk.code = rewritten;

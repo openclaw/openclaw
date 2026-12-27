@@ -34,10 +34,6 @@ vi.mock("../../agents/workspace.js", () => ({
   })),
 }));
 
-vi.mock("../../channels/model-overrides.js", () => ({
-  resolveChannelModelOverride: vi.fn(() => undefined),
-}));
-
 vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: vi.fn(() => ({})),
 }));

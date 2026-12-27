@@ -15,7 +15,7 @@ const ripgrep = parse(readFileSync(".github/actions/setup-ripgrep/action.yml", "
 const browser = parse(readFileSync(".github/actions/setup-playwright-chromium/action.yml", "utf8"));
 
 it.each([
-  ["ci", "security-fast", "Check main push repository and protocol checks", ".ci-harness"],
+  ["ci", "security-fast", "Check main push ratchets and protocol additions", ".ci-harness"],
   [
     "openclaw-npm-preflight",
     "check_openclaw_npm_stage",

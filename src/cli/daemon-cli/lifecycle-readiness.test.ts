@@ -9,6 +9,7 @@ import {
   StateDatabaseOfflineMaintenanceError,
 } from "../../infra/gateway-state-owner-errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import type * as UpdateCli from "../../update/cli.js";
 import { resolvePrefix } from "../../update/store.js";
@@ -141,10 +142,7 @@ describe("Gateway service readiness", () => {
     renderRestartDiagnostics.mockClear();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([
     { action: "start", repair: false },

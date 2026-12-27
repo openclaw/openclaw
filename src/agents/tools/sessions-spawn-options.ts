@@ -33,6 +33,7 @@ export type SessionsSpawnToolOptions = {
   requesterAgentIdOverride?: string;
   requesterRunId?: string;
   swarmCollector?: boolean;
+  oneShotCliRun?: boolean;
   expectedParentSessionId?: string;
   independent?: boolean;
   signal?: AbortSignal;
@@ -56,4 +57,6 @@ export type VisibleSessionSpawnParams = {
   expectsCompletionMessage: boolean;
   cyberAccessProgram?: CyberAccessProgram;
   options?: VisibleSessionsSpawnOptions;
+  /** Set when a placed parent's child inherits its exact profile. */
+  inheritedPlacement?: import("./sessions-spawn-cloud.js").InheritedChildPlacement;
 };

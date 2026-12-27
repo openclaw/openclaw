@@ -263,16 +263,19 @@ export function parseRetryAfterTextSeconds(
   return retryAtMs === undefined ? undefined : Math.max(0, (retryAtMs - nowMs) / MS_PER_SECOND);
 }
 
-export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean {
+function parseRetryTextFloorSeconds(text: unknown, nowMs: number): number | undefined {
   if (typeof text !== "string" || !text) {
-    return false;
+    return undefined;
   }
+  let floor: number | undefined;
   for (const match of text.matchAll(new RegExp(RETRY_AFTER_TEXT_RE, "gi"))) {
-    if (parseRetryAfterTextSeconds(match[1]?.trim() ?? "", nowMs) !== undefined) {
-      return true;
-    }
+    floor = maxDefined(floor, parseRetryAfterTextSeconds(match[1]?.trim() ?? "", nowMs));
   }
-  return false;
+  return floor;
+}
+
+export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean {
+  return parseRetryTextFloorSeconds(text, nowMs) !== undefined;
 }
 
 const GOOGLE_RETRY_DELAY_TEXT_RE = /"retryDelay"\s*:\s*"(\d+(?:\.\d{1,9})?)s"/g;
@@ -365,6 +368,33 @@ export function resolveProviderErrorRetrySeconds(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Longest wait an HTTP error response asks for, across retry/rate-limit headers,
+ * google.rpc.RetryInfo details, and "retry after"/"try again in" prose in the body.
+ */
+export function resolveHttpResponseRetryFloorSeconds(params: {
+  headers: unknown;
+  status?: number;
+  bodyText?: string;
+  nowMs?: number;
+}): number | undefined {
+  const nowMs = params.nowMs ?? Date.now();
+  const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
+  let body: unknown;
+  try {
+    body = params.bodyText ? JSON.parse(params.bodyText) : undefined;
+  } catch {
+    body = undefined;
+  }
+  const message =
+    ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");
+  return maxDefined(
+    headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
+    parseGoogleRetryDelaySeconds(body ?? params.bodyText),
+    parseRetryTextFloorSeconds(typeof message === "string" ? message : params.bodyText, nowMs),
+  );
 }
 
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {

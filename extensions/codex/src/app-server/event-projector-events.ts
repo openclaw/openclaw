@@ -1,6 +1,7 @@
 import {
   embeddedAgentLog,
   emitAgentEvent as emitGlobalAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
   formatSubagentProgressReference,
   projectAgentActivityItem,
   type ToolProgressDetailMode,
@@ -40,14 +41,23 @@ import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.
 
 type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 
-export function emitCodexAgentEvent(params: CodexRunAttemptParams, event: AgentEvent): void {
+export function emitCodexAgentEvent(
+  params: CodexRunAttemptParams,
+  event: AgentEvent,
+  clearedOccurrenceId?: string,
+): void {
   try {
-    emitGlobalAgentEvent({
+    const owned = {
       runId: params.runId,
       stream: event.stream,
       data: event.data,
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-    });
+    };
+    if (clearedOccurrenceId) {
+      emitAgentEventWithAssistantSourceIfCurrent(owned, { itemId: clearedOccurrenceId });
+    } else {
+      emitGlobalAgentEvent(owned);
+    }
   } catch (error) {
     embeddedAgentLog.debug("codex app-server global agent event emit failed", { error });
   }

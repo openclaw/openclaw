@@ -7,6 +7,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
 } from "../../agents/code-mode.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -269,7 +270,7 @@ describe("runReplyAgent stalled turn continuation", () => {
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    const bridgeStarted = createDeferred();
+    const bridgeStarted = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
     const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
       bridgeStarted.resolve();
@@ -306,11 +307,7 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
-      await awaitGateBeforeSettlement(
-        bridgeStarted.promise,
-        stalled.run,
-        "Code Mode settled before the bridge started",
-      );
+      await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
       const startedAt = Date.now();
       const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
@@ -517,58 +514,77 @@ describe("runReplyAgent stalled turn continuation", () => {
     expect(getFollowupQueueDepth(queueKey)).toBe(0);
   });
 
-  it("sends the Web UI notice, not a second recovery, when the recovery also stalls", async () => {
-    mocks.executeFollowups = true;
-    const settled = createDeferred();
-    mocks.followupSettled = settled.resolve;
-    const context = createGatewayRequestContext(makeContextParams());
-    const chatSendOwner = createChatSendLateFollowupDisposition({
-      runId: "chat-send-run",
-      originatingChannel: "webchat",
-      logGateway: context.logGateway,
-      deliver: createChatSendLateReplyFinalizer({
-        terminalEntry: undefined,
-        accountId: undefined,
-        context,
-        session: {
-          agentId: "main",
-          backingSessionId: "stalled-session",
-          cfg: {},
-          clientRunId: "chat-send-run",
-          sessionKey: queueKey,
-          sessionLoadOptions: { agentId: "main" },
-        },
-      }),
-    });
-    const stalled = await createStalledRun({
-      originatingChannel: "webchat",
-      queuedFollowupReplyDisposition: { kind: "deliver", deliver: chatSendOwner.deliver },
-    });
-    await stallBeforeOutput(stalled);
-    executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation }) => {
-      replyOperation.abortForStall();
-      return { runId: "recovery-run", outcome: { kind: "aborted", reason: "user" } };
-    });
+  it.each([
+    {
+      name: "stalls",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      errorMessage:
+        "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
+    },
+    {
+      name: "runs out of time",
+      stop: async (operation: ReplyOperation) => {
+        operation.watchdog.attachAttempt({ assertCurrent() {} }).setExecutionDeadline(Date.now());
+        await operation.watchdog.tick();
+        expect(operation.recoveryClassification).toBe("execution_deadline");
+      },
+      errorMessage:
+        "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
+    },
+  ])(
+    "sends one Web UI notice, not a second recovery, when the recovery $name",
+    async (testCase) => {
+      mocks.executeFollowups = true;
+      const settled = createDeferred();
+      mocks.followupSettled = settled.resolve;
+      const context = createGatewayRequestContext(makeContextParams());
+      const chatSendOwner = createChatSendLateFollowupDisposition({
+        runId: "chat-send-run",
+        originatingChannel: "webchat",
+        logGateway: context.logGateway,
+        deliver: createChatSendLateReplyFinalizer({
+          terminalEntry: undefined,
+          accountId: undefined,
+          context,
+          session: {
+            agentId: "main",
+            backingSessionId: "stalled-session",
+            cfg: {},
+            clientRunId: "chat-send-run",
+            sessionKey: queueKey,
+            sessionLoadOptions: { agentId: "main" },
+          },
+        }),
+      });
+      const stalled = await createStalledRun({
+        originatingChannel: "webchat",
+        queuedFollowupReplyDisposition: { kind: "deliver", deliver: chatSendOwner.deliver },
+      });
+      await stallBeforeOutput(stalled);
+      executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation }) => {
+        await testCase.stop(replyOperation);
+        return { runId: "recovery-run", outcome: { kind: "aborted", reason: "user" } };
+      });
 
-    expect(stalled.runState.continueStalledTurn?.()).toBe(true);
-    await settleStalledOwner(stalled);
-    await settled.promise;
+      expect(stalled.runState.continueStalledTurn?.()).toBe(true);
+      await settleStalledOwner(stalled);
+      await settled.promise;
 
-    expect(drainedRuns).toHaveBeenCalledOnce();
-    expect(executeAgentTurnMock).toHaveBeenCalledTimes(2);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
-    const chatEvents = vi
-      .mocked(context.broadcast)
-      .mock.calls.filter(([event]) => event === "chat")
-      .map(([, payload]) => payload);
-    expect(chatEvents).toEqual([
-      expect.objectContaining({
-        state: "error",
-        errorMessage:
-          "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
-      }),
-    ]);
-  });
+      expect(drainedRuns).toHaveBeenCalledOnce();
+      expect(executeAgentTurnMock).toHaveBeenCalledTimes(2);
+      expect(getFollowupQueueDepth(queueKey)).toBe(0);
+      const chatEvents = vi
+        .mocked(context.broadcast)
+        .mock.calls.filter(([event]) => event === "chat")
+        .map(([, payload]) => payload);
+      expect(chatEvents).toEqual([
+        expect.objectContaining({
+          state: "error",
+          errorMessage: testCase.errorMessage,
+        }),
+      ]);
+    },
+  );
 
   it("leaves the notice with a group-thread participant whose source declares no reply owner", async () => {
     const stalled = await createStalledRun({

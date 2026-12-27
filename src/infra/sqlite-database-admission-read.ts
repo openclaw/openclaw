@@ -28,6 +28,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   state: {
     registry: SqliteDatabaseAdmissionRegistry;
     suspended: WeakSet<DatabaseSync>;
+    connections: WeakMap<DatabaseSync, Admission>;
     local: WeakMap<DatabaseSync, Map<string, StagedAdmissionFact>>;
     ddlRevisions: WeakMap<DatabaseSync, number>;
     schemaDirty: WeakSet<DatabaseSync>;
@@ -36,10 +37,10 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     openedIdentities: WeakMap<DatabaseSync, string>;
     localSchemaRevisions: Map<string, number>;
     localWriteRevisions: WeakMap<DatabaseSync, number>;
+    dataWriters: WeakMap<DatabaseSync, Admission | undefined>;
   };
   admission: (database: DatabaseSync, create?: boolean) => Admission | undefined;
   pathAdmission: (location: string) => Admission | undefined;
-  prepareFileIdentity: (location: string) => string | undefined;
   integrityVerificationKey: SqliteDatabaseFactKey<number>;
   exchange: (record: Admission) => void;
   retain: (record: Admission) => void;
@@ -55,7 +56,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
 
   function readSqliteDatabaseWriteRevision(
     connection: EngineConnection,
-    options?: { requireSettled?: boolean },
+    options?: { requireSettled?: boolean | "siblings" },
   ): number | undefined {
     const database = sqlPublicationAnchor(connection);
     if (!database.isOpen || state.suspended.has(database)) {
@@ -63,6 +64,9 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     }
     const record = admission(database);
     if (!record) {
+      if (options?.requireSettled === "siblings") {
+        return undefined;
+      }
       const location = database.location();
       return !location || location === ":memory:"
         ? (state.localWriteRevisions.get(database) ?? 0)
@@ -71,8 +75,11 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     const revision = readSqliteDatabaseGeneration(record, "writeRevision");
     if (options?.requireSettled) {
       // Writers publish scoped receipts before advancing the database revision.
-      for (const references of record.references.values()) {
-        if (Atomics.load(new Int32Array(references), 1) > 0) {
+      const ownWrite =
+        options.requireSettled === "siblings" && state.dataWriters.get(database) === record;
+      for (const [worker, references] of record.references) {
+        const pending = Atomics.load(new Int32Array(references), 1);
+        if (pending > (ownWrite && worker === threadId ? 1 : 0)) {
           return undefined;
         }
       }
@@ -87,21 +94,13 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     connection: EngineConnection,
   ): number | undefined {
     const database = sqlPublicationAnchor(connection);
-    const revision = readSqliteDatabaseWriteRevision(database);
+    const revision = readSqliteDatabaseWriteRevision(
+      database,
+      isPostgresSqlConnection(connection) ? { requireSettled: "siblings" } : undefined,
+    );
     return revision === undefined
       ? undefined
       : (revision - (state.localWriteRevisions.get(database) ?? 0)) | 0;
-  }
-
-  function readSqliteDatabaseCleanClose(location: string): boolean {
-    const currentIdentity = owner.prepareFileIdentity(location);
-    const record = pathAdmission(location);
-    return (
-      record !== undefined &&
-      record.identity === currentIdentity &&
-      Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot.sealPresent) ===
-        1
-    );
   }
 
   function readSqliteDatabaseIntegrityVerification(
@@ -116,10 +115,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
           )
         : getSqliteDatabaseAdmission(source, owner.integrityVerificationKey);
     return verifiedAt === undefined ? undefined : { verifiedAt };
-  }
-
-  function readSqliteDatabaseCleanCloseRefusal(database: EngineConnection) {
-    return admission(sqlPublicationAnchor(database))?.cleanCloseRefusal;
   }
 
   function retainSqliteDatabaseAdmissionForPath(location: string) {
@@ -166,11 +161,19 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   function getSqliteDatabaseAdmission<T>(
     database: DatabaseSync | PostgresSqlConnection,
     key: SqliteDatabaseFactKey<T>,
-    options: { existingOnly?: boolean; refresh?: boolean } = {},
+    options: { existingOnly?: boolean; refresh?: boolean; retainedOnly?: boolean } = {},
   ): T | undefined {
     const anchor = sqlPublicationAnchor(database);
     if (!anchor.isOpen || state.suspended.has(anchor)) {
       return undefined;
+    }
+    // Write listeners must not acquire a reference or wait on a worker exchange.
+    if (options.retainedOnly) {
+      const retained = state.connections.get(anchor);
+      const fact = retained?.facts.get(key.name);
+      return retained && fact && !isRetired(retained) && valid(retained, fact)
+        ? readSqliteDatabaseAdmissionFact(fact, key)
+        : undefined;
     }
     const record = admission(anchor, options.existingOnly !== true && !database.isTransaction);
     if (!record) {
@@ -351,9 +354,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   return {
     readSqliteDatabaseWriteRevision,
     readSqliteDatabaseSiblingWriteRevision,
-    readSqliteDatabaseCleanClose,
     readSqliteDatabaseIntegrityVerification,
-    readSqliteDatabaseCleanCloseRefusal,
     getSqliteDatabaseAdmission,
     getSqliteDatabaseSchemaRevision,
     getOrLoadSqliteDatabaseAdmissionForPath,

@@ -122,11 +122,23 @@ suite.define(() => {
             const row = page
               .locator("openclaw-worktrees-page .session-row")
               .filter({ has: page.locator(`#worktree-facts-${record.id}`) });
-            const repository = row.locator(".session-row__fact").nth(1);
+            const repository = row.locator(`.session-row__fact[title="${record.repoRoot}"]`);
             expect(await repository.textContent()).toBe(
               index === 0 ? "team/project" : "archive/project",
             );
             expect(await repository.getAttribute("title")).toBe(record.repoRoot);
+            expect
+              .soft(
+                await repository.evaluate((element) => {
+                  const text = document.createRange();
+                  text.selectNodeContents(element);
+                  const ink = text.getBoundingClientRect();
+                  const facts = element.closest(".session-row__facts")!.getBoundingClientRect();
+                  return ink.left >= facts.left && ink.right <= facts.right;
+                }),
+                "repository identity must be visible before opening its destructive action",
+              )
+              .toBe(true);
             const title = row.locator(".worktree-row__name");
             expect(await title.getAttribute("title")).toBe(name);
             const ending = await title.evaluate((node) => {

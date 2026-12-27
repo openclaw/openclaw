@@ -7,7 +7,9 @@ import {
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSilentReplySettings } from "../../config/silent-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { hasUnansweredUserReplyExecRequestOwner } from "../../infra/exec-request-context.js";
 import {
+  isExecCompletionInputProvenance,
   isInternalPluginEvent,
   isProgressCardRefreshInputProvenance,
 } from "../../sessions/input-provenance.js";
@@ -150,6 +152,36 @@ export function resolveSourceReplyExpectation(params: {
   return "required";
 }
 
+export function hasUnansweredExecRequestUserReply(
+  run: Pick<
+    FollowupRun["run"],
+    "inputProvenance" | "internalEventExecution" | "scheduledAutomation"
+  >,
+): boolean {
+  return (
+    !run.scheduledAutomation &&
+    isExecCompletionInputProvenance(run.inputProvenance) &&
+    hasUnansweredUserReplyExecRequestOwner(run.internalEventExecution?.execRequestOwners)
+  );
+}
+
+export function resolveEffectiveRunTerminalReplyExpectation(
+  run: Pick<
+    FollowupRun["run"],
+    | "terminalReplyExpectation"
+    | "inputProvenance"
+    | "internalEventExecution"
+    | "scheduledAutomation"
+  >,
+  fallback?: ReplyExpectation,
+): ReplyExpectation | undefined {
+  const expectation = run.terminalReplyExpectation ?? fallback;
+  return hasUnansweredExecRequestUserReply(run) &&
+    (expectation === undefined || expectation === "optional")
+    ? "result-required"
+    : expectation;
+}
+
 export function resolveFollowupReplyExpectation(turn: {
   queued: FollowupRun;
   config: OpenClawConfig;
@@ -158,8 +190,8 @@ export function resolveFollowupReplyExpectation(turn: {
   const { queued } = turn;
   return resolveReplyExpectation({
     replyOperation: turn.operation,
-    terminalReplyExpectation:
-      queued.run.terminalReplyExpectation ??
+    terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(
+      queued.run,
       resolveSourceReplyExpectation({
         ctx: {
           Provider: queued.run.messageProvider,
@@ -170,6 +202,7 @@ export function resolveFollowupReplyExpectation(turn: {
         cfg: turn.config,
         scheduledAutomation: queued.run.scheduledAutomation !== undefined,
       }),
+    ),
   });
 }
 

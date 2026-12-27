@@ -12,6 +12,7 @@ import type { BrowserPanelView } from "./browser-panel-surface.ts";
 import type { BrowserTabTarget } from "./browser-target.ts";
 
 const BROWSER_PANEL_TEST_PAGE_TITLE = "Page";
+const panelCleanups: Array<() => void> = [];
 
 export function stubBrowserPanelTestStageBounds(stage: Element): void {
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
@@ -39,6 +40,9 @@ export type BrowserRequestEnvelope = {
 
 export function setupBrowserPanelTestCleanup(): void {
   afterEach(() => {
+    for (const cleanup of panelCleanups.splice(0)) {
+      cleanup();
+    }
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -111,6 +115,10 @@ export class TestBrowserPanelHost implements BrowserPanelHost {
   createPanel(): BrowserPanel {
     const panel = createBrowserPanel(this, this.notify);
     panel.input.elements.stage = this.stage;
+    panelCleanups.push(() => {
+      this.isConnected = false;
+      panel.suspendView();
+    });
     return panel;
   }
 

@@ -55,13 +55,13 @@ type WebKitPage = {
 };
 
 export type EngineMemoryMetrics = {
-  collection: "cdp-heap" | "webkit-heap";
-  heapUsedBytes: number;
+  collection: "cdp-heap" | "webkit-heap" | "firefox-gc";
+  heapUsedBytes: number | null;
   heapTotalBytes: number | null;
   backingStorageBytes: number | null;
   processRssBytes: number | null;
   engineMemory: (MemoryCategories & { bytes: number }) | null;
-  snapshot: SnapshotSummary;
+  snapshot: SnapshotSummary | null;
   dom: {
     documents: number | null;
     nodes: number | null;
@@ -71,7 +71,7 @@ export type EngineMemoryMetrics = {
     detachedBytes: number;
     unresolvedDetachedness: number;
     detached: Record<string, { count: number; bytes: number }>;
-  };
+  } | null;
   notes: string[];
 };
 
@@ -268,7 +268,45 @@ async function createWebKitMemoryCollector(page: Page) {
 
 export async function createEngineMemoryCollector(page: Page, engine: ControlUiEngine) {
   if (engine === "firefox") {
-    throw new Error("Firefox does not expose forced GC or heap snapshots in this harness");
+    return {
+      async capture(_file: string): Promise<EngineMemoryMetrics> {
+        await settleRetention(page);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        // Playwright requestGC has no timeout; a late response must not start another request.
+        let active = true;
+        try {
+          await Promise.race([
+            page.requestGC().then(() => (active ? page.requestGC() : undefined)),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => {
+                active = false;
+                reject(new Error("Firefox GC requests timed out"));
+              }, 10_000);
+            }),
+          ]);
+        } finally {
+          active = false;
+          clearTimeout(timer);
+        }
+        return {
+          collection: "firefox-gc",
+          heapUsedBytes: null,
+          heapTotalBytes: null,
+          backingStorageBytes: null,
+          processRssBytes: null,
+          engineMemory: null,
+          snapshot: null,
+          dom: null,
+          notes: [
+            "Firefox requests two collections through Playwright. Collection of every unreachable object is not guaranteed; use WeakRef controls to interpret liveness.",
+            "Firefox heap sizes, snapshots and detached-node counts are unavailable. Browser-process-tree RSS is sampled separately and includes native allocations and retained allocator capacity.",
+          ],
+        };
+      },
+      dispose() {
+        return Promise.resolve();
+      },
+    };
   }
   if (engine === "webkit") {
     return createWebKitMemoryCollector(page);

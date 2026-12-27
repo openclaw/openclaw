@@ -582,6 +582,23 @@ describe("maturity docs renderer CLI", () => {
     expect(result.stdout).toContain("evidence-backed freshness check skipped");
   });
 
+  it("checks taxonomy drift without regenerating the evidence-backed scorecard", () => {
+    const dir = tempDirs.make("openclaw-taxonomy-only-");
+    const args = ["--output-dir", dir];
+    const taxonomy = path.join(dir, "maturity/taxonomy.md");
+    const scorecard = path.join(dir, "maturity/scorecard.md");
+    fs.mkdirSync(path.dirname(scorecard));
+    fs.writeFileSync(scorecard, "keep evidence");
+    fs.writeFileSync(taxonomy, "stale");
+    const stale = runCli(...args, "--check");
+    expect(stale.status).not.toBe(0);
+    expect(stale.stderr).toContain("taxonomy.md is stale");
+    expect(fs.readFileSync(taxonomy, "utf8")).toBe("stale");
+    expect(runCli(...args, "--taxonomy-only").status).toBe(0);
+    expect(runCli(...args, "--check").status).toBe(0);
+    expect(fs.readFileSync(scorecard, "utf8")).toBe("keep evidence");
+  });
+
   it("rejects mismatched historical identity before mutating strict output", () => {
     const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
     const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");

@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createInfoWarnErrorLogger as mockLogSecretsForTest } from "../../test/helpers/mock-logger.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles.js";
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
@@ -56,7 +56,17 @@ const PREFLIGHT_RELOAD = {
   publishFailureAsDegraded: true,
 } as const;
 const RESOLVED_GATEWAY_TOKEN = "resolved-gateway-token";
-const autoCleanupTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const autoCleanupTempDirs = createTempDirTracker();
+afterEach(async () => {
+  if (autoCleanupTempDirs.dirs.size === 0) {
+    return;
+  }
+  const { cleanupSessionStateForTest } = await import("../test-utils/session-state-cleanup.js");
+  for (const stateDir of autoCleanupTempDirs.dirs) {
+    await cleanupSessionStateForTest({ stateDir });
+  }
+  autoCleanupTempDirs.cleanup();
+});
 
 type SecretOwner = NonNullable<PreparedSecretsRuntimeSnapshot["degradedOwners"]>[number];
 

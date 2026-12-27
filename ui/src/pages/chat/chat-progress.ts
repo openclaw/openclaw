@@ -2,9 +2,8 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
-import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
-import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -54,62 +53,6 @@ export function resolveLegacyCompactionMatch(
 const workingProgressBySession = new Map<string, WorkingProgress>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
-
-export function buildGuardianNoticeItem(
-  notice: ChatGuardianNotice,
-): Extract<ChatItem, { kind: "notice" }> {
-  const action = notice.command ?? t("chat.systemNotice.guardian.requestedAction");
-  const item = {
-    kind: "notice" as const,
-    key: notice.key,
-    icon: "shieldCheck" as const,
-    timestamp: notice.timestamp,
-  };
-  if (notice.permissionMissing) {
-    return { ...item, text: "", permissionMissing: notice.permissionMissing };
-  }
-  if (notice.source === "system") {
-    return {
-      kind: "notice",
-      key: notice.key,
-      timestamp: notice.timestamp,
-      ...readNoticeContent().liveNotice(notice.message ?? ""),
-    };
-  }
-  if (notice.kind === "approved") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.approvedSummary", { action }),
-      text: "",
-    };
-  }
-  if (notice.kind === "warning") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.warningLabel"),
-      text: notice.message ?? t("chat.systemNotice.guardian.warningFallback"),
-      tone: "danger",
-    };
-  }
-  if (notice.kind === "reviewing" || notice.kind === "strict-review-required") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.strictReviewRequiredLabel"),
-      text: t("chat.systemNotice.guardian.strictReviewRequiredSummary"),
-      tone: "danger",
-    };
-  }
-  return {
-    ...item,
-    label: t("chat.systemNotice.guardian.deniedLabel"),
-    text: t("chat.systemNotice.guardian.deniedSummary", {
-      action,
-      risk: notice.riskLevel ?? t("chat.systemNotice.guardian.unknownRisk"),
-      rationale: notice.rationale ?? t("chat.systemNotice.guardian.noRationale"),
-    }),
-    tone: "danger",
-  };
-}
 
 function compactionOperationKey(runId: unknown, itemId: unknown): string | undefined {
   return typeof runId === "string" && runId && typeof itemId === "string" && itemId
@@ -175,16 +118,17 @@ export function buildResetDividerItem(
   };
 }
 
-function queuedSendStarted(item: ChatQueueItem): boolean {
+function hasInlineSubmission(item: ChatQueueItem): boolean {
   return (
     (item.sendAttempts ?? 0) > 0 ||
-    (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number")
+    (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number") ||
+    (item.sendState === "failed" && item.attachments?.some((clip) => clip.recordedAudio) === true)
   );
 }
 
 export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
   return (
-    queuedSendStarted(item) &&
+    hasInlineSubmission(item) &&
     !item.localCommandName &&
     (item.sendState === "failed" ||
       item.sendState === "held" ||
@@ -195,7 +139,7 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
-    queuedSendStarted(item) &&
+    hasInlineSubmission(item) &&
     (item.sendState === "waiting-model" ||
       item.sendState === "submitting" ||
       item.sendState === "sending" ||
@@ -213,10 +157,9 @@ export function resolveWorkingProgress(
   placementTurnId: string | null = null,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
-  const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
-  const queuedProgress =
-    pendingSends.find((item) => item.sendState === "submitting" || item.sendState === "sending") ??
-    pendingSends[0];
+  const queuedProgress = visibleSends.find(
+    (item) => item.sendState === "submitting" || item.sendState === "sending",
+  );
   const queuedRunId = queuedProgress?.sendRunId ?? queuedProgress?.pendingRunId;
   const idleObservedAt = runId
     ? undefined
@@ -237,11 +180,7 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  const submittedRunId =
-    queuedProgress?.sendState === "submitting" || queuedProgress?.sendState === "sending"
-      ? queuedRunId
-      : undefined;
-  const explicitRunId = runId ?? submittedRunId ?? segmentRunId ?? toolRunId ?? queuedRunId;
+  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;

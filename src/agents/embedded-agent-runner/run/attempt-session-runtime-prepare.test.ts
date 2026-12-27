@@ -10,7 +10,7 @@ import {
   makeCall,
 } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
 import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
-import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -22,7 +22,9 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as processExec from "../../../process/exec.js";
 import {
@@ -58,6 +60,7 @@ import { ExtensionRunner, createExtensionRuntime } from "../../sessions/extensio
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
@@ -152,9 +155,9 @@ vi.mock("./attempt-transcript-helpers.js", () => ({
   resolveAttemptTrajectorySessionFile: mocks.trajectoryPath,
 }));
 
-import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import { listSessionForkTools } from "../session-fork-request.js";
 import {
+  buildSystemPromptRouteKey,
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,
@@ -165,6 +168,8 @@ import {
   readSessionToolSnapshot,
 } from "../session-prompt-state.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "../session-prompt-update.js";
+import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
+import { describeSessionToolDefinition } from "../session-tool-definition.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
@@ -234,6 +239,12 @@ function createFixture() {
     sessionManager: {
       [sessionManagerReadTranscriptBranch]: () => [activeMarker],
       getBoundaryCount: () => 0,
+      [sessionManagerReadPromptHistory]() {
+        return {
+          entries: this[sessionManagerReadTranscriptBranch](),
+          historyBoundaryCount: this.getBoundaryCount(),
+        };
+      },
       [sessionManagerReadToolResultProjectionEntries]: () => [activeMarker],
     },
     activeSession: {
@@ -245,7 +256,6 @@ function createFixture() {
     buildAbortSettlePromise: vi.fn(() => null),
     contextGuards: { remove: vi.fn() },
     trajectoryRecorder: { kind: "trajectory", recordEvent: vi.fn() },
-    transcriptPolicy: { repairToolUseResultPairing: true },
     getUserTranscriptContexts: vi.fn(() => []),
     onSessionYieldReady: vi.fn(() => order.push("own-yield")),
     externalAbortController: {
@@ -269,7 +279,6 @@ function createFixture() {
       isOpenAIResponsesApi: true,
       preparedUserTurnMessage: { role: "user", content: "hello" },
       sessionManager: f.sessionManager,
-      transcriptPolicy: f.transcriptPolicy,
       userMessageBoundary: {
         getUserTranscriptContexts: f.getUserTranscriptContexts,
         preparedUserTurnMessage: { role: "user", content: "hello" },
@@ -336,6 +345,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolSurfaceRuntime: { plan: {} },
       toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
@@ -384,38 +394,126 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
-  it("starts one prompt preparation per unchanged session turn while history is pending", async () => {
-    const fixture = createFixture();
+  it("renders identical prompt bytes and uses the current route's turn instructions without waiting for history", async ({
+    signal,
+  }) => {
+    const { input, prepare } = createFixture();
     const prepareHistory = mocks.prepareSessionManager.getMockImplementation()!;
-    const preparePrompt = fixture.input.prepareSystemPrompt;
-    let promptStarts = 0;
-    const promptStartsAtHistoryCompletion: number[] = [];
-    fixture.input.prepareSystemPrompt = (...args) => {
-      promptStarts++;
-      return preparePrompt(...args);
-    };
-    mocks.prepareSessionManager.mockImplementation(async (input) => {
-      const prepared = await prepareHistory(input);
-      await nextEventLoopTurn();
-      promptStartsAtHistoryCompletion.push(promptStarts);
-      return prepared;
-    });
-    for (const runId of ["first-turn", "follow-up-turn"]) {
-      fixture.input.attempt.runId = runId;
-      await fixture.prepare();
+    const text = "Reply with the current task status.";
+    const bounded = `This turn only:\n${text}\nEnd turn instructions.`;
+    const unbounded = `Current turn instructions (apply only to this turn):\n\n${text}`;
+    input.attempt.provider = "custom-openai-compatible";
+    input.attempt.extraSystemPrompt = text;
+    input.attempt.extraSystemPromptTurnContext = { start: 0, text };
+    input.setup = createAttemptSetupFixture();
+    const render = (promptInputs: Parameters<PrepareInput["prepareSystemPrompt"]>[0]) =>
+      prepareEmbeddedAttemptSystemPrompt({
+        ...promptInputs,
+        attempt: input.attempt,
+        setup: input.setup,
+        activeContextEngine: undefined,
+        bootstrap: createEmptyPromptBootstrap(),
+        referencePaths: { docsPath: "/repo/docs", sourcePath: "/repo" },
+        effectiveTools: [],
+        capabilityToolNames: new Set(),
+        isRawModelRun: false,
+        modelToolsEnabled: true,
+        skillsPrompt: "",
+        toolSearchDirectoryEnabled: false,
+        toolSearchRuntimeConfig: input.attempt.config,
+      });
+    const systemPrompts: string[] = [];
+    let historyReads = 0;
+    for (const [api, instruction] of [
+      ["openai-completions", bounded],
+      ["openai-completions", bounded],
+      ["openai-responses", unbounded],
+      ["openai-completions", bounded],
+    ] as const) {
+      input.attempt.model = { ...input.attempt.model, api };
+      const history = createDeferredCore();
+      const rendered = createDeferredCore<Awaited<ReturnType<typeof render>>>();
+      mocks.prepareSessionManager.mockImplementationOnce(async (sessionInput) => {
+        await history.promise;
+        historyReads++;
+        return prepareHistory(sessionInput);
+      });
+      input.prepareSystemPrompt = async (promptInputs) => {
+        try {
+          const prepared = await render(promptInputs);
+          rendered.resolve(prepared);
+          return prepared;
+        } catch (error) {
+          rendered.reject(error);
+          throw error;
+        }
+      };
+      const preparation = prepare();
+      try {
+        const prepared = await withinTest(
+          awaitGateBeforeSettlement(rendered.promise, preparation, "Prompt did not render"),
+          signal,
+        );
+        expect(historyReads).toBe(systemPrompts.length);
+        systemPrompts.push(prepared.systemPromptText);
+        expect(prepared.systemPromptText).not.toContain(text);
+        expect(prepared.runtimeContextFragments).toContainEqual({
+          kind: "runtime-instruction",
+          text: instruction,
+        });
+      } finally {
+        history.resolve();
+        await preparation;
+      }
     }
-    expect(promptStartsAtHistoryCompletion).toEqual([1, 2]);
-    expect(promptStarts).toBe(2);
+    expect(historyReads).toBe(4);
+    expect(systemPrompts).toEqual(Array<string>(4).fill(systemPrompts[0]!));
   });
 
-  it("retires a direct listing when the same model withdraws tool support", async () => {
+  it("rebuilds a saved prefix once when the same Messages alias changes wire targets", async () => {
+    const fixture = createHistoryFixture();
+    const attempt = fixture.input.attempt;
+    attempt.modelId = "anthropic/team-sonnet";
+    const turn = async (wireModelId: string | undefined, current: string) => {
+      attempt.model = {
+        ...attempt.model,
+        id: attempt.modelId,
+        api: "anthropic-messages",
+        wireModelId,
+      };
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current);
+      prompt.commit?.();
+      await fixture.persist(runtime);
+      return [runtime.state.systemPromptSeries, prompt.systemPrompt];
+    };
+    await turn(undefined, "Instructions saved before wire identity.");
+    expect(await turn("target-a", "Target A instructions.")).toEqual([
+      "restarted:route:wireModel",
+      "Target A instructions.",
+    ]);
+    expect(await turn("target-a", "Changed A instructions.")).toEqual([
+      "pinned",
+      "Target A instructions.",
+    ]);
+    expect(await turn("target-b", "Target B instructions.")).toEqual([
+      "restarted:route:wireModel",
+      "Target B instructions.",
+    ]);
+    expect(await turn("target-b", "Changed B instructions.")).toEqual([
+      "pinned",
+      "Target B instructions.",
+    ]);
+  });
+
+  it("keeps direct tools after a tool-free turn until the model loses support", async () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;
     const read = createStubTool("read");
     const turn = async (enabled: boolean) => {
       input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
       input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
-      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      const tools = input.toolBase.toolsEnabled && !input.attempt.disableTools ? [read] : [];
       input.toolCatalog.effectiveTools = tools;
       input.bundleTools.uncompactedEffectiveTools = tools;
       const current =
@@ -428,17 +526,39 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       expect(prompt.systemPrompt).toBe(current);
       expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
-      if (enabled) {
+      if (tools.length > 0) {
         expect(listed[0]?.execute).toBe(read.execute);
       }
       return runtime.state.systemPromptSeries;
     };
+    input.attempt.disableTools = true;
+    await turn(true);
+    input.attempt.disableTools = false;
     await turn(true);
     expect(await turn(true)).toBe("pinned");
     expect(await turn(false)).toBe("restarted:route:surface");
     expect(await turn(false)).toBe("pinned");
     expect(await turn(true)).toBe("restarted:route:surface");
     expect(await turn(true)).toBe("pinned");
+  });
+
+  it("drops the full tool list an older version saved for an exact grant", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const [read, write] = [createStubTool("read"), createStubTool("write")];
+    const turn = async (tools: AnyAgentTool[]) => {
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(tools) as AnyAgentTool[]).map((tool) => tool.name);
+      await fixture.persist(runtime);
+      return { series: runtime.state.systemPromptSeries, listed };
+    };
+    // Older versions saved the whole list without marking the run as narrowed.
+    expect((await turn([read, write])).listed).toEqual(["read", "write"]);
+    input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = true;
+    expect(await turn([read])).toEqual({ series: "restarted:route:surface", listed: ["read"] });
+    expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
@@ -485,6 +605,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         prompt: "pinned",
         listed: { execute: bob.execute },
       });
+    },
+  );
+
+  it.each(["weather__*", "bundle-mcp"])(
+    "omits a saved MCP tool after the agent denies %s",
+    async (rule) => {
+      const fixture = createHistoryFixture();
+      const { input } = fixture;
+      const read = createStubTool("read");
+      const probe = createMcpStubTool("weather", "probe");
+      const list = async (tools: AnyAgentTool[]) => {
+        const runtime = await fixture.prepare();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const listed: AnyAgentTool[] = pinTools(tools);
+        (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+        await fixture.persist(runtime);
+        return listed.map((tool) => tool.name);
+      };
+      expect(await list([read, probe])).toContain(probe.name);
+      const config = { agents: { entries: { main: { tools: { deny: [rule] } } } } };
+      input.attempt.config = config;
+      input.toolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+        config,
+        agentId: "main",
+      });
+      expect(await list([read])).toEqual(["read"]);
     },
   );
 
@@ -857,49 +1003,82 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
-  it("passes the frozen ranking to renderers after disabling the lab without a boundary", async () => {
-    const fixture = createFixture();
-    const first = await fixture.prepare();
-    const snapshot = {
-      version: 1 as const,
+  it("renders the frozen directory ranking after disabling the lab without a boundary", async () => {
+    const { input, prepare } = createFixture();
+    const first = await prepare();
+    const entries = Array.from({ length: 24 }, (_, index) => {
+      const name = `archive_tool_${String(index).padStart(2, "0")}_${"x".repeat(36)}`;
+      return {
+        id: `openclaw:core:${name}`,
+        name,
+        source: "openclaw" as const,
+        description: name,
+        tool: createStubTool(name),
+      };
+    });
+    const favored = entries.at(-1)!;
+    first.sessionPromptState.usageRanking!.snapshot = {
+      version: 1,
       at: 100,
-      orderedToolIds: ["openclaw:core:read"],
-      newcomers: { "openclaw:core:read": 100 },
+      orderedToolIds: [favored.id],
+      newcomers: Object.fromEntries(entries.map(({ id }) => [id, 100])),
     };
-    first.sessionPromptState.usageRanking!.snapshot = snapshot;
-    fixture.input.toolBase.toolSearchCatalogRef = {
+    const toolSearchCatalogRef = {
       current: {
-        entries: [
-          {
-            id: "openclaw:core:read",
-            name: "read",
-            source: "openclaw",
-            description: "read",
-            tool: {
-              name: "read",
-              label: "read",
-              description: "read",
-              parameters: Type.Object({}),
-              execute: async () => ({ content: [], details: {} }),
-            },
-          },
-        ],
+        entries,
         counterScope: "synthetic",
         searchCount: 0,
         describeCount: 0,
         callCount: 0,
       },
     };
-    const render = vi.fn<PrepareInput["prepareSystemPrompt"]>(async () => ({
-      runtimeChannel: undefined,
-      promptCapabilityToolNames: new Set(["read"]),
-      runtimeInfo: { model: "test-model" },
-      systemPromptReport: undefined,
-      systemPromptText: "unchanged",
-    }));
-    fixture.input.prepareSystemPrompt = render;
-    await fixture.prepare();
-    expect(render.mock.calls[0]?.[0]?.()).toBe(snapshot);
+    input.toolBase.toolSearchCatalogRef = toolSearchCatalogRef;
+    input.attempt.contextTokenBudget = 7_680;
+    const contextReady = createDeferredCore();
+    input.setup = createAttemptSetupFixture({
+      recordPrepWait: (stage) => {
+        if (stage === "system-prompt.context") {
+          contextReady.resolve();
+        }
+      },
+    });
+    input.prepareSystemPrompt = (promptInputs) =>
+      prepareEmbeddedAttemptSystemPrompt({
+        ...promptInputs,
+        attempt: input.attempt,
+        setup: input.setup,
+        activeContextEngine: undefined,
+        bootstrap: createEmptyPromptBootstrap(),
+        referencePaths: { docsPath: "/repo/docs", sourcePath: "/repo" },
+        effectiveTools: [],
+        capabilityToolNames: new Set(),
+        isRawModelRun: false,
+        modelToolsEnabled: true,
+        skillsPrompt: "",
+        toolSearchDirectoryEnabled: true,
+        toolSearchCatalogRef,
+        toolSearchRuntimeConfig: input.attempt.config,
+      });
+    const historyReady = createDeferredCore();
+    const prepareHistory = mocks.prepareSessionManager.getMockImplementation()!;
+    mocks.prepareSessionManager.mockImplementationOnce(async (sessionInput) => {
+      await historyReady.promise;
+      return prepareHistory(sessionInput);
+    });
+    const preparation = prepare();
+    try {
+      await awaitGateBeforeSettlement(
+        contextReady.promise,
+        preparation,
+        "Prompt context is missing",
+      );
+    } finally {
+      historyReady.resolve();
+    }
+    await preparation;
+    expect(mocks.prepareAgentSession.mock.calls.at(-1)![0].initialSystemPrompt).toContain(
+      favored.name,
+    );
   });
 
   it.each([
@@ -917,14 +1096,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     async (provider, id, api, baseUrl) => {
       const fixture = createHistoryFixture();
       const model = makeProviderModelFixture({ provider, id, api, baseUrl });
-      const policy = resolveTranscriptPolicy({
-        config: {},
-        provider: model.provider,
-        modelApi: model.api,
-        modelId: model.id,
-        model,
-      });
-      Object.assign(fixture.transcriptPolicy, policy);
+      Object.assign(fixture.input.attempt, { provider, modelId: id, model });
       const userTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const admitted = await userTurn.prepareSystemPromptUpdate!(
         "## Tooling\n- exec\n- suggest_task",
@@ -1147,6 +1319,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(fixture.entries).toHaveLength(1);
     },
   );
+
+  it("restarts the prompt before a wire model change marker, then reuses the new prefix", async () => {
+    const fixture = createHistoryFixture([]);
+    const prepare = async (id: string, policy: string) => {
+      fixture.input.attempt.model = makeProviderModelFixture({
+        provider: "openai",
+        id,
+        api: "openai-responses",
+        baseUrl: "https://fixture.example/v1",
+      });
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!("## Policy\n" + policy);
+      prompt.commit?.();
+      await fixture.persist(runtime);
+      return prompt;
+    };
+    await prepare("wire-a", "First");
+    expect(await prepare("wire-b", "Second")).toMatchObject({
+      restart: true,
+      systemPrompt: "## Policy\nSecond",
+    });
+    expect(await prepare("wire-b", "Third")).toMatchObject({
+      restart: false,
+      systemPrompt: "## Policy\nSecond",
+    });
+  });
 
   it("keeps the stored user text for an unreadable projection after the last restart", async () => {
     const fixture = createHistoryFixture([]);
@@ -1680,6 +1878,43 @@ describe("saved MCP aliases", () => {
 
   const both = [other, original];
 
+  it("refreshes coordinator fields without losing a verified MCP name", async () => {
+    const { build, fixture, calls } = weatherSession();
+    const { input, appendCustomEntryAsync, prepare } = fixture;
+    const probe = weatherTools(calls, [original])[0]!;
+    const send = createStubTool("sessions_send");
+    input.toolCatalog = await build([...weatherTools(calls, both), send], false);
+    await appendCustomEntryAsync("openclaw.system-prompt", {
+      prefix: "same chat",
+      historyId: null,
+      routeKey: buildSystemPromptRouteKey({
+        provider: input.attempt.provider,
+        model: input.attempt.modelId,
+        api: input.attempt.model.api,
+        harness: "openclaw",
+        surface: "direct:worker-owner",
+      }),
+      toolPolicy: resolveSessionToolPolicyDigest(input.attempt.config, "main"),
+      tools: [
+        describeSessionToolDefinition(probe),
+        describeSessionToolDefinition({
+          ...send,
+          parameters: Type.Object({ timeoutSeconds: Type.Number() }),
+        }),
+      ],
+    });
+    const gateway = createContext();
+    gateway.startupRequiredAgentId = "main";
+    await withPluginRuntimeGatewayContextResolver(() => gateway, prepare);
+    const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+    const listed: AnyAgentTool[] = pinTools(input.toolCatalog.effectiveTools);
+    await listed.find((tool) => tool.name === alias)!.execute("probe", {});
+    expect(calls).toEqual([original]);
+    const refreshed = listed.find((tool) => tool.name === send.name);
+    expect(refreshed).toBeDefined();
+    expect(refreshed?.parameters).not.toHaveProperty("properties.timeoutSeconds");
+  });
+
   it.each(["tools", "directory", "code-mode"] as const)(
     "keeps a newly available message tool callable through %s without advertising a direct schema",
     async (mode) => {
@@ -2112,15 +2347,14 @@ describe("saved MCP aliases", () => {
       input.toolCatalog = await build(tools, directSearch);
       const { toolSearchCatalogRef, toolSearchConfig, toolSearchRuntimeConfig } = input.toolBase;
       let preparedSystemPrompt: ReturnType<typeof prepareEmbeddedAttemptSystemPrompt> | undefined;
-      input.prepareSystemPrompt = (getUsageRanking, readTurnInstructionReferenceSupport) =>
+      input.prepareSystemPrompt = (promptInputs) =>
         (preparedSystemPrompt = prepareEmbeddedAttemptSystemPrompt({
+          ...promptInputs,
           attempt: input.attempt,
           setup: input.setup,
           activeContextEngine: undefined,
           bootstrap: createEmptyPromptBootstrap(),
           referencePaths: { docsPath: "/repo/docs", sourcePath: "/repo" },
-          getUsageRanking,
-          readTurnInstructionReferenceSupport,
           effectiveTools: input.toolCatalog.effectiveTools,
           capabilityToolNames: input.toolCatalog.toolSearchRunPlan.capabilityToolNames,
           isRawModelRun: false,

@@ -418,6 +418,7 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   before(checkout, preflight);
   before(preflight, setup, build);
   expect(build.run).toBe("pnpm build:package");
+  expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });
 
 it.each([undefined, "2025-01-02T03:04:05.000Z"])(

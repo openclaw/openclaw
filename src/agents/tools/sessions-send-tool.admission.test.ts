@@ -20,6 +20,8 @@ import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import {
   drainSystemEvents,
@@ -48,6 +50,11 @@ import {
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import {
+  createDurableSessionsSendTestRun,
+  setSessionsSendTestActiveRun,
+} from "../openclaw-tools.sessions-steering.test-support.js";
+import { captureRequesterOrigin } from "../requester-origin.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
 import {
   readFollowupRequest,
@@ -238,6 +245,77 @@ describe("sessions_send dispatch admission", () => {
     resetGatewayWorkAdmission();
     await state.cleanup();
   });
+
+  it.each(["active", "notify"] as const)(
+    "uses the caller's bound Gateway for %s peer delivery outside a request",
+    async (mode) => {
+      const { context, owner, source } = operatorFixture("bound-send");
+      const projection = await createSessionRowProjection({
+        cfg: config,
+        context,
+        modelCatalog: [],
+      });
+      bindSessionRowProjection(context, () => projection);
+      const grant = await operatorCapture.prepareGatewayOperatorRunAuthority({
+        client: owner,
+        context,
+        hasCurrentClientAuthority: source.isCurrent,
+      });
+      const requesterOrigin = captureRequesterOrigin({
+        sessionKey: requesterSessionKey,
+        operatorProfileId: owner.authenticatedUserProfile?.profileId,
+      });
+      if (!grant || !requesterOrigin) {
+        throw new Error("Missing test caller");
+      }
+      const { handle, queueMessage } = createDurableSessionsSendTestRun("active-peer");
+      const close =
+        mode === "active"
+          ? await setSessionsSendTestActiveRun(
+              "target-session",
+              handle,
+              targetSessionKey,
+              requesterSessionKey,
+              config,
+            )
+          : undefined;
+      try {
+        const result = await withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: requesterSessionKey,
+            operatorAuthority: grant.authority,
+            requesterOrigin,
+            gatewayContextResolver: () => context,
+          },
+          () =>
+            createTool({ callGateway: mockGateway() }).execute("peer-delivery", {
+              sessionKey: targetSessionKey,
+              message: "Review the updated report",
+              timeoutSeconds: 0,
+              ...(mode === "notify" ? { mode } : {}),
+            }),
+        );
+        if (mode === "notify") {
+          expect(result.details).toMatchObject({ status: "queued", runStarted: false });
+          expect(drainSystemEvents(targetSessionKey)).toEqual([
+            expect.stringContaining("Review the updated report"),
+          ]);
+        } else {
+          expect(result.details).toMatchObject({
+            status: "accepted",
+            targetDisposition: "steered",
+          });
+          expect(queueMessage).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await close?.();
+        grant.release();
+        source.release();
+        projection.dispose();
+      }
+    },
+  );
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);

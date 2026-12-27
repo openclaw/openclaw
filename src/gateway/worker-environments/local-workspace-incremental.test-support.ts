@@ -417,6 +417,47 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
   await expect(service.remove({ id: owner.worktree.id, reason: "idle-gc" })).rejects.toThrow(
     "Workspace integration is pending",
   );
+  const blocked = await service.gc({ readOwnerState: () => "idle" });
+  expect(blocked).toMatchObject({
+    outcome: "deferred",
+    removed: [],
+    failedCount: 0,
+    protectedCount: 1,
+    protectionReasons: { "pending-merge": 1 },
+    issues: [
+      {
+        id: owner.worktree.id,
+        stage: "idle",
+        outcome: "deferred",
+        reason: expect.stringContaining("Workspace integration is pending"),
+      },
+    ],
+  });
+  const git = await import("../../agents/worktrees/git.js");
+  const runGit = git.runGit;
+  const fault = vi.spyOn(git, "runGit").mockImplementation(async (cwd, args, options) => {
+    const result = await runGit(cwd, args, options);
+    return cwd === owner.worktree.path && args.join(" ") === "rev-parse --verify --quiet MERGE_HEAD"
+      ? { ...result, code: 128, stdout: "", stderr: "cannot read merge state" }
+      : result;
+  });
+  try {
+    expect(await service.gc({ readOwnerState: () => "idle" })).toMatchObject({
+      outcome: "partial",
+      removed: [],
+      failedCount: 1,
+      protectedCount: 0,
+      issues: [
+        {
+          stage: "idle",
+          outcome: "failed",
+          reason: expect.stringContaining("cannot read merge state"),
+        },
+      ],
+    });
+  } finally {
+    fault.mockRestore();
+  }
   observeManifest.mockRestore();
   expect(manifestActions).toEqual([]);
   expect(
@@ -479,4 +520,37 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
   expect((await service.gc()).removed).toContain(owner.worktree.id);
   await expectMissing(owner.worktree.path, "");
   expect(parse).not.toHaveBeenCalled();
+}
+
+export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWorkspaceOwner) {
+  const { service } = await prepareLocalWorkspaceArchiveFixture(owner);
+  await prepare(owner);
+  await requireGit(owner.worktree.path, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const snapshot = await requireGit(owner.worktree.repoRoot, ["rev-parse", "HEAD"]);
+  const mergePath = path.resolve(
+    owner.worktree.path,
+    await requireGit(owner.worktree.path, ["rev-parse", "--git-path", "MERGE_HEAD"]),
+  );
+  await fs.writeFile(mergePath, `${snapshot}\n`);
+  const read = async () =>
+    (await service.listRegistryRecords()).find((record) => record.id === owner.worktree.id);
+
+  const reported: unknown[] = [];
+  const onCleanup = (cleanup: unknown) => void reported.push(cleanup);
+  expect(await service.removeIfLossless(owner.worktree.id, { onCleanup })).toBe(false);
+  expect(reported).toEqual([
+    {
+      outcome: "retained-busy",
+      at: expect.any(Number),
+      reason: expect.stringContaining("Finish the original github_publish prepare_pr"),
+    },
+  ]);
+  expect((await read())?.runEndCleanup).toMatchObject({ outcome: "retained-busy" });
+  expect((await read())?.removedAt).toBeUndefined();
+  expect((await fs.stat(owner.worktree.path)).isDirectory()).toBe(true);
+  expect(await fs.readFile(mergePath, "utf8")).toBe(`${snapshot}\n`);
+
+  await fs.unlink(mergePath);
+  expect(await service.removeIfLossless(owner.worktree.id)).toBe(true);
+  await expectMissing(owner.worktree.path, "");
 }

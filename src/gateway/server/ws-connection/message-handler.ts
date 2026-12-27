@@ -68,6 +68,7 @@ import { authorizeGatewayConnectDevice } from "./connect-device-pairing.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 import { attachAuthenticatedGatewayConnect } from "./connect-session.js";
 import { resolveHandshakeBrowserSecurityContext } from "./handshake-auth-helpers.js";
+import { takeHelloFeatureCatalogOffer } from "./hello-feature-catalog.js";
 import type {
   GatewayConnectAttachTiming,
   GatewayConnectPhaseContext,
@@ -350,8 +351,13 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         const attachTimes: Partial<Record<GatewayConnectAttachTiming, number>> = {};
         const pairingWait: DevicePairingWaitObservation = {};
         logWs("in", "req", { connId, id: frame.id, method: "connect" });
-        const recordHandshakeResponse = (ok: boolean, bytes?: number, sendMs?: number) => {
-          diagnostics?.response(ok ? "ok" : "error", bytes);
+        const recordHandshakeResponse = (
+          ok: boolean,
+          bytes?: number,
+          sendMs?: number,
+          errorCode?: string,
+        ) => {
+          diagnostics?.response(ok ? "ok" : "error", bytes, { errorCode });
           logWs("out", "res", {
             connId,
             id: frame.id,
@@ -382,9 +388,15 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             diagnostics?.response("unavailable");
             throw error;
           }
-          recordHandshakeResponse(response.ok, bytes, performance.now() - sendStartedAt);
+          recordHandshakeResponse(
+            response.ok,
+            bytes,
+            performance.now() - sendStartedAt,
+            response.error?.code,
+          );
         };
         const connectParams = frame.params as ConnectParams;
+        const helloFeatureCatalogRevision = takeHelloFeatureCatalogOffer(connectParams);
         const clientLabel = connectParams.client.displayName ?? connectParams.client.id;
         const clientMeta = {
           client: connectParams.client.id,
@@ -397,6 +409,8 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           modelIdentifier: connectParams.client.modelIdentifier,
           instanceId: connectParams.client.instanceId,
         };
+        const { knownModelCatalogRevision } = connectParams;
+        delete connectParams.knownModelCatalogRevision;
         const markHandshakeFailure = (cause: string, meta?: Record<string, unknown>) => {
           connectFailureCause = cause;
           setHandshakeState("failed");
@@ -436,6 +450,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           },
           frame,
           connectParams,
+          helloFeatureCatalogRevision,
           configSnapshot,
           trustedProxies,
           allowRealIpFallback,
@@ -508,7 +523,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
                 connectPhase = "attach";
                 await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
                 runDetachedConnectWork(
-                  () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
+                  () =>
+                    publishConnectModelCatalog(
+                      params,
+                      authenticatedRequestDispatcher,
+                      knownModelCatalogRevision,
+                    ),
                   (error) =>
                     logGateway.debug(
                       `connection model catalog unavailable: ${formatForLog(error)}`,
@@ -618,7 +638,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           },
         ),
       });
-      diagnostics?.response("error", bytes);
+      diagnostics?.response("error", bytes, { errorCode: ErrorCodes.UNAVAILABLE });
       logWs("out", "res", { connId, id, method: "connect", ok: false, bytes });
     } catch {
       diagnostics?.response("unavailable");

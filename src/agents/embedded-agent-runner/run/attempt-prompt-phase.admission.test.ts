@@ -38,7 +38,7 @@ it.each([false, true])(
     projection.frozen.add("tool-result");
     projection.sourceHashByKey.set("tool-result", "source");
     projection.replacements.set("tool-result", {
-      content: [{ type: "text", text: "bounded result" }],
+      texts: ["bounded result"],
     });
     input.prepared.sessionRuntime.toolResultPromptProjectionState = projection;
     const gate = createEnteredGate();

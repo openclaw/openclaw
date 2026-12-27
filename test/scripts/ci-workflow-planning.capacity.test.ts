@@ -60,7 +60,7 @@ describe("ci workflow guards", () => {
         ciOnPush: "true",
         ...planningContext("push"),
         runnerBackend: "hybrid" as const,
-        jobResults: { "checks-repository-checks": "failure" },
+        jobResults: { "checks-baseline-ratchets": "failure" },
         additionalNeeds: {
           "check-plan": { outputs },
           "build-artifacts": {
@@ -3892,7 +3892,7 @@ describe("ci workflow guards", () => {
   it.each([
     "src/agents/filesystem-tools-output-contract.test.ts",
     "test/scripts/pr-orphan-refs.test.ts",
-    "test/scripts/check-database-workers.test.ts",
+    "test/scripts/shrink-ratchet.test.ts",
   ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];

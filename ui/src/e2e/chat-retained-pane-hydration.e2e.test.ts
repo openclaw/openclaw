@@ -14,7 +14,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const sessionKeys = ["agent:main:perf-a", "agent:main:perf-b", "agent:main:perf-c"] as const;
-const hydrationMethods = ["sessions.companion.state"];
+const hydrationMethods = ["artifacts.list"];
 
 function sessionHydrationMethods(requests: MockGatewayRequest[], sessionKey: string): string[] {
   return requests
@@ -122,12 +122,10 @@ suite.define(() => {
           "sessions.diff",
           "sessions.files.list",
           "sessions.branches.list",
-          "sessions.companion.state",
         ],
         historyMessages: [{ role: "assistant", content: "Retained session transcript." }],
         methodResponses: {
           "sessions.branches.list": { branches: [] },
-          "sessions.companion.state": { exchanges: [] },
           "sessions.list": chatSessionListResponse(
             sessionKeys.map((key, index) => ({
               key,

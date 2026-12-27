@@ -15,18 +15,11 @@ import { addSessionMember, readSessionMembersInWorker } from "./session-sharing-
 import { listSessionSuggestions } from "./session-suggestion-store.read.js";
 import type { SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Incognito collaboration opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Incognito collaboration allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Incognito collaboration opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Incognito collaboration allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/incognito-collaboration" };
 const cfg = { agents: { entries: { main: {} } } };
