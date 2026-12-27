@@ -169,13 +169,10 @@ function withCurrentAccess(
 ): HumanMention[] {
   const mentions: HumanMention[] = [];
   for (const mention of restored) {
-    const kept = current.find((entry) => entry.profileId === mention.profileId);
-    if (!kept) {
-      mentions.push(mention);
-      continue;
-    }
-    const { access: _access, ...recipient } = mention;
-    mentions.push(kept.access ? { ...recipient, access: kept.access } : recipient);
+    const access = current.find(
+      (entry) => entry.profileId === mention.profileId && entry.access,
+    )?.access;
+    mentions.push(access ? { ...mention, access } : mention);
   }
   return mentions;
 }
