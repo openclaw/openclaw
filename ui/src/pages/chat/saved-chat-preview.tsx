@@ -81,6 +81,11 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
       window.setTimeout(() => {
         if (active) {
           setOutOfSignIn(true);
+          requestAnimationFrame(() => {
+            if (active) {
+              transcript.update();
+            }
+          });
         }
       }, 0),
     );
