@@ -11,15 +11,15 @@ internal enum class CompletedToolKind { Command, Read, Edit, Write, Search, Fetc
 private val summaryToolKinds =
   listOf(CompletedToolKind.Read, CompletedToolKind.Edit, CompletedToolKind.Command, CompletedToolKind.Search, CompletedToolKind.Fetch)
 
-private fun normalizedToolName(name: String): String =
-  name
+private fun normalizedToolName(tool: ChatToolActivity): String =
+  (tool.activity?.name?.takeIf { it.isNotBlank() } ?: tool.name)
     .trim()
     .lowercase()
     .removePrefix("mcp__openclaw__")
     .removePrefix("mcp_openclaw_")
 
-internal fun summaryToolKind(name: String): CompletedToolKind {
-  val normalized = normalizedToolName(name)
+internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind {
+  val normalized = normalizedToolName(tool)
   return when (normalized) {
     "web_search" -> CompletedToolKind.Search
     "update_plan" -> CompletedToolKind.Progress
@@ -55,7 +55,7 @@ internal fun completedToolGroupSummary(
       val tool = entry.activity
       (tool.activity?.isVisible ?: !tool.activityPrepared) &&
         (
-          summaryToolKind(tool.name) != CompletedToolKind.Progress ||
+          summaryToolKind(tool) != CompletedToolKind.Progress ||
             (tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError)
         )
     }
@@ -63,20 +63,20 @@ internal fun completedToolGroupSummary(
     visible
       .filterNot { entry ->
         val tool = entry.activity
-        val name = normalizedToolName(tool.name)
+        val name = normalizedToolName(tool)
         (name == "toolsearch" || name == "tool_search") &&
           (tool.activity?.status == "completed" || (tool.activity == null && !tool.isError))
       }.ifEmpty { visible }
   val (summarized, named) =
     items.partition { entry ->
       val tool = entry.activity
-      when (summaryToolKind(tool.name)) {
+      when (summaryToolKind(tool)) {
         CompletedToolKind.Other, CompletedToolKind.Progress -> false
         else -> tool.activity?.let { it.status == "completed" || it.status == "running" } ?: !tool.isError
       }
     }
   val groups =
-    summarized.groupBy { summaryToolKind(it.activity.name).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
+    summarized.groupBy { summaryToolKind(it.activity).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
   val actions =
     summaryToolKinds.mapNotNull { kind ->
       val tools = groups[kind] ?: return@mapNotNull null

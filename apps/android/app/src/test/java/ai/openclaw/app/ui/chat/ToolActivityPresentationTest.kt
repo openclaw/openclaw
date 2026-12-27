@@ -69,6 +69,7 @@ class ToolActivityPresentationTest {
       val unknown = cached.copy(toolCallId = "unknown-command", isError = rawError, activity = activity, activityPrepared = true)
       assertEquals("Ran commands, Outcome unknown", summary(listOf(completed, unknown)))
       assertEquals("Outcome unknown", summary(listOf(unknown)))
+      assertEquals("Outcome unknown", summary(listOf(unknown.copy(name = "mcp__openclaw__dispatch_action"))))
       assertEquals("Exec", summary(listOf(unknown.copy(activity = ChatAgentActivity("fallback", "tool", "end", "Exec")))))
       assertEquals("Ran commands", summary(listOf(unknown.copy(activity = activity.copy(status = "completed")))))
       assertEquals(Json.encodeToString(ChatToolActivity.serializer(), cached.copy(toolCallId = "unknown-command", isError = rawError)), Json.encodeToString(ChatToolActivity.serializer(), unknown))
@@ -78,6 +79,16 @@ class ToolActivityPresentationTest {
     assertEquals("Commands", summary(listOf(cached, cached)))
     assertEquals("Ran commands", summary(listOf(cached, completed)))
     assertEquals("Running commands", summary(listOf(completed, cached, running)))
+    val wrapper = tool("mcp__openclaw__dispatch_action")
+    val semanticCommand = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "exec"), activityPrepared = true)
+    assertEquals("Ran commands", summary(listOf(semanticCommand)))
+    assertEquals("Mcp Openclaw Dispatch Action", summary(listOf(wrapper)))
+    for (name in listOf(null, " \t")) {
+      assertEquals("Ran commands", summary(listOf(completed.copy(activity = checkNotNull(completed.activity).copy(name = name)))))
+    }
+    val semanticLookup = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "ToolSearch", title = "Find tools"), activityPrepared = true)
+    assertEquals("Ran commands", summary(listOf(semanticCommand, semanticLookup)))
+    assertEquals("Find tools", summary(listOf(semanticLookup)))
   }
 
   @Test
@@ -112,6 +123,10 @@ class ToolActivityPresentationTest {
     assertEquals("", summary(listOf(note.copy(name = "mcp__openclaw__progress_card"))))
     assertEquals("", summary(listOf(note.copy(name = "mcp_openclaw_progress_card"))))
     assertEquals("Progress Card (failed)", summary(listOf(note.copy(isError = true))))
+    val wrapped = note.copy(name = "mcp_openclaw_tool_call", activity = ChatAgentActivity("wrapped-progress", "tool", "end", "Progress Card", name = "progress_card", status = "completed"), activityPrepared = true)
+    assertEquals("", summary(listOf(wrapped)))
+    assertEquals("Commands", summary(listOf(command, wrapped)))
+    assertEquals("Find tools", summary(listOf(lookup, wrapped)))
   }
 
   @Test

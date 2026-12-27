@@ -873,6 +873,44 @@ class ChatCompletedWorkLayoutTest {
         group.performClick()
       }
     }
+    val preparedWrappers =
+      listOf(
+        Triple("mcp__openclaw__dispatch_action", "exec", "Wrapped command finished."),
+        Triple("mcp_openclaw_tool_call", "progress_card", "Progress card updated (rev 7, 1/2 done)"),
+      )
+    for ((index, case) in preparedWrappers.withIndex()) {
+      val (rawName, semanticName, output) = case
+      val id = "prepared-wrapper-$index"
+      val title = if (semanticName == "exec") "Exec" else "Progress Card"
+      val rawDisplayName = if (semanticName == "exec") "Mcp Openclaw Dispatch Action" else "Mcp Openclaw Tool Call"
+      showToolResults(
+        listOf(toolResult(id, rawName, output, isError = false)),
+        activity = Json.parseToJsonElement("""[{"messageId":"$id","items":[{"itemId":"tool:$id","toolCallId":"$id","name":"$semanticName","kind":"tool","phase":"end","title":"$title","status":"completed"}]}]""").jsonArray,
+      )
+      composeRule.runOnIdle {
+        val message = model.chatMessages.value.single()
+        assertEquals("toolresult", message.role)
+        assertEquals(semanticName, message.activity?.single()?.name)
+        val tool = checkNotNull(message.content.single().toolActivity)
+        assertEquals(rawName, tool.name)
+        assertEquals(null, tool.arguments)
+        assertEquals(output, tool.result)
+        assertTrue(model.chatToolActivities.value.isEmpty())
+      }
+      val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      group.assertIsDisplayed()
+      capture("prepared-wrapper-$index-collapsed")
+      assertions.checkSucceeds {
+        if (semanticName == "exec") group.assert(hasText("Ran commands")) else group.assert(hasText("Progress Card").not())
+      }
+      group.performClick()
+      val row = composeRule.onNode(hasClickAction() and hasText(rawDisplayName))
+      row.assertIsDisplayed().performClick()
+      composeRule.onNodeWithText(output).assertIsDisplayed()
+      capture("prepared-wrapper-$index-output")
+      row.performClick()
+      group.performClick()
+    }
   }
 
   @Test
