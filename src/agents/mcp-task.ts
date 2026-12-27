@@ -49,6 +49,12 @@ export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
   return result.resultType === "task" ? mcpTaskSchema.parse(result) : undefined;
 }
 
+function taskFailure(task: McpTask): Error {
+  return new Error(
+    `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
+  );
+}
+
 async function readCompletedTask(
   value: unknown,
   validateResult: ((result: CallToolResult) => void) | undefined,
@@ -98,15 +104,21 @@ export function createFollowedMcpTask(params: {
     }
   };
   const cancel = () =>
-    withMcpToolResultTrace(async (traceOptions, rejectOutput) => {
+    withMcpToolResultTrace<CallToolResult | undefined>(async (traceOptions, rejectOutput) => {
       await runInDetachedAsyncContext(() => stop(traceOptions));
-      if (task.status !== "completed") {
-        return undefined;
+      if (task.status === "completed") {
+        return readCompletedTask(task.result, params.validateResult).catch(() => {
+          rejectOutput();
+          return undefined;
+        });
       }
-      return readCompletedTask(task.result, params.validateResult).catch(() => {
-        rejectOutput();
-        return undefined;
-      });
+      if (task.status === "failed") {
+        return {
+          isError: true,
+          content: [{ type: "text", text: redactMcpDiagnosticError(taskFailure(task)) }],
+        };
+      }
+      return undefined;
     });
   const stopAndFail = async (error: unknown): Promise<never> => {
     try {
@@ -148,9 +160,7 @@ export function createFollowedMcpTask(params: {
             case "completed":
               return await readCompletedTask(task.result, params.validateResult);
             case "failed":
-              throw new Error(
-                `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
-              );
+              throw taskFailure(task);
             case "cancelled":
               throw new Error("The MCP task was cancelled on the server");
             case "input_required":
