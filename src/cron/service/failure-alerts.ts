@@ -668,7 +668,10 @@ function buildFailureAlertPayload(params: {
       : undefined;
   const webhookError =
     refusal && params.route.mode === "webhook"
-      ? params.error?.replace(operatorRefusalGuidance(refusal), automationRefusalGuidance(refusal))
+      ? params.error?.replace(
+          operatorRefusalGuidance(refusal),
+          automationRefusalGuidance(refusal, "diagnostic"),
+        )
       : params.error;
   const detailLines =
     params.route.mode === "webhook"

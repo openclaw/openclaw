@@ -201,10 +201,17 @@ export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   return `${why} ${nextStep}`;
 }
 
-export function automationRefusalGuidance(cause: OperatorRefusalCause): string {
-  return cause === "sign-in-ended"
-    ? `${refusalCauses[cause].why} Ask an administrator to restore the owner's access, then review the automation before running it.`
-    : operatorRefusalGuidance(cause);
+export function automationRefusalGuidance(
+  cause: OperatorRefusalCause,
+  format: "notice" | "diagnostic" = "notice",
+): string {
+  if (cause !== "sign-in-ended") {
+    return operatorRefusalGuidance(cause);
+  }
+  const { why } = refusalCauses[cause];
+  return format === "diagnostic"
+    ? why
+    : `${why} Ask an administrator to restore the owner's access, then review the automation before running it.`;
 }
 
 export function readAutomationRefusalGuidance(text: string): string | undefined {
