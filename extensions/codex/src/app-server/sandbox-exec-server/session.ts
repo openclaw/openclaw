@@ -84,13 +84,13 @@ async function authorizePhysicalReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   filePath: string,
   signal?: AbortSignal,
-): Promise<{ expectedPolicyPath?: string }> {
+): Promise<{ pinnedPath?: string } | null> {
   if (!policy || policy.unrestricted || !fsBridge.resolveReadPolicyPath) {
     return {};
   }
-  const expectedPolicyPath = await fsBridge.resolveReadPolicyPath({ filePath, signal });
-  assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
-  return { expectedPolicyPath };
+  const pinnedPath = await fsBridge.resolveReadPolicyPath({ filePath, signal });
+  assertResolvedFsSandboxAccess(policy, [{ path: pinnedPath, access: "read" }]);
+  return { pinnedPath };
 }
 
 async function authorizeDirectoryReadPath(
@@ -98,13 +98,13 @@ async function authorizeDirectoryReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   filePath: string,
   signal?: AbortSignal,
-): Promise<{ expectedPolicyPath?: string }> {
+): Promise<{ pinnedPath?: string } | null> {
   if (!policy || policy.unrestricted || !fsBridge.resolveDirectoryReadPolicyPath) {
     return {};
   }
-  let expectedPolicyPath: string;
+  let target;
   try {
-    expectedPolicyPath = await fsBridge.resolveDirectoryReadPolicyPath({
+    target = await fsBridge.resolveDirectoryReadPolicyPath({
       filePath,
       signal,
     });
@@ -115,12 +115,17 @@ async function authorizeDirectoryReadPath(
         : "Sandbox path could not be resolved";
     throw new Error(`${reason}; cannot list directories: ${filePath}`, { cause: error });
   }
+  if (target === null) {
+    return null;
+  }
+  const { policyPath, pinnedPath } =
+    typeof target === "string" ? { policyPath: target, pinnedPath: target } : target;
   try {
-    assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
+    assertResolvedFsSandboxAccess(policy, [{ path: policyPath, access: "read" }]);
   } catch {
     throw new Error(`Codex fs sandbox denied read access to ${filePath}`);
   }
-  return { expectedPolicyPath };
+  return { pinnedPath };
 }
 
 function parseDirectoryListing(stdout: Buffer): DirectoryEntry[] {
@@ -141,18 +146,20 @@ const SANDBOX_FIND_DIRECTORY_SCRIPT =
 export const SANDBOX_ADMITTED_DIRECTORY_SCRIPT = [
   "set -eu",
   'if [ -L "$1" ]; then exit 0; fi',
-  'exec 3<"$1"',
-  'opened=$(readlink -n -f -- "/proc/$$/fd/3"; printf x)',
-  "opened=${opened%x}",
+  'if [ -f "$1" ] || [ -p "$1" ] || [ -b "$1" ] || [ -c "$1" ] || [ -S "$1" ]; then exit 0; fi',
+  'CDPATH= cd -P "$1" 2>/dev/null || { echo >&2 "Cannot enter sandbox directory"; exit 1; }',
+  "opened=$(env pwd -P && printf x) || exit 1",
+  "opened=${opened%??}",
   'if [ "$opened" != "$2" ]; then',
   '  opened_lower=$(printf "%s" "$opened" | tr "[:upper:]" "[:lower:]")',
   '  expected_lower=$(printf "%s" "$2" | tr "[:upper:]" "[:lower:]")',
-  '  if [ "$opened_lower" != "$expected_lower" ] || ! [ "$opened" -ef "$2" ]; then',
+  '  if [ "$opened_lower" != "$expected_lower" ] || ! [ . -ef "$2" ]; then',
   '    echo >&2 "Sandbox directory changed after authorization"',
   "    exit 1",
   "  fi",
   "fi",
-  'find "/proc/$$/fd/3/" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
+  "set -- .",
+  SANDBOX_FIND_DIRECTORY_SCRIPT,
 ].join("\n");
 
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
@@ -554,30 +561,21 @@ export class CodexSandboxExecSession {
     );
     const fsSandboxPolicy = resolveFsSandboxPolicy(this.execServer, record);
     return {
-      entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy),
+      entries: (await this.listDirectoryEntries(filePath, fsSandboxPolicy)) ?? [],
     };
   }
 
   private async listDirectoryEntries(
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
-  ): Promise<DirectoryEntry[]> {
+  ): Promise<DirectoryEntry[] | null> {
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     const fsBridge = this.execServer.fsBridge;
     const readPolicy = await authorizeDirectoryReadPath(fsBridge, fsSandboxPolicy, filePath);
-    const expectedPolicyPath = readPolicy.expectedPolicyPath;
-    if (expectedPolicyPath !== undefined) {
-      const result = await this.execServer.backend.runShellCommand({
-        script: SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
-        args: [pathPosix.normalize(filePath), expectedPolicyPath],
-        allowFailure: true,
-      });
-      if (result.code !== 0) {
-        const stderr = result.stderr.toString("utf8").trim();
-        throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
-      }
-      return parseDirectoryListing(result.stdout);
+    if (!readPolicy) {
+      return null;
     }
+    const { pinnedPath } = readPolicy;
     const resolved = fsBridge.resolvePath({
       filePath,
     });
@@ -585,8 +583,12 @@ export class CodexSandboxExecSession {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
     const result = await this.execServer.backend.runShellCommand({
-      script: SANDBOX_FIND_DIRECTORY_SCRIPT,
-      args: [resolved.containerPath],
+      script:
+        pinnedPath === undefined
+          ? SANDBOX_FIND_DIRECTORY_SCRIPT
+          : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
+      args:
+        pinnedPath === undefined ? [resolved.containerPath] : [resolved.containerPath, pinnedPath],
       allowFailure: true,
     });
     if (result.code !== 0) {
@@ -689,6 +691,9 @@ export class CodexSandboxExecSession {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
       const entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
+      if (!entries) {
+        throw new Error("Cannot copy a symbolic link as a directory");
+      }
       await fsBridge.mkdirp({
         filePath: params.destinationPath,
         pinnedPath: canonicalDestination?.pinnedPath,

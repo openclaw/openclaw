@@ -222,7 +222,7 @@ it.runIf(process.platform !== "win32")(
 );
 
 it.runIf(process.platform === "linux")(
-  "preserves trailing newlines in the fd-anchored directory listing script",
+  "preserves trailing newlines in the cwd-anchored directory listing script",
   async () => {
     const root = tempDirs.make("openclaw-codex-listing-newline-");
     const dir = path.join(root, "trail\n");
@@ -236,5 +236,21 @@ it.runIf(process.platform === "linux")(
     );
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("finner.txt\0");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "lists only the admitted directory and never opens a pipe",
+  async () => {
+    const root = tempDirs.make("openclaw-codex-listing-kind-");
+    const pipe = path.join(root, "pipe");
+    expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+    const list = (target: string, expected: string) =>
+      spawnSync("sh", ["-c", SANDBOX_ADMITTED_DIRECTORY_SCRIPT, "sh", target, expected], {
+        encoding: "utf8",
+        timeout: 3000,
+      });
+    expect(list(pipe, pipe)).toMatchObject({ status: 0, stdout: "" });
+    expect(list(root, pipe)).toMatchObject({ status: 1, stdout: "" });
   },
 );

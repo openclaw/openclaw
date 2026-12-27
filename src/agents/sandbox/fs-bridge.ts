@@ -119,7 +119,16 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string> {
+  ): Promise<string | null> {
+    const target = this.resolveResolvedPath(params);
+    const link = await this.sandbox.backend.runShellCommand({
+      script: 'if [ -L "$1" ]; then printf link; fi',
+      args: [target.containerPath],
+      signal: params.signal,
+    });
+    if (link.stdout.toString("utf8") === "link") {
+      return null;
+    }
     return await this.resolveReadPolicyPath(params);
   }
 

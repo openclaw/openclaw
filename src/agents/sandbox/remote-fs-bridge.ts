@@ -108,9 +108,17 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string> {
+  ): Promise<{ policyPath: string; pinnedPath: string } | null> {
     const target = this.resolveTarget(params);
-    const { logicalPath } = await this.resolveCanonicalPath({
+    const link = await this.runtime.runRemoteShellScript({
+      script: 'if [ -L "$1" ]; then printf link; fi',
+      args: [target.containerPath],
+      signal: params.signal,
+    });
+    if (link.stdout.toString("utf8") === "link") {
+      return null;
+    }
+    const { logicalPath, canonicalPath } = await this.resolveCanonicalPath({
       containerPath: target.containerPath,
       mountRootPath: target.mountRootPath,
       action: "authorize directory reads",
@@ -121,7 +129,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${target.containerPath}`,
       );
     }
-    return logicalPath;
+    return { policyPath: logicalPath, pinnedPath: canonicalPath };
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

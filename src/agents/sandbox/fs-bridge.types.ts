@@ -1,5 +1,7 @@
 import type { DirectoryEntry } from "../../infra/directory-entries.js";
 
+type DirectoryReadTarget = string | { policyPath: string; pinnedPath: string } | null;
+
 export type ReadOnlyWorkspaceSkillMount = {
   hostPath: string;
   containerPath: string;
@@ -43,7 +45,7 @@ export type SandboxFsBridge = {
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
-  }): string | Promise<string>;
+  }): DirectoryReadTarget | Promise<DirectoryReadTarget>;
   resolvePinnedMutationTarget?(params: {
     filePath: string;
     cwd?: string;

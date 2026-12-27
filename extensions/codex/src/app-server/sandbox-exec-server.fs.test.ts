@@ -387,6 +387,18 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).not.toHaveBeenCalled();
   });
 
+  it("does not create a directory for a no-follow copy source", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const socket = await connect({ mkdirp, resolveDirectoryReadPolicyPath: async () => null });
+    await expect(
+      copy(socket, "alias-dir", "dest", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }),
+      }),
+    ).rejects.toThrow("symbolic link");
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
+
   it("ignores non-granting Codex fs sandbox special entries", async () => {
     const writeFile = vi.fn(async () => undefined);
     const socket = await connect({ writeFile });

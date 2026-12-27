@@ -52,28 +52,28 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string> {
+  ): Promise<string | null> {
     const target = this.resolveTarget(params);
     const result = await this.backend.runRemoteShellScript({
-      script: 'set -eu\nreadlink -n -f -- "$1"',
+      script: `set -eu
+if [ -L "$1" ]; then
+  printf symlink
+else
+  test -e "$1"
+  readlink -n -f -- "$1"
+fi`,
       args: [target.containerPath],
       signal: params.signal,
       allowFailure: true,
     });
-    if (result.code !== 0) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
-      );
-    }
     const canonical = result.stdout.toString("utf8");
-    if (!canonical) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
-      );
+    if (result.code === 0 && canonical === "symlink") {
+      return null;
     }
-    try {
-      this.resolveTarget({ filePath: canonical });
-    } catch {
+    if (result.code !== 0 || !path.posix.isAbsolute(canonical)) {
+      throw new Error(`Cannot resolve sandbox directory for reading: ${params.filePath}`);
+    }
+    if (!resolveOpenShellWorkspaceRoot(this.containerMounts(), canonical)) {
       throw new Error(
         `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
       );

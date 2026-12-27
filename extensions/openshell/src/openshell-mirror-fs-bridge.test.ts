@@ -317,16 +317,36 @@ it.each([
   }
 });
 
-it("resolves directory read policy paths through the mirror guest", async () => {
+function resolveGuestPolicyPath(stdout: string, code = 0) {
   backend.runRemoteShellScript.mockResolvedValueOnce({
-    stdout: Buffer.from("/sandbox/subdir"),
+    stdout: Buffer.from(stdout),
     stderr: Buffer.alloc(0),
-    code: 0,
+    code,
   });
-  await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" })).resolves.toBe(
-    "/sandbox/subdir",
-  );
+  return bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" });
+}
+
+it("preserves trailing newlines in canonical mirror guest paths", async () => {
+  await expect(resolveGuestPolicyPath("/sandbox/target\n")).resolves.toBe("/sandbox/target\n");
   expect(backend.runRemoteShellScript).toHaveBeenCalledWith(
     expect.objectContaining({ args: ["/sandbox/subdir"] }),
+  );
+});
+
+it("does not authorize a final guest symlink as a directory", async () => {
+  await expect(resolveGuestPolicyPath("symlink")).resolves.toBeNull();
+});
+
+it("reports a missing guest directory separately from mount escapes", async () => {
+  await expect(resolveGuestPolicyPath("", 1)).rejects.toThrow(
+    /^Cannot resolve sandbox directory for reading: subdir$/,
+  );
+});
+
+it("rejects a guest path matching the host workspace without disclosing it", async () => {
+  const hostRoot = "/host/workspace";
+  bridge = createBridge({ workspaceDir: hostRoot, agentWorkspaceDir: hostRoot });
+  await expect(resolveGuestPolicyPath("/host/workspace/private")).rejects.toThrow(
+    /^Sandbox path escapes allowed mounts; cannot authorize directory reads: subdir$/,
   );
 });
