@@ -621,6 +621,18 @@ describe("sending a recalled prompt over a reply draft", () => {
     expect(host.chatMessage).toBe("/help");
   });
 
+  it("applies a recalled /usage mode and keeps the paste on the restored draft", async () => {
+    const host = await recallAndSend("/usage tokens", {
+      "sessions.patch": () => ({ ok: true }),
+      "sessions.list": () => ({ sessions: [] }),
+    });
+    expect(host.request).toHaveBeenCalledWith(
+      "sessions.patch",
+      expect.objectContaining({ responseUsage: "tokens" }),
+    );
+    expect(host).toMatchObject(draft);
+  });
+
   it("restores the failed command and its reply", async () => {
     const host = await recallAndSend("/redirect correction", {
       "chat.send": () => {
