@@ -501,7 +501,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
           {"role":"toolResult","toolCallId":"wait","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
            "__openclaw":{"runId":"r"},"content":[
-            {"type":"thinking","thinking":""},
+            {"type":"thinking","thinking":""},{"type":"text","text":"<think>List the sections.</think>"},
             {"type":"toolCall","id":"view","name":"exec","arguments":{"command":"ls"}}]},
           {"role":"toolResult","toolCallId":"view","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
@@ -545,7 +545,9 @@ final class ChatHistoryProjectionTests: XCTestCase {
                     }
                 }
         }
-        XCTAssertEqual(steps(.assistantTrace), ["The map may be stale.", "stop", "wait", "view", "send"])
+        XCTAssertEqual(
+            steps(.assistantTrace),
+            ["The map may be stale.", "stop", "wait", "List the sections.", "view", "send"])
         XCTAssertEqual(steps(.toolActivity), ["stop", "wait", "view", "send"])
     }
 

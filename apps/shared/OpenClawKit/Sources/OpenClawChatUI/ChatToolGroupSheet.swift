@@ -229,14 +229,10 @@ struct ChatToolGroupSheet: View {
         var seen = Set<String>()
         for message in work.messages {
             if message.role.lowercased() == "assistant" {
-                let note = ChatMessageVisibleText.visibleText(in: message)
-                if !note.isEmpty { result.append(.note(message.presentationID.uuidString, note)) }
-                if self.displayOptions.contains(.reasoning) {
-                    for (index, block) in message.content.enumerated() where block.type?.lowercased() == "thinking" {
-                        if let thinking = block.thinking, !thinking.isEmpty {
-                            result.append(.note("\(message.presentationID):\(index)", thinking))
-                        }
-                    }
+                let includesThinking = self.displayOptions.contains(.reasoning)
+                let text = ChatMessageVisibleText.displayText(in: message, includeThinking: includesThinking)
+                for segment in AssistantTextParser.segments(from: text, includeThinking: includesThinking) {
+                    result.append(.note("\(message.presentationID):\(segment.id)", segment.text))
                 }
             }
             guard self.displayOptions.contains(.toolActivity) else { continue }
