@@ -118,6 +118,7 @@ describe("renderInboundDocumentContext", () => {
     ["雪🙂!tail", 4, "雪🙂!", true],
     ["雪🙂tail", 2, "雪", true],
     ["not empty", 0, "", true],
+    ["    first()\n    second()\n", undefined, "    first()\n    second()", false],
   ])("renders %s at %s without mutation", async (text, maxChars, expected, truncated) => {
     const params = await localDocument(text, "steer-note.txt", "text/plain");
     const original = structuredClone(params.ctx);
