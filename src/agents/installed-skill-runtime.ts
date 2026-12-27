@@ -1,11 +1,18 @@
 import path from "node:path";
+import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import {
   hasUnavailableSkillSecretOwners,
   isSkillSecretOwnerUnavailable,
 } from "../skills/loading/config.js";
 import { prepareSkillResourceRoot } from "../skills/runtime/refresh.js";
-import { isStandaloneSkill } from "../skills/runtime/resource-root.js";
+import {
+  allowsShippedSkillHardlinks,
+  isStandaloneSkill,
+  openSkillReadRoot,
+  prepareSkillReadRoot,
+} from "../skills/runtime/resource-root.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
+import { SKILL_READ_UNAVAILABLE_MESSAGE } from "../skills/skill-read-error.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import { resolveSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { resolveCodeModeSkills, type CodeModeSkillReader } from "./code-mode-skills.js";
@@ -101,13 +108,67 @@ export function prepareInstalledSkillCatalog(params: {
           return content;
         };
       }
-      const resourceRoot =
-        !isStandaloneSkill(skill) &&
+      const localFile =
         !sandbox?.enabled &&
         !reader &&
         fileHost !== "workspace" &&
         (fileHost === "gateway" || !workspace?.loadSkills) &&
-        path.isAbsolute(skill.filePath)
+        path.isAbsolute(skill.filePath);
+      if (!reader && isStandaloneSkill(skill)) {
+        const readRoot =
+          localFile && skill.resourceRootIdentity
+            ? prepareSkillReadRoot(path.dirname(skill.filePath), skill.resourceRootIdentity)
+            : undefined;
+        const hardlinks =
+          readRoot &&
+          !("error" in readRoot.identity) &&
+          allowsShippedSkillHardlinks(skill, readRoot.identity.realPath)
+            ? "allow"
+            : "reject";
+        const prepareRead = async (signal?: AbortSignal) => {
+          signal?.throwIfAborted();
+          assertCurrent();
+          if (!readRoot) {
+            throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);
+          }
+          return await openSkillReadRoot(readRoot);
+        };
+        reader = async ({ signal }) => {
+          const root = await prepareRead(signal);
+          const { buffer } = await root.read(path.basename(skill.filePath), {
+            symlinks: "reject",
+            hardlinks,
+            maxBytes: promptListed.has(skill.name) ? undefined : MAX_SKILL_INSTRUCTION_BYTES,
+          });
+          signal?.throwIfAborted();
+          assertCurrent();
+          return buffer.toString("utf8");
+        };
+        readSearchContent = async (maxBytes, signal) => {
+          const root = await prepareRead(signal);
+          const opened = await root.open(path.basename(skill.filePath), {
+            symlinks: "reject",
+            hardlinks,
+          });
+          try {
+            const buffer = Buffer.alloc(maxBytes + 1);
+            const count = await readFileWindowFully(opened.handle, buffer, 0, { signal });
+            signal?.throwIfAborted();
+            assertCurrent();
+            const truncated = count > maxBytes;
+            return {
+              content: new TextDecoder().decode(buffer.subarray(0, Math.min(count, maxBytes)), {
+                stream: truncated,
+              }),
+              truncated,
+            };
+          } finally {
+            await opened.handle.close();
+          }
+        };
+      }
+      const resourceRoot =
+        localFile && !isStandaloneSkill(skill)
           ? prepareSkillResourceRoot(path.dirname(skill.filePath), skill.resourceRootIdentity)
           : undefined;
       void resourceRoot?.catch(() => undefined);

@@ -199,13 +199,16 @@ describe("resolvePluginSkillRoots", () => {
     register();
     hoisted.loadPluginRegistrySnapshot.mockReturnValue({ plugins: [] });
   });
-  it.each([
-    { validRoot: true, hardlinked: false },
-    { validRoot: false, hardlinked: false },
-    { validRoot: true, hardlinked: true },
-  ])(
-    "loads admitted flat agents with root-first fallback (valid root=$validRoot, hardlinked=$hardlinked)",
-    async ({ validRoot, hardlinked }) => {
+  it.each(
+    [
+      { validRoot: true, hardlinked: false, symlinked: false },
+      { validRoot: false, hardlinked: false, symlinked: false },
+      { validRoot: true, hardlinked: true, symlinked: false },
+      { validRoot: true, hardlinked: false, symlinked: true },
+    ].filter(({ symlinked }) => !symlinked || process.platform !== "win32"),
+  )(
+    "loads admitted flat agents with root-first fallback (valid root=$validRoot, hardlinked=$hardlinked, symlinked=$symlinked)",
+    async ({ validRoot, hardlinked, symlinked }) => {
       const files = {
         "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
         "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
@@ -244,10 +247,19 @@ describe("resolvePluginSkillRoots", () => {
         }),
       );
       if (hardlinked) {
-        await fs.link(
-          path.join(f.p, ".claude-plugin/plugin.json"),
-          path.join(f.p, "manifest-hardlink.json"),
-        );
+        for (const file of [
+          ".claude-plugin/plugin.json",
+          "extra/special.md",
+          "declared/SKILL.md",
+        ]) {
+          await fs.link(path.join(f.p, file), path.join(f.p, file + ".link"));
+        }
+      }
+      if (symlinked) {
+        for (const file of ["extra/special.md", "declared/SKILL.md"]) {
+          await fs.rename(path.join(f.p, file), path.join(f.p, file + ".source"));
+          await fs.symlink(path.basename(file) + ".source", path.join(f.p, file));
+        }
       }
       const bundle = loadBundleManifest({
         rootDir: f.p,
@@ -266,12 +278,12 @@ describe("resolvePluginSkillRoots", () => {
       register(plugin);
       const expected = [
         "code-reviewer",
-        "declared-file",
+        ...(symlinked ? [] : ["declared-file"]),
         "native",
         ...(validRoot ? [] : ["nested-agent"]),
         "nested-helper",
         ...(validRoot ? ["root-agent"] : []),
-        "special",
+        ...(symlinked ? [] : ["special"]),
         "test-reviewer",
         "wrapped-agent",
         "wrapped-command",
@@ -290,8 +302,13 @@ describe("resolvePluginSkillRoots", () => {
       for (const [name, file] of [
         ["code-reviewer", "agents/reviewer.md"],
         ["declared-file", "declared/SKILL.md"],
+        ["special", "extra/special.md"],
         ["native", "skills/native/SKILL.md"],
       ] as const) {
+        if (symlinked && (name === "declared-file" || name === "special")) {
+          await expect(readPluginSkill(plugin, name)).rejects.toThrow("Plugin skill not found");
+          continue;
+        }
         const preview = await readPluginSkill(plugin, name);
         expect(preview.entryPath).toBe(path.basename(file));
         expect(preview.files.map((entry) => entry.path)).toEqual([path.basename(file)]);
@@ -300,9 +317,11 @@ describe("resolvePluginSkillRoots", () => {
           content: await fs.readFile(path.join(f.p, file), "utf8"),
         });
       }
-      await expect(
-        readPluginSkill(plugin, "declared-file", { path: "unselected.md" }),
-      ).rejects.toThrow("Plugin skill file not found");
+      if (!symlinked) {
+        await expect(
+          readPluginSkill(plugin, "declared-file", { path: "unselected.md" }),
+        ).rejects.toThrow("Plugin skill file not found");
+      }
     },
   );
   it("keeps package targets stable across config changes while publishing live selection", async () => {

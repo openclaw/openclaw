@@ -685,6 +685,9 @@ export function discoverSkillCandidates(
     return discoverDirectorySkillCandidates(params);
   }
   if (path.extname(rootDir).toLowerCase() === ".md" && fs.statSync(rootRealPath).isFile()) {
+    if (fs.lstatSync(rootDir).isSymbolicLink()) {
+      return { candidates: [], rootIsSkill: true };
+    }
     return {
       candidates: [
         {

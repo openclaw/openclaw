@@ -131,12 +131,17 @@ export async function readSkillResourceFiles(
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {
-    if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
+    const missingPath = isMissingDiscoveredSkillRoot(error)
+      ? error.failedPath
+      : isStandaloneSkill(skill) && isMissingPathError(error)
+        ? skill.filePath
+        : undefined;
+    if (options.allowMissingRoot && missingPath) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
         skill: skill.name,
         root: skill.baseDir,
-        failedPath: error.failedPath,
-        error: error.message,
+        failedPath: missingPath,
+        error: error instanceof Error ? error.message : String(error),
       });
       return null;
     }

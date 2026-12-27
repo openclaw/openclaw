@@ -345,14 +345,28 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           watchDirectories.add(target);
         }
       }
-      const syncedRoots = new Set(
+      const syncedRoots = new Map(
         [...sources.entries, ...sources.executionEntries]
           .filter(({ skill }) => !skill.filePath.startsWith("node://"))
-          .map((entry) => entry.syncSourceDir ?? entry.skill.baseDir),
+          .map((entry) => [
+            entry.skill.resourceScope === "file"
+              ? entry.skill.filePath
+              : (entry.syncSourceDir ?? entry.skill.baseDir),
+            entry.skill,
+          ]),
       );
       const syncedDigests: Array<[string, string]> = [];
       const syncedStamps: string[] = [];
-      for (const root of [...syncedRoots].toSorted()) {
+      for (const root of [...syncedRoots.keys()].toSorted()) {
+        const skill = syncedRoots.get(root)!;
+        if (skill.resourceScope === "file") {
+          const stat = await fs.lstat(root, { bigint: true }).catch(() => undefined);
+          if (skill.contentHash && stat?.isFile()) {
+            syncedDigests.push([root, `${stat.mode}\0${skill.contentHash}`]);
+            syncedStamps.push(`${stat.dev}\0${stat.ino}\0${stat.ctimeNs}\0`);
+          }
+          continue;
+        }
         let digest = syncedTreeDigests.get(root);
         if (!digest) {
           digest = digestSyncedSkillTree(root, () => {

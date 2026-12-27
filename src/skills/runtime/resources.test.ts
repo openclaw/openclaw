@@ -199,6 +199,52 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   expect(worker.rewriteReferences(path.join(declaredDir, "unselected.txt"))).toBe(
     path.join(declaredDir, "unselected.txt"),
   );
+  const unlistedCatalog = prepareInstalledSkillCatalog({
+    snapshot: { ...snapshot, prompt: "" },
+    workspaceDir: workspace,
+  });
+  expect((await readInstalledSkill(unlistedCatalog, "reviewer")).content).toBe(
+    files.get("reviewer.md"),
+  );
+  if (process.platform !== "win32") {
+    const reviewer = path.join(directory, "reviewer.md");
+    await fs.rename(reviewer, reviewer + ".saved");
+    await fs.symlink(path.join(declaredDir, "unselected.txt"), reviewer);
+    for (const selectedCatalog of [catalog, unlistedCatalog]) {
+      await expect(readInstalledSkill(selectedCatalog, "reviewer")).rejects.toThrow();
+    }
+  }
+  await fs.rename(directory, directory + "-old");
+  await fs.mkdir(directory);
+  await fs.writeFile(path.join(directory, "reviewer.md"), "Replacement instructions");
+  for (const selectedCatalog of [catalog, unlistedCatalog]) {
+    await expect(readInstalledSkill(selectedCatalog, "reviewer")).rejects.toThrow();
+  }
+});
+
+it("omits a missing optional flat instruction without hiding an explicit failure", async () => {
+  const directory = path.join(workspace, "agents");
+  await fs.mkdir(directory);
+  for (const name of ["healthy", "stale"]) {
+    await fs.writeFile(path.join(directory, name + ".md"), markdown);
+  }
+  const snapshot = await buildSkillSnapshot(workspace, {
+    entries: loadSkillRootRecords({ dir: directory, source: "openclaw-extra", markdown: true }),
+  });
+  expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual([
+    "healthy",
+    "stale",
+  ]);
+  const stale = path.join(directory, "stale.md");
+  await fs.unlink(stale);
+  const delivery = await prepare(snapshot);
+  assert(delivery);
+  expect(delivery.skills.map((skill) => skill.name)).toEqual(["healthy"]);
+  const worker = await materialize(delivery);
+  expect(await read(worker.snapshot.resolvedSkills[0]!.filePath)).toBe(markdown);
+  await expect(prepare(snapshot, [{ name: "stale", path: stale }])).rejects.toMatchObject(
+    invalidBundle(/skill="stale"/),
+  );
 });
 
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {

@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as fsSafe from "../../infra/fs-safe.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
 import type { Skill } from "../../skills/loading/skill-contract.js";
+import { captureSkillReadRoot } from "../../skills/runtime/resource-root.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import {
   readInstalledSkill,
@@ -445,26 +446,43 @@ describe("installed skill catalog", () => {
     await expect(readInstalledSkill([guide], "guide", controller.signal)).rejects.toThrow();
   });
 
-  it("indexes local prefixes without truncating whole instruction reads", async () => {
-    const directory = temps.make("installed-skill-read-");
-    const filePath = path.join(directory, "SKILL.md");
-    const prefix = "Canary ".padEnd(16 * 1024, "x");
-    await fs.writeFile(filePath, prefix);
-    const guide = skill("guide", "Guide");
-    guide.source = { filePath };
-    const complete = await searchBodies([guide], "canary");
-    expect(complete.skills[0]?.name).toBe("guide");
-    expect(complete.coverage).toBeUndefined();
-    const instructions = `${prefix}\nHidden-tail instructions.\n`;
-    await fs.writeFile(filePath, instructions);
-    const catalog = [guide];
-    expect(await searchBodies(catalog, "canary")).toMatchObject({
-      skills: [{ name: "guide" }],
-      coverage: { bodyIndexed: 1, metadataOnly: 0, truncatedBodies: 1 },
-    });
-    expect(await matchingNames(catalog, "hidden-tail")).toEqual([]);
-    expect((await readInstalledSkill(catalog, "guide")).content).toBe(instructions);
-    await fs.truncate(filePath, 256 * 1024 + 1);
-    await expect(readInstalledSkill(catalog, "guide")).rejects.toThrow(/large|size|limit/i);
-  });
+  it.each(["directory", "file"] as const)(
+    "indexes %s prefixes without truncating whole instruction reads",
+    async (scope) => {
+      const directory = temps.make("installed-skill-read-");
+      const filePath = path.join(directory, "SKILL.md");
+      const prefix = "Canary ".padEnd(16 * 1024, "x");
+      await fs.writeFile(filePath, prefix);
+      const guide =
+        scope === "file"
+          ? installed([
+              {
+                ...createCanonicalFixtureSkill({
+                  name: "guide",
+                  description: "Guide",
+                  filePath,
+                  baseDir: directory,
+                  source: "bundled",
+                }),
+                resourceScope: "file",
+                resourceRootIdentity: captureSkillReadRoot(directory).identity,
+              },
+            ])[0]!
+          : { ...skill("guide", "Guide"), source: { filePath } };
+      const complete = await searchBodies([guide], "canary");
+      expect(complete.skills[0]?.name).toBe("guide");
+      expect(complete.coverage).toBeUndefined();
+      const instructions = `${prefix}\nHidden-tail instructions.\n`;
+      await fs.writeFile(filePath, instructions);
+      const catalog = [guide];
+      expect(await searchBodies(catalog, "canary")).toMatchObject({
+        skills: [{ name: "guide" }],
+        coverage: { bodyIndexed: 1, metadataOnly: 0, truncatedBodies: 1 },
+      });
+      expect(await matchingNames(catalog, "hidden-tail")).toEqual([]);
+      expect((await readInstalledSkill(catalog, "guide")).content).toBe(instructions);
+      await fs.truncate(filePath, 256 * 1024 + 1);
+      await expect(readInstalledSkill(catalog, "guide")).rejects.toThrow(/large|size|limit/i);
+    },
+  );
 });
