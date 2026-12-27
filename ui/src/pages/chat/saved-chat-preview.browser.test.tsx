@@ -12,7 +12,7 @@ import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { discardPrewarmedChatSnapshot, prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
-import { SavedChatPreview } from "./saved-chat-preview.tsx";
+import { holdUntilChatDrawn, SavedChatPreview } from "./saved-chat-preview.tsx";
 import {
   clearStoredChatSnapshots,
   deleteStoredChatSnapshot,
@@ -120,4 +120,30 @@ it("keeps the text typed under the preview when only its saved transcript is evi
   await waitForSolid(() => expect(preview()).toBeNull());
   view.unmount();
   expect(takeBootComposer()?.text).toBe("A reply to the saved chat");
+});
+
+it("keeps a still copy of the preview in place until the live chat reports its transcript drawn", () => {
+  const root = document.body.appendChild(document.createElement("div"));
+  root.style.cssText = "position: absolute; left: 10px; top: 20px; width: 300px; height: 400px";
+  root.innerHTML =
+    '<div class="chat saved-chat-preview" data-saved-chat-preview=""><div class="chat-thread" role="log">Remembered transcript</div></div><textarea id="openclaw-boot-composer"></textarea>';
+  holdUntilChatDrawn(root);
+  root.remove();
+  const copy = [...document.body.children].find((element) =>
+    element.textContent?.includes("Remembered transcript"),
+  );
+  expect(copy).toBeInstanceOf(HTMLElement);
+  const held = copy as HTMLElement;
+  expect(held.getBoundingClientRect()).toMatchObject({
+    left: 10,
+    top: 20,
+    width: 300,
+    height: 400,
+  });
+  expect(held.inert).toBe(true);
+  expect(held.getAttribute("aria-hidden")).toBe("true");
+  expect(document.getElementById("openclaw-boot-composer")).toBeNull();
+  expect(document.querySelector("[data-saved-chat-preview], [role=log]")).toBeNull();
+  document.dispatchEvent(new Event(ROUTE_TRANSCRIPT_DRAWN_EVENT));
+  expect(held.isConnected).toBe(false);
 });

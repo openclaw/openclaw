@@ -21,19 +21,19 @@ import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 const PREVIEW_PANE_ID = "saved-chat-preview";
 const HANDOVER_LIMIT_MS = 2000;
 
-function holdUntilChatDrawn(root: HTMLElement) {
+export function holdUntilChatDrawn(root: HTMLElement) {
   const rect = root.getBoundingClientRect();
   const copy = root.cloneNode(true);
   if (!(copy instanceof HTMLElement)) {
     return;
   }
-  for (const field of [...copy.getElementsByTagName("textarea")]) {
+  for (const field of Array.from(copy.getElementsByTagName("textarea"))) {
     field.remove();
   }
-  for (const log of [...copy.getElementsByClassName("chat-thread")]) {
+  for (const log of copy.getElementsByClassName("chat-thread")) {
     log.removeAttribute("role");
   }
-  for (const preview of [...copy.getElementsByClassName("saved-chat-preview")]) {
+  for (const preview of copy.getElementsByClassName("saved-chat-preview")) {
     preview.removeAttribute("data-saved-chat-preview");
   }
   copy.removeAttribute("data-chat");
