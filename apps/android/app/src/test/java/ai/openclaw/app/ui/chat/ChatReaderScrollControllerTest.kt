@@ -280,7 +280,9 @@ class ChatReaderScrollControllerTest {
   fun savedPlaceUsesCanonicalEntryIdAmongIdenticalReplies() {
     val before =
       timeline(
+        user("user-1"),
         assistant("older", text = "Done").copy(entryId = "entry-old"),
+        user("user-2"),
         assistant("newer", text = "Done").copy(entryId = "entry-new"),
       )
     val saver =
@@ -299,10 +301,13 @@ class ChatReaderScrollControllerTest {
     val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
     val loaded =
       timeline(
+        user("user-1"),
         assistant("loaded-old", text = "Done").copy(entryId = "entry-old"),
+        user("user-2"),
         assistant("loaded-new", text = "Done").copy(entryId = "entry-new"),
       )
-    val cached = timeline(assistant("cached-old", text = "Done"), assistant("cached-new", text = "Done"))
+    val cached =
+      timeline(user("user-1"), assistant("cached-old", text = "Done"), user("user-2"), assistant("cached-new", text = "Done"))
 
     assertEquals("message:loaded-old", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
     assertEquals(-1, cached.readingIndex(restored))
@@ -312,7 +317,9 @@ class ChatReaderScrollControllerTest {
   fun savedPlaceRejectsIdenticalReplyWithDifferentEntryIdWhenOriginalLeftWindow() {
     val before =
       timeline(
+        user("user-1"),
         assistant("older", text = "Done").copy(entryId = "entry-old"),
+        user("user-2"),
         assistant("newer", text = "Done").copy(entryId = "entry-new"),
       )
     val saver =
@@ -329,8 +336,8 @@ class ChatReaderScrollControllerTest {
         readingOffset = 40,
       )
     val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
-    val windowWithoutOriginal = timeline(assistant("loaded-new", text = "Done").copy(entryId = "entry-new"))
-    val cachedWithoutOriginal = timeline(assistant("cached-new", text = "Done"))
+    val windowWithoutOriginal = timeline(user("user-2"), assistant("loaded-new", text = "Done").copy(entryId = "entry-new"))
+    val cachedWithoutOriginal = timeline(user("user-2"), assistant("cached-new", text = "Done"))
 
     assertEquals(-1, windowWithoutOriginal.readingIndex(restored))
     assertEquals(0, cachedWithoutOriginal.readingIndex(restored))
