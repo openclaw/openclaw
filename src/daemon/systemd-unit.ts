@@ -1,7 +1,7 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { escape as escapeGlob } from "minimatch";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
-import { splitArgsPreservingQuotes } from "./arg-split.js";
+import { scanArgsPreservingQuotes, splitArgsPreservingQuotes } from "./arg-split.js";
 import type { GatewayServiceRenderArgs } from "./service-types.js";
 
 const SYSTEMD_LINE_BREAKS = /[\r\n]/;
@@ -252,23 +252,27 @@ export function replaceSystemdServiceExecStart(
   const eol = at(span[1]).endsWith("\r") ? "\r" : "";
   const logical = span[2];
   const value = logical.slice(logical.indexOf("=") + 1).trim();
-  const tokens =
-    value.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=\s|$)|(?:\\.|[^\s\\])+/gu) ?? [];
-  const words = parseSystemdExecStart(value);
+  const tokens = parseSystemdExecStartTokens(value);
   const kept = programArguments.map((argument, index) => {
     const token = tokens[index];
-    return token !== undefined &&
-      tokens.length === words.length &&
-      expand(words[index] ?? "") === argument
-      ? token
+    return token !== undefined && expand(token.value) === argument
+      ? token.raw
       : renderSystemdExecStart([argument]);
   });
   lines.splice(span[0], span[1] - span[0] + 1, `ExecStart=${kept.join(" ")}${eol}`);
   return lines.join("\n");
 }
 
+function parseSystemdExecStartTokens(value: string) {
+  return scanArgsPreservingQuotes(value, {
+    escapeMode: "backslash-c-unescape",
+    quoteChars: ['"', "'"],
+    quoteStart: "anywhere",
+  });
+}
+
 export function parseSystemdExecStart(value: string): string[] {
-  return splitSystemdEnvironmentWords(value);
+  return parseSystemdExecStartTokens(value).map((token) => token.value);
 }
 
 export function splitSystemdEnvironmentWords(value: string): string[] {
