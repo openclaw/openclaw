@@ -358,6 +358,7 @@ async function recoverScriptWake(
     expectedTarget,
     deliveryContext,
     recoverScriptWake: { row, origin, converted },
+    replyExpectation: "allow-silence",
     assertCurrent,
     abortSignal: signal,
   });
