@@ -282,7 +282,10 @@ function prepareFileLogRecord(logObj: TsLogRecord): {
       ...(agentId ? { agent_id: agentId } : {}),
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(channel ? { channel } : {}),
-      ...trace,
+      ...(trace && { traceId: trace.traceId }),
+      ...(trace?.spanId && { spanId: trace.spanId }),
+      ...(trace?.parentSpanId && { parentSpanId: trace.parentSpanId }),
+      ...(trace?.traceFlags && { traceFlags: trace.traceFlags }),
     },
     messageParts,
   };

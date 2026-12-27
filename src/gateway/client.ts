@@ -40,7 +40,7 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { type DeviceAuthEntry, normalizeDeviceAuthRole } from "../shared/device-auth.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import { VERSION } from "../version.js";
-import { cliGatewayTraceOptions } from "./cli-trace.js";
+import { cliGatewayTraceOptions, getCliGatewayTrace } from "./cli-trace.js";
 import type { GatewaySshRoute } from "./connection-details.js";
 
 export {
@@ -230,9 +230,11 @@ export class GatewayClient {
     }
     return new BaseGatewayClient({
       ...baseOptions,
-      ...(!baseOptions.traceRequest && baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
-        ? cliGatewayTraceOptions(baseOptions.env)
-        : {}),
+      traceRequest:
+        baseOptions.traceRequest ??
+        (baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
+          ? cliGatewayTraceOptions(baseOptions.env).traceRequest
+          : getCliGatewayTrace()),
       ...((baseOptions.role ?? "operator") === "operator" &&
         !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {
