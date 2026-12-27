@@ -395,7 +395,11 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             data-settings-info
             aria-expanded={openResult() === result ? "true" : "false"}
             aria-controls={panelId()}
-            disabled={!props.snapshot.connected && openResult() !== result}
+            disabled={
+              !props.snapshot.connected &&
+              openResult() !== result &&
+              (native || typeof detailRequests.get(result.path) !== "string")
+            }
             onClick={() => {
               if (native && openResult() !== result) {
                 readRecord();

@@ -8,6 +8,25 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
+async function searchProvider(
+  gateway: Awaited<ReturnType<typeof installMockGateway>>,
+  input: import("playwright").Locator,
+  providerId: string,
+  agentId: string,
+  query: string,
+) {
+  const match = { version: 1, agentId, query };
+  const after = await gateway.deferNext("memory.search", match);
+  await input.fill(query);
+  await input.press("Enter");
+  await gateway.waitForRequest("memory.search", { after, match });
+  await gateway.rejectDeferred("memory.search", {
+    code: "INVALID_REQUEST",
+    message: `memory plugin "${providerId}" uses the provider runtime; retry memory.search with version: 2`,
+  });
+  await gateway.waitForRequest("memory.search", { after, match: { ...match, version: 2 } });
+}
+
 const suite = createControlUiE2eSuite({ name: "Packaged Memory search" });
 suite.define(() => {
   it("searches packaged memories, shares safe file reads, and retires pending route work", async () => {
@@ -182,20 +201,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
       const memories = page.locator(".memory-memories");
       const input = memories.getByRole("searchbox");
-      const searchProvider = async () => {
-        const match = { version: 1, agentId: "research", query: "Ada" };
-        const after = await gateway.deferNext("memory.search", match);
-        await input.press("Enter");
-        await gateway.waitForRequest("memory.search", { after, match });
-        await gateway.rejectDeferred("memory.search", {
-          code: "INVALID_REQUEST",
-          message:
-            'memory plugin "memory-lancedb" uses the provider runtime; retry memory.search with version: 2',
-        });
-        await gateway.waitForRequest("memory.search", { after, match: { ...match, version: 2 } });
-      };
-      await input.fill("Ada");
-      await searchProvider();
+      await searchProvider(gateway, input, reference.providerId, "research", "Ada");
       expect(await gateway.getRequests("doctor.memory.status")).toHaveLength(0);
       const row = memories.getByRole("button", { name: /Ada prefers tea/ });
       const detail = memories.locator(".memory-memories__detail");
@@ -208,7 +214,7 @@ suite.define(() => {
       await expect(detail.getByRole("status")).toBeVisible();
       await gateway.resolveDeferred("memory.get", { status: "not_found" });
       await expect(detail.getByRole("alert")).toContainText("Search again");
-      await searchProvider();
+      await searchProvider(gateway, input, reference.providerId, "research", "Ada");
       await expect(detail).toHaveCount(0);
       const failed = await gateway.deferNext("memory.get");
       await row.click();
@@ -218,13 +224,20 @@ suite.define(() => {
       await expect(detail).not.toContainText("private diagnostics");
       await detail.getByRole("button", { name: "Retry" }).click();
       await expect(detail).toHaveText("Ada prefers tea with lemon.");
-      await gateway.deferNext("memory.search", { version: 2 });
-      await searchProvider();
-      await gateway.rejectDeferred("memory.search", {
+      const denied = {
         code: "UNAVAILABLE",
         message:
           "On a shared Gateway, reading an agent's private memory requires an administrator.",
-      });
+      };
+      await row.click();
+      const read = await gateway.deferNext("memory.get");
+      await row.click();
+      await gateway.waitForRequest("memory.get", { after: read });
+      await gateway.rejectDeferred("memory.get", denied);
+      await expect(detail.getByRole("alert")).toContainText("Ask a Gateway administrator");
+      await gateway.deferNext("memory.search", { version: 2 });
+      await searchProvider(gateway, input, reference.providerId, "research", "Ada");
+      await gateway.rejectDeferred("memory.search", denied);
       await expect(memories.getByRole("alert")).toContainText("Ask a Gateway administrator");
       await expect(memories.getByRole("button", { name: "Retry" })).toHaveCount(0);
       expect(await gateway.getRequests("memory.search")).toHaveLength(6);
@@ -263,8 +276,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
       const memories = page.locator(".memory-memories");
       const input = memories.getByRole("searchbox");
-      await input.fill("Orchid");
-      await input.press("Enter");
+      await searchProvider(gateway, input, reference.providerId, "main", "Orchid");
       await memories.getByRole("button", { name: /Orchid field guide/ }).click();
       await gateway.deferNext("memory.get");
       await memories.getByRole("button", { name: "Show next part" }).click();
@@ -273,12 +285,12 @@ suite.define(() => {
         status: "ok",
         reference,
         text: "Water weekly.",
+        truncated: true,
       });
       await expect(memories.locator("pre")).toHaveText("Water weekly.");
-      const count = await gateway.deferNext("memory.search");
-      await input.fill("Tulip");
-      await input.press("Enter");
-      await gateway.waitForRequest("memory.search", { after: count });
+      await expect(memories).toContainText("Only part of this memory is available.");
+      await gateway.deferNext("memory.search", { version: 2 });
+      await searchProvider(gateway, input, reference.providerId, "main", "Tulip");
       await gateway.resolveDeferred("memory.search", {
         providerId: "knowledge",
         hits: [],

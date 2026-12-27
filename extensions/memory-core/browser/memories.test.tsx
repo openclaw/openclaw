@@ -204,11 +204,15 @@ it("shares pending and loaded files across matches while keeping each row's high
   expect(fileReads()).toHaveLength(1);
   pending.resolve(memoryFileResponse(`${matchedContent}\nfourth`));
   await waitMatch("first");
+  update({ connected: false });
+  expect(rows()[2]?.disabled).toBe(true);
   clickRow();
   expect(match()).toBe("matched two\nmatched three");
   clickRow();
   clickRow();
   expect(fileReads()).toHaveLength(1);
+  expect(match()).toBe("matched two\nmatched three");
+  update({ connected: true });
   const fileParams = { agentId: "main", path: result.path };
   expect(request).toHaveBeenCalledWith("agents.workspace.get", fileParams);
   clickRow(2);
