@@ -4,6 +4,7 @@ import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { readRegularFile, statRegularFile } from "../infra/fs-safe.js";
+import { collectDuplicateInstallRecordOwners } from "../plugins/installed-plugin-package-ownership.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { loadSkillRootRecords } from "../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../skills/loading/workspace-skill-loader.js";
@@ -145,11 +146,24 @@ async function getSkillCodeSafetySummary(params: {
   };
 }
 
+function pluginRemovalAdvice(id: string, recorded: boolean, conflicts: Set<string>): string {
+  if (!recorded) {
+    return "If untrusted, remove the plugin from your OpenClaw extensions state directory.";
+  }
+  if (conflicts.has(id)) {
+    return "Use `openclaw plugins list --verbose` to identify packages sharing this path. Resolve the conflicting install records before attempting removal.";
+  }
+  if (!/^[a-zA-Z0-9@_][a-zA-Z0-9@_./+-]*$/.test(id)) {
+    return "Find the exact package ID with `openclaw plugins list --verbose`. Pass it as a single quoted argument to `openclaw plugins uninstall` with --dry-run, then review the preview before removing it.";
+  }
+  return `If untrusted, run \`openclaw plugins uninstall ${id} --dry-run\` to review the package, then rerun without --dry-run to uninstall it or detach its link.`;
+}
+
 export async function collectPluginsCodeSafetyFindings(params: {
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { roots } = await listInstalledPluginDirs({
+  const { roots, pluginInstalls } = await listInstalledPluginDirs({
     stateDir: params.stateDir,
     onReadError: (err) => {
       findings.push({
@@ -163,11 +177,10 @@ export async function collectPluginsCodeSafetyFindings(params: {
     },
   });
 
-  for (const [pluginPath, { id: pluginName, recorded }] of roots) {
-    const owner = /^[a-zA-Z0-9@_][a-zA-Z0-9@_./-]*$/.test(pluginName) ? pluginName : "<install-id>";
-    const removal = recorded
-      ? `If untrusted, run \`openclaw plugins uninstall ${owner} --dry-run\` to review the package, then rerun without --dry-run to uninstall it or detach its link.`
-      : "If untrusted, remove the plugin from your OpenClaw extensions state directory.";
+  const conflicts = collectDuplicateInstallRecordOwners({ installRecords: pluginInstalls });
+  for (const [pluginPath, { id, recorded }] of roots) {
+    const pluginName = recorded && conflicts.has(id) ? pluginPath : id;
+    const removal = pluginRemovalAdvice(id, recorded, conflicts);
     let extensionEntries: string[] = [];
     try {
       extensionEntries = await readPluginManifestExtensions(pluginPath);

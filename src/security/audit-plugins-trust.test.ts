@@ -204,6 +204,37 @@ describe("security audit install metadata findings", () => {
     }
   });
 
+  it("scans a shared root once without selecting a conflicting uninstall owner", async () => {
+    const stateDir = await makeTmpDir("shared");
+    const root = await makeTmpDir("shared-package");
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      first: { source: "npm", installPath: root },
+      second: { source: "path", sourcePath: root },
+    });
+    const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+    const scans = findings.filter((item) => item.checkId === "plugins.code_safety");
+    expect(scans).toHaveLength(1);
+    expect(scans[0]?.remediation).toContain("conflicting install records");
+    expect(scans[0]?.remediation).not.toContain("plugins uninstall");
+  });
+
+  it.each(["demo+tools", "demo tools"])("provides safe removal guidance for %s", async (id) => {
+    const stateDir = await makeTmpDir("owner");
+    const root = await makeTmpDir("owner-package");
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    await writePluginIndexInstallRecords(stateDir, { [id]: { source: "path", sourcePath: root } });
+    const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+    const advice = requireInstallFinding(
+      findings,
+      "plugins.code_safety.manifest_parse_error",
+    ).remediation;
+    expect(advice).not.toContain("<install-id>");
+    expect(advice).toContain(
+      id === "demo+tools" ? "plugins uninstall demo+tools --dry-run" : "plugins list",
+    );
+  });
+
   it("keeps directory guidance for an unindexed extension", async () => {
     const stateDir = await makeTmpDir("unindexed");
     const root = path.join(stateDir, "extensions", "legacy");

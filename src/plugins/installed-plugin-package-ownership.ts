@@ -13,10 +13,10 @@ import type {
 } from "./installed-plugin-index-types.js";
 import { safeRealpathSync } from "./path-safety.js";
 
-function collectDuplicateInstallRecordOwners(
-  index: InstalledPluginIndex,
-  env: NodeJS.ProcessEnv,
-  realpathCache: Map<string, string>,
+export function collectDuplicateInstallRecordOwners(
+  index: Pick<InstalledPluginIndex, "installRecords">,
+  env: NodeJS.ProcessEnv = process.env,
+  realpathCache = new Map<string, string>(),
 ): Set<string> {
   const ownersByPath = new Map<string, string>();
   const duplicateOwners = new Set<string>();
