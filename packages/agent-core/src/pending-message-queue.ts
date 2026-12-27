@@ -9,7 +9,7 @@ export class PendingMessageQueue {
     (message: AgentMessage, timing?: "after-tool") => void
   >();
   private readonly afterTool = new WeakSet<AgentMessage>();
-  private readonly submitted = new Set<AgentMessage>();
+  private readonly submitted = new Map<AgentMessage, boolean>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
   public mode: QueueMode;
@@ -69,9 +69,9 @@ export class PendingMessageQueue {
     return messages.slice(0, this.mode === "all" ? end : Math.min(1, end));
   }
 
-  reserve(messages: readonly AgentMessage[]): () => void {
+  reserve(messages: readonly AgentMessage[], claimed = false): () => void {
     for (const message of messages) {
-      this.submitted.add(message);
+      this.submitted.set(message, claimed);
     }
     return () => {
       for (const message of messages) {
@@ -157,14 +157,14 @@ export class PendingMessageQueue {
     const pendingIndex = this.messages.findIndex(predicate);
     const pendingMessage = this.messages[pendingIndex];
     if (pendingMessage) {
-      if (this.submitted.has(pendingMessage)) {
+      if (this.submitted.get(pendingMessage)) {
         return undefined;
       }
       return this.messages.splice(pendingIndex, 1)[0];
     }
     const inFlightIndex = this.inFlight.findIndex(predicate);
     const message = this.inFlight[inFlightIndex];
-    if (!message || this.submitted.has(message)) {
+    if (!message || this.submitted.get(message)) {
       return undefined;
     }
     this.inFlight.splice(inFlightIndex, 1);

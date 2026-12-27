@@ -4,6 +4,7 @@ import net from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { observeWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 import {
   expectUnauthorizedUpgrade,
   closeServer,
@@ -27,16 +28,18 @@ async function createBrokerFixture(pairingCurrent?: () => boolean | Promise<bool
   };
   const server = http.createServer();
   const upgradedSocketsClosed: Promise<void>[] = [];
+  const handshake = vi.fn();
   server.on("upgrade", (req, socket, head) => {
     upgradedSocketsClosed.push(waitForClose(socket));
-    void broker.handleUpgrade(req, socket, head, registry as never);
+    const complete = observeWebSocketUpgrade(socket, handshake);
+    void broker.handleUpgrade(req, socket, head, registry as never).finally(complete);
   });
   const port = await listenLoopback(server);
   cleanups.push(async () => {
     await closeServer(server);
     await Promise.all(upgradedSocketsClosed);
   });
-  return { broker, session, baseUrl: `ws://127.0.0.1:${port}` };
+  return { broker, session, baseUrl: `ws://127.0.0.1:${port}`, handshake };
 }
 
 async function openSocket(url: string): Promise<WebSocket> {
@@ -77,7 +80,7 @@ describe("node desktop stream tickets", () => {
     async ({ kind, closeMode }) => {
       const logCapture = captureLogs();
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-      const { broker, session, baseUrl } = await createBrokerFixture();
+      const { broker, session, baseUrl, handshake } = await createBrokerFixture();
       const serverTimers = vi.getTimerCount();
       const binding = { nodeId: "node-1", ...session };
       const minted = kind === "desktop" ? broker.mint(binding) : broker.mintPortal(binding);
@@ -86,6 +89,7 @@ describe("node desktop stream tickets", () => {
         kind === "desktop" ? { auth: "vnc-password" } : { ok: true },
       );
       const { stream } = await minted.attached;
+      expect(handshake.mock.calls).toEqual([[101, false]]);
       expect(vi.getTimerCount()).toBe(serverTimers + 1);
       const pings: Buffer[] = [];
       const streamBytes: Buffer[] = [];

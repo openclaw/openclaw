@@ -28,6 +28,7 @@ import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
 import type { V2Node } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
+import { expireLivePeers } from "./live-activity.js";
 import {
   ownerScopeDigest,
   publicationListing,
@@ -277,6 +278,19 @@ it("removes descendants, their accessories and invites together, retaining indep
   expect(await list(local)).toMatchObject({ ownerDevices: [{ label: "D", removable: false }] });
   await expect(remove(local, d.peerKey)).rejects.toThrow(/Membership changed/);
   await expect(remove(local, d.peerKey, next)).rejects.toThrow(/last owner device/);
+});
+
+it("expires only the idle approver and its tools, keeping the devices it approved", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { b, c, d, read } = await fixture();
+  const activity = Object.fromEntries([b, c, d].map(({ peerKey }) => [peerKey, 5000]));
+  const windows = { ownerDeviceSeconds: 4000, memberPeerKeySeconds: 4000, nodeSeconds: 9000 };
+  const next = await expireLivePeers({ ...(await read()), activity }, windows, 5000);
+  expect(next?.subjects[0]?.devices).toEqual([c, b, d]);
+  expect(next?.nodes?.map((n) => n.nodeId)).toEqual(["child", "other", "standalone"]);
+  expect(next?.invites?.map((i) => i.inviteId)).toEqual(["B", "D"]);
 });
 
 it("records the approving owner peer on a new device and revokes it with that peer", async ({
