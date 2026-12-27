@@ -35,7 +35,7 @@ export function ShareAddress(props: { hostname: string }) {
   );
 }
 
-export function AddressStatus(props: { page: AccessModel; reachable: boolean }) {
+export function AddressStatus(props: { hostname?: string; reachable: boolean; role?: string }) {
   return (
     <div class="access-status">
       <div class="access-status__text">
@@ -43,17 +43,17 @@ export function AddressStatus(props: { page: AccessModel; reachable: boolean }) 
           {roleText(props.reachable ? "on" : "notReachable")}
         </span>
         <span class="access-status__address" dir="ltr">
-          {props.page.inventory().hostname}
+          {props.hostname}
         </span>
-        <Show when={!props.page.owner() && props.page.self()}>
-          {(self) => (
+        <Show when={props.role}>
+          {(role) => (
             <span class="access-status__address">
-              {roleText("yourRole", { role: roleTitle(self().role) })}
+              {roleText("yourRole", { role: roleTitle(role()) })}
             </span>
           )}
         </Show>
       </div>
-      <ShareAddress hostname={props.page.inventory().hostname} />
+      <Show when={props.hostname}>{(hostname) => <ShareAddress hostname={hostname()} />}</Show>
     </div>
   );
 }

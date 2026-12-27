@@ -30,6 +30,7 @@ async function setup(
   let pending = first;
   let stalled = stalledFromStart;
   let failing = false;
+  let broken = false;
   const arrived = Promise.withResolvers<void>();
   const link = { linked: true, clawId: "claw-1" };
   harness.request.mockImplementation(async (method: string) => {
@@ -54,6 +55,9 @@ async function setup(
     expect(method).toBe("openclawId.membership");
     if (stalled) {
       await arrived.promise;
+    }
+    if (broken) {
+      throw new Error("unavailable");
     }
     return {
       ...link,
@@ -94,6 +98,9 @@ async function setup(
     settle,
     connect: harness.connect,
     openMember: setMember,
+    breakInventory: (next: boolean) => {
+      broken = next;
+    },
     fail: (next: boolean) => {
       failing = next;
     },
@@ -385,4 +392,23 @@ it("moves keyboard focus to the page when the row moves into the list", async ()
     elsewhere.remove();
     view.container.remove();
   }
+});
+
+it("keeps a request usable while the list loads, fails and is tried again", async () => {
+  const view = await setup("owner", waiting("owner"), 0, 0, true);
+  const list = () => view.container.querySelector(".access-page__list")!;
+  expect(list().querySelector('[aria-label="Loading remote access"]')).not.toBeNull();
+  view.breakInventory(true);
+  view.arriveInventory();
+  await view.settle();
+  expect(list().querySelector('[aria-label="Loading remote access"]')).toBeNull();
+  expect(list().querySelector('[role="alert"]')).not.toBeNull();
+  button(view.container, "Review")!.click();
+  await view.settle();
+  expect(view.reviewDevice).toHaveBeenCalledExactlyOnceWith("request-owner");
+  view.breakInventory(false);
+  button(view.container, "Retry")!.click();
+  await view.settle(1_000);
+  expect(list().textContent).toContain("River Vale");
+  expect(view.container.querySelector('[role="alert"]')).toBeNull();
 });

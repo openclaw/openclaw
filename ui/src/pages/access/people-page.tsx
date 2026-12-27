@@ -13,8 +13,9 @@ import {
   type Membership,
 } from "../../lib/openclaw-id/membership.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { sessionTitleFrom } from "./access-format.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
-import { WaitingRows, waitingDeviceRow } from "./access-list.tsx";
+import { AddressStatus, WaitingRows, waitingDeviceRow } from "./access-list.tsx";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
@@ -71,16 +72,16 @@ async function pendingFingerprints(invites: Invite[]): Promise<ReadonlyMap<strin
   return new Map(entries.filter((entry) => entry !== undefined));
 }
 
-function sessionTitleFrom(host: AccessHost) {
-  return (sessionKey: string): string | undefined => {
-    const key = host.sessions.normalizeKey(sessionKey);
-    const row = host.sessions.rows.find((candidate) => candidate.key === key);
-    return row?.derivedTitle || row?.displayName || row?.label || undefined;
-  };
-}
-
 function memberRole(status: StatusResult): string {
   return status.connection?.kind === "member" ? status.connection.role : "";
+}
+
+function viewerOf(status: StatusResult): "owner" | "member" {
+  return status.connection?.kind === "member" ? "member" : "owner";
+}
+
+function isReachable(status: StatusResult): boolean {
+  return status.channel === "tunnel" || status.status.tunnel?.relayOnline !== false;
 }
 
 const MEMBER_REFRESH_MS = 10_000;
@@ -108,7 +109,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let page: HTMLElement | undefined;
   let pendingRow: HTMLElement | undefined;
   const [pendingFailed, setPendingFailed] = createSignal(false);
-  const [viewer, setViewer] = createSignal<"owner" | "member" | null>(null);
+  // Known before the inventory, which can take longer.
+  const [v2Status, setV2Status] = createSignal<StatusResult | null>(null);
+  const viewer = () => v2Status() && viewerOf(v2Status()!);
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
@@ -157,6 +160,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     home: () => page,
   });
 
+  const retry = () => {
+    setReadError(null);
+    page?.focus({ preventScroll: true });
+    void (checksDevices ? refreshMembership() : observer?.refresh());
+  };
+
   const read = async (isCurrent: () => boolean) => {
     try {
       const gateway = host().bindRequest();
@@ -174,7 +183,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       ) {
         if (!checksDevices) {
           checksDevices = true;
-          setViewer(summary.connection?.kind === "member" ? "member" : "owner");
+          setV2Status(summary);
           void checkPendingDevice();
         }
         const inventory = await readMembership(
@@ -242,7 +251,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       // Answers from the old connection must not reach the new one.
       pendingShown = pendingLookups;
       setPendingFailed(false);
-      setViewer(null);
+      setV2Status(null);
       checksDevices = false;
       setError(null);
       setNotice(null);
@@ -262,7 +271,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
 
   // The Gateway tells only owners when people or requests change.
   useVisiblePoll(MEMBER_REFRESH_MS, () => void refreshMembership(), {
-    enabled: () => latest(viewer) === "member",
+    enabled: () => {
+      const status = latest(v2Status);
+      return status !== null && viewerOf(status) === "member";
+    },
   });
 
   useVisiblePoll(PENDING_RETRY_MS, () => void checkPendingDevice(), {
@@ -423,11 +435,11 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
 
   return (
     <section
-      class={["ocid-access", { "ocid-access--split": Boolean(latest(state)?.inventory) }]}
+      class={["ocid-access", { "ocid-access--split": Boolean(latest(v2Status)) }]}
       tabindex={-1}
       ref={(element) => (page = element)}
     >
-      <Show when={!latest(state)?.inventory}>
+      <Show when={!latest(v2Status)}>
         <header class="ocid-access__header">
           <h1 class="plugin-page-title">Remote access</h1>
           <Show when={latest(state)}>
@@ -438,29 +450,59 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           </Show>
         </header>
       </Show>
-      <OperationError error={latest(readError)} page />
-      <Show when={waitingDevice()?.listed === false && waitingDevice()}>
-        {(waiting) => (
+      <Show
+        when={!latest(state)?.inventory && latest(v2Status)}
+        fallback={
           <>
-            <WaitingRows
-              rows={[
-                waitingDeviceRow(waiting().device, {
-                  own: viewer() === "member" || waiting().device.role === "owner",
-                  review,
-                  mounted: (row) => (pendingRow = row),
-                }),
-              ]}
-            />
-            <Show when={review.failed()}>
-              <p role="alert" class="ocid-access__hint">
-                {roleText("deviceRequestFailed")}
-              </p>
+            <OperationError error={latest(readError)} page onRetry={retry} />
+            <Show when={!latest(state) && !latest(readError)}>
+              <SettingsLoadingSkeleton label={roleText("loading")} rows={5} />
             </Show>
           </>
+        }
+      >
+        {(status) => (
+          <div class="access-page">
+            <header class="access-page__header">
+              <h1 class="plugin-page-title">{roleText("title")}</h1>
+              <AddressStatus
+                hostname={status().link.hostname}
+                reachable={isReachable(status())}
+                role={viewer() === "member" ? memberRole(status()) : undefined}
+              />
+            </header>
+            <div class="access-page__list">
+              <Show when={waitingDevice()}>
+                {(waiting) => (
+                  <WaitingRows
+                    rows={[
+                      waitingDeviceRow(waiting().device, {
+                        own: viewer() === "member" || waiting().device.role === "owner",
+                        review,
+                        mounted: (row) => (pendingRow = row),
+                      }),
+                    ]}
+                  />
+                )}
+              </Show>
+              <Show when={review.failed()}>
+                <p role="alert" class="ocid-access__hint">
+                  {roleText("deviceRequestFailed")}
+                </p>
+              </Show>
+              <Show
+                when={latest(readError)}
+                fallback={
+                  <div class="settings-group">
+                    <SettingsLoadingSkeleton label={roleText("loading")} rows={5} />
+                  </div>
+                }
+              >
+                <OperationError error={latest(readError)} page onRetry={retry} />
+              </Show>
+            </div>
+          </div>
         )}
-      </Show>
-      <Show when={!latest(state) && !latest(readError)}>
-        <SettingsLoadingSkeleton label={roleText("loading")} rows={5} />
       </Show>
       <Show when={latest(state)?.inventory ? null : latest(state)}>
         {(current) => (
@@ -648,10 +690,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               host={host()}
               motion={motion}
               local={latest(state)?.channel === "local_operator"}
-              reachable={
-                latest(state)?.channel === "tunnel" ||
-                latest(state)?.status.tunnel?.relayOnline !== false
-              }
+              reachable={isReachable(latest(state)!)}
               sandboxSetup={sandboxSetup}
               waitingDevice={waitingDevice()?.listed ? waitingDevice()?.device : undefined}
               deviceReview={review}

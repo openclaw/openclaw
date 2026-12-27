@@ -1,5 +1,6 @@
 import type { IconName } from "../../components/solid/icon.tsx";
 import { getLocale } from "../../lib/reactive/i18n.ts";
+import type { AccessHost } from "./access-host.ts";
 import { roleText } from "./access-text.ts";
 import { roleName } from "./people-format.ts";
 import { definedRoles } from "./people-roles.ts";
@@ -153,4 +154,26 @@ export function roleSummary(role: Role): string {
     default:
       return roleText("roleNone");
   }
+}
+
+export function sessionTitleFrom(host: AccessHost) {
+  return (sessionKey: string): string | undefined => {
+    const key = host.sessions.normalizeKey(sessionKey);
+    const row = host.sessions.rows.find((candidate) => candidate.key === key);
+    return row?.derivedTitle || row?.displayName || row?.label || undefined;
+  };
+}
+
+/** What stops if the device or its person is removed. */
+export function runningText(
+  devices: readonly MemberDevice[],
+  sessionTitle: (sessionKey: string) => string | undefined,
+): string | undefined {
+  const runs = devices.flatMap((device) => device.runs);
+  if (!runs.length) {
+    return undefined;
+  }
+  return runs.length === 1
+    ? sessionTitle(runs[0]!.sessionKey) || roleText("oneTask")
+    : roleText("someTasks", { count: String(runs.length) });
 }

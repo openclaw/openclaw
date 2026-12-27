@@ -252,7 +252,7 @@ The sandbox does not cover every execution path. Before you invite someone you d
 On v1, unlinking is permanent: every member and device is removed, the address stops working, and no account can use the claw's name again. Conversations and other local data stay. Unlink on the computer that runs the claw, or run `openclaw id unlink`. For v2 behavior and an unreachable Discovery service, see [the CLI reference](/cli/id#unlink).
 </Warning>
 
-**Remote access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members while OpenClaw ID is on. Members, including `viewer` and `guest`, see only their own devices and recovery kit. Use it to add devices, invite people, approve requests, and change or remove access. See [Remote access page](/web/remote-access).
+**Remote access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members while OpenClaw ID is on. On v2, all members see only their own devices and recovery kit; on v1, only their role. Use it to add devices, invite people, approve requests, and change or remove access. See [Remote access page](/web/remote-access).
 
 - **End someone's access:** remove them on **Remote access**. On v2, access ends at once; [stopping their commands](/gateway/background-process#durable-processes) can take longer. **Settings → Devices** and `openclaw devices list` only mark these browsers.
 - **Member names** come from the OpenClaw ID account, or from the part of the email before the `@`. On their first visit, members can set a name and photo, or do it later in **Settings → Profile**.

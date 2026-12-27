@@ -57,7 +57,7 @@ function Detail(props: { page: AccessModel; params: AccessParams }) {
       ? nodesOf(props.page.inventory()).nodes?.find((row) => row.peerKey === props.params.node)
       : undefined;
   return (
-    <Switch>
+    <Switch fallback={<Gone message={roleText("ownerOnly")} />}>
       <Match when={props.params.device}>
         <Show when={device()} fallback={<Gone message={roleText("deviceGone")} />}>
           {(row) => <DeviceDetail page={props.page} device={row()} member={member()} />}
@@ -338,13 +338,19 @@ export function MembershipPanel(props: {
       props.deviceReview.clear();
       props.host.navigate(params, options);
     },
-    notify: setNotice,
     run,
-    apply: (change, done) =>
+    apply: (change, { notice: message, leaveTo }) => {
+      const from = explicit();
       void run((gateway, inventory) => changeMembership(gateway, inventory, change), {
         approval: change.action === "approve",
-        done,
-      }),
+        done: () => {
+          if (leaveTo && explicit() === from) {
+            page.go(leaveTo, { replace: true });
+          }
+          setNotice(message);
+        },
+      });
+    },
     getKit,
     get deviceReview() {
       return props.deviceReview;
@@ -366,7 +372,11 @@ export function MembershipPanel(props: {
       <div class={["access-page", { "access-page--detail": Boolean(explicit()) }]}>
         <header class="access-page__header">
           <h1 class="plugin-page-title">{roleText("title")}</h1>
-          <AddressStatus page={page} reachable={props.reachable} />
+          <AddressStatus
+            hostname={props.inventory.hostname}
+            reachable={props.reachable}
+            role={owner() ? undefined : members()[0]?.role}
+          />
         </header>
         <div class="access-page__messages" ref={(element) => (messages = element)}>
           <OperationError error={error()} page />

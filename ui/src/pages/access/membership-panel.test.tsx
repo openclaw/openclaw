@@ -439,3 +439,93 @@ it("says what getting a new kit and turning one off do, only when there is a kit
   }
   expect(container.textContent).toContain("Getting a new kit stops the old one from working.");
 });
+
+const administrator = {
+  name: "admin",
+  defined: true,
+  sessions: "write" as const,
+  requiresSandbox: false,
+  admin: true,
+};
+const inviteAdministrator = async (view: ReturnType<typeof setup>) => {
+  document.body.append(view.container);
+  view.inventory.roles!.push(administrator);
+  await waitForSolid(() => expect(button(view.container, "Create invite link")).toBeDefined());
+  view.emit();
+  await waitForSolid(() =>
+    expect(view.container.querySelector('input[value="admin"]')).not.toBeNull(),
+  );
+  const email = view.container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  email.value = "friend@example.test";
+  email.dispatchEvent(new Event("input", { bubbles: true }));
+  view.container.querySelector<HTMLInputElement>('input[value="admin"]')!.click();
+  flush();
+  button(view.container, "Create invite link")!.focus();
+  button(view.container, "Create invite link")!.click();
+  flush();
+  await Promise.resolve();
+};
+
+it("starts the next invite from the safest role, with the keyboard in its first field", async () => {
+  const view = setup(false, { view: "invite" });
+  const { container, mutate } = view;
+  mutate.mockResolvedValue({ inviteId: "fresh", url: "https://example.test/join#synthetic" });
+  await inviteAdministrator(view);
+  button(container, "Create invite link")!.click();
+  await waitForSolid(() => expect(button(container, "Invite someone else")).toBeDefined());
+  button(container, "Invite someone else")!.click();
+  flush();
+  await Promise.resolve();
+  expect(container.querySelector<HTMLInputElement>('input[value="viewer"]')!.checked).toBe(true);
+  expect(document.activeElement).toBe(container.querySelector('input[type="email"]'));
+  container.remove();
+});
+
+it("keeps the keyboard focus while an administrator invite is confirmed or canceled", async () => {
+  const view = setup(false, { view: "invite" });
+  await inviteAdministrator(view);
+  expect(document.activeElement).toBe(button(view.container, "Cancel"));
+  button(view.container, "Cancel")!.click();
+  flush();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(button(view.container, "Create invite link"));
+  expect(view.mutate).not.toHaveBeenCalled();
+  view.container.remove();
+});
+
+it("stays where the person went while a removal was still being saved", async () => {
+  const { container, open, mutate, params } = setup(false, { member: "acct-a" });
+  const saved = Promise.withResolvers<unknown>();
+  mutate.mockReturnValue(saved.promise);
+  await waitForSolid(() => expect(button(container, "Remove acct-a")).toBeDefined());
+  button(container, "Remove acct-a")!.click();
+  flush();
+  button(container, "Remove")!.click();
+  await open("other-account");
+  saved.resolve({ ok: true });
+  await waitForSolid(() => expect(container.textContent).toContain("acct-a was removed"));
+  expect(params()).toEqual({ member: "other-account" });
+});
+
+it.each<AccessParams>([{ member: "other-account" }, { member: "nobody" }, { view: "invite" }])(
+  "tells a member that an owner's link isn't for them, whoever it names: %o",
+  async (params) => {
+    const { container } = setup(true, params);
+    await waitForSolid(() =>
+      expect(container.querySelector(".access-detail")?.textContent).toBe(
+        "Only the owner can open this.",
+      ),
+    );
+    expect(container.querySelector(".access-back")).not.toBeNull();
+  },
+);
+
+it("shows what is running before a person or their device is removed", async () => {
+  const { container, inventory, open } = setup(false, { member: "acct-a" });
+  const runs = [{ sessionKey: "agent:main:trip" }, { sessionKey: "agent:main:other" }];
+  Object.assign(inventory.members[0]!.devices[0]!, { runs: [runs[0]] });
+  Object.assign(inventory.members[0]!.devices[2]!, { runs: [runs[1]] });
+  await waitForSolid(() => expect(container.textContent).toContain("Running now2 tasks"));
+  await open("First browser");
+  await waitForSolid(() => expect(container.textContent).toContain("Running nowTrip ideas"));
+});

@@ -9,7 +9,7 @@ title: "Remote access page"
 
 The **Remote access** page shows who and what can reach your claw through [OpenClaw ID](/concepts/experimental-features#openclaw-id-remote-access). Open it from the sidebar's Users section, or at `/access`.
 
-This page describes v2 claws. A v1 claw has the same controls in one long page until you [upgrade it](/cli/id#upgrade-remote-access).
+This page describes v2 claws. A v1 claw keeps its older page until you [upgrade it](/cli/id#upgrade-remote-access). There, owners manage people on one long page, and members see only their role.
 
 ![Remote access on a computer, with the list on the left and one device's details on the right](/images/remote-access-desktop.png)
 

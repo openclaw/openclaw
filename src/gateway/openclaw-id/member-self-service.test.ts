@@ -20,6 +20,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -27,6 +28,8 @@ import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
+import { prepareClientRecovery } from "./client-recovery.js";
+import { createDeviceEnrollment } from "./device-enrollment.js";
 import { ownerScopeDigest, publicationListing } from "./live-authority-inventory.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { createMembershipApprovals } from "./membership-approval.js";
@@ -37,7 +40,7 @@ const it = stateTest("openclaw-id-member-self-service");
 const method = "openclawId.membership";
 type Role = keyof typeof MEMBER_ROLE_PRESETS;
 
-async function fixture(role: Role) {
+async function fixture(role: Role, asksOwner: string[] = []) {
   const config = {
     gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
   };
@@ -150,7 +153,19 @@ async function fixture(role: Role) {
     ...emptyRecord(clawId),
     hostname: initial.hostname,
     client_trust: trust,
+    member_recovery_uses: [
+      {
+        seq: 1,
+        accountId: "bob",
+        memberName: "Bob",
+        deviceLabel: "Bob phone",
+        peerKey: people.bob.phone.saved.peerKey,
+        peerFp: "bob-print",
+        usedAt: 1000,
+      },
+    ],
   });
+  await ensureCanonicalUserProfileForEmail("dana@example.test");
   const run = Symbol("run");
   const instance = Symbol("instance");
   const authority = createOpenClawIdAuthority(
@@ -168,7 +183,77 @@ async function fixture(role: Role) {
     () => true,
   );
   await authority.load();
+  const asking = new Map<object, string>();
+  const complete = vi.fn(async () => true);
+  const requests = await Promise.all(
+    Object.keys(people).map(async (name) => ({
+      accountId: name,
+      requestId: name,
+      method: "approval" as const,
+      peerKey: formatIrohEndpointKey(randomBytes(32)),
+      keys: (await createBrowserDevice(nativeMlDsa87)).signer.keys,
+      operationId: undefined as string | undefined,
+      askOwner: asksOwner.includes(name) ? (true as const) : undefined,
+    })),
+  );
+  const subjectOf = (name: string) =>
+    authority.current()!.client_trust!.subjects.find((s) => s.registration.accountId === name)!;
+  const enrollment = createDeviceEnrollment({
+    relay: {
+      listEnrollments: async () => requests,
+      postChallenge: async (_claw, _holder, id, request) => {
+        requests.find((item) => item.requestId === id)!.operationId = request.operationId;
+      },
+      readProof: async () => ({ proof: true }),
+      postResult: async () => {},
+    },
+    holder: () => "holder",
+    trust: () => authority.current()?.client_trust,
+    signer: () => ({
+      gatewayKey: "key",
+      gatewayKeyId: "id",
+      sign: async () => new Uint8Array(4627),
+    }),
+    account: (connection, id) => asking.set(connection, id),
+    recovery: {
+      async decide(connection, keys, selection) {
+        const target = subjectOf(asking.get(connection)!);
+        const { registration } = target;
+        const request = prepareClientRecovery(
+          {
+            binding,
+            authenticatedAccountId: registration.accountId,
+            registration,
+            liveGrant: {
+              role: "member",
+              accountId: registration.accountId,
+              grantId: registration.grantId,
+              scopeDigest: memberScope,
+            },
+            predecessorRevision: trust.revision,
+            predecessorDigest: trust.digest,
+          },
+          keys,
+          selection,
+        );
+        if (!request) {
+          return { refusal: null };
+        }
+        target.pending = request;
+        return { request };
+      },
+      complete,
+      async deny(request, check) {
+        check();
+        subjectOf(request.accountId).pending = null;
+        return true;
+      },
+    },
+    notify: () => {},
+  });
+  const describeMemberActivity = vi.fn(() => ({}));
   const live = {
+    enrollment,
     reset: { available: () => true },
     membership: authority.liveMembership,
     approvals: createMembershipApprovals(() => authority.current()?.client_trust),
@@ -177,20 +262,26 @@ async function fixture(role: Role) {
     ...createContext([], () => config),
     openclawIdService: {
       liveAuthority: async () => live,
-      describeMemberActivity: () => {
-        throw new Error("Members must not trigger an activity read");
-      },
+      linkStatus: async () => ({ roles: [] }),
+      describeMemberActivity,
     } as unknown as OpenClawIdService,
   };
-  const { peerKey } = people.alice.phone.saved;
-  const principal = authority.currentV2Peer(peerKey)!;
-  guardBrowserChannel(principal, () => true);
-  const scopes = [...MEMBER_ROLE_PRESETS[role].scopes];
-  const call = async (params: Record<string, unknown>) => {
-    expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(true);
+  const connect = (peerKey: typeof ownerDevice.saved.peerKey, scopes: string[]) => {
+    const principal = authority.currentV2Peer(peerKey)!;
+    guardBrowserChannel(principal, () => true);
+    return { peerKey, principal, scopes };
+  };
+  const alice = connect(people.alice.phone.saved.peerKey, [...MEMBER_ROLE_PRESETS[role].scopes]);
+  const theOwner = connect(ownerDevice.saved.peerKey, ["operator.admin"]);
+  const call = async (
+    params: Record<string, unknown>,
+    name: string = method,
+    { peerKey, principal, scopes } = alice,
+  ) => {
+    expect(authorizeOperatorScopesForMethod(name, scopes, params).allowed).toBe(true);
     const respond = vi.fn();
-    await openclawIdHandlers[method]!({
-      req: { id: "request", type: "req", method, params },
+    await openclawIdHandlers[name]!({
+      req: { id: "request", type: "req", method: name, params },
       params,
       client: {
         connect: gatewayConnect(scopes),
@@ -204,10 +295,8 @@ async function fixture(role: Role) {
     return { ok, payload };
   };
   /** Signs the change on Alice's phone, as the page does. */
-  const change = async (op: Record<string, unknown>) => {
-    const { revision, digest } = authority.current()!.client_trust!;
-    const params = { ...op, revision, digest };
-    const prepared = await call({ action: "prepare", method, params });
+  const sign = async (name: string, params: Record<string, unknown>) => {
+    const prepared = await call({ action: "prepare", method: name, params });
     if (!prepared.ok) {
       return prepared;
     }
@@ -219,14 +308,29 @@ async function fixture(role: Role) {
       purpose: "statement",
       payload: utf8("openclaw/membership-mutation/v2\0" + canonicalize(statement)),
     });
-    return call({
-      ...params,
-      authorization: { operationId: statement.operationId, device: proof },
-    });
+    return call(
+      { ...params, authorization: { operationId: statement.operationId, device: proof } },
+      name,
+    );
+  };
+  const change = (op: Record<string, unknown>) => {
+    const { revision, digest } = authority.current()!.client_trust!;
+    return sign(method, { ...op, revision, digest });
   };
   const subject = (name: string) =>
     authority.current()!.client_trust!.subjects.find((s) => s.registration.accountId === name);
-  return { call, change, people, subject, trust: () => authority.current()!.client_trust! };
+  return {
+    call,
+    change,
+    sign,
+    people,
+    subject,
+    theOwner,
+    enrollment,
+    complete,
+    describeMemberActivity,
+    trust: () => authority.current()!.client_trust!,
+  };
 }
 
 for (const role of Object.keys(MEMBER_ROLE_PRESETS) as Role[]) {
@@ -234,7 +338,8 @@ for (const role of Object.keys(MEMBER_ROLE_PRESETS) as Role[]) {
     state,
   }) => {
     state.applyEnv();
-    const { call, change, people, subject, trust } = await fixture(role);
+    const { call, change, people, subject, theOwner, describeMemberActivity, trust } =
+      await fixture(role);
     const { ok, payload } = await call({ action: "list" });
     expect(ok).toBe(true);
     expect(payload).toMatchObject({
@@ -251,7 +356,18 @@ for (const role of Object.keys(MEMBER_ROLE_PRESETS) as Role[]) {
     expect(payload.members).toHaveLength(1);
     expect(payload).not.toHaveProperty("ownerDevices");
     expect(payload.roles).toBeUndefined();
-    for (const hidden of ["bob", "Bob", "carol", "Owner laptop", people.bob.phone.saved.peerKey]) {
+    expect(describeMemberActivity).not.toHaveBeenCalled();
+    const everything = JSON.stringify((await call({ action: "list" }, method, theOwner)).payload);
+    for (const hidden of [
+      "bob",
+      "Bob",
+      "bob-print",
+      "carol",
+      "dana",
+      "Owner laptop",
+      people.bob.phone.saved.peerKey,
+    ]) {
+      expect(everything).toContain(hidden);
       expect(JSON.stringify(payload)).not.toContain(hidden);
     }
 
@@ -295,3 +411,38 @@ it("lets every default role reach device approval, and a role without access rea
     expect(authorizeOperatorScopesForMethod(name, [], {}).allowed, name).toBe(false);
   }
 });
+
+for (const role of ["viewer", "guest"] as const) {
+  it(`lets a ${role} see and decide only their own new device`, async ({ state }) => {
+    state.applyEnv();
+    const pending = "openclawId.enrollment.pending";
+    const approve = "openclawId.enrollment.approve";
+    const f = await fixture(role);
+    await f.enrollment.serve(new AbortController().signal);
+    const own = (await f.call({}, pending)).payload.pending;
+    const bobs = f.enrollment.pending("bob")!;
+    expect(own.accountId).toBe("alice");
+    for (const deny of [undefined, true]) {
+      const answer = { operationId: bobs.operationId, code: bobs.code, ...(deny ? { deny } : {}) };
+      expect((await f.sign(approve, answer)).ok).toBe(false);
+    }
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(f.enrollment.pending("bob")).toEqual(bobs);
+    const mine = { operationId: own.operationId, code: own.code };
+    expect(await f.sign(approve, mine)).toEqual({ ok: true, payload: { ok: true } });
+    expect(f.complete).toHaveBeenCalledOnce();
+  });
+
+  it(`keeps requests to the owner from a ${role}, even their own`, async ({ state }) => {
+    state.applyEnv();
+    const pending = "openclawId.enrollment.pending";
+    const f = await fixture(role, ["alice"]);
+    await f.enrollment.serve(new AbortController().signal);
+    expect((await f.call({}, pending)).payload).toEqual({ pending: null });
+    const asked = (await f.call({}, pending, f.theOwner)).payload.pending;
+    expect(asked.accountId).toBe("alice");
+    const answer = { operationId: asked.operationId, code: asked.code };
+    expect((await f.sign("openclawId.enrollment.approve", answer)).ok).toBe(false);
+    expect(f.complete).not.toHaveBeenCalled();
+  });
+}

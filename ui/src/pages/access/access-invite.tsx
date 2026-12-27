@@ -20,6 +20,18 @@ export function InviteScreen(props: { page: AccessModel }) {
   const [picked, setPicked] = createSignal<string>();
   const [confirming, setConfirming] = createSignal(false);
   const [created, setCreated] = createSignal<CreatedInvite>();
+  let emailInput: HTMLInputElement | undefined;
+  let submit: HTMLButtonElement | undefined;
+  const cancelAdministrator = () => {
+    setConfirming(false);
+    queueMicrotask(() => submit && focusProgrammatically(submit));
+  };
+  const inviteAnother = () => {
+    setPicked(undefined);
+    setConfirming(false);
+    setCreated(undefined);
+    queueMicrotask(() => emailInput && focusProgrammatically(emailInput));
+  };
   const [copyState, setCopyState] = createSignal<"copied" | "copyFailed">();
   const roles = () => rolesByAccess(props.page.roles());
   const grantable = () => {
@@ -82,6 +94,7 @@ export function InviteScreen(props: { page: AccessModel }) {
             <label class="access-field">
               <span>{roleText("email")}</span>
               <input
+                ref={(element) => (emailInput = element)}
                 class="settings-input"
                 type="email"
                 inputmode="email"
@@ -163,6 +176,7 @@ export function InviteScreen(props: { page: AccessModel }) {
               fallback={
                 <div class="access-action">
                   <button
+                    ref={(element) => (submit = element)}
                     type="submit"
                     class="btn primary access-action__button"
                     disabled={!ready()}
@@ -179,7 +193,12 @@ export function InviteScreen(props: { page: AccessModel }) {
                   {administratorWarning(role()?.name)}
                 </p>
                 <div class="access-action__buttons access-action__buttons--fill">
-                  <button type="button" class="btn" onClick={() => setConfirming(false)}>
+                  <button
+                    ref={(element) => queueMicrotask(() => focusProgrammatically(element))}
+                    type="button"
+                    class="btn"
+                    onClick={cancelAdministrator}
+                  >
                     {roleText("cancel")}
                   </button>
                   <button
@@ -217,7 +236,7 @@ export function InviteScreen(props: { page: AccessModel }) {
               <p class="access-note">{roleText("linkOnce")}</p>
             </div>
             <div class="access-action__buttons">
-              <button type="button" class="btn" onClick={() => setCreated(undefined)}>
+              <button type="button" class="btn" onClick={inviteAnother}>
                 {roleText("inviteAnother")}
               </button>
               <button

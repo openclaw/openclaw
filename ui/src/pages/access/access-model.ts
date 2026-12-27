@@ -35,12 +35,12 @@ export type AccessModel = {
   busy: () => boolean;
   version: () => string;
   go: (params: AccessParams, options?: { replace?: boolean }) => void;
-  notify: (message: string) => void;
   run: <T>(
     action: (gateway: AccessRequest, inventory: Membership) => Promise<T>,
     options?: { approval?: boolean; done?: (result: T) => void },
   ) => Promise<T | undefined>;
-  apply: (change: MembershipMutation, done?: () => void) => void;
+  /** Leaves for `leaveTo` only if the person is still where they made the change. */
+  apply: (change: MembershipMutation, options: { notice: string; leaveTo?: AccessParams }) => void;
   getKit: () => void;
   addComputer: () => void;
   reviewComputer: (inviteId: string) => void;

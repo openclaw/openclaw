@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show, useContext } from "solid-js";
 import { QrCode } from "../../components/solid/qr-code.tsx";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { getLocale } from "../../lib/reactive/i18n.ts";
 import { AccessFocusContext } from "./access-focus.ts";
 import {
@@ -10,6 +11,8 @@ import {
   lastUsedValue,
   roleSummary,
   roleTitle,
+  runningText,
+  sessionTitleFrom,
 } from "./access-format.ts";
 import { DeviceRows, ShareAddress } from "./access-list.tsx";
 import { memberTarget, type AccessModel } from "./access-model.ts";
@@ -94,6 +97,7 @@ export function DeviceDetail(props: { page: AccessModel; device: MemberDevice; m
               : undefined,
           ),
           row("approvedFrom", approvedFrom(props.device, devices(), ownerDevice())),
+          row("runningNow", runningText([props.device], sessionTitleFrom(props.page.host))),
           ownerDevice()
             ? ([
                 roleText("runsTools"),
@@ -145,10 +149,10 @@ export function DeviceDetail(props: { page: AccessModel; device: MemberDevice; m
           onConfirm={() => {
             const name = props.device.label;
             const parent = props.member && props.page.owner() ? props.member.accountId : undefined;
-            props.page.apply({ action: "removeDevice", peerKey: props.device.peerKey }, () => {
-              props.page.go(parent ? { member: parent } : {}, { replace: true });
-              props.page.notify(roleText("removed", { name }));
-            });
+            props.page.apply(
+              { action: "removeDevice", peerKey: props.device.peerKey },
+              { notice: roleText("removed", { name }), leaveTo: parent ? { member: parent } : {} },
+            );
           }}
         />
       </Show>
@@ -164,8 +168,18 @@ function ChangeRole(props: { page: AccessModel; member: Member }) {
     );
   const shown = () =>
     props.page.roles().find((role) => role.name === (selected() ?? props.member.role));
+  let group: HTMLElement | undefined;
+  const cancel = () => {
+    setSelected(undefined);
+    queueMicrotask(() => {
+      const picker = group?.querySelector("button");
+      if (picker) {
+        focusProgrammatically(picker);
+      }
+    });
+  };
   return (
-    <div class="settings-group access-role">
+    <div class="settings-group access-role" ref={(element) => (group = element)}>
       <div class="access-role__row">
         <span class="access-role__label">{roleText("role")}</span>
         <RolePicker
@@ -183,7 +197,7 @@ function ChangeRole(props: { page: AccessModel; member: Member }) {
               {role().admin ? administratorWarning(role().name) : roleText("changeRoleNote")}
             </p>
             <div class="access-action__buttons">
-              <button type="button" class="btn" onClick={() => setSelected(undefined)}>
+              <button type="button" class="btn" onClick={cancel}>
                 {roleText("cancel")}
               </button>
               <button
@@ -195,8 +209,7 @@ function ChangeRole(props: { page: AccessModel; member: Member }) {
                   const { name: value } = role();
                   props.page.apply(
                     { action: "setRole", role: value, accountId: props.member.accountId },
-                    () =>
-                      props.page.notify(roleText("roleChanged", { name, role: roleTitle(value) })),
+                    { notice: roleText("roleChanged", { name, role: roleTitle(value) }) },
                   );
                 }}
               >
@@ -265,6 +278,7 @@ export function PersonDetail(props: { page: AccessModel; member: Member }) {
     props.member.approvedAt
       ? formatDate(props.member.approvedAt * 1000, props.page.now())
       : undefined;
+  const running = () => runningText(props.member.devices ?? [], sessionTitleFrom(props.page.host));
   return (
     <>
       <DetailHeader
@@ -288,7 +302,14 @@ export function PersonDetail(props: { page: AccessModel; member: Member }) {
       <Section title={roleText("memberDevicesLabel", { name: name() })}>
         <DeviceRows page={props.page} member={props.member.accountId} />
       </Section>
-      <Show when={joined()}>{(date) => <Facts rows={[[roleText("joined"), date()]]} />}</Show>
+      <Show when={joined() || running()}>
+        <Facts
+          rows={[
+            joined() ? [roleText("joined"), joined()] : undefined,
+            running() ? [roleText("runningNow"), running()] : undefined,
+          ]}
+        />
+      </Show>
       <Section title={roleText("recoveryKit")}>
         <Show
           when={props.member.recoveryKit}
@@ -304,7 +325,7 @@ export function PersonDetail(props: { page: AccessModel; member: Member }) {
             onConfirm={() =>
               props.page.apply(
                 { action: "clearMemberKit", accountId: props.member.accountId },
-                () => props.page.notify(roleText("kitOff")),
+                { notice: roleText("kitOff") },
               )
             }
           />
@@ -325,10 +346,10 @@ export function PersonDetail(props: { page: AccessModel; member: Member }) {
         effect={roleText("removePersonEffect")}
         onConfirm={() => {
           const removedName = name();
-          props.page.apply({ action: "removeMember", accountId: props.member.accountId }, () => {
-            props.page.go({}, { replace: true });
-            props.page.notify(roleText("removed", { name: removedName }));
-          });
+          props.page.apply(
+            { action: "removeMember", accountId: props.member.accountId },
+            { notice: roleText("removed", { name: removedName }), leaveTo: {} },
+          );
         }}
       />
     </>
@@ -380,10 +401,10 @@ export function InviteDetail(props: {
         cancelLabel={roleText("keepInvite")}
         effect={roleText("cancelInviteEffect")}
         onConfirm={() =>
-          props.page.apply({ action: "revokeInvite", inviteId: props.invite.inviteId }, () => {
-            props.page.go({}, { replace: true });
-            props.page.notify(roleText("inviteCanceled"));
-          })
+          props.page.apply(
+            { action: "revokeInvite", inviteId: props.invite.inviteId },
+            { notice: roleText("inviteCanceled"), leaveTo: {} },
+          )
         }
       />
     </>
@@ -414,9 +435,9 @@ export function JoinDetail(props: {
     }
     props.page.apply(
       approve ? { action: "approve", inviteId, code: code! } : { action: "deny", inviteId },
-      () => {
-        props.page.go({}, { replace: true });
-        props.page.notify(approve ? roleText("approved", { name: label }) : roleText("denied"));
+      {
+        notice: approve ? roleText("approved", { name: label }) : roleText("denied"),
+        leaveTo: {},
       },
     );
   };
@@ -533,10 +554,13 @@ export function ComputerDetail(props: {
         onConfirm={() => {
           const { label } = props.node;
           const parent = device()?.peerKey;
-          props.page.apply({ action: "removeNode", peerKey: props.node.peerKey }, () => {
-            props.page.go(parent ? { device: parent } : {}, { replace: true });
-            props.page.notify(roleText("removed", { name: label }));
-          });
+          props.page.apply(
+            { action: "removeNode", peerKey: props.node.peerKey },
+            {
+              notice: roleText("removed", { name: label }),
+              leaveTo: parent ? { device: parent } : {},
+            },
+          );
         }}
       />
     </>
@@ -629,8 +653,9 @@ export function MemberKitActions(props: { page: AccessModel }) {
           confirmLabel={roleText("kitClearConfirm")}
           effect={roleText("kitOffOwnEffect")}
           onConfirm={() =>
-            props.page.apply({ action: "setRecoveryKey", recoveryKey: null }, () =>
-              props.page.notify(roleText("kitOff")),
+            props.page.apply(
+              { action: "setRecoveryKey", recoveryKey: null },
+              { notice: roleText("kitOff") },
             )
           }
         />
