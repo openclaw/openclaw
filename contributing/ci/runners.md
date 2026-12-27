@@ -400,11 +400,10 @@ hosted routes. Ordinary manual CI dispatches remain hosted in hybrid mode;
 Full Release Validation's existing frozen-target lint exception remains separate.
 Npm preflight validates the caller, phase, and release ref on `ubuntu-24.04`
 before any compute job can run. With `OPENCLAW_CI_RUNNER_BACKEND=boat`,
-dependency checks use `boat-large` (8 vCPU, 16 GiB). Source checks, package
-preparation, Plugin SDK checks and package contents checks use `boat-xlarge`
-(16 vCPU, 32 GiB). To use GitHub-hosted runners for all of these jobs,
-set `use_github_hosted_runners` or, in Full Release Validation,
-`npm_preflight_use_github_hosted_runners`. The final npm
+the dependency check uses `boat-large` (8 vCPU, 16 GiB). Other build and test
+jobs use `boat-xlarge` (16 vCPU, 32 GiB). Both routes honor runner groups while
+retaining the explicit `use_github_hosted_runners` option exposed by Full Release
+Validation as `npm_preflight_use_github_hosted_runners`. The final npm
 qualification job uses `ubuntu-24.04`, honoring `OPENCLAW_RELEASE_RUNNER_GROUP`.
 It validates and seals the existing artifacts without rerunning builds or tests.
 
