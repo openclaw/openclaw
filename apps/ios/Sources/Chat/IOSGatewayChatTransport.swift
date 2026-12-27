@@ -242,7 +242,17 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             supportsSessionSettingsCAS: supportsSettingsCAS,
             supportsInputCustody: supportsInputCustody,
             inlineLimit: limits.maxBytes,
-            prepareVideo: prepareVideo))
+            prepareVideo: prepareVideo,
+            withdrawPendingInput: { sessionKey, agentID, runID in
+                let request = OpenClawChatGatewayRequests.abortRun(
+                    sessionKey: sessionKey, agentID: agentID, runID: runID, discardPendingInput: true)
+                let data = try await self.gateway.request(
+                    method: request.method,
+                    params: request.params,
+                    timeoutMs: request.timeoutMs,
+                    ifCurrentRoute: route)
+                return try OpenClawChatGatewayRequests.pendingInputWasWithdrawn(data)
+            }))
     }
 
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease? {
