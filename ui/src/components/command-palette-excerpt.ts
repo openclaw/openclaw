@@ -17,7 +17,8 @@ const EXCERPT_CONTEXT_CHARS = 24;
 const GAP_MARKER = " … ";
 const SEARCH_QUERY_MAX_CHARS = 4096;
 
-type TextRange = { start: number; end: number };
+export type TextRange = { start: number; end: number };
+export type ExcerptSegment = { text: string; cutWord?: string };
 type ExcerptMatch = TextRange & { parts: TextRange[] };
 
 function matchedEnd(
@@ -25,8 +26,9 @@ function matchedEnd(
   word: TextRange,
   typedLength: number,
   normalize: (prefix: string) => string,
+  cut = text.length,
 ) {
-  if (word.end - word.start <= EXCERPT_CONTEXT_CHARS) {
+  if (word.end <= cut && word.end - word.start <= EXCERPT_CONTEXT_CHARS) {
     return word.end;
   }
   let end = word.start;
@@ -41,7 +43,12 @@ function matchedEnd(
   return end;
 }
 
-function clauseMatches(text: string, query: string, recovered: boolean): TextRange[][][] {
+function textMatches(
+  text: string,
+  query: string,
+  recovered: boolean,
+  cut: number,
+): TextRange[][][] {
   if (!query.trim() || query.length > SEARCH_QUERY_MAX_CHARS) {
     return [];
   }
@@ -71,7 +78,7 @@ function clauseMatches(text: string, query: string, recovered: boolean): TextRan
         end:
           index + offset < last
             ? word.end
-            : matchedEnd(text, word, normalize(phrase.text).length, normalize),
+            : matchedEnd(text, word, normalize(phrase.text).length, normalize, cut),
       }));
     });
     const inside = isTranscriptSearchSubstringTerm(phrase.text)
@@ -83,23 +90,46 @@ function clauseMatches(text: string, query: string, recovered: boolean): TextRan
   });
 }
 
+function clauseMatches(segments: readonly ExcerptSegment[], query: string, recovered: boolean) {
+  const clauses: TextRange[][][] = [];
+  let offset = 0;
+  for (const { text, cutWord } of segments) {
+    const cut = cutWord ? text.lastIndexOf("…") : text.length;
+    const uncut = text.slice(0, cut) + (cutWord ?? "") + text.slice(cut);
+    for (const [clause, found] of textMatches(uncut, query, recovered, cut).entries()) {
+      const visible = found.filter((parts) => parts.every(({ end }) => end <= cut));
+      (clauses[clause] ??= []).push(
+        ...visible.map((parts) =>
+          parts.map(({ start, end }) => ({ start: start + offset, end: end + offset })),
+        ),
+      );
+    }
+    offset += text.length;
+  }
+  return clauses;
+}
+
 function toMatch(ranges: TextRange[]): ExcerptMatch {
   const parts = ranges.toSorted((left, right) => left.start - right.start);
   return { start: parts[0]!.start, end: Math.max(...parts.map((part) => part.end)), parts };
 }
 
-export function missingClauses(text: string, query: string, recovered = false): number[] {
-  return clauseMatches(text, query, recovered).flatMap((found, clause) =>
+export function missingClauses(
+  segments: readonly ExcerptSegment[],
+  query: string,
+  recovered = false,
+): number[] {
+  return clauseMatches(segments, query, recovered).flatMap((found, clause) =>
     found.length ? [] : [clause],
   );
 }
 
 export function findExcerptMatches(
-  text: string,
+  segments: readonly ExcerptSegment[],
   query: string,
   recovered = false,
 ): { missing: number; matches: ExcerptMatch[] } {
-  const clauses = clauseMatches(text, query, recovered);
+  const clauses = clauseMatches(segments, query, recovered);
   const missing = clauses.filter((found) => !found.length).length;
   const hits = clauses
     .flatMap((found, clause) => found.map((parts) => ({ clause, parts })))
@@ -127,12 +157,13 @@ function joinSpans(text: string, spans: TextRange[], maxGap: number) {
 }
 
 export function cropExcerpt(
-  text: string,
+  segments: readonly ExcerptSegment[],
   query: string,
   recovered = false,
   contextChars = EXCERPT_CONTEXT_CHARS,
 ) {
-  const { missing, matches } = findExcerptMatches(text, query, recovered);
+  const text = segments.map((segment) => segment.text).join("");
+  const { missing, matches } = findExcerptMatches(segments, query, recovered);
   if (!matches.length) {
     return null;
   }
@@ -173,9 +204,11 @@ export function cropExcerpt(
   const marker = contextChars
     ? (text[start - 1] === " " ? "… " : "…").slice(0, Math.max(0, room))
     : "";
-  const excerpt = (start > 0 ? marker : "") + before + matched;
+  const opening = (start > 0 ? marker : "") + before;
+  const excerpt = opening + matched;
   return {
     missing,
     text: excerpt.length === limit ? excerpt : clampText(excerpt + text.slice(end), limit),
+    matches: [{ start: opening.length, end: excerpt.length }],
   };
 }

@@ -36,7 +36,7 @@ it.each([
     "backup 前置き青森県",
   ],
 ])("starts the excerpt near %s", (_name, text, query, expected) => {
-  const excerpt = cropExcerpt(text, query);
+  const excerpt = cropExcerpt([{ text }], query);
   expect(excerpt?.missing).toBe(0);
   expect(excerpt?.text).toMatch(/^… /u);
   expect(excerpt?.text.indexOf(expected)).toBeGreaterThan(0);
@@ -81,8 +81,8 @@ it.each([
     `${"한국어판".normalize("NFD")} …`,
   ],
 ])("finds %s only for recovered hits", (_name, text, query, expected) => {
-  expect(cropExcerpt(text, query, true)?.text).toContain(expected);
-  expect(cropExcerpt(text, query)?.missing).toBe(1);
+  expect(cropExcerpt([{ text }], query, true)?.text).toContain(expected);
+  expect(cropExcerpt([{ text }], query)?.missing).toBe(1);
 });
 
 it.each([
@@ -124,7 +124,7 @@ it.each([
     "青森 … 北海道の旅",
   ],
 ])("shortens %s between matched words", (_name, text, query, expected) => {
-  const excerpt = cropExcerpt(text, query);
+  const excerpt = cropExcerpt([{ text }], query);
   expect(excerpt?.missing).toBe(0);
   expect(excerpt?.text).toContain(expected);
   expect(excerpt!.text.length).toBeLessThanOrEqual(40);
@@ -134,26 +134,60 @@ it.each([
   ["words", `restic protects our photos. ${filler}restic photos`, "restic photos", 2],
   ["Japanese text", `前置き青森県完了 ${filler}青森`, "青森", 2],
 ])("reports the opening match and the later one for %s", (_name, text, query, count) => {
-  const { missing, matches } = findExcerptMatches(text, query);
+  const { missing, matches } = findExcerptMatches([{ text }], query);
   expect(missing).toBe(0);
   expect(matches.length).toBeGreaterThanOrEqual(count);
   expect(matches[0]!.end).toBeLessThan(30);
   expect(matches.at(-1)!.end).toBe(text.length);
 });
 
+it.each([
+  ["at the end of the text", "photos near restic…"],
+  ["inside an address", "photos (https://example.com/restic…)"],
+])("checks the whole word when it is cut off %s", (_name, text) => {
+  const segments = [{ text, cutWord: "tools" }];
+  expect(findExcerptMatches(segments, "restic photos").missing).toBe(1);
+  const { missing, matches } = findExcerptMatches(segments, "photos restic");
+  expect(missing).toBe(0);
+  expect(matches[0]?.parts.map(({ start, end }) => text.slice(start, end))).toEqual([
+    "photos",
+    "restic",
+  ]);
+});
+
+it("never joins words from the message and an added address", () => {
+  const segments = [
+    { text: `docker compose ${filler}backup-docker is ready for the nightly backup` },
+    { text: " … docker (https://example.com/red)" },
+  ];
+  const query = "docker-compose backup-docker red";
+  const excerpt = cropExcerpt(segments, query)!;
+  expect(excerpt.missing).toBe(0);
+  expect(excerpt.text).toBe("docker compose … backup-docker … red)");
+  expect(findExcerptMatches([segments[0]!], query).missing).toBe(1);
+});
+
+it("reports where the match is in the shorter text", () => {
+  const { text, matches } = cropExcerpt(
+    [{ text: `${filler}restic ${"checklist ".repeat(18)}photos restic index` }],
+    "photos restic",
+  )!;
+  expect(matches.map(({ start, end }) => text.slice(start, end))).toEqual(["photos restic"]);
+});
+
 it("keeps an address short before the match", () => {
   const text = `${filler}(https://example.com/restic.png)`;
-  expect(cropExcerpt(text, "restic")?.text).toBe("…example.com/restic.png)");
+  expect(cropExcerpt([{ text }], "restic")?.text).toBe("…example.com/restic.png)");
 });
 
 it("drops the text before the match when no context is asked for", () => {
   const text = `${filler}restic backup checklist photos`;
-  expect(cropExcerpt(text, "restic photos", false, 0)?.text).toBe("restic … photos");
+  expect(cropExcerpt([{ text }], "restic photos", false, 0)?.text).toBe("restic … photos");
 });
 
 it("shows every found word when another one is missing", () => {
   const text = `Notes about restic first. ${filler}Then photos are pruned.`;
-  expect(cropExcerpt(text, "restic photos grafana")?.text).toBe(
+  expect(cropExcerpt([{ text }], "restic photos grafana")?.text).toBe(
     "Notes about restic … photos are pruned.",
   );
 });
@@ -161,24 +195,24 @@ it("shows every found word when another one is missing", () => {
 it("shortens small gaps when the matched words fill the excerpt", () => {
   const [first, second] = ["a".repeat(64), "b".repeat(64)];
   const text = `backup restic snapshot ${first} replaced ${second}`;
-  expect(cropExcerpt(text, `backup restic snapshot ${first} ${second}`)?.text).toBe(
+  expect(cropExcerpt([{ text }], `backup restic snapshot ${first} ${second}`)?.text).toBe(
     `backup restic snapshot ${first} … ${second}`,
   );
 });
 
 it("keeps a term of many short words together", () => {
   const path = Array.from({ length: 30 }, (_, index) => `w${index}`).join("/");
-  expect(cropExcerpt(`${filler}${path} is new`, path)?.text).toContain(path);
+  expect(cropExcerpt([{ text: `${filler}${path} is new` }], path)?.text).toContain(path);
 });
 
 it("counts a repeated search word once", () => {
-  const { matches } = findExcerptMatches("a ".repeat(48), "a ".repeat(257));
+  const { matches } = findExcerptMatches([{ text: "a ".repeat(48) }], "a ".repeat(257));
   expect(matches).toHaveLength(48);
-  expect(findExcerptMatches("Statuses reported", "status status").matches).toEqual([]);
+  expect(findExcerptMatches([{ text: "Statuses reported" }], "status status").matches).toEqual([]);
 });
 
 it("measures only the typed part of a very long word", () => {
-  const { matches } = findExcerptMatches(`see request${"a".repeat(80)}`, "req");
+  const { matches } = findExcerptMatches([{ text: `see request${"a".repeat(80)}` }], "req");
   expect(matches).toMatchObject([{ start: 4, end: 7 }]);
 });
 
@@ -189,21 +223,24 @@ it.each([
   [160, "before more text", " and more", "a".repeat(160)],
 ])("keeps a %i-character match whole %s", (length, _name, after, expected) => {
   const id = "a".repeat(length);
-  expect(cropExcerpt(`an earlier note ${id}${after}`, id)?.text).toBe(expected);
+  expect(cropExcerpt([{ text: `an earlier note ${id}${after}` }], id)?.text).toBe(expected);
 });
 
 it("keeps matched words whole when they need more than 160 characters", () => {
   const words = `${"i".repeat(80)} ${"l".repeat(80)}`;
-  expect(cropExcerpt(`${"notes ".repeat(30)}${words} after`, words)?.text).toBe(words);
+  expect(cropExcerpt([{ text: `${"notes ".repeat(30)}${words} after` }], words)?.text).toBe(words);
 });
 
 it("never splits an emoji at either end", () => {
-  const text = cropExcerpt(`${"😀".repeat(100)}!restic!${"🚀".repeat(100)}`, "restic")!.text;
+  const text = cropExcerpt(
+    [{ text: `${"😀".repeat(100)}!restic!${"🚀".repeat(100)}` }],
+    "restic",
+  )!.text;
   expect(text).toContain("restic");
   expect(text.isWellFormed()).toBe(true);
   expect(text.length).toBeLessThanOrEqual(160);
 });
 
 it.each(["", "   ", "---", "absent", "a".repeat(5000)])("has no excerpt for %j", (query) => {
-  expect(cropExcerpt("restic nightly backup", query)).toBeNull();
+  expect(cropExcerpt([{ text: "restic nightly backup" }], query)).toBeNull();
 });

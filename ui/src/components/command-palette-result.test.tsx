@@ -221,6 +221,68 @@ it.each([
   expect(container.querySelector(".cmd-palette__item-desc")!.textContent).toBe(expected);
 });
 
+it.each([
+  ["after the link", "See [guide](https://example.com/restic) ", " restictools later"],
+  [
+    "inside the last address",
+    "See [guide](https://example.com/restic) [map](https://example.com/",
+    "/restictools) later",
+  ],
+])("adds the address when the same word is cut off %s", (_name, opening, rest) => {
+  const snippet = opening.padEnd(152, "x") + rest;
+  const messageHit = {
+    sessionKey: "agent:main:fixture",
+    sessionId: "fixture",
+    messageId: "message",
+    role: "user",
+    timestamp: 1,
+    snippet,
+    score: 1,
+  } as const;
+  const description = `${snippet.slice(0, 159)}…`;
+  expect(description.endsWith("restic…")).toBe(true);
+  const container = renderResult({ description, messageHit }, "restic see");
+  const text = container.querySelector(".cmd-palette__item-desc")!.textContent;
+  expect(text).toContain("See guide (https://example.com/restic)");
+  expect(text).not.toContain("map (");
+});
+
+it.each(["`", "~~"])("keeps a complete match at the cut after closing %s", (mark) => {
+  const opening = "See [guide](https://example.com/restic) ".padEnd(152 - 2 * mark.length, "x");
+  const snippet = `${opening} ${mark}restic${mark}s are done`;
+  const messageHit = {
+    sessionKey: "agent:main:fixture",
+    sessionId: "fixture",
+    messageId: "message",
+    role: "user",
+    timestamp: 1,
+    snippet,
+    score: 1,
+  } as const;
+  const description = `${snippet.slice(0, 159)}…`;
+  expect(description.endsWith(`restic${mark}…`)).toBe(true);
+  const container = renderResult({ description, messageHit }, "restic see");
+  expect(container.querySelector(".cmd-palette__item-desc")!.textContent).toMatch(
+    /^See guide x+ restic…$/u,
+  );
+});
+
+it("shows a cut automatic link address only once", () => {
+  const opening = `${"photos ".padEnd(130, "x")} [a](<https://example.com/restic`;
+  const messageHit = {
+    sessionKey: "agent:main:fixture",
+    sessionId: "fixture",
+    messageId: "message",
+    role: "user",
+    timestamp: 1,
+    snippet: `${opening}tools>) later restic`,
+    score: 1,
+  } as const;
+  const container = renderResult({ description: `${opening}…`, messageHit }, "restic photos");
+  const text = container.querySelector(".cmd-palette__item-desc")!.textContent;
+  expect(text.match(/https:/gu)).toHaveLength(1);
+});
+
 it("keeps code formatting around a whole word that touches other text", () => {
   const snippet = "… Config sample: x:`restic`x is valid.";
   const messageHit = {

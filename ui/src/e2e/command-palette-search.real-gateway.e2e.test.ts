@@ -156,6 +156,16 @@ const excerptFixtures = [
     text: `${"a&#10;".repeat(14)}then the evening walk beside the river showed us one peregrine over the old bridge`,
   },
   {
+    key: "agent:fifth:excerpt-x",
+    label: "Word cut at the edge",
+    text: `marsh ${"i".repeat(147)} herontools later heron`,
+  },
+  {
+    key: "agent:fifth:excerpt-y",
+    label: "Label repeated with its address",
+    text: `[osprey](https://example.com/teal "osprey nest") nest ${"checklist ".repeat(20)}meadow-osprey stays open beside the meadow`,
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -1096,6 +1106,17 @@ suite.define(() => {
         expect(await matchVisible("Code that touches a letter", "snapdragon", "valid")).toBe(
           "Config sample: x:snapdragonx is valid.",
         );
+        await searchFor("heron marsh");
+        expect(await matchVisible("Word cut at the edge", "marsh", "heron")).toBe("marsh … heron");
+        await searchFor("osprey-nest meadow-osprey teal");
+        expect(
+          await matchVisible(
+            "Label repeated with its address",
+            "osprey nest",
+            "meadow-osprey",
+            "teal",
+          ),
+        ).toMatch(/^osprey nest … meadow-osprey … teal\)$/u);
         await searchFor("peregrine");
         for (let width = 320; width <= 420; width += 10) {
           await page.setViewportSize({ width, height: 844 });

@@ -10,7 +10,13 @@ import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { matchQuery } from "../lib/text-match.ts";
 import { PluginArtTile } from "../pages/plugins/presentation.tsx";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
-import { cropExcerpt, findExcerptMatches, missingClauses } from "./command-palette-excerpt.ts";
+import {
+  cropExcerpt,
+  type ExcerptSegment,
+  findExcerptMatches,
+  missingClauses,
+  type TextRange,
+} from "./command-palette-excerpt.ts";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
@@ -88,7 +94,9 @@ function renderSnippet(
               token.attrGet(token.type === "image" ? "src" : "href") ?? "",
             );
             const suffix =
-              destination && showsAddress(destination, content.matched, start, plain.length)
+              destination &&
+              token.info !== "auto" &&
+              showsAddress(destination, content.matched, start, plain.length)
                 ? ` (${destination})`
                 : "";
             parts.push(...content.parts, highlightMatch(suffix, query));
@@ -118,37 +126,50 @@ function renderSnippet(
   return { parts, plain };
 }
 
+function cutWordAfter(opening: string, snippet: string) {
+  const shown = opening.slice(0, -1);
+  return opening !== snippet && /[^\p{P}\s`~]$/u.test(shown)
+    ? /^[^\p{P}\s`~]+/u.exec(snippet.slice(shown.length))?.[0]
+    : undefined;
+}
+
 type AddressPlacement = "beside" | "after";
 
-function renderMessage(snippet: string, query: string, recovered?: boolean) {
+function renderMessage(snippet: string, query: string, recovered?: boolean, cutWord?: string) {
   const text = closeCutLinks(snippet);
   const addresses: { start: number; end: number; suffix: string }[] = [];
   const labels = renderSnippet(text, query, (address, _labelMatched, start, end) => {
     addresses.push({ start, end, suffix: ` (${address})` });
     return false;
   });
-  const afterText = (shown: ReadonlyMap<number, AddressPlacement>) =>
-    addresses
-      .filter((_, address) => shown.get(address) === "after")
-      .map(
-        ({ start, end, suffix }) =>
-          ` … ${labels.plain.slice(start, end).trim()}`.trimEnd() + suffix,
-      );
-  const missingWith = (shown: ReadonlyMap<number, AddressPlacement>) => {
-    let plain = "";
+  const cutAddress = addresses.at(-1)?.end === labels.plain.length ? addresses.length - 1 : -1;
+  const segmentsWith = (shown: ReadonlyMap<number, AddressPlacement>): ExcerptSegment[] => {
+    let body = "";
     let previous = 0;
-    for (const [address, { end, suffix }] of addresses.entries()) {
-      plain += labels.plain.slice(previous, end) + (shown.get(address) === "beside" ? suffix : "");
+    const after: ExcerptSegment[] = [];
+    for (const [address, { start, end, suffix }] of addresses.entries()) {
+      const placement = shown.get(address);
+      body += labels.plain.slice(previous, end) + (placement === "beside" ? suffix : "");
       previous = end;
+      if (placement === "after") {
+        after.push({
+          text: ` … ${labels.plain.slice(start, end).trim()}`.trimEnd() + suffix,
+          cutWord: address === cutAddress ? cutWord : undefined,
+        });
+      }
     }
-    return [plain + labels.plain.slice(previous), ...afterText(shown)]
-      .map((part) => missingClauses(part, query, recovered))
-      .reduce((left, right) => left.filter((clause) => right.includes(clause)));
+    const holdsCut = cutAddress < 0 || shown.get(cutAddress) === "beside";
+    return [
+      { text: body + labels.plain.slice(previous), cutWord: holdsCut ? cutWord : undefined },
+      ...after,
+    ];
   };
+  const missingWith = (shown: ReadonlyMap<number, AddressPlacement>) =>
+    missingClauses(segmentsWith(shown), query, recovered);
   let shown: ReadonlyMap<number, AddressPlacement> = new Map();
   let missing = missingWith(shown);
   if (!missing.length) {
-    return labels;
+    return { parts: labels.parts, segments: segmentsWith(shown) };
   }
   const explained = (left: number[]) => left.every((clause) => missing.includes(clause));
   const options = (["beside", "after"] as const).flatMap((placement) =>
@@ -183,30 +204,25 @@ function renderMessage(snippet: string, query: string, recovered?: boolean) {
       shown = rest;
     }
   }
+  const segments = segmentsWith(shown);
   if (!shown.size) {
-    return labels;
+    return { parts: labels.parts, segments };
   }
   let index = 0;
   const beside = renderSnippet(text, query, () => shown.get(index++) === "beside");
-  const after = afterText(shown).join("");
+  const after = segments.slice(1).map((segment) => segment.text);
   return {
-    parts: [...beside.parts, highlightMatch(after.replaceAll(HIDDEN_WORD_BREAK, ""), query)],
-    plain: beside.plain + after,
+    parts: [
+      ...beside.parts,
+      highlightMatch(after.join("").replaceAll(HIDDEN_WORD_BREAK, ""), query),
+    ],
+    segments,
   };
 }
 
-type ResultExcerpt = { content: JSX.Element; text: string; missing: number };
+type ResultExcerpt = { content: JSX.Element; text: string; matches: readonly TextRange[] };
 
-function showsMatch(
-  element: HTMLElement,
-  { text, missing }: ResultExcerpt,
-  query: string,
-  recovered?: boolean,
-) {
-  const found = findExcerptMatches(text, query, recovered);
-  if (found.missing > missing) {
-    return false;
-  }
+function showsMatch(element: HTMLElement, { text, matches }: ResultExcerpt) {
   const nodes: { node: Node; end: number }[] = [];
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
   let length = 0;
@@ -226,7 +242,7 @@ function showsMatch(
   const lastLine = box.bottom - Number.parseFloat(lineHeight);
   const ellipsis = Number.parseFloat(fontSize);
   const clipped = element.scrollHeight > element.clientHeight;
-  return found.matches.some(({ start, end }) => {
+  return matches.some(({ start, end }) => {
     const range = document.createRange();
     range.setStart(...point(start, false));
     range.setEnd(...point(end, true));
@@ -240,11 +256,7 @@ function showsMatch(
   });
 }
 
-function FittingExcerpt(props: {
-  excerpts: readonly ResultExcerpt[];
-  query: string;
-  recovered?: boolean;
-}) {
+function FittingExcerpt(props: { excerpts: readonly ResultExcerpt[] }) {
   let element: HTMLElement | undefined;
   const [hidesMatch, setHidesMatch] = createSignal(false);
   const next = () => (hidesMatch() ? props.excerpts.slice(1) : []);
@@ -252,11 +264,7 @@ function FittingExcerpt(props: {
     () => props.excerpts,
     () => {
       const [excerpt, ...rest] = props.excerpts;
-      const hides = Boolean(
-        rest.length &&
-        element?.clientWidth &&
-        !showsMatch(element, excerpt!, props.query, props.recovered),
-      );
+      const hides = Boolean(rest.length && element?.clientWidth && !showsMatch(element, excerpt!));
       return () => setHidesMatch(hides);
     },
     {
@@ -277,7 +285,7 @@ function FittingExcerpt(props: {
         {props.excerpts[0]!.content}
       </span>
       <Show when={next().length > 0}>
-        <FittingExcerpt excerpts={next()} query={props.query} recovered={props.recovered} />
+        <FittingExcerpt excerpts={next()} />
       </Show>
     </>
   );
@@ -297,32 +305,36 @@ export function CommandPaletteResult(props: {
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
-  const description = createMemo(() => {
-    const { description: text = "", messageHit, messageRecovered } = props.item;
-    if (!session()) {
-      return { parts: highlightMatch(text, props.query), plain: text };
-    }
-    return messageHit
-      ? renderMessage(text, props.query, messageRecovered)
-      : renderSnippet(text, props.query);
-  });
   const excerpts = createMemo((): ResultExcerpt[] => {
-    const { messageHit: hit, messageRecovered: recovered } = props.item;
-    const { parts: content, plain } = description();
-    if (!hit) {
-      return [{ content, text: plain, missing: 0 }];
+    const { description = "", messageHit, messageRecovered: recovered } = props.item;
+    const { query } = props;
+    if (!session() || !messageHit) {
+      const content = session()
+        ? renderSnippet(description, query).parts
+        : highlightMatch(description, query);
+      return [{ content, text: description, matches: [] }];
     }
-    const text = renderMessage(
-      hit.snippet.replace(/\s+/gu, " ").trim(),
-      props.query,
+    const snippet = messageHit.snippet.replace(/\s+/gu, " ").trim();
+    const opening = renderMessage(
+      description,
+      query,
       recovered,
-    ).plain.replaceAll(HIDDEN_WORD_BREAK, " ");
-    const crop = cropExcerpt(text, props.query, recovered);
-    const tight = cropExcerpt(text, props.query, recovered, 0);
+      cutWordAfter(description, snippet),
+    );
+    const found = findExcerptMatches(opening.segments, query, recovered);
+    const message = renderMessage(snippet, query, recovered).segments.map(({ text }) => ({
+      text: text.replaceAll(HIDDEN_WORD_BREAK, " "),
+    }));
+    const crop = cropExcerpt(message, query, recovered);
+    const tight = cropExcerpt(message, query, recovered, 0);
     return [
-      { content, text: plain, missing: crop?.missing ?? 0 },
+      {
+        content: opening.parts,
+        text: opening.segments.map((segment) => segment.text).join(""),
+        matches: found.missing > (crop?.missing ?? 0) ? [] : found.matches,
+      },
       ...[crop, tight?.text === crop?.text ? null : tight].flatMap((shorter) =>
-        shorter ? [{ ...shorter, content: highlightMatch(shorter.text, props.query) }] : [],
+        shorter ? [{ ...shorter, content: highlightMatch(shorter.text, query) }] : [],
       ),
     ];
   });
@@ -402,11 +414,7 @@ export function CommandPaletteResult(props: {
           </span>
         </Show>{" "}
         <Show when={props.item.description}>
-          <FittingExcerpt
-            excerpts={excerpts()}
-            query={props.query}
-            recovered={props.item.messageRecovered}
-          />
+          <FittingExcerpt excerpts={excerpts()} />
         </Show>
       </span>
     </>
