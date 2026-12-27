@@ -1,12 +1,14 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { resolveAgentHarnessPreparedAuthSupport } from "../harness/support.js";
+import { createModelAuthAvailabilityResolver } from "../model-auth-availability.js";
 import { providerConfig } from "../model-auth.fixtures.test-support.js";
-import { getApiKeyForModelCore } from "../model-auth.js";
+import { getApiKeyForModelCore, resolveApiKeyForProviderCore } from "../model-auth.js";
 import {
   apiKey,
   apiRoute,
@@ -31,6 +33,7 @@ import {
   preparedAgentRuntimeProfileAttemptHasCandidate,
 } from "./prepare-auth.js";
 import { prepareAuthFixture } from "./prepare-auth.test-support.js";
+import { resolvePreparedRuntimeModelAuth } from "./resolve-auth.js";
 
 const { prepare, preparePlan, expectAuthError } = createPreparationFixture(prepareAuthFixture);
 type Params = Parameters<typeof prepare>[0];
@@ -100,6 +103,18 @@ vi.mock("../../plugins/provider-runtime.js", () => ({
 }));
 
 it.each([
+  [
+    "an identity-only login leaves the inference key available",
+    () => ({
+      ...platform,
+      modelId: "chat-latest",
+      profiles: {
+        "openai:identity": oauth({ authFlow: "chatgpt-identity" }),
+        "openai:platform": apiKey(),
+      },
+    }),
+    { forwardedAuthProfileId: "openai:platform" },
+  ],
   [
     "token-sharing OAuth uses public Responses",
     () => ({
@@ -517,6 +532,103 @@ it("defers ambiguous routes to native Codex auth", () => {
     },
   });
   expect(resolveAgentHarnessPreparedAuthSupport({ plan })).toEqual({ source: "harness" });
+});
+
+it("keeps automatic retries on sign-ins even when only the pasted key is listed", () => {
+  const { attempts } = prepare({
+    ...subscription,
+    config: { auth: { profiles: { "openai:platform": { provider: "openai", mode: "api_key" } } } },
+    profiles: { ...pair(), "openai:other": oauth() },
+    env: { OPENAI_API_KEY: "ambient-key" },
+    sessionAuthProfileId: "openai:platform",
+    sessionAuthProfileSource: "auto",
+  });
+  expect(attempts.map((attempt) => attempt.plan.forwardedAuthProfileId)).toEqual([
+    "openai:chatgpt",
+    "openai:other",
+  ]);
+});
+
+it("keeps an expired sign-in from unlocking stored or ambient keys", () => {
+  expectAuthError({
+    ...subscription,
+    profiles: { ...pair(), "openai:chatgpt": oauth({ refreshExpiresAt: 1 }) },
+    env: { OPENAI_API_KEY: "ambient-key" },
+  }).toThrow(/sign in.*openai:chatgpt/iu);
+});
+
+it.each([undefined, "unchosen-key"])(
+  "keeps the configured Claude token after sign-in expiry with environment key %s",
+  async (key) => {
+    const provider = "anthropic";
+    const modelId = "claude-sonnet-4-6";
+    const cfg = providerConfig(provider, { auth: "token", apiKey: "configured-token" });
+    const store = authStore({
+      "anthropic:old": oauth({ provider, expires: 1, refreshExpiresAt: 1 }),
+    });
+    const env = { ANTHROPIC_OAUTH_TOKEN: undefined, ANTHROPIC_API_KEY: key };
+    const available = createModelAuthAvailabilityResolver({ cfg, authStore: store, env });
+    expect.soft(available.evaluateModelAuth(provider, { modelId }).availability).toBe(true);
+    await withEnvAsync(env, async () => {
+      const expected = { mode: "token", apiKey: "configured-token" };
+      const resolved = resolveApiKeyForProviderCore({ provider, modelId, store, cfg });
+      await expect.soft(resolved).resolves.toMatchObject(expected);
+      const auth = { provider, modelId, config: cfg, authProfileStore: store, env };
+      const { plan } = prepareAgentRuntimeAuth(auth);
+      const model = {
+        ...authModel(plan),
+        provider,
+        id: modelId,
+        api: "anthropic-messages" as const,
+        baseUrl: "https://api.anthropic.com",
+      };
+      const attempt = await resolvePreparedRuntimeModelAuth({ plan, model, cfg, store });
+      expect(attempt.auth).toMatchObject(expected);
+    });
+  },
+);
+
+it("keeps Claude’s environment sign-in available after a saved sign-in expires", async () => {
+  const provider = "anthropic";
+  const modelId = "claude-sonnet-4-6";
+  const authProfileStore = authStore({
+    "anthropic:old": oauth({ provider, expires: 1, refreshExpiresAt: 1 }),
+  });
+  const env = { ANTHROPIC_API_KEY: "paid-key", ANTHROPIC_OAUTH_TOKEN: "working-sign-in" };
+  const auth = { provider, modelId, config: {}, authProfileStore };
+  await withEnvAsync(env, async () => {
+    expect(prepareAgentRuntimeAuth({ ...auth, env }).attempts).toMatchObject([{ kind: "direct" }]);
+    const order = ["anthropic:manual", "anthropic:old"];
+    const config = { auth: { order: { anthropic: order } } };
+    const mixed = authStore({
+      ...authProfileStore.profiles,
+      "anthropic:manual": createApiKeyCredential(provider, "shared"),
+    });
+    const pending = authStore(mixed.profiles, { anthropic: order });
+    expect(
+      prepareAgentRuntimeAuth({ ...auth, env, authProfileStore: pending }).attempts,
+    ).toMatchObject([{ kind: "direct" }]);
+    mixed.generatedOrder = { anthropic: JSON.stringify(order) };
+    const upgraded = { ...auth, config, env, authProfileStore: mixed };
+    expect(prepareAgentRuntimeAuth(upgraded).attempts).toMatchObject([{ kind: "direct" }]);
+    const available = createModelAuthAvailabilityResolver({ cfg: config, authStore: mixed, env });
+    expect(available.evaluateModelAuth(provider, { modelId }).availability).toBe(true);
+    const pasted = authStore({ "anthropic:manual": createApiKeyCredential(provider, "shared") });
+    expect(
+      prepareAgentRuntimeAuth({ ...auth, env, authProfileStore: pasted }).attempts,
+    ).toMatchObject([{ kind: "direct" }]);
+    await expect(
+      resolveApiKeyForProviderCore({ provider, modelId, store: authProfileStore, cfg: {} }),
+    ).resolves.toMatchObject({ mode: "oauth", apiKey: env.ANTHROPIC_OAUTH_TOKEN });
+  });
+  const status = (environment: NodeJS.ProcessEnv) =>
+    createModelAuthAvailabilityResolver({
+      cfg: {},
+      authStore: authProfileStore,
+      env: environment,
+    }).evaluateModelAuth(provider, { modelId }).availability;
+  expect(status(env)).toBe(true);
+  expect(status({ ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY })).toBe(false);
 });
 
 it("does not hide Platform cooldown behind clear OAuth or literal fallback", () => {

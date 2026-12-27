@@ -25,13 +25,19 @@ import {
   ensureAuthProfileStoreAsync,
   listProfilesForProvider,
   resolveApiKeyForProfile,
-  resolveAuthProfileOrder,
 } from "./auth-profiles.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileOrderWithMetadata,
+} from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
+import {
+  createSelectedAuthProfileUnavailableError,
+  describeSignInAccount,
+} from "./auth-profiles/selection-error.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -398,6 +404,14 @@ async function resolveApiKeyForProviderCoreInner(input: {
     });
     params.signal?.throwIfAborted();
     if (!resolved) {
+      if (configuredProfileType === "oauth" || configuredProfileType === "token") {
+        throw createSelectedAuthProfileUnavailableError({
+          provider,
+          profileId,
+          modelId: params.modelId,
+          authMode: configuredProfileType,
+        });
+      }
       throw new Error(`No credentials found for profile "${profileId}".`);
     }
     const resolvedProfileId = resolved.profileId ?? profileId;
@@ -441,16 +455,21 @@ async function resolveApiKeyForProviderCoreInner(input: {
     return result;
   }
 
-  if (params.allowAuthProfileFallback !== false && (cfg?.auth?.profiles || cfg?.auth?.order)) {
-    const store = await getScopedStore();
-    const configuredProfileOrder = resolveAuthProfileOrder({
-      cfg,
-      store,
-      provider,
-      preferredProfile,
-      forModel: params.modelId,
-    });
-    for (const candidate of configuredProfileOrder) {
+  const store = await getScopedStore();
+  const selection =
+    params.allowAuthProfileFallback === false
+      ? undefined
+      : resolveAuthProfileOrderWithMetadata({
+          cfg,
+          store,
+          provider,
+          preferredProfile,
+          forModel: params.modelId,
+          includePendingOAuthRefresh: true,
+        });
+  const order = selection?.profileIds ?? [];
+  if (cfg?.auth?.profiles || cfg?.auth?.order) {
+    for (const candidate of order) {
       const awsSdkProfileAuth = authConfig.resolveConfiguredAwsSdkProfileAuth({
         cfg,
         provider,
@@ -476,13 +495,12 @@ async function resolveApiKeyForProviderCoreInner(input: {
       mode,
       authFlow,
     });
-  const assertInlineSourceUsable = async (source: string) => {
-    const store = await getScopedStore();
+  const assertInlineSourceUsable = (source: string) => {
     if (authConfig.isConfigBackedInlineProviderApiKey({ cfg, provider, source, store })) {
       authConfig.assertInlineProviderApiKeyUsable({ store, provider });
     }
   };
-  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null> => {
+  const resolveEnvAuth = async (oauthOnly = false): Promise<ResolvedProviderAuth | null> => {
     const resolved = authConfig.resolveConfigAwareEnvApiKey(
       cfg,
       provider,
@@ -492,13 +510,17 @@ async function resolveApiKeyForProviderCoreInner(input: {
     if (!resolved) {
       return null;
     }
+    const isOAuth = resolved.source.includes("OAUTH_TOKEN");
+    if ((selection?.subscriptionProfileId || oauthOnly) && !isOAuth) {
+      return null;
+    }
     const mode = resolveDirectProviderCredentialMode({
       cfg,
       provider,
-      inferredMode: resolved.source.includes("OAUTH_TOKEN") ? "oauth" : "api-key",
+      inferredMode: isOAuth ? "oauth" : "api-key",
     });
     if (mode === "api-key") {
-      await assertInlineSourceUsable(resolved.source);
+      assertInlineSourceUsable(resolved.source);
     }
     if (!modeAllowed(mode)) {
       return null;
@@ -525,7 +547,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   const providerEntryAuth = await resolveProviderEntryApiKeyAuth({
     cfg,
     provider,
-    store: await getScopedStore(),
+    store,
     agentDir,
     signal: params.signal,
     modelApi: params.modelApi,
@@ -542,12 +564,12 @@ async function resolveApiKeyForProviderCoreInner(input: {
   if (authConfig.shouldPreferExplicitConfigApiKeyAuth(cfg, provider)) {
     const runtimeCustomKey = resolveManagedSecretRefRuntimeProviderAuth(directAuthParams);
     if (runtimeCustomKey) {
-      authConfig.assertInlineProviderApiKeyUsable({ store: await getScopedStore(), provider });
+      authConfig.assertInlineProviderApiKeyUsable({ store, provider });
       return runtimeCustomKey;
     }
     const customKey = authConfig.resolveUsableCustomProviderApiKey(directAuthParams);
     if (customKey) {
-      authConfig.assertInlineProviderApiKeyUsable({ store: await getScopedStore(), provider });
+      authConfig.assertInlineProviderApiKeyUsable({ store, provider });
       return { ...customKey, mode: "api-key" };
     }
   }
@@ -565,18 +587,6 @@ async function resolveApiKeyForProviderCoreInner(input: {
   if (localMarkerEnv && isNonSecretApiKeyMarker(localMarkerEnv.apiKey)) {
     return { ...localMarkerEnv, mode: "api-key" };
   }
-  const store = await getScopedStore();
-  const order =
-    params.allowAuthProfileFallback === false
-      ? []
-      : resolveAuthProfileOrder({
-          cfg,
-          store,
-          provider,
-          preferredProfile,
-          forModel: params.modelId,
-          includePendingOAuthRefresh: true,
-        });
   let deferredAuthProfileResult: ResolvedProviderAuth | null = null;
   let refreshFailure: OAuthRefreshFailureError | undefined;
   for (const candidate of order) {
@@ -651,14 +661,30 @@ async function resolveApiKeyForProviderCoreInner(input: {
     throw refreshFailure;
   }
 
-  const envAuth = await resolveEnvAuth();
+  const configuredToken = providerConfig?.auth === "token" && Boolean(configuredLocalKey);
+  const envAuth = await resolveEnvAuth(configuredToken);
   if (envAuth) {
     return envAuth;
+  }
+  if (selection?.subscriptionProfileId && !configuredToken) {
+    if (order.length > 0) {
+      throw new ProviderAuthError(
+        "missing-provider-auth",
+        provider,
+        `This model can't use ${describeSignInAccount(selection.subscriptionProfileId, provider)}. Choose another model or account.`,
+      );
+    }
+    throw createSelectedAuthProfileUnavailableError({
+      profileId: selection.subscriptionProfileId,
+      provider,
+      modelId: params.modelId,
+      authMode: store.profiles[selection.subscriptionProfileId]?.type,
+    });
   }
 
   const managedRuntimeAuth = resolveManagedSecretRefRuntimeProviderAuth(directAuthParams);
   if (managedRuntimeAuth && modeAllowed(managedRuntimeAuth.mode)) {
-    await assertInlineSourceUsable(managedRuntimeAuth.source);
+    assertInlineSourceUsable(managedRuntimeAuth.source);
     return managedRuntimeAuth;
   }
 
@@ -670,7 +696,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       inferredMode: "api-key",
     });
     if (modeAllowed(mode)) {
-      authConfig.assertInlineProviderApiKeyUsable({ store: await getScopedStore(), provider });
+      authConfig.assertInlineProviderApiKeyUsable({ store, provider });
       return { ...customKey, mode };
     }
   }

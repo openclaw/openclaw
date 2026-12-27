@@ -336,6 +336,19 @@ export function resolveModelRuntimePolicy(
   return {};
 }
 
+export function resolvePrimaryModelSelection(
+  params: AgentRuntimePolicyScope & { config?: OpenClawConfig },
+) {
+  if (!params.config) {
+    return undefined;
+  }
+  const agentId = resolveAgentRuntimePolicyAgentId(params);
+  const primary = agentId
+    ? resolveNativeModelPrimary(params.config, agentId)
+    : resolveAgentModelPrimaryValue(params.config.agents?.defaults?.model);
+  return primary ? splitTrailingAuthProfile(primary) : undefined;
+}
+
 export function resolveModelRouteIntent(
   params: Parameters<typeof resolveModelRuntimePolicy>[0] & {
     runtimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>;
@@ -378,11 +391,7 @@ export function resolveModelRouteIntent(
   if (!params.config) {
     return undefined;
   }
-  const agentId = resolveAgentRuntimePolicyAgentId(params);
-  const primary = agentId
-    ? resolveNativeModelPrimary(params.config, agentId)
-    : resolveAgentModelPrimaryValue(params.config.agents?.defaults?.model);
-  const primarySelection = primary ? splitTrailingAuthProfile(primary) : undefined;
+  const primarySelection = resolvePrimaryModelSelection(params);
   const primaryRef = params.primaryModel
     ? {
         provider: params.primaryModel.provider,

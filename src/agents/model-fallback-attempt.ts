@@ -645,6 +645,8 @@ export function hasDifferentLiveSessionAuthProfileSelection(params: {
 }
 
 export function throwFallbackFailureSummary(params: {
+  onlyProfile?: string;
+  confirmation?: string;
   attempts: FallbackAttempt[];
   candidates: ModelFallbackCandidate[];
   lastError: unknown;
@@ -700,6 +702,8 @@ export function throwFallbackFailureSummary(params: {
       provider: lastAttempt?.provider,
       model: lastAttempt?.model,
       authMode: lastAttempt?.authMode,
+      profileId: params.onlyProfile,
+      confirmation: params.confirmation,
       status: lastAttempt?.status,
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
       rateLimitResetAt: lastAttempt?.rateLimitResetAt,

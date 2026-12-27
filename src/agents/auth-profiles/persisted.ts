@@ -221,6 +221,8 @@ export function mergeAuthProfileStores(
   if (
     Object.keys(override.profiles).length === 0 &&
     !override.order &&
+    !override.generatedOrder &&
+    !override.confirmedOrder &&
     !override.lastGood &&
     !override.usageStats &&
     override.runtimePersistedProfileIds === undefined &&
@@ -312,6 +314,8 @@ export function mergeAuthProfileStores(
     version: Math.max(base.version, override.version ?? base.version),
     profiles,
     order,
+    generatedOrder: mergedState.generatedOrder,
+    confirmedOrder: mergedState.confirmedOrder,
     lastGood,
     usageStats,
   };

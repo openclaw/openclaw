@@ -17,6 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { redactWebhookAccounts } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -280,13 +281,20 @@ function cronAlertWithoutProviderDetails(text: string, agentTurn: boolean): stri
 
 function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
   let evt = event;
-  if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
+  const details = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "cronWebhooks",
+  );
+  const agentTurn = job?.payload.kind === "agentTurn";
+  if (!details || agentTurn || !job) {
     const externalError = (text: string) =>
-      cronErrorWithoutProviderDetails(text, job?.payload.kind === "agentTurn");
+      redactWebhookAccounts(details ? text : cronErrorWithoutProviderDetails(text, agentTurn));
     evt = {
       ...evt,
       ...(evt.error ? { error: externalError(evt.error) } : {}),
-      ...(evt.deliveryError ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) } : {}),
+      ...(!details && evt.deliveryError
+        ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) }
+        : {}),
       ...(evt.job
         ? {
             job: {
@@ -296,7 +304,7 @@ function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
                 ...(evt.job.state.lastError
                   ? { lastError: externalError(evt.job.state.lastError) }
                   : {}),
-                ...(evt.job.state.lastDeliveryError
+                ...(!details && evt.job.state.lastDeliveryError
                   ? {
                       lastDeliveryError: stripProviderErrorDetails(evt.job.state.lastDeliveryError),
                     }
@@ -531,7 +539,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobId: params.job.id,
           jobName: params.job.name,
           message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
-            ? (params.payload.text ?? "")
+            ? redactWebhookAccounts(params.payload.text ?? "")
             : cronAlertWithoutProviderDetails(
                 params.payload.text ?? "",
                 params.job.payloadKind === "agentTurn",

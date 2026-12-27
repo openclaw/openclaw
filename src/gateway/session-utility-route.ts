@@ -5,6 +5,7 @@ import { getPreparedModelFactsRevision } from "../agents/prepared-model-runtime.
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { LruCache } from "../infra/lru-cache.js";
@@ -21,6 +22,12 @@ export const inPublishedSessionUtilityScope = <T>(run: () => T) =>
     runOutsidePluginRuntimeGenerationScope(run),
   );
 
+function sessionProfilePin(entry?: Partial<SessionEntry>) {
+  return resolveCollapsedSessionAuthPinSource(entry) === "auto"
+    ? undefined
+    : entry?.authProfileOverride;
+}
+
 export function projectSessionUtilitySelection(entry: SessionEntry) {
   return {
     providerOverride: entry.providerOverride,
@@ -29,7 +36,7 @@ export function projectSessionUtilitySelection(entry: SessionEntry) {
     modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
     modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
     modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
-    authProfileOverride: entry.authProfileOverride,
+    authProfileOverride: sessionProfilePin(entry),
   };
 }
 
@@ -44,7 +51,7 @@ const routeKey = (agentId: string, entry: SessionSelection | undefined) =>
     entry?.modelOverrideRouteResolution,
     entry?.modelOverrideFallbackOriginProvider,
     entry?.modelOverrideFallbackOriginModel,
-    entry?.authProfileOverride,
+    sessionProfilePin(entry),
   ]);
 
 type PreparedSessionUtilityRoute = {
@@ -119,7 +126,7 @@ export function resolveSessionUtilityPrimary(
   if (!model) {
     return undefined;
   }
-  let profile = profileSource === "session" ? entry?.authProfileOverride?.trim() : undefined;
+  let profile = profileSource === "session" ? sessionProfilePin(entry)?.trim() : undefined;
   if (!profile) {
     const configured = resolveNativeModelPrimary(cfg, agentId);
     const configuredProfile = configured && splitTrailingAuthProfile(configured).profile;

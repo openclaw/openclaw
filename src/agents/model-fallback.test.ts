@@ -1162,6 +1162,9 @@ describe("runWithModelFallback", () => {
       ]);
       expect(result.attempts[0]?.reason).toBe(oauth ? "auth_permanent" : "unknown");
       expect(result.attempts[0]?.authMode).toBe(oauth ? "oauth" : undefined);
+      if (oauth) {
+        expect(result.attempts[0]?.error).toContain(`Sign in to ${profileId} again`);
+      }
     },
   );
 
@@ -1732,7 +1735,9 @@ describe("runWithModelFallback quota recovery", () => {
     const cfg: OpenClawConfig = {
       ...createModelFallbackConfig("openai/gpt-5.5", ["fallback/ok-model"]),
       models: {
-        providers: { openai: { apiKey: "configured-platform-key", baseUrl: "", models: [] } },
+        providers: {
+          openai: { auth: "api-key", apiKey: "configured-platform-key", baseUrl: "", models: [] },
+        },
       },
     };
     const run = vi.fn(async (provider: string, model: string) => {

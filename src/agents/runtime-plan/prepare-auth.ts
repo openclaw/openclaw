@@ -1,5 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
+import { listOpenClawPluginManifestMetadataRuntime } from "../../plugins/plugin-metadata-snapshot-required.js";
 import {
   pluginProviderAuthUnavailable,
   resolveProviderAuthScope,
@@ -25,6 +27,7 @@ import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { renderAuthProfileFailoverCopy } from "../failover/user-copy.js";
 import { resolveProviderDirectAuthPlanningEvidence } from "../model-auth-env.js";
+import { GCP_VERTEX_CREDENTIALS_MARKER } from "../model-auth-markers.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
   hasUsableCustomProviderApiKey,
@@ -34,6 +37,7 @@ import {
 } from "../model-auth-provider-config.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
+import { resolvePrimaryModelSelection } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import {
@@ -338,6 +342,10 @@ export function prepareAgentRuntimeAuth(
       ) {
         throw createSelectedAuthProfileUnavailableError({
           profileId: lockedProfileId,
+          authMode:
+            eligibility.reasonCode === "expired" || eligibility.reasonCode === "refresh_failed"
+              ? store?.profiles[lockedProfileId]?.type
+              : undefined,
           provider: authProfileSelectionProvider,
           modelId: params.modelId,
         });
@@ -391,6 +399,15 @@ export function prepareAgentRuntimeAuth(
     params.requiredAuthProfileId ??
     boundProfileId ??
     (params.allowAuthProfileFallback === false ? lockedProfileId : undefined);
+  const primaryModel =
+    normalizeProviderId(params.provider) === "openai" && !params.routeIntent && params.config
+      ? resolveDefaultModelForAgent({
+          cfg: params.config,
+          agentId: params.agentId,
+          allowManifestNormalization: false,
+          allowPluginNormalization: false,
+        })
+      : undefined;
   const resolvedAutomaticOrder =
     !harnessAllowsAuthProfileForwarding ||
     selectedProfileId ||
@@ -407,11 +424,17 @@ export function prepareAgentRuntimeAuth(
           store,
           provider: authProfileSelectionProvider,
           preferredProfile: requestedProfileId,
+          inheritedProfile:
+            !lockedProfileId && primaryModel?.provider === normalizeProviderId(params.provider)
+              ? resolvePrimaryModelSelection({ config: params.config, agentId: params.agentId })
+                  ?.profile
+              : undefined,
           forModel: params.modelId,
           readinessMode: "read-only",
           includePendingOAuthRefresh: true,
         });
   const automaticOrderResolution = prependAuthProfilePin(resolvedAutomaticOrder, lockedProfileId);
+  const { subscriptionProfileId } = automaticOrderResolution;
   const providerPreferredProfileId =
     harnessAllowsAuthProfileForwarding &&
     !selectedProfileId &&
@@ -485,6 +508,22 @@ export function prepareAgentRuntimeAuth(
     : providerBindingNeedsNonProfileFallback
       ? directSource(selectedConfiguredAuthMode)
       : undefined;
+  const allowDirectFallback =
+    !subscriptionProfileId ||
+    directPlanningEvidence?.mode === "oauth" ||
+    (providerBindingNeedsNonProfileFallback && configuredAuthMode === "token") ||
+    (directPlanningEvidence?.kind === "setup-provider" &&
+      !providerHasDirectMaterial &&
+      listOpenClawPluginManifestMetadataRuntime(params.env).some(
+        ({ origin, manifest }) =>
+          origin === "bundled" &&
+          normalizeTrimmedStringList(manifest.syntheticAuthRefs).includes(
+            authProfileSelectionProvider,
+          ) &&
+          normalizeTrimmedStringList(manifest.nonSecretAuthMarkers).includes(
+            GCP_VERTEX_CREDENTIALS_MARKER,
+          ),
+      ));
   const automaticRouteAuthMode =
     fallbackDirectSource && !providerBindingSuppressesProfiles && !configuredAuthMode
       ? undefined
@@ -516,7 +555,7 @@ export function prepareAgentRuntimeAuth(
       : {}),
     explicitOrder: automaticOrderResolution.hasExplicitOrder,
     preserveProfilePriority: Boolean(lockedProfileId),
-    ...(fallbackDirectSource ? { fallback: fallbackDirectSource } : {}),
+    ...(fallbackDirectSource && allowDirectFallback ? { fallback: fallbackDirectSource } : {}),
     allowCooldown: params.allowTransientCooldownProbe,
   });
   const pinnedSource =
@@ -531,15 +570,7 @@ export function prepareAgentRuntimeAuth(
     observedRoutes: params.observedRoutes,
     config: params.config,
     agentId: params.agentId,
-    primaryModel:
-      normalizeProviderId(params.provider) === "openai" && !params.routeIntent && params.config
-        ? resolveDefaultModelForAgent({
-            cfg: params.config,
-            agentId: params.agentId,
-            allowManifestNormalization: false,
-            allowPluginNormalization: false,
-          })
-        : undefined,
+    primaryModel,
     resolveProfileAuthMode: (profileId: string) =>
       params.authProfileStore?.profiles[profileId]?.type,
     resolveProfileAuthFlow: (profileId: string) => {
@@ -567,6 +598,45 @@ export function prepareAgentRuntimeAuth(
     authAliasLookupParams: params,
     resolveProfile: (profileId) => resolveProfile(params, profileId),
   });
+  if (
+    subscriptionProfileId &&
+    !lockedProfileId &&
+    resolution?.kind === "routes" &&
+    resolution.routes.every((route) => route.authRequirement === "api-key") &&
+    sourcePlan.kind === "automatic" &&
+    sourcePlan.orderedProfiles.every(
+      (profile) =>
+        resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
+        "subscription",
+    ) &&
+    Object.values(store?.profiles ?? {}).some(
+      (profile) => profile.provider === authProfileSelectionProvider && profile.type === "api_key",
+    )
+  ) {
+    const message =
+      "This model requires a paid API key. Select the key for this conversation or automation, or choose a model included in your subscription.";
+    throw new FailoverError(message, {
+      reason: "auth",
+      provider: params.provider,
+      model: params.modelId,
+      userMessage: message,
+    });
+  }
+  if (
+    subscriptionProfileId &&
+    sourcePlan.kind === "automatic" &&
+    !sourcePlan.orderedProfiles.length &&
+    !sourcePlan.fallback
+  ) {
+    throw createSelectedAuthProfileUnavailableError({
+      profileId: subscriptionProfileId,
+      provider: authProfileSelectionProvider,
+      modelId: params.modelId,
+      authMode:
+        store?.profiles[subscriptionProfileId]?.type ??
+        params.config?.auth?.profiles?.[subscriptionProfileId]?.mode,
+    });
+  }
   const authPlanParams = {
     provider: params.provider,
     modelId: params.modelId,

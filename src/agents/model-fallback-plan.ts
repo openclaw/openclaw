@@ -111,6 +111,7 @@ export function planModelFallback(
         authSelection,
         pin: eligiblePin,
         profileIds,
+        pendingKeyOrder: eligiblePin ? undefined : profileOrder?.pendingKeyOrder,
         unavailableReason: profileOrder?.unavailableReason,
       };
     },

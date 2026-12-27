@@ -2100,7 +2100,7 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledTimes(writerRunId ? 0 : 1);
   });
 
-  it("allows cross-route direct fallback through queued compaction", async () => {
+  it("does not spend an unlisted key on queued compaction after a sign-in fails", async () => {
     ensureAuthProfileStoreMock.mockReturnValue({
       version: 1 as const,
       profiles: {
@@ -2133,15 +2133,9 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       }),
     });
 
-    expect(result.ok).toBe(true);
-    expect(
-      getApiKeyForModelMock.mock.calls.map(([authParams]) => ({
-        profileId: authParams?.profileId,
-        allowAuthProfileFallback: authParams?.allowAuthProfileFallback,
-      })),
-    ).toEqual([
-      { profileId: "openai:subscription", allowAuthProfileFallback: undefined },
-      { profileId: undefined, allowAuthProfileFallback: false },
+    expect(result.ok).toBe(false);
+    expect(getApiKeyForModelMock.mock.calls.map(([auth]) => auth?.profileId)).toEqual([
+      "openai:subscription",
     ]);
   });
 

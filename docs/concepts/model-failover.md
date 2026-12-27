@@ -11,7 +11,7 @@ sidebarTitle: "Model failover"
 OpenClaw handles model failures in this order:
 
 1. **Tries the same model again** for temporary rate limits and provider failures. Completed work is kept, and you can cancel.
-2. **Tries another account** (auth profile) of the same provider.
+2. **Tries another subscription** or a [backup you chose](#openai-codex-subscription-plus-api-key-backup).
 3. **Falls back** to the next model in `agents.defaults.model.fallbacks`.
 
 To set a fallback chain:
@@ -121,9 +121,11 @@ OpenClaw uses the first source that applies:
 3. `auth.profiles` for the provider.
 4. Stored profiles for the provider.
 
-Without an explicit order, OpenClaw prefers OAuth, then static tokens, then API keys. Within a type, the least recently used account goes first. Accounts in cooldown go last.
+With a sign-in, OpenClaw uses an API key only if you select it or list it as a backup. Pasting a key doesn't change your order. [Confirm older automatic orders](/auth-credential-semantics#confirming-an-older-account-order) once to allow paid keys.
 
-Signing in or saving an API key does not change an order you set, so add each new profile yourself. `openclaw models status --probe` reports one you left out as `excluded_by_auth_order`.
+OAuth precedes static tokens. Within each type, the least recently used account goes first. Accounts in cooldown go last.
+
+Add new accounts to your order yourself. `openclaw models status --probe` reports omissions as `excluded_by_auth_order`.
 
 With several Codex subscriptions, **Settings → Models → Provider access → OpenAI** shows what is left on each account. Drag a segment, or use the arrow keys, to change the agent's order.
 
@@ -149,7 +151,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 
 When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-Some providers, such as the [Google AI Ultra plan](/providers/google-ai-ultra-plan), do not switch from plan billing to API-key billing by themselves. A plan limit or sign-in failure stops the turn. To allow the switch, list both accounts in an explicit order such as `auth.order.google`. All Google AI Ultra plan models share one monthly allowance.
+For [Google AI Ultra](/providers/google-ai-ultra-plan), list backups in `auth.order.google`. All plan models share one monthly allowance.
 
 ## Cooldowns
 

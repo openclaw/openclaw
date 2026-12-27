@@ -160,7 +160,10 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
         state !== "drifted-provider"
           ? expect.objectContaining({
               code: "selected_auth_profile_unavailable",
-              message: `Selected auth profile "${pin}" is unavailable.`,
+              message:
+                state === "expired-token"
+                  ? `Sign in to ${pin} again, or choose another account.`
+                  : `Selected auth profile "${pin}" is unavailable.`,
               reason: "auth",
               status: undefined,
               provider,
@@ -246,7 +249,11 @@ describe("session account pin admission", () => {
         store.usageStats = { "openai:platform": { cooldownUntil: Date.now() + 600_000 } };
       }
       const cfg: OpenClawConfig =
-        state === "direct-fallback" ? providerConfig("openai", { apiKey: "synthetic-direct" }) : {};
+        state === "direct-fallback"
+          ? providerConfig("openai", { auth: "api-key", apiKey: "synthetic-direct" })
+          : hasProfiles
+            ? { auth: { order: { openai: ["openai:chatgpt", "openai:platform"] } } }
+            : {};
       const result = readiness(cfg, store).evaluateModelAuth("openai", {
         modelId: "chat-latest",
         ...(state === "shared-fallback" ? { pinnedProfileId: "openai:chatgpt" } : {}),
@@ -437,7 +444,7 @@ describe("OpenAI materialized route readiness", () => {
   it.each(["automatic", "pinned", "unavailable", "no-preference"] as const)(
     "keeps current %s selection authoritative over past API-route success",
     (selection) => {
-      const subscriptionSelected = selection === "automatic";
+      const subscriptionSelected = selection !== "pinned";
       const store = authStore({
         "openai:metered": apiKey("openai", "synthetic-api-key"),
         "openai:subscription": subscription({
@@ -470,10 +477,10 @@ describe("OpenAI materialized route readiness", () => {
         ],
       });
       expect(result).toMatchObject({
-        availability: true,
+        availability: selection !== "unavailable",
         selectedProfileId: subscriptionSelected ? "openai:subscription" : "openai:metered",
         selectedRoute: { authRequirement: subscriptionSelected ? "subscription" : "api-key" },
-        evidence: subscriptionSelected || selection === "pinned" ? "profile" : "runtime",
+        evidence: "profile",
       });
     },
   );
@@ -530,13 +537,7 @@ describe("declared OpenAI fallback routing", () => {
           attempt.plan.modelRoute?.authRequirement,
           attempt.requiresPriorProfileAttempt,
         ]),
-      ).toEqual(
-        explicitApi
-          ? [["direct", undefined, "api-key", false]]
-          : shape === "plain-literal-fallback"
-            ? [profileAttempt, ["direct", undefined, "api-key", true]]
-            : [profileAttempt],
-      );
+      ).toEqual(explicitApi ? [["direct", undefined, "api-key", false]] : [profileAttempt]);
     },
   );
 });

@@ -645,6 +645,7 @@ it.each([
         healthy: keyProfile("healthy-key"),
       },
       order: { "custom-openai": profileCandidates },
+      confirmedOrder: { "custom-openai": JSON.stringify(profileCandidates) },
     };
     saveAuthProfileStore(authStore, agentDir);
     mocks.getApiKeyForModelCore.mockImplementation(async ({ profileId }) => {

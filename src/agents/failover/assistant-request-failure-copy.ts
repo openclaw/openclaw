@@ -36,6 +36,7 @@ import {
   RUNNER_OFFLINE_PRESENTATION,
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
+import { describeSignInAccount } from "../auth-profiles/selection-error.js";
 import {
   classifySummaryExplanation,
   isThinkingParentField,
@@ -508,7 +509,33 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     }
     return appendSanitizedErrorDetail(text, parts.join("; ") + ".", shared);
   }
-  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
+  let message = text;
+  const account = error.profileId;
+  if (
+    !shared &&
+    account &&
+    error.provider &&
+    (error.authMode === "oauth" || error.authMode === "token") &&
+    !text.includes(describeSignInAccount(account, error.provider))
+  ) {
+    const label = escapeMarkdownText(describeSignInAccount(account, error.provider));
+    if (error.reason === "rate_limit") {
+      message += ` Wait for the limit on ${label} to reset or choose another account.`;
+    } else if (error.reason === "auth" || error.reason === "auth_permanent") {
+      message += ` Sign in to ${label} again or choose another account.`;
+    }
+  }
+  if (
+    !shared &&
+    error.confirmation &&
+    (error.reason === "auth" || error.reason === "auth_permanent" || error.reason === "rate_limit")
+  ) {
+    message +=
+      error.confirmation === "openclaw models auth order set"
+        ? " To allow the paid API key, run `openclaw models auth order set` with your provider and account IDs in the order you want."
+        : ` To allow the paid API key, confirm the account order with \`${error.confirmation}\`.`;
+  }
+  return appendProviderErrorDetail(message, raw, selected.reason, selected.code, shared);
 }
 
 // A saved preview may end inside a trace after a complete error. Only

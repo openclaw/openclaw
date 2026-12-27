@@ -350,6 +350,9 @@ describe("modelsStatusCommand auth overview", () => {
       { model: { fallbacks: ["google/gemini-2.5-pro"] } },
       { main: { model: "anthropic/claude-sonnet-4-6" } },
     );
+    mocks.store.profiles = {
+      "anthropic:work": createApiKeyCredential("anthropic", "test-key"),
+    };
     const { payload, runtime } = await jsonStatus({ check: true });
     expect(payload).toMatchObject({ defaultModel: null, resolvedDefault: null });
     expect(payload.fallbacks).toEqual(["google/gemini-2.5-pro"]);

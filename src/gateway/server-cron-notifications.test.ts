@@ -3,6 +3,7 @@ import {
   awaitGateBeforeSettlement,
   createDeferred as createVoidDeferred,
 } from "../../test/helpers/promise.js";
+import { FailoverError } from "../agents/failover/error.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
@@ -11,7 +12,10 @@ import {
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
-import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
+import {
+  normalizeCronRunErrorText,
+  setupTimeoutErrorMessage,
+} from "../cron/service/execution-errors.js";
 import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -679,10 +683,23 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
       await import("../config/runtime-snapshot.js");
     try {
+      const privateError = normalizeCronRunErrorText(
+        new FailoverError("Failed.", {
+          reason: "auth",
+          provider: "302ai",
+          profileId: "302ai:private-work",
+          authMode: "oauth",
+          confirmation:
+            "openclaw models auth order set --provider 302ai --agent home 302ai:private-work 302ai:key",
+        }),
+      );
       for (const detail of [
         "Failed.\n\nError details: Upstream refused this request",
         "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
-        "Upstream refused synthetic-private-reason",
+        "Upstream refused synthetic-private-reason at http://localhost:11434",
+        privateError,
+        'Selected auth profile "openai:missing-work" is unavailable.',
+        'No credentials found for profile "openai:missing-work".',
         setupTimeoutErrorMessage(),
       ]) {
         for (const enabled of [undefined, false]) {
@@ -692,10 +709,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           setRuntimeConfigSnapshot(cfg);
           const expected =
             enabled === false && !detail.startsWith("cron: ")
-              ? detail.startsWith("Failed.")
+              ? detail.includes("Error details:")
                 ? "Failed."
                 : "Your request couldn't be completed."
-              : detail;
+              : detail === privateError
+                ? "Failed. Sign in to your account again or choose another account. To allow the paid API key, confirm the account order with `openclaw models auth order set`."
+                : detail.includes('profile "openai:missing-work"')
+                  ? "The selected account is unavailable."
+                  : detail;
           const job = createCompletionWebhookJob();
           job.state.lastError = detail;
           const evt = {
