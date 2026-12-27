@@ -152,6 +152,18 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     });
   });
 
+  it("rejects an invalid mount root before matching its decoded spelling", async () => {
+    const { runtime, bridge } = await createFixture(true);
+    runtime.runRemoteShellScript = async () => ({
+      code: 0,
+      stderr: Buffer.alloc(0),
+      stdout: Buffer.concat([Buffer.from("/\uFFFD/docs\0/"), Buffer.from([255, 0])]),
+    });
+    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" })).rejects.toThrow(
+      "Invalid UTF-8 directory identity",
+    );
+  });
+
   it("does not include physical paths in remote permission failures", async () => {
     const { runtime, bridge, remoteDir } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import path from "node:path";
 import type {
   SandboxBackendCommandParams,
@@ -98,6 +99,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     signal: params.signal,
     allowFailure: true,
   });
+  if (!isUtf8(result.stdout)) {
+    throw new Error("Invalid UTF-8 directory identity");
+  }
   const output = result.stdout.toString("utf8");
   if (result.code === 0 && output === "link") {
     return null;
@@ -132,11 +136,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
   }
   matches.delete(policyPath);
-  const raw = result.stdout.subarray(0, result.stdout.indexOf(0));
   return {
     policyPath,
     pinnedPath,
     ...(matches.size ? { additionalPolicyPaths: [...matches] } : {}),
-    ...(!raw.equals(Buffer.from(pinnedPath)) ? { pinnedBytes: raw } : {}),
   };
 }

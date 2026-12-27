@@ -3,7 +3,6 @@ import type { DirectoryEntry } from "../../infra/directory-entries.js";
 export type AdmittedDirectory = {
   policyPath: string;
   pinnedPath: string;
-  pinnedBytes?: Uint8Array;
   additionalPolicyPaths?: string[];
 };
 

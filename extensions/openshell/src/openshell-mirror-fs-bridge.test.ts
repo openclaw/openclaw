@@ -317,7 +317,7 @@ it.each([
   }
 });
 
-function resolveGuestPolicyPath(stdout: string, code = 0) {
+function resolveGuestPolicyPath(stdout: string | Buffer, code = 0) {
   backend.runRemoteShellScript.mockResolvedValueOnce({
     stdout: Buffer.from(stdout),
     stderr: Buffer.alloc(0),
@@ -325,6 +325,15 @@ function resolveGuestPolicyPath(stdout: string, code = 0) {
   });
   return bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" });
 }
+
+it("distinguishes invalid bytes from valid Unicode in guest paths", async () => {
+  await expect(
+    resolveGuestPolicyPath(Buffer.concat([Buffer.from("/sandbox/"), Buffer.from([255])])),
+  ).rejects.toThrow("Invalid UTF-8 directory identity");
+  await expect(resolveGuestPolicyPath("/sandbox/東京-\uFFFD")).resolves.toBe(
+    "/sandbox/東京-\uFFFD",
+  );
+});
 
 it("preserves trailing newlines in canonical mirror guest paths", async () => {
   await expect(resolveGuestPolicyPath("/sandbox/target\n")).resolves.toBe("/sandbox/target\n");

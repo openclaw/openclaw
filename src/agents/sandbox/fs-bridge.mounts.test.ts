@@ -96,6 +96,11 @@ describe("sandbox effective filesystem mounts", () => {
         await expect(resolve()).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
         );
+        mockedExecDockerRaw.mockResolvedValueOnce({
+          ...dockerExecResult(""),
+          stdout: Buffer.concat([Buffer.from("/workspace/"), Buffer.from([255, 10])]),
+        });
+        await expect(resolve()).rejects.toThrow("Invalid UTF-8 directory identity");
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("denied"));
         await expect(resolve()).rejects.toThrow(/^Permission denied$/);
       });

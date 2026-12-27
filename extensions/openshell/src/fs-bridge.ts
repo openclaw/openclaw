@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import {
@@ -52,7 +53,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string | { policyPath: string; pinnedPath: string; pinnedBytes: Uint8Array } | null> {
+  ): Promise<string | null> {
     const target = this.resolveTarget(params);
     const result = await this.backend.runRemoteShellScript({
       script: `set -eu
@@ -76,6 +77,9 @@ fi`,
     if (result.code === 44 || result.code === 45) {
       throw new Error(result.code === 44 ? "No such file or directory" : "Permission denied");
     }
+    if (!isUtf8(result.stdout)) {
+      throw new Error("Invalid UTF-8 directory identity");
+    }
     const canonical = result.stdout.toString("utf8");
     if (result.code === 0 && canonical === "symlink") {
       return null;
@@ -87,9 +91,6 @@ fi`,
       throw new Error(
         `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
       );
-    }
-    if (!result.stdout.equals(Buffer.from(canonical))) {
-      return { policyPath: canonical, pinnedPath: canonical, pinnedBytes: result.stdout };
     }
     return canonical;
   }

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import type { PathAliasPolicy } from "@openclaw/fs-safe/advanced";
@@ -222,6 +223,9 @@ export class SandboxFsPathGuard {
       args: [path.posix.resolve(target.containerPath)],
       signal,
     });
+    if (!isUtf8(result.stdout)) {
+      throw new Error("Invalid UTF-8 directory identity");
+    }
     const physical = result.stdout.toString("utf8").replace(/\n$/, "");
     if (physical === "link") {
       return null;
@@ -242,10 +246,6 @@ export class SandboxFsPathGuard {
       await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
       target.containerPath,
     );
-    const raw = result.stdout.subarray(0, -1);
-    if (!raw.equals(Buffer.from(physical))) {
-      return { policyPath, pinnedPath: physical, pinnedBytes: raw };
-    }
     return policyPath === physical ? policyPath : { policyPath, pinnedPath: physical };
   }
 

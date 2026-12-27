@@ -109,7 +109,7 @@ async function authorizeDirectoryReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   filePath: string,
   signal?: AbortSignal,
-): Promise<{ pinnedPath?: string; pinnedBytes?: Uint8Array } | null> {
+): Promise<{ pinnedPath?: string } | null> {
   if (!policy || policy.unrestricted || !fsBridge.resolveDirectoryReadPolicyPath) {
     return {};
   }
@@ -135,7 +135,7 @@ async function authorizeDirectoryReadPath(
   } catch {
     throw new Error(`Codex fs sandbox denied read access to ${filePath}`);
   }
-  return { pinnedPath, pinnedBytes: typeof target === "string" ? undefined : target.pinnedBytes };
+  return { pinnedPath };
 }
 
 function parseDirectoryListing(stdout: Buffer): DirectoryEntry[] {
@@ -155,7 +155,6 @@ const SANDBOX_FIND_DIRECTORY_SCRIPT =
 
 export const SANDBOX_ADMITTED_DIRECTORY_SCRIPT = [
   "set -eu",
-  'if [ "${3:-}" = octal ]; then expected=$(printf "%b" "$2" && printf x) || exit 1; set -- "$1" "${expected%x}"; fi',
   'if [ -L "$1" ] || [ ! -d "$1" ]; then echo >&2 "Sandbox directory changed after authorization"; exit 0; fi',
   'CDPATH= cd -P "$1" 2>/dev/null || { echo >&2 "Permission denied"; exit 1; }',
   "opened=$(pwd -P && printf x) || exit 1",
@@ -585,7 +584,7 @@ export class CodexSandboxExecSession {
     if (!readPolicy) {
       return null;
     }
-    const { pinnedPath, pinnedBytes } = readPolicy;
+    const { pinnedPath } = readPolicy;
     const resolved = fsBridge.resolvePath({
       filePath,
     });
@@ -598,18 +597,7 @@ export class CodexSandboxExecSession {
         pinnedPath === undefined
           ? SANDBOX_FIND_DIRECTORY_SCRIPT
           : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
-      args:
-        pinnedPath === undefined
-          ? [resolved.containerPath]
-          : pinnedBytes
-            ? [
-                guestPath,
-                Array.from(pinnedBytes, (byte) => "\\0" + byte.toString(8).padStart(3, "0")).join(
-                  "",
-                ),
-                "octal",
-              ]
-            : [guestPath, pinnedPath],
+      args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
       allowFailure: true,
     });
     if (

@@ -148,11 +148,22 @@ it.runIf(process.platform !== "win32")(
       const raw = Buffer.concat([Buffer.from(mountDir + "/"), Buffer.from([255])]);
       const child = Buffer.concat([raw, Buffer.from("/child")]);
       await fs.mkdir(child, { recursive: true });
-      await fs.writeFile(Buffer.concat([child, Buffer.from("/ok")]), "ok");
+      await fs.writeFile(Buffer.concat([child, Buffer.from("/raw-only")]), "raw-only");
       await fs.symlink(raw, local("byte-alias"));
       await expect(
         rpc(socket, "fs/readDirectory", {
           path: "file:///workspace/byte-alias/child",
+          sandbox: workspacePolicy,
+        }),
+      ).rejects.toThrow(
+        /^Sandbox path could not be resolved; cannot list directories: \/workspace\/byte-alias\/child$/,
+      );
+      await fs.mkdir(local("\uFFFD/child"), { recursive: true });
+      await fs.writeFile(local("\uFFFD/child/ok"), "ok");
+      await link("\uFFFD", "unicode-alias");
+      await expect(
+        rpc(socket, "fs/readDirectory", {
+          path: "file:///workspace/unicode-alias/child",
           sandbox: workspacePolicy,
         }),
       ).resolves.toEqual({ entries: [{ fileName: "ok", isFile: true, isDirectory: false }] });
