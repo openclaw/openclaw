@@ -27,7 +27,8 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   resolveCandidatePin?: (
     candidate: ModelFallbackCandidate,
     auth?: { store: AuthProfileStore; cfg: OpenClawConfig | undefined },
-  ) => string | undefined;
+    nextCandidate?: ModelFallbackCandidate,
+  ) => string | null | undefined;
   stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;

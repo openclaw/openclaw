@@ -38,6 +38,7 @@ import type { CronStoredJob } from "./types.js";
 
 const runCronIsolatedAgentTurn = await h.loadRunCronIsolatedAgentTurn();
 const { resolveAgentDir } = await import("./isolated-agent/run.runtime.js");
+const backupId = "openai:backup";
 const platformId = "openai:platform";
 const subscriptionId = "openai:subscription";
 const claudeProfile = "anthropic:default";
@@ -370,7 +371,76 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
 
-  const backupId = "openai:backup";
+  async function runAutomaticJob(cfg: OpenClawConfig) {
+    const { resolveSessionAuthSelection } = await vi.importActual<
+      typeof import("../agents/auth-profiles/session-override.js")
+    >("../agents/auth-profiles/session-override.js");
+    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+    const { runWithModelFallback } = await vi.importActual<
+      typeof import("../agents/model-fallback-runner.js")
+    >("../agents/model-fallback-runner.js");
+    h.runWithModelFallbackMock.mockImplementationOnce(runWithModelFallback);
+    return runWithConfig(
+      cfg,
+      makeAuthJob({
+        inferenceBinding: {
+          source: "auto",
+          provider: "openai",
+          profileId: subscriptionId,
+          authRequirement: "subscription",
+        },
+      }),
+    );
+  }
+
+  it.each([
+    ["chat-latest", "gpt-5.5", subscriptionId],
+    ["gpt-5.3-codex-spark", "chat-latest", backupId],
+  ])("skips an incompatible primary %s to run %s on %s", async (primary, backup, account) => {
+    const cfg = config();
+    const subscription =
+      account === backupId ? { ...oauth(), authFlow: "chatgpt-token-sharing" } : oauth();
+    await saveProfiles({ [platformId]: apiKey(), [account]: subscription });
+    cfg.auth!.profiles![account] = { provider: "openai", mode: "oauth" };
+    cfg.auth!.order!.openai = [platformId, account];
+    cfg.agents!.defaults!.model = { primary: `openai/${primary}`, fallbacks: [`openai/${backup}`] };
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: primary });
+    const result = await runAutomaticJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+      [backup, account],
+    ]);
+  });
+
+  it("keeps a promoted account on its own model after a local outage", async () => {
+    const work = "anthropic:work";
+    await saveProfiles({
+      [subscriptionId]: oauth(),
+      [claudeProfile]: claudeToken(),
+      [work]: claudeToken(),
+    });
+    const cfg = config();
+    cfg.auth!.order!.anthropic = [claudeProfile, work];
+    cfg.agents!.defaults!.model = {
+      primary: "ollama/local",
+      fallbacks: [`${claudeRef}@${work}`, "anthropic/claude-haiku-4-5"],
+    };
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
+    h.preflightCronModelProviderMock.mockResolvedValueOnce({
+      status: "unavailable",
+      reason: "offline",
+    });
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("Busy", { reason: "overloaded", profileId: work }),
+    );
+    const result = await runAutomaticJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+      [claudeModel, work],
+      ["claude-haiku-4-5", undefined],
+    ]);
+  });
+
   it.each([
     ["overload", subscriptionId, backupId, subscriptionId],
     ["rate limit", subscriptionId, backupId, subscriptionId],
@@ -389,10 +459,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       [subscriptionId]: oauth(),
       [backupId]: retry ? failedRenewal(backupId) : renewal ? oauth() : apiKey(),
     });
-    const { resolveSessionAuthSelection } = await vi.importActual<
-      typeof import("../agents/auth-profiles/session-override.js")
-    >("../agents/auth-profiles/session-override.js");
-    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     const cfg = config();
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: renewal ? "oauth" : "api_key" };
     const local =
@@ -420,9 +486,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         reason: "offline",
       });
     }
-    const { runWithModelFallback } = await vi.importActual<
-      typeof import("../agents/model-fallback-runner.js")
-    >("../agents/model-fallback-runner.js");
     const sessionId = `named-backup-${cause}`;
     h.resolveCronSessionMock.mockReturnValue(
       h.makeCronSession({ sessionEntry: h.makeCronSessionEntry({ sessionId }) }),
@@ -435,7 +498,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       reason: "auth",
       ttlMs: 60_000,
     });
-    h.runWithModelFallbackMock.mockImplementationOnce(runWithModelFallback);
     h.runEmbeddedAgentMock.mockRejectedValueOnce(
       cause === "removed backup"
         ? createSelectedAuthProfileUnavailableError({
@@ -465,23 +527,16 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         }),
       );
     }
-    const result = await runWithConfig(
-      cfg,
-      makeAuthJob({
-        inferenceBinding: {
-          source: "auto",
-          provider: "openai",
-          profileId: subscriptionId,
-          authRequirement: "subscription",
-        },
-      }),
-    );
+    const result = await runAutomaticJob(cfg);
     expect([
       ...h.runEmbeddedAgentMock.mock.calls.map(([request]) => request.authProfileId),
       ...h.runCliAgentMock.mock.calls.map(([request]) => request.authProfileId),
     ]).toEqual(retry ? [first] : [first, second]);
     expect(result.status, result.error).toBe(renewal ? "error" : "ok");
     if (cause === "rate limit") {
+      const { runWithModelFallback } = await vi.importActual<
+        typeof import("../agents/model-fallback-runner.js")
+      >("../agents/model-fallback-runner.js");
       const chat = await runWithModelFallback({
         cfg,
         provider: "openai",

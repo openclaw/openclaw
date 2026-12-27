@@ -99,6 +99,13 @@ export function createCronPromptExecutor(
     ...params.liveSelection,
   };
   const fallbackPolicy = resolveCronFallbackPolicy(params.job, jobAuth);
+  const promotedProfile =
+    fallbackPolicy && params.modelFallbacksOverride ? jobAuth.authProfileId : undefined;
+  if (promotedProfile) {
+    jobAuth.resumedProfileId = promotedProfile;
+    jobAuth.authProfileId = undefined;
+    jobAuth.authProfileIdSource = undefined;
+  }
   const fastModeStartedAtMs = Date.now();
   const fastModeAutoProgressState: FastModeAutoProgressState = {
     offAnnounced: false,
@@ -156,9 +163,11 @@ export function createCronPromptExecutor(
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  const resolveLiveAuth = (provider: string, fallbackId?: string) => {
+  const resolveLiveAuth = (provider: string, model: string, fallbackId?: string) => {
     const selection = fallbackPolicy ? jobAuth : params.liveSelection;
-    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId);
+    const promoted =
+      provider === jobAuth.provider && model === jobAuth.model ? promotedProfile : undefined;
+    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId ?? promoted);
     if (auth) {
       return auth;
     }
@@ -278,7 +287,7 @@ export function createCronPromptExecutor(
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
         userLockedAuthProfileId:
-          params.liveSelection.authProfileIdSource === "user"
+          !promotedProfile && params.liveSelection.authProfileIdSource === "user"
             ? params.liveSelection.authProfileId
             : undefined,
         fallbacksOverride: cronFallbacksOverride,
@@ -302,8 +311,8 @@ export function createCronPromptExecutor(
             entry: params.cronSession.sessionEntry,
             cfg: params.cfgWithAgentDefaults,
           }),
-        resolveAuthProfileId: (provider, _model, profileId) =>
-          resolveLiveAuth(provider, profileId)?.authProfileId,
+        resolveAuthProfileId: (provider, model, profileId) =>
+          resolveLiveAuth(provider, model, profileId)?.authProfileId,
       },
       thinking: params.thinking,
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
@@ -313,7 +322,7 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
-        const liveAuth = resolveLiveAuth(providerOverride, runOptions.authProfileId);
+        const liveAuth = resolveLiveAuth(providerOverride, modelOverride, runOptions.authProfileId);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
@@ -621,7 +630,7 @@ export function createCronPromptExecutor(
         if (fallbackPolicy) {
           jobAuth.resumedProfileId = result.meta?.yielded
             ? embeddedRunParams.authProfileId
-            : undefined;
+            : promotedProfile;
         }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,

@@ -276,6 +276,7 @@ async function runWithModelFallbackInternal<T>(
         ...extra,
         ...(stopped ? { nextCandidate: undefined } : {}),
       });
+    let pin = candidate.configuredFallbackProfileId;
     let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
@@ -310,12 +311,17 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const { authSelection, profileIds, unavailableReason, pin } = plan.profilesFor(
-        candidate,
-        authStore,
-        authRuntime,
-      );
-      eligiblePin = pin;
+      const profiles = plan.profilesFor(candidate, authStore, nextCandidate, authRuntime);
+      if (profiles === null) {
+        const error =
+          "This model is unavailable with your saved accounts. Choose another model or account.";
+        pushSkippedAttempt("route_unavailable", { error });
+        await observeCandidateDecision("skip_candidate", { reason: "route_unavailable", error });
+        continue;
+      }
+      const { authSelection, profileIds, unavailableReason } = profiles;
+      eligiblePin = profiles.pin;
+      pin = eligiblePin ?? pin;
       candidateAuthProfileReason =
         unavailableReason &&
         !eligiblePin &&
@@ -336,7 +342,6 @@ async function runWithModelFallbackInternal<T>(
         profileIdsByCandidate.set(candidate, candidateAuthProfileIds);
       }
     }
-    const pin = eligiblePin ?? candidate.configuredFallbackProfileId;
     const dispatchPin = params.resolveCandidatePin ? pin : candidate.configuredFallbackProfileId;
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,

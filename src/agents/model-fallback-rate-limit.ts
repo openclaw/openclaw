@@ -128,15 +128,10 @@ type FallbackAuthContext = RateLimitContext & {
 };
 
 export function resolveFallbackAuthProfileId(
-  params: Pick<
-    FallbackAuthContext,
-    "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId" | "resolveCandidatePin"
-  >,
+  params: Pick<FallbackAuthContext, "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId">,
 ) {
   const { candidate, cfg, authStore } = params;
-  const userProfileId =
-    params.resolveCandidatePin?.(candidate, authStore ? { store: authStore, cfg } : undefined) ??
-    params.userLockedAuthProfileId;
+  const userProfileId = params.userLockedAuthProfileId;
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
   return userProfileId &&
     (!userProfile ||
@@ -175,7 +170,17 @@ function prepareFallbackCandidateAuth(
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
     return undefined;
   }
-  const authProfileId = resolveFallbackAuthProfileId(params);
+  const pin = params.resolveCandidatePin?.(
+    candidate,
+    authStore ? { store: authStore, cfg } : undefined,
+  );
+  if (pin === null) {
+    return null;
+  }
+  const authProfileId = resolveFallbackAuthProfileId({
+    ...params,
+    userLockedAuthProfileId: pin ?? params.userLockedAuthProfileId,
+  });
   if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }
@@ -201,6 +206,9 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
   const { candidate, cfg, authStore } = params;
   try {
     const auth = prepareFallbackCandidateAuth(params, true);
+    if (auth === null) {
+      return { eligible: false };
+    }
     if (!auth?.model) {
       return { eligible: true };
     }

@@ -73,6 +73,7 @@ export function planModelFallback(
     profilesFor(
       candidate: ModelFallbackCandidate,
       authStore: AuthProfileStore,
+      nextCandidate?: ModelFallbackCandidate,
       authRuntime?: ModelFallbackAuthRuntime,
     ) {
       const auth = authRuntime ?? {
@@ -80,9 +81,12 @@ export function planModelFallback(
         resolveAuthProfileOrderWithMetadata,
       };
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
+      const candidatePin = params.resolveCandidatePin?.(candidate, authSelection, nextCandidate);
+      if (candidatePin === null) {
+        return null;
+      }
       const eligiblePin = [
-        params.resolveCandidatePin?.(candidate, authSelection) ??
-          params.userLockedAuthProfileId?.trim(),
+        candidatePin ?? params.userLockedAuthProfileId?.trim(),
         candidate.configuredFallbackProfileId,
       ].find(
         (profileId) =>
@@ -143,9 +147,15 @@ export function previewModelFallbackAttempt(
   );
   const { authStore, sessionId } = params;
   const { candidates } = plan.orderByRateLimit(authStore);
-  for (const candidate of candidates) {
+  for (const [index, candidate] of candidates.entries()) {
     const role = plan.roleFor(candidate);
-    const profiles = authStore && params.cfg ? plan.profilesFor(candidate, authStore) : undefined;
+    const profiles =
+      authStore && params.cfg
+        ? plan.profilesFor(candidate, authStore, candidates[index + 1])
+        : undefined;
+    if (profiles === null) {
+      continue;
+    }
     const profileIds =
       profiles?.profileIds.length &&
       !planFallbackCandidateHarnessAuth({ ...params, ...candidate }).skipsProviderAuthCooldown

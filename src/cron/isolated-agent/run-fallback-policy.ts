@@ -221,7 +221,7 @@ export function resolveCronFallbackPolicy(
       }
       return attempt.reason === "auth" || attempt.reason === "auth_permanent";
     },
-    resolveCandidatePin(candidate, auth) {
+    resolveCandidatePin(candidate, auth, nextCandidate) {
       const saved = resolveCronSubscriptionPin(job, candidate.provider);
       const resumed = candidate.routeOrigin === "requested" ? current.resumedProfileId : undefined;
       const pin = resolveCronFallbackAuth(
@@ -277,6 +277,15 @@ export function resolveCronFallbackPolicy(
         }).find(canServe);
         if (substitute) {
           return substitute;
+        }
+        const nextId = nextCandidate?.configuredFallbackProfileId;
+        const nextAccount = nextId ? store.profiles[nextId] : undefined;
+        if (
+          (credential && credential.type !== "api_key") ||
+          (nextAccount && nextAccount.type !== "api_key") ||
+          (nextCandidate?.provider === candidate.provider && (!nextId || nextId === saved))
+        ) {
+          return null;
         }
       } else if (credential && credential.type !== "api_key") {
         return pin;
