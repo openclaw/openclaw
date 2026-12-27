@@ -127,24 +127,12 @@ function mayBecomeTaggedSilence(text: string) {
   if (!text.trimStart().startsWith("<")) {
     return false;
   }
-  const visible = stripReasoningTagsFromText(text);
+  const visible = stripReasoningTagsFromText(text, { holdPartialTags: true });
   const start = visible.lastIndexOf("<");
   if (start >= 0) {
     const tag = visible.slice(start).toLowerCase();
-    const possible = [
-      "<final>",
-      "</final>",
-      "<think>",
-      "<thinking>",
-      "<thought>",
-      "<reasoning>",
-      "<internal>",
-      "<antthinking>",
-      "<antml:thinking>",
-      "<mm:thinking>",
-    ];
     return (
-      possible.some((name) => name.startsWith(tag)) &&
+      ("<final>".startsWith(tag) || "</final>".startsWith(tag)) &&
       mayBecomeAcpSilentText(visible.slice(0, start))
     );
   }
@@ -170,7 +158,7 @@ const AGY_NOTICE =
 const AGY_RETRY_SUFFIX = /^Output retries exhausted after \d+(.*)$/;
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_TRANSPORT_ERROR =
-  /^agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.+)$/;
+  /^agent executor error: generating and executing: transport error \((\w+), HTTP (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -188,14 +176,22 @@ type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branc
 function parseAgyBackendError(body: string) {
   const transport = AGY_TRANSPORT_ERROR.exec(body);
   if (transport) {
-    const [, status, diagnostic = ""] = transport;
-    const wrapped =
-      /^(.+?): ([A-Z][A-Z_]*) \(code (\d{3})\): (\1)$/u.exec(diagnostic) ??
-      /^(.+?): ([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/u.exec(diagnostic);
-    if (!wrapped || wrapped[3] !== status) {
+    const [, transportCode = "", status, diagnostic = ""] = transport;
+    const repeated = /^(.+?): ([A-Z][A-Z_]*) \(code (\d{3})\): (\1)$/u.exec(diagnostic);
+    const delimiter =
+      repeated ??
+      Array.from(diagnostic.matchAll(/: ([A-Z][A-Z_]*) \(code (\d{3})\): /gu)).find(
+        (match) =>
+          match[2] === status &&
+          match[1]?.replaceAll("_", "").toLowerCase() ===
+            transportCode.replaceAll("_", "").toLowerCase(),
+      );
+    if (!delimiter || (repeated && repeated[3] !== status)) {
       return null;
     }
-    const [, outer = "", code, , detail = ""] = wrapped;
+    const code = repeated ? repeated[2] : delimiter[1];
+    const outer = repeated?.[1] ?? diagnostic.slice(0, delimiter.index);
+    const detail = repeated?.[4] ?? diagnostic.slice(delimiter.index + delimiter[0].length);
     const partialQuote = /:(?: [A-Z][A-Z_]*(?: \([^)]*\)?)?)?$/.test(detail);
     return {
       code,
@@ -719,9 +715,10 @@ export async function runAcpHarnessAttempt(params: {
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
   };
+  const hasPendingFailure = () => Boolean(executorFailure || terminalNotice);
   const isSilentSegment = () =>
     isSilentReplyText(plainSilentLine(segmentText)) ||
-    (executorFailure &&
+    (hasPendingFailure() &&
       prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
         "silent");
   const finishSegment = () => {
@@ -1966,7 +1963,7 @@ export async function runAcpHarnessAttempt(params: {
               } else if (
                 fallbackBoundary === "usage" &&
                 !tentativeWord() &&
-                !(executorFailure && segmentMayBeSilent && !isSilentSegment())
+                !(hasPendingFailure() && segmentMayBeSilent && !isSilentSegment())
               ) {
                 finishSegment();
               }
@@ -1990,7 +1987,7 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent =
                 mayBecomeAcpSilentText(segmentText) ||
-                Boolean(executorFailure && mayBecomeTaggedSilence(segmentText));
+                (hasPendingFailure() && mayBecomeTaggedSilence(segmentText));
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());

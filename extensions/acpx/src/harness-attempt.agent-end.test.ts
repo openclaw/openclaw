@@ -3860,16 +3860,19 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
-  it("uses the wrapper code when both details quote another code with the same status", async () => {
-    startUnavailableTurn(false, "Upstream said: OVERLOADED (code 503): queue full.");
-    const { result } = await streamNotice("NO_REPLY");
-    expect(result.terminal).toMatchObject({
-      kind: "failed",
-      error: { code: "UNAVAILABLE", status: 503 },
-    });
-    expect(result.replayMetadata?.replaySafe).toBe(true);
-    expect(result.assistantTexts).toEqual([]);
-  });
+  it.each([false, true])(
+    "uses the wrapper code for a same-status quote (split=%s)",
+    async (split) => {
+      startUnavailableTurn(false, "Upstream said: OVERLOADED (code 503): queue full.", split);
+      const { result } = await streamNotice("NO_REPLY");
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { code: "UNAVAILABLE", status: 503 },
+      });
+      expect(result.replayMetadata?.replaySafe).toBe(true);
+      expect(result.assistantTexts).toEqual([]);
+    },
+  );
 
   it("preserves the wrapped failure through trailing whitespace", async () => {
     const { result, onPartialReply } = await streamNotice([quotedQuota, " "]);
@@ -3886,13 +3889,29 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).toHaveBeenLastCalledWith({ text: "all checks passed." });
   });
 
-  it("holds tagged silence across a usage update during continuation", async () => {
-    startUnavailableTurn();
-    const { result, onPartialReply } = await streamNotice(["<fin", "al>NO_REPLY</final>"]);
-    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
-    expect(result.replayMetadata?.replaySafe).toBe(true);
-    expect(onPartialReply).not.toHaveBeenCalled();
-  });
+  it.each([exhausted, invalid])(
+    "preserves the original executor error before tagged silence %#",
+    async (notice) => {
+      const { result, onPartialReply } = await streamNotice([notice, "<final>NO_REPLY</final>"]);
+      expect(result.terminal).toMatchObject({ kind: "failed" });
+      expect(result.assistantTexts).toEqual([]);
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["<fin", "al>NO_REPLY</final>"],
+    ["<antml:thou", "ght>Checking.</antml:thought><final>NO_REPLY</final>"],
+  ])(
+    "holds tagged silence across a usage update after %s during continuation",
+    async (first, second) => {
+      startUnavailableTurn();
+      const { result, onPartialReply } = await streamNotice([first, second]);
+      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
+      expect(result.replayMetadata?.replaySafe).toBe(true);
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     "<status>Checking the config</status>",
@@ -3906,7 +3925,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).toHaveBeenCalledWith({ text: status });
   });
 
-  function startUnavailableTurn(read = false, detail = "Busy.") {
+  function startUnavailableTurn(read = false, detail = "Busy.", split = false) {
     streamMock.consume.mockImplementationOnce(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
@@ -3918,12 +3937,16 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
             text: "Read complete",
           });
         }
+        const prefix = executor + `transport error (Unavailable, HTTP 503): ${detail}`;
+        const suffix = `: UNAVAILABLE (code 503): ${detail}`;
+        if (split) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: prefix });
+          await params.onEvent?.(usageUpdate(100));
+        }
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
-          text:
-            executor +
-            `transport error (Unavailable, HTTP 503): ${detail}: UNAVAILABLE (code 503): ${detail}`,
+          text: split ? suffix : prefix + suffix,
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },

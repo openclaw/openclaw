@@ -51,3 +51,11 @@ it.each([
 ] as const)("applies mode and trim options: %j", (input, expected, options) => {
   expect(stripReasoningTagsFromText(input, options)).toBe(expected);
 });
+
+it("holds partial reasoning tags only when requested", () => {
+  expect(stripReasoningTagsFromText("<antml:thou")).toBe("<antml:thou");
+  const options = { holdPartialTags: true };
+  expect(stripReasoningTagsFromText("Answer<antml:thou", options)).toBe("Answer");
+  expect(stripReasoningTagsFromText("< 5 minutes left.", options)).toBe("< 5 minutes left.");
+  expect(stripReasoningTagsFromText("<foo", options)).toBe("<foo");
+});
