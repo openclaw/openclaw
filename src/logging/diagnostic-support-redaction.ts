@@ -30,7 +30,8 @@ const PRIVATE_MAP_SUPPORT_FIELD_RE =
 const CHANNEL_PRIVATE_MAP_RE =
   /^(?:aliases|channelRules|channels|clubRules|direct|dms|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
 const CHANNEL_PRIVATE_FIELD_RE =
-  /^(?:account|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|nick|ownerShip|reactionAllowlist|realname|sessionFilter|ship|slug|to|users)$/u;
+  /^(?:account|accountSid|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botDisplayName|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|deviceId|deviceName|displayName|dmAllowRoles|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|messagingServiceSid|name|nick|ownerShip|profile|reactionAllowlist|realname|replySignature|repo|section|sessionFilter|ship|slug|to|users|workspace)$/u;
+const CHANNEL_PUBLIC_PARENT_RE = /^(?:failureRoute|slashCommand)$/u;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =
@@ -756,9 +757,10 @@ function sanitizeSupportValue(
   const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
     const named = mapEntry || (entryConfig !== config && entryKey !== "modelByChannel");
-    const namedEntry = named && asOptionalRecord(entryValue) ? `#${entryKey}` : entryKey;
+    const namedEntry = named && !Array.isArray(entryValue) ? `#${entryKey}` : entryKey;
     const aliasTarget = mapEntry && /aliases$/iu.test(key) ? "to" : namedEntry;
-    const childKey = modelOverrides ? "channels" : aliasTarget;
+    const publicValue = CHANNEL_PUBLIC_PARENT_RE.test(key) && /^(?:channel|name)$/u.test(entryKey);
+    const childKey = modelOverrides ? "channels" : publicValue ? `#${entryKey}` : aliasTarget;
     const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;
     const outputKey = sanitizeSupportKey(entryKey, redaction, privateKey);
     sanitized[outputKey] =

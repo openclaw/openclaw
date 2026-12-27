@@ -412,10 +412,19 @@ describe("diagnostic support redaction", () => {
       {
         channels: {
           discord: { voice: { tts: { providers } }, mentionPatterns: { allowIn: ["lobby"] } },
-          signal: { accountUuid: "synthetic-uuid" },
+          signal: { accountUuid: "synthetic-uuid", name: "Alice Example" },
+          x: { failureRoute: { channel: "discord", to: "channel:lobby" } },
+          modelByChannel: { slack: { channel: "openai/gpt-5.5" } },
           matrix: { autoJoinAllowlist: ["#lobby:example.org"] },
           irc: { accounts: { chat: { host: "irc.example.org" } } },
           "nextcloud-talk": { apiUser: "alice" },
+          nostr: { profile: { about: "bot" } },
+          clickclack: { workspace: "Alice Research" },
+          slack: {
+            slashCommand: { name: "helpdesk" },
+          },
+          raft: { profile: "work" },
+          sms: { aliases: { channel: "username:Alice.42", to: "username:Bob.42" } },
         },
       },
       { env: {}, stateDir: tempDir },
@@ -427,10 +436,19 @@ describe("diagnostic support redaction", () => {
           voice: { tts: { providers } },
           mentionPatterns: { allowIn: { redacted: true, count: 1 } },
         },
-        signal: { accountUuid: "<redacted>" },
+        signal: { accountUuid: "<redacted>", name: "<redacted>" },
+        x: { failureRoute: { channel: "discord", to: "<redacted>" } },
+        modelByChannel: { slack: { "<identifier#2>": "openai/gpt-5.5" } },
         matrix: { autoJoinAllowlist: { redacted: true, count: 1 } },
         irc: { accounts: { "<identifier#1>": "<redacted>" } },
         "nextcloud-talk": { apiUser: "<redacted>" },
+        nostr: { profile: "<redacted>" },
+        clickclack: { workspace: "<redacted>" },
+        slack: {
+          slashCommand: { name: "helpdesk" },
+        },
+        raft: { profile: "<redacted>" },
+        sms: { aliases: { "<identifier#2>": "<redacted>", "<identifier#3>": "<redacted>" } },
       },
     });
   });
