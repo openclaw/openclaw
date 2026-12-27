@@ -518,98 +518,146 @@ it.each([
   },
 );
 
-it.each(["rejected", "uncertain", "not dispatched", "partial", "retained"] as const)(
-  "settles owner renewal notices when the first post is %s",
-  async (first) => {
-    const detail = {
-      kind: "missing-creator-channel",
-      requiresGatewayAuthorization: false,
-    } as const;
-    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
-    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
-    const { context, job, resolver } = await createNoticeFixture({
-      runIsolatedAgentJob: async () => ({
-        status: "error",
-        executionStarted: false,
-        error: new MissingCronCreatorChannelError("scheduled").message,
-        errorClassification: detail,
-        failureNotificationDetail: detail,
-      }),
-      enqueueSessionEvent: enqueue,
-      sendCronFailureAlert: send,
+it.each([
+  "origin unavailable",
+  "job target unavailable",
+  "host target unavailable",
+  "target invalidated",
+  "rejected",
+  "uncertain",
+  "not dispatched",
+  "partial",
+  "retained",
+] as const)("settles owner renewal notices when the first post is %s", async (first) => {
+  const detail = {
+    kind: "missing-creator-channel",
+    requiresGatewayAuthorization: false,
+  } as const;
+  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
+  const origin = vi.fn<NonNullable<CronServiceDeps["resolveOriginDeliveryContext"]>>();
+  const { context, job, resolver } = await createNoticeFixture({
+    resolveOriginDeliveryContext: origin,
+    runIsolatedAgentJob: async () => ({
+      status: "error",
+      executionStarted: false,
+      error: new MissingCronCreatorChannelError("scheduled").message,
+      errorClassification: detail,
+      failureNotificationDetail: detail,
+    }),
+    enqueueSessionEvent: enqueue,
+    sendCronFailureAlert: send,
+  });
+  await context.cron.update(job.id, { failureAlert: { after: 1 } });
+  const targetResolver =
+    first === "host target unavailable"
+      ? createGatewayCronTargetResolver(process.env, { warn: vi.fn() })
+      : resolver;
+  enqueue.mockImplementation(targetResolver.enqueueSessionEvent);
+  using post = vi.spyOn(sessionNotice, "postSessionNotice");
+  using route = vi.spyOn(deliveryInfo, "extractDeliveryInfo");
+  using batch = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
+  using capture = vi.spyOn(cronJobTurnTarget, "captureCronJobTurnTarget");
+  using hostCapture = vi.spyOn(sessionEventHandoff, "captureSessionEventTargetForHost");
+  const beforePost =
+    first === "origin unavailable" ||
+    first === "job target unavailable" ||
+    first === "host target unavailable" ||
+    first === "target invalidated";
+  if (first === "origin unavailable") {
+    origin.mockRejectedValueOnce(new Error("origin read failed"));
+  } else if (first === "job target unavailable") {
+    capture.mockRejectedValueOnce(new Error("session read failed"));
+  } else if (first === "host target unavailable") {
+    hostCapture.mockRejectedValueOnce(new Error("session read failed"));
+  } else if (first === "target invalidated") {
+    const target = await cronJobTurnTarget.captureCronJobTurnTarget({
+      job,
+      agentId: "main",
+      sessionKey: SESSION,
+      context,
+      purpose: "notice",
     });
-    await context.cron.update(job.id, { failureAlert: { after: 1 } });
-    enqueue.mockImplementation(resolver.enqueueSessionEvent);
-    using post = vi.spyOn(sessionNotice, "postSessionNotice");
-    using route = vi.spyOn(deliveryInfo, "extractDeliveryInfo");
-    using batch = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
-    if (first === "rejected") {
-      post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
-    } else {
-      route.mockResolvedValue({
-        deliveryContext: { channel: "telegram", to: "123" },
-        threadId: undefined,
-      });
-      const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
-        cause: new Error("channel not ready"),
-      });
-      const held = new OutboundDeliveryError("queued", { cause: refusal });
-      held.queueCustody = "held";
-      batch.mockResolvedValue(
-        first === "partial"
-          ? {
-              status: "partial_failed",
-              error: refusal,
-              sentBeforeError: true,
-              results: [],
-              receipt: { platformMessageIds: ["sent"], parts: [], sentAt: 0 },
-            }
-          : {
-              status: "failed",
-              error:
-                first === "retained"
-                  ? held
-                  : first === "uncertain"
-                    ? new Error("lost response")
-                    : refusal,
-            },
-      );
-    }
-    const run = async () => {
-      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
-      await waitForGatewayRootWorkIdle({});
+    target.assertCurrent = () => {
+      throw new Error("target invalidated");
     };
-    const status = () => context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
-    await run();
-    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    capture.mockResolvedValueOnce(target);
+  } else if (first === "rejected") {
+    post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
+  } else {
+    route.mockResolvedValue({
+      deliveryContext: { channel: "telegram", to: "123" },
+      threadId: undefined,
+    });
+    const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
+      cause: new Error("channel not ready"),
+    });
+    const held = new OutboundDeliveryError("queued", { cause: refusal });
+    held.queueCustody = "held";
+    batch.mockResolvedValue(
+      first === "partial"
+        ? {
+            status: "partial_failed",
+            error: refusal,
+            sentBeforeError: true,
+            results: [],
+            receipt: { platformMessageIds: ["sent"], parts: [], sentAt: 0 },
+          }
+        : {
+            status: "failed",
+            error:
+              first === "retained"
+                ? held
+                : first === "uncertain"
+                  ? new Error("lost response")
+                  : refusal,
+          },
+    );
+  }
+  const run = async () => {
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    await waitForGatewayRootWorkIdle({});
+  };
+  const status = () => context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
+  await run();
+  if (first === "origin unavailable") {
+    await vi.waitFor(() => expect(origin).toHaveBeenCalledOnce());
+    expect(enqueue).not.toHaveBeenCalled();
+  } else {
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
     await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: false });
-    expect(batch).toHaveBeenCalledTimes(first === "rejected" ? 0 : 1);
-    route.mockRestore();
-    if (first === "uncertain" || first === "partial" || first === "retained") {
-      await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
-        deliveryUnknown: true,
-      });
-      expect(status()).toBe("unknown");
-      const before = await readProjectedMessages(SESSION);
-      await run();
-      expect(await readProjectedMessages(SESSION)).toEqual(before);
-      expect(send).not.toHaveBeenCalled();
-      expect(enqueue).toHaveBeenCalledOnce();
-      expect(post).toHaveBeenCalledOnce();
-      return;
-    }
-    await vi.waitFor(() => expect(status()).toBe("not-delivered"));
+  }
+  expect(batch).toHaveBeenCalledTimes(beforePost || first === "rejected" ? 0 : 1);
+  if (beforePost) {
+    expect(post).not.toHaveBeenCalled();
+    expect(await readProjectedMessages(SESSION)).toEqual([]);
+  }
+  route.mockRestore();
+  if (first === "uncertain" || first === "partial" || first === "retained") {
+    await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
+      deliveryUnknown: true,
+    });
+    expect(status()).toBe("unknown");
+    const before = await readProjectedMessages(SESSION);
     await run();
-    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
-    await expect(enqueue.mock.results[1]?.value).resolves.toEqual({ ok: true });
-    await vi.waitFor(() => expect(status()).toBe("delivered"));
-    await run();
+    expect(await readProjectedMessages(SESSION)).toEqual(before);
     expect(send).not.toHaveBeenCalled();
-    expect(post).toHaveBeenCalledTimes(2);
-    expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(await readProjectedMessages(SESSION)).toMatchObject([{ role: "assistant" }]);
-  },
-);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledOnce();
+    return;
+  }
+  await vi.waitFor(() => expect(status()).toBe("not-delivered"));
+  const attempts = first === "origin unavailable" ? 1 : 2;
+  await run();
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(attempts));
+  await expect(enqueue.mock.results.at(-1)?.value).resolves.toEqual({ ok: true });
+  await vi.waitFor(() => expect(status()).toBe("delivered"));
+  await run();
+  expect(send).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledTimes(beforePost ? 1 : 2);
+  expect(enqueue).toHaveBeenCalledTimes(attempts);
+  expect(await readProjectedMessages(SESSION)).toMatchObject([{ role: "assistant" }]);
+});
 
 it.each(["delivered", "unknown", "not-delivered"] as const)(
   "settles a rejected recurring webhook from the %s owner post before deciding to retry",

@@ -187,6 +187,7 @@ export function createCronFixture(
       | "runIsolatedAgentJob"
       | "runSessionEvent"
       | "enqueueSessionEvent"
+      | "resolveOriginDeliveryContext"
       | "sendCronFailureAlert"
       | "onEvent"
     >
