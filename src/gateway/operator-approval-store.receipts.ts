@@ -1,4 +1,3 @@
-// Bounded receipt projection, executed by the audit read worker.
 import { createHash } from "node:crypto";
 import { sql } from "kysely";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
@@ -281,10 +280,10 @@ function operatorApprovalSelectorId(
 }
 
 function operatorApprovalPayloadBytes() {
-  return /* kysely-allow-raw: SQLite byte length excludes oversized retained presentation JSON before materialization. */ sql<number>`
-    length(CAST(operator_approvals.presentation_json AS BLOB)) +
-    length(CAST(operator_approvals.reviewer_device_ids_json AS BLOB)) +
-    length(CAST(operator_approvals.audience_session_keys_json AS BLOB))
+  return /* kysely-allow-raw: the combined byte bound keeps oversized owner payloads out of the snapshot. */ sql<number>`
+    octet_length(operator_approvals.presentation_json) +
+    octet_length(operator_approvals.reviewer_device_ids_json) +
+    octet_length(operator_approvals.audience_session_keys_json)
   `;
 }
 
@@ -476,7 +475,6 @@ function operatorApprovalExecutionLinkState(
     : "mismatch";
 }
 
-/** Probe for an authoritative retained approval without scanning the full run history. */
 export function hasOperatorApprovalReceiptsForRunInDatabase(
   db: EngineConnection,
   params: {
@@ -499,7 +497,6 @@ export function hasOperatorApprovalReceiptsForRunInDatabase(
   );
 }
 
-/** Summarize at most 128 owner rows; the 129th makes coverage explicitly unknown. */
 export function summarizeOperatorApprovalReceiptsForRunInDatabase(
   db: EngineConnection,
   params: {
@@ -534,8 +531,6 @@ export function summarizeOperatorApprovalReceiptsForRunInDatabase(
   if (boundedCount === 0) {
     return { count: 0, missingEvidence: [] };
   }
-  // Whole-set coverage stays conservative without decoding an unbounded
-  // collection on the Gateway event loop.
   if (boundedCount > OPERATOR_APPROVAL_RECEIPT_SUMMARY_MAX_ROWS) {
     return {
       count,
@@ -573,7 +568,6 @@ export function summarizeOperatorApprovalReceiptsForRunInDatabase(
   };
 }
 
-/** Project authoritative approval rows directly; no generic decision fact is written. */
 export function pageOperatorApprovalReceiptsForRunInDatabase(
   db: EngineConnection,
   params: {

@@ -58,7 +58,6 @@ it("marks an active-pane rejection without allocating or consuming the capture",
 
 it("counts in-flight reads against the send's frame budget", () => {
   const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
-  // 12 bytes over the envelope slack leaves a 9-byte decoded budget; the capture decodes to 5.
   const state = {
     chatAttachments: [],
     hello: {
@@ -74,7 +73,7 @@ it("counts in-flight reads against the send's frame budget", () => {
   expect(rejected.defaultPrevented).toBe(false);
   expect(state.chatAttachments).toEqual([]);
   expect(showToast).toHaveBeenCalledExactlyOnceWith({
-    message: "File too large. Try a smaller file.",
+    message: "Over the size limit. Try a smaller file.",
     placement: "top-center",
     severity: "error",
   });

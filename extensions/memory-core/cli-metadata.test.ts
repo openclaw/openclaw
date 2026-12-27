@@ -1,4 +1,3 @@
-// Memory Core tests cover metadata-only CLI host propagation.
 import { Command } from "commander";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";

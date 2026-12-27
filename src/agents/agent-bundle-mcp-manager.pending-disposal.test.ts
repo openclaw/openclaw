@@ -1,13 +1,7 @@
-// Disposal settlement owns the last cleanup of bindings left by empty successors.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { bindSessionMcpStoreOwner } from "../config/sessions/session-mcp-store-admission.js";
 import {
@@ -21,6 +15,7 @@ import {
   makeManagerRuntime,
   unopenedMcpConfig,
 } from "./agent-bundle-mcp-manager.test-support.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const tempDirTracker = useAutoCleanupTempDirTracker(afterEach);
 type RuntimeParams = Parameters<ReturnType<typeof createSessionMcpRuntimeManager>["acquire"]>[0];
@@ -162,12 +157,10 @@ it.for(["success", "failure"] as const)(
           mcp: { servers: { fixture: { command: process.execPath, args: ["--version"] } } },
         },
       });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          original.started.promise,
-          replacing,
-          "replacement skipped original cleanup",
-        ),
+      await waitForGate(
+        original.started.promise,
+        replacing,
+        "replacement skipped original cleanup",
         signal,
       );
       const captured = expectDefined(manager.captureSessionRetirement(params), "original disposal");
@@ -193,15 +186,12 @@ it.for(["success", "failure"] as const)(
       original.finish.resolve();
       await Promise.all([retirement, replacing]);
       const secondClose = manager.disposeSession(params.sessionId);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          successor.started.promise,
-          secondClose,
-          "successor cleanup was skipped",
-        ),
+      await waitForGate(
+        successor.started.promise,
+        secondClose,
+        "successor cleanup was skipped",
         signal,
       );
-      // The old handle must finish while the new generation's close is still blocked.
       await withinTest(
         captured.retire(() => {}),
         signal,

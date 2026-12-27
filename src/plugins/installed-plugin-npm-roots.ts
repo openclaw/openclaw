@@ -5,7 +5,6 @@ import { isPluginNpmManagedPath, isPluginNpmProjectDir } from "./install-paths.j
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { listManagedPluginNpmRootsSync } from "./npm-project-roots.js";
 
-/** Selects active managed projects without discovering unrelated generations. */
 export function listManagedPluginNpmRootsForInstallRecords(params: {
   npmRoot: string;
   installRecords: Record<string, PluginInstallRecord> | null;

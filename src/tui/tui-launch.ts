@@ -36,12 +36,13 @@ export async function launchTuiCli(opts: TuiOptions): Promise<void> {
   if (opts.deliver) {
     args.push("--deliver");
   }
+  if (opts.screenReader) {
+    args.push("--screen-reader");
+  }
   const invocation = resolveOpenClawCliInvocation({
     args,
     execArgv: filterOpenClawChildExecArgv(process.execArgv),
   });
-  // Pause parent stdin while the inherited-stdio child owns the terminal.
-  // Keep it paused afterward so setup/container parents with stdin_open can exit.
   process.stdin.pause();
 
   await new Promise<void>((resolve, reject) => {

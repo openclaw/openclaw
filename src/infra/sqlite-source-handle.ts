@@ -1,4 +1,3 @@
-// Native source readers run in an isolated child or an already-drained owner.
 import type { DatabaseSync } from "node:sqlite";
 import {
   assertStateDatabaseAccessAllowed,
@@ -7,7 +6,6 @@ import {
 import { openNodeSqliteDatabase, resolveReadOnlyShmSqliteFileUri } from "./node-sqlite.js";
 import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 
-// A failed native close remains owned until the reader process exits.
 const unclosedSourceReads = new Set<DatabaseSync>();
 
 function closeSourceRead(database: DatabaseSync): void {
@@ -20,7 +18,6 @@ function closeSourceRead(database: DatabaseSync): void {
   }
 }
 
-/** Closing a source in its writer's process can release that writer's POSIX locks. */
 export function withSqliteSourceReadDatabase<T>(
   pathname: string,
   inspectionOperation: "source" | "snapshot",

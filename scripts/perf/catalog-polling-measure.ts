@@ -1,4 +1,3 @@
-// Run only against an already running isolated Gateway with synthetic state and authentication.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -182,7 +181,6 @@ async function measureLoads(runs: number) {
       return undefined;
     }
     const stat = await readFile(`/proc/${gatewayPid}/task/${gatewayPid}/stat`, "utf8");
-    // Fields 14/15 are user/system ticks. The command in parentheses can contain spaces.
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     return ((Number(fields[11]) + Number(fields[12])) * 1_000) / clockTicks;
   };
@@ -352,7 +350,6 @@ async function measureLoads(runs: number) {
       const queries = new Map<string, number>();
       const snapshots: Array<{ atMs: number; bytes: number; catalog: unknown }> = [];
       const events: Array<{ atMs: number; event: string; payload: unknown }> = [];
-      // Preserve the native receiver explicitly when forwarding from the diagnostic wrapper.
       // oxlint-disable-next-line typescript/unbound-method
       const send = WebSocket.prototype.send;
       const NativeWebSocket = WebSocket;
@@ -495,7 +492,6 @@ async function measureLoads(runs: number) {
           ) {
             let queryId: number | undefined;
             if (reloadCensus) {
-              // Compare complete queries in memory; retain only keys and an opaque ID.
               const canonical = JSON.stringify(frame.params, (_key, value) =>
                 value && typeof value === "object" && !Array.isArray(value)
                   ? Object.fromEntries(
@@ -1444,7 +1440,6 @@ try {
       route,
       { timeout: 60_000 },
     );
-    // Keep delayed bootstrap and initial view reads out of the warm window.
     await delay(5_000);
   };
   const idle = async (name: string) => {
@@ -1535,7 +1530,6 @@ try {
   await page.evaluate(() => window.openclawControlUi!.navigate("cron"));
   await ready("cron");
 } catch (error) {
-  // Browser exception messages may repeat the initial URL's synthetic auth fragment.
   failure = `${phase.name}: ${error instanceof Error ? error.name : "MeasurementError"}`;
   process.exitCode = 1;
 } finally {

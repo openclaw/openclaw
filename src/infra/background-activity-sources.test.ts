@@ -90,7 +90,7 @@ describe("listArmedSubagentWaitSessionKeys", () => {
     expect(listArmedSubagentWaitSessionKeys()).not.toContain("agent:main:quiet-requester");
   });
 
-  it("leaves a run to detached lifecycle typing when that already owns its signal", () => {
+  it("leaves the whole requester to wait typing when one child anchors its signal", () => {
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -124,7 +124,12 @@ describe("listArmedSubagentWaitSessionKeys", () => {
     const context = createContext();
     context.lifecycleRuntime = createMockGatewayLifecycleRuntime({ startTyping: () => () => {} });
     bindGatewayContextResolver(lifecycleTyped, () => context);
-    for (const entry of [lifecycleTyped, unowned]) {
+    const sibling = fakeRun({
+      runId: "run-sibling",
+      childSessionKey: "agent:main:subagent:sibling",
+      requesterSessionKey: lifecycleTyped.requesterSessionKey,
+    });
+    for (const entry of [sibling, lifecycleTyped, unowned]) {
       subagentRuns.set(entry.runId, entry);
       claimAgentRunContext(entry.runId, {}, { trackOwner: true });
     }

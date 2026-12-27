@@ -59,7 +59,6 @@ export function createSqliteTableContract(
     name: trigger.name,
     sql: normalizeSchemaSql(trigger.sql),
   }));
-  // This literal prefix cannot become CREATE VIRTUAL TABLE after normalization.
   const normalizedTableSql = table.sql?.startsWith("CREATE TABLE ")
     ? null
     : normalizeSchemaSql(table.sql);

@@ -1,7 +1,6 @@
 import type { DatabaseEngineFamily, DatabaseEngineId } from "./types.js";
 export type { DatabaseEngineId } from "./types.js";
 
-// Keep schema validation independent of the complete, schema-inferred application config.
 type DatabaseEngineConfig = {
   database?: {
     engine?: DatabaseEngineId;
@@ -20,7 +19,6 @@ export type DatabaseEngineStore = {
   postgres?: boolean;
 };
 
-// Store families, including local safety journals, without loading plugin code.
 const stores: readonly DatabaseEngineStore[] = [
   { id: "state", label: "Shared state", postgres: true },
   { id: "agent", label: "Agent data", postgres: true },

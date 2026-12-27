@@ -1,13 +1,11 @@
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createUpdateProgressWatcher, type UpdateProgress } from "./update-confirmation.ts";
 
-/** Stable child bindings resolve current owners when invoked, without invalidating every paint. */
 export function createShellViewCallbacks(host: {
   readonly context: ApplicationContext | undefined;
   readonly routeOutlet?: ControlUiReadinessOutlet;
@@ -15,15 +13,6 @@ export function createShellViewCallbacks(host: {
   toggleNavigationSurface(): void;
 }) {
   return {
-    getPrimaryChatPane: (sessionKey: string) =>
-      host.routeOutlet
-        ?.renderedElements?.("openclaw-chat-pane")
-        .find(
-          (pane) =>
-            pane.classList.contains("chat-pane-cache__pane--active") &&
-            pane.presented &&
-            areUiSessionKeysEquivalent(pane.sessionKey, sessionKey),
-        ),
     retryGateway: () => {
       const gateway = host.context?.gateway;
       if (gateway && !isGatewayConnectionAttemptPending(gateway.snapshot)) {
@@ -33,7 +22,6 @@ export function createShellViewCallbacks(host: {
     toggleSidebar: () => host.toggleNavigationSurface(),
     updateSidebarEntries: (entries: string[]) =>
       host.context?.navigation.update({ sidebarEntries: entries }),
-    openDevicePairSetup: () => void host.context?.overlays.openDevicePairSetup(),
     requestOpenNewSession: (agentId: string, target?: NewSessionTarget) => {
       const context = host.context;
       if (

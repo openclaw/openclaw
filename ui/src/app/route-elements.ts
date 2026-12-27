@@ -6,7 +6,6 @@ type RouteElementRegistration = {
 
 export type RouteElementEvent = CustomEvent<RouteElementRegistration>;
 
-/** Attached elements register with the nearest shell or outlet. */
 export function registerRouteElement(element: HTMLElement, key?: string): (() => void) | undefined {
   let unregister: (() => void) | undefined;
   element.dispatchEvent(
@@ -18,7 +17,6 @@ export function registerRouteElement(element: HTMLElement, key?: string): (() =>
   return unregister;
 }
 
-/** Each shell or outlet owns references to its attached elements, including retained pages. */
 export class RouteElements {
   private readonly elements = new Map<string, Set<HTMLElement>>();
 

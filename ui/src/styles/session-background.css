@@ -1,4 +1,3 @@
-/* A single decorative canvas; content and controls keep their own layout. */
 .new-session-page,
 .sidebar-region--background {
   position: relative;
@@ -28,7 +27,6 @@ openclaw-session-background {
   user-select: none;
 }
 
-/* Bleed only the decoration through the shell inset; draft geometry stays shared with Chat. */
 .new-session-page > openclaw-session-background {
   inset-inline: calc(0px - var(--content-inline-padding));
 }
@@ -37,8 +35,6 @@ openclaw-session-background[hidden] {
   display: none;
 }
 
-/* The solid underpaint plus bounded image opacity is the permanent overlay,
-   including in the Settings preview and at maximum visibility. */
 openclaw-session-background[data-presentation="full-bleed"] {
   background: var(--bg-content, var(--bg));
 }
@@ -59,8 +55,6 @@ openclaw-session-background[data-presentation="full-bleed"] {
   background-repeat: no-repeat;
 }
 
-/* Ease one full-width fade into the canvas, without a content-sized scrim.
-   The shallow ends avoid a visible cutoff; recents stay plain below the composer. */
 openclaw-session-background[data-presentation="faded"]:is(
     [data-surface="new-session"],
     [data-surface="preview"]
@@ -86,8 +80,6 @@ openclaw-session-background[data-presentation="faded"][data-surface="session"]
   mask-image: linear-gradient(to bottom, currentColor, rgb(0 0 0 / 68%));
 }
 
-/* One blend belongs to the header. Keep it inside the chrome so it cannot
-   paint a second band over the transcript or its scrollbar. */
 .sidebar-region[data-background-painted] > .sidebar-region__header {
   position: relative;
   isolation: isolate;
@@ -112,14 +104,10 @@ openclaw-session-background[data-presentation="faded"][data-surface="session"]
   background: transparent;
 }
 
-/* The plain-canvas fade assumes an opaque header. With artwork it becomes an
-   inset white stripe underneath the header's own blend. */
 .sidebar-region[data-background-painted] .chat-main__conversation::before {
   content: none;
 }
 
-/* Extend the old transcript-edge fade through the writing area. Ending an
-   opaque strip above a transparent footer creates a visible horizontal seam. */
 .sidebar-region[data-background-painted] .chat-footer::before {
   inset: -56px 0 0;
   height: auto;

@@ -1,6 +1,5 @@
 import type { ChannelId } from "./channel-id.types.js";
 
-/** User-facing metadata used in docs, pickers, and setup surfaces. */
 export type ChannelMeta = {
   id: ChannelId;
   label: string;

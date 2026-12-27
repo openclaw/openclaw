@@ -1,5 +1,30 @@
 import path from "node:path";
 
+const nativeInspectorLoggingAtStartup = Symbol.for("openclaw.nativeInspectorLoggingAtStartup");
+
+function enablesNativeInspectorLogging(value) {
+  return Boolean(
+    value &&
+    value
+      .replace(/,$/, "")
+      .split(",")
+      .some((category) => "inspector_server".includes(category.toLowerCase())),
+  );
+}
+
+if (!Object.hasOwn(globalThis, nativeInspectorLoggingAtStartup)) {
+  Object.defineProperty(globalThis, nativeInspectorLoggingAtStartup, {
+    value: enablesNativeInspectorLogging(process.env.NODE_DEBUG_NATIVE),
+  });
+}
+
+export function hasNodeInspectorLoggingConflict() {
+  return (
+    globalThis[nativeInspectorLoggingAtStartup] === true ||
+    enablesNativeInspectorLogging(process.env.NODE_DEBUG_NATIVE)
+  );
+}
+
 // Matches Node's NODE_OPTIONS grammar: literal-space delimiters, double quotes,
 // and backslash escapes only inside quotes.
 export function parseNodeOptionsEnvVar(value) {
@@ -82,11 +107,18 @@ export function nodeRuntimePathEntries(value) {
     .filter(Boolean);
 }
 
+export function resolveSystemdUserUnitDir(home, configHome) {
+  const root =
+    configHome && path.posix.isAbsolute(configHome) ? configHome : path.posix.join(home, ".config");
+  return path.posix.join(root, "systemd", "user");
+}
+
 /** Keep lifecycle children on the explicitly selected runtime without changing npm config. */
 export function withNodeRuntimePath(env, nodePath, platform = process.platform) {
   const paths = platform === "win32" ? path.win32 : path.posix;
   const keys = Object.keys(env)
-    .toSorted()
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh keys before Node admission.
+    .sort()
     .filter((key) => (platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH"));
   const key = keys[0] ?? "PATH";
   const directory = paths.dirname(nodePath);

@@ -3,15 +3,6 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 
-// Some Telegram clients create a DM topic in threaded mode but deliver the
-// user's first message to the root chat: the bot receives a
-// `forum_topic_created` service message carrying the new `message_thread_id`,
-// then (within the same second) the user's message without any thread id.
-// The receiving bot account's ingress monitor decides once, at admission,
-// whether a root message belongs to the topic its author just created. The
-// decision is recorded on the message object and persisted in the durable
-// spool payload, so lane keys, authorization, sessions, delivery and restart
-// replay all read the same topic fact instead of re-deriving it.
 const TELEGRAM_DM_TOPIC_ADOPT_WINDOW_SEC = 3;
 const TELEGRAM_DM_TOPIC_ADOPT_MAX_ENTRIES = 512;
 
@@ -21,14 +12,9 @@ type PendingDmTopic = {
   createdMessageId: number;
 };
 
-/** Adoption state of one bot account; owned by that account's ingress monitor. */
 export type TelegramDmTopicAdoptState = {
-  // Topic created by the user but not yet seen with a message: keyed by chat:user.
   pending: Map<string, PendingDmTopic>;
-  // Service messages whose adoption window was spent: keyed by chat:createdMessageId.
   consumed: Map<string, number>;
-  // Decisions by chat:messageId, so a redelivery after a failed durable append
-  // (a freshly parsed object) still joins the topic it was admitted into.
   adopted: Map<string, number>;
 };
 
@@ -38,12 +24,8 @@ type TelegramDmTopicMessage = Pick<
 >;
 
 const log = createSubsystemLogger("telegram/dm-topic-adopt");
-// The decision travels on the message itself: inbound normalization spreads
-// the message into a copy before authorization, and a symbol key survives
-// `{ ...message }` while JSON serialization and structured clone skip it.
 const ADOPTED_DM_THREAD_ID = Symbol("telegramAdoptedDmThreadId");
 type AdoptedDmTopicCarrier = { [ADOPTED_DM_THREAD_ID]?: number };
-// Fallback for non-extensible message objects, keyed by the decided object.
 const adoptedDmThreadIds = new WeakMap<object, number>();
 
 function recordTelegramAdoptedDmThreadId(message: object, threadId: number): void {
@@ -70,13 +52,11 @@ function resolveTelegramUpdateMessage(update: unknown): object | undefined {
   return message !== null && typeof message === "object" ? message : undefined;
 }
 
-/** Adopted thread id of a spooled update, for its durable payload. */
 export function readTelegramAdoptedDmThreadId(update: unknown): number | undefined {
   const message = resolveTelegramUpdateMessage(update);
   return message ? getTelegramAdoptedDmThreadId(message) : undefined;
 }
 
-/** Restore a persisted decision onto a replayed update before lane inspection. */
 export function restoreTelegramAdoptedDmThreadId(update: unknown, threadId: unknown): void {
   const message = resolveTelegramUpdateMessage(update);
   const parsed = parseStrictPositiveInteger(threadId);
@@ -85,7 +65,6 @@ export function restoreTelegramAdoptedDmThreadId(update: unknown, threadId: unkn
   }
 }
 
-/** Decide once, at admission, whether a spooled update's message joins a fresh topic. */
 export function adoptTelegramDmTopicUpdate(
   update: unknown,
   state: TelegramDmTopicAdoptState,
@@ -98,10 +77,6 @@ export function adoptTelegramDmTopicUpdate(
   return adoptTelegramDmTopicMessage(message as TelegramDmTopicMessage, state);
 }
 
-/**
- * Idempotent per message object and per service message: resolving either
- * update again never rearms the adoption window.
- */
 function adoptTelegramDmTopicMessage(
   message: TelegramDmTopicMessage,
   state: TelegramDmTopicAdoptState,
@@ -142,8 +117,6 @@ function adoptTelegramDmTopicMessage(
     } else {
       const pending = state.pending.get(userKey);
       if (pending?.threadId === ownThreadId) {
-        // The client delivered the first message inside the topic: nothing to adopt,
-        // and a redelivered service message must not rearm the window.
         state.pending.delete(userKey);
         state.consumed.set(`${chat.id}:${pending.createdMessageId}`, messageId);
         pruneMapToMaxSize(state.consumed, TELEGRAM_DM_TOPIC_ADOPT_MAX_ENTRIES);

@@ -29,8 +29,6 @@ export function safeTranscriptPathSegment(value: string): string {
       .map((byte) => `%${byte.toUpperCase()}`)
       .join("");
   }
-  // Portable encoding is ASCII and can expand the slug. Bound the final bytes,
-  // hashing the complete raw ID to distinguish IDs with discarded suffixes.
   if (segment.length > TRANSCRIPT_PATH_SEGMENT_MAX_BYTES) {
     const suffix = `-${sha256Hex(value)}`;
     return `${segment.slice(0, TRANSCRIPT_PATH_SEGMENT_MAX_BYTES - suffix.length)}${suffix}`;
@@ -58,13 +56,9 @@ export function legacyTranscriptSessionSelector(
 ): string | undefined {
   const date = dateSegment(session.startedAt);
   const segment = legacyTranscriptPathSegment(session.sessionId);
-  // An oversized component could never hold legacy files; probing it would
-  // reject otherwise valid captures with ENAMETOOLONG before persistence.
   if (segment.length > TRANSCRIPT_PATH_SEGMENT_MAX_BYTES) {
     return undefined;
   }
-  // The shipped sanitizer allowed dot components: `.` collapsed to the date
-  // directory and `..` collapsed to the transcript root.
   if (segment === ".") {
     return date;
   }
@@ -104,7 +98,6 @@ export async function writeTranscriptArtifact(
   return sha256Hex(content);
 }
 
-/** Retain private staging and the destination root until guarded, durable publication. */
 export async function writeTranscriptArtifactFile(params: {
   rootDir: string;
   fileName: string;
@@ -113,7 +106,6 @@ export async function writeTranscriptArtifactFile(params: {
   signal?: AbortSignal;
 }): Promise<void> {
   const target = await root(params.rootDir);
-  // Match the former output owner's staging contract for roots under shared ancestors.
   const stage = await tempFile({
     rootDir: params.rootDir,
     prefix: "openclaw-transcript",
@@ -126,7 +118,6 @@ export async function writeTranscriptArtifactFile(params: {
     const source = await root(stage.dir);
     await params.write(stage.path);
     await params.authority.prepareEffect();
-    // copyIn retains the former best-effort file/parent fsync behavior on every platform.
     await target.copyIn(
       params.fileName,
       { root: source, relativePath: path.basename(stage.path) },

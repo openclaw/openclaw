@@ -5,11 +5,15 @@ import type { ImageContent } from "../agents/command/types.js";
 import { isClientToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
 import { isFailoverError, isSignalTimeoutReason } from "../agents/failover/error.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
-import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../channels/turn/agent-run-terminal-outcome.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveAssistantResultText } from "./agent-event-assistant-text.js";
@@ -34,8 +38,6 @@ export type OpenAiCompatiblePendingToolCall = {
   arguments: string;
 };
 
-// Provider failures reach this boundary as FailoverErrors and run budgets abort with a
-// TimeoutError; a bare abort is Gateway-owned cancellation, not an upstream provider timeout.
 function isGatewayRunCancellation(error: unknown): boolean {
   if (!error || typeof error !== "object" || isFailoverError(error) || !isAbortError(error)) {
     return false;
@@ -66,6 +68,7 @@ export function resolveOpenAiCompatibleAgentError(
 
 export function readOpenAiHttpRunTerminal(result: unknown): {
   runFailed: boolean;
+  terminalError?: OpenAiCompatError["error"];
   incompleteTurnText?: string;
   stopReason: string | undefined;
   pendingToolCalls: OpenAiCompatiblePendingToolCall[] | undefined;
@@ -74,7 +77,8 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
   const stopReasonRaw = meta?.stopReason;
   const stopReason = typeof stopReasonRaw === "string" ? stopReasonRaw : undefined;
   const runFailed = readAgentRunTerminalOutcome(result) === "failed";
-  // Other failures must not expose diagnostic payloads as assistant recovery text.
+  const terminalMessage = normalizeOptionalString(readAgentRunTerminalError(result));
+  const terminalCode = normalizeOptionalString(asOptionalRecord(meta?.error)?.code);
   const incompleteTurnText =
     runFailed &&
     stopReason === "length" &&
@@ -99,6 +103,15 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
     : undefined;
   return {
     runFailed,
+    ...(terminalMessage
+      ? {
+          terminalError: {
+            message: redactToolPayloadText(terminalMessage),
+            type: "api_error",
+            ...(terminalCode ? { code: redactToolPayloadText(terminalCode) } : {}),
+          },
+        }
+      : {}),
     ...(incompleteTurnText ? { incompleteTurnText } : {}),
     stopReason,
     pendingToolCalls,
@@ -112,6 +125,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
   extraSystemPrompt?: string;
   modelOverride?: string;
   streamParams?: AgentStreamParams;
+  agentId: string;
   sessionKey: string;
   runId: string;
   messageChannel: string;
@@ -168,7 +182,6 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         ? AbortSignal.any([params.abortSignal, sourceSignal])
         : (params.abortSignal ?? sourceSignal);
     abortSignal?.throwIfAborted();
-    // A shared-secret owner is not an authenticated personal MCP requester.
     const mcpRequesterProfileId =
       normalizeOptionalString(params.requestAuth.user) &&
       !usesSharedSecretGatewayMethod(params.requestAuth.authMethod)
@@ -182,6 +195,8 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         extraSystemPrompt: params.extraSystemPrompt || undefined,
         model: params.modelOverride,
         streamParams: params.streamParams,
+        // Global keys still need the selected agent when several agents exist.
+        agentId: params.agentId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         deliver: false,
@@ -196,7 +211,6 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         onAdmittedRunContext: (context) => {
           assertSourceCurrent();
           bindGatewayContextResolver(context, params.resolveGatewayContext);
-          // Admission takes request custody; the retained run keeps its original access grant.
           admitted = true;
         },
       },

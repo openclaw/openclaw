@@ -43,7 +43,6 @@ function workerSshStderrTail(stderr: string): string | undefined {
   return redacted ? sliceUtf16Safe(redacted, -STDERR_LIMIT) : undefined;
 }
 
-/** Production runner that treats the post-forward marker as connection readiness. */
 export const workerSshRunner: WorkerSshRunner = {
   run: runCommandWithTimeout,
   start(argv, options) {
@@ -65,8 +64,6 @@ export const workerSshRunner: WorkerSshRunner = {
     const exit = createDeferredCore<WorkerSshProcessExit>();
     const ready = readiness.promise;
     const exited = exit.promise;
-    // Readiness can reject after its awaiter timed out and moved on (stop()/late close);
-    // observe it here so lifecycle settles never become unhandled rejections.
     void ready.catch(() => {});
     let stdout = "";
     let stderr = "";
@@ -105,15 +102,10 @@ export const workerSshRunner: WorkerSshRunner = {
     });
     child.once("error", () => {
       settleReadyError();
-      // "error" also fires for abort/kill-delivery failures on a live child; only a child
-      // that never spawned (no pid) gets a synthesized exit, otherwise close/stop() settle it.
-      // The no-pid case is terminal: settle exit so stop() never signals an unspawned child.
       if (child.pid === undefined) {
         settleExited({ code: null, signal: null });
       }
     });
-    // Fence readiness at real exit, but retain diagnostics until stdio closes.
-    // The shared output owner bounds draining if descendants retain the pipes.
     child.once("exit", () => {
       childExited = true;
       child.stdin.destroy();
@@ -137,12 +129,8 @@ export const workerSshRunner: WorkerSshRunner = {
           child.kill("SIGTERM");
           await settlesWithin(exited, STOP_GRACE_MS);
           if (!exitedSettled) {
-            // A false return can also mean the child died a moment ago with its "exit"
-            // event still queued; always take the bounded wait before judging.
             const killDelivered = child.kill("SIGKILL");
             if (!(await settlesWithin(exited, STOP_KILL_WAIT_MS))) {
-              // Neither delivered SIGKILL nor failed delivery proves termination without
-              // an exit event; fail the stop so the owner keeps tracking the live child.
               throw workerSshProcessError(
                 killDelivered
                   ? "SSH child did not exit after SIGKILL; it may still be running"

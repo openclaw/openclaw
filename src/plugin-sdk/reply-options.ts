@@ -22,7 +22,6 @@ export type PublicChannelTurnParams<
   };
 };
 
-/** Resolve plugin plans before core attaches its own admission authority. */
 export function publicChannelTurnParams<
   TRaw,
   TResult,

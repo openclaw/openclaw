@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Installed-package proof only. No migration, cleanup, or session implementation imports.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -83,7 +82,6 @@ async function command(
     stdout = result.stdout;
     stderr = result.stderr;
   } catch (error) {
-    // Do not retain execFile's error message/cause: it embeds token-bearing argv.
     code = typeof error.code === "number" ? error.code : 1;
     stdout = error.stdout || "";
     stderr = error.stderr || "";
@@ -109,7 +107,6 @@ async function command(
 }
 
 function roots() {
-  // Output/metrics live in ARTIFACT_ROOT, outside this pure-preview snapshot.
   return [
     process.env.HOME,
     stateDir,
@@ -417,7 +414,6 @@ async function customRestore() {
       ["doctor", "--session-sqlite", "restore", "--session-sqlite-store", store, "--json"],
       { env, failure },
     );
-  // Public Doctor owns both migrations. Restore never touches the primary Gateway histories.
   await importLegacy("restore-import");
   const restored = await restoreLegacy("restore-before");
   const restoredFiles = restored.targets.flatMap((target) => target.restore?.restoredFiles ?? []);
@@ -499,7 +495,6 @@ async function packageEvidence() {
   assert(baseline && candidate, "package evidence requires baseline and candidate");
   const version = process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION;
   assert(version, "package evidence requires the installed baseline version");
-  // Resolve mutable tags once at installation; evidence must describe those same bytes.
   const exactBaseline = `openclaw@${version}`;
   const entries = resolveNpmJsonEntries(
     await command("baseline-package", ["view", exactBaseline, "version", "dist", "--json"], {
@@ -511,7 +506,6 @@ async function packageEvidence() {
   assert(metadata && typeof metadata === "object");
   assert.equal(metadata.version, version);
   assert(typeof metadata.dist.integrity === "string" && metadata.dist.integrity.length > 0);
-  // npm pack computes integrity from the fetched tarball even with --dry-run.
   const packed = resolveNpmJsonEntries(
     await command(
       "baseline-package-pack",
@@ -547,7 +541,6 @@ async function packageEvidence() {
 try {
   switch (process.argv[2]) {
     case "seed": {
-      // Artifact directories can be reused by a rerun; never compare with a previous run's history.
       fs.rmSync(evidencePath, { force: true });
       fs.rmSync(metricsPath, { force: true });
       fs.rmSync(path.join(runtimeRoot, "recovery-restore-home"), { recursive: true, force: true });
@@ -563,7 +556,6 @@ try {
       break;
     case "migrated": {
       const fixture = readRecoveryJson(fixturePath);
-      // Historical updater exit 1 can mean recoverable consent, but cannot excuse a sampler failure.
       assert(
         !fs
           .readFileSync(path.join(artifactRoot, "recovery-update-metrics.log"), "utf8")
@@ -578,7 +570,6 @@ try {
         !files.some((file) => file.includes(".pre-doctor-") && !known.has(file)),
         "public migration created an extra raw pre-Doctor copy",
       );
-      // Shared-index receipts also name unused agents that have no transcript database.
       const destinations = [
         ...new Set(
           moves.filter((move) => move.kind === "transcript").map((move) => move.sqlitePath),

@@ -10,7 +10,6 @@ const { guardedFetch, release } = vi.hoisted(() => ({
 // mock-isolation: every Console request is answered here; the real guarded fetch would reach opencode.ai.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({ fetchWithSsrFGuard: guardedFetch }));
 
-// Console's real device answer: a path on its own origin, not an absolute URL.
 const devicePayload = {
   device_code: "device-secret",
   user_code: "ABCD-EFGH",

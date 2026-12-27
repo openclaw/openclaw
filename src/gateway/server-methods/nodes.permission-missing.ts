@@ -21,7 +21,6 @@ const CAPABILITY_NAMES: Record<string, string> = {
   canvas: "Canvas",
 };
 
-/** A native refusal belongs to the requesting run, never a payload-supplied session. */
 export function publishNodePermissionMissing(params: {
   error: unknown;
   nodeId: string;
@@ -61,7 +60,10 @@ export function publishNodePermissionMissing(params: {
       const emitted = owner
         ? emitAgentEventForOwner(event, owner)
         : emitAgentEventForRunContext(event, runContext);
-      shownCard = emitted && runContext.isControlUiVisible !== false;
+      shownCard =
+        emitted &&
+        (runContext.isControlUiVisible !== false ||
+          runContext.projectNodePermissionNotices === true);
     }
   }
   const names = details.capabilities.map((id) => CAPABILITY_NAMES[id] ?? id).join(", ");

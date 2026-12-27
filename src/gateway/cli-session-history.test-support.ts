@@ -20,7 +20,15 @@ export async function readClaudeCliSessionMessagesAsync(
   const messages: Record<string, unknown>[] = [];
   if (source) {
     const [file, , bytes] = source;
-    await visitClaudeCliSessionMessages(file, params, (message) => messages.push(message), bytes);
+    const complete = await visitClaudeCliSessionMessages(
+      file,
+      params,
+      (message) => messages.push(message),
+      bytes,
+    );
+    if (!complete) {
+      return [];
+    }
   }
   return messages;
 }
@@ -33,12 +41,12 @@ export function mergeImportedChatHistoryMessages(
   index: CliHistoryIndex = new CliSessionHistoryIndex(),
 ): unknown[] {
   try {
-    index.appendLocal(
-      params.localMessages.map((message, position) => ({ message, seq: position + 1 })),
-    );
     for (const message of params.importedMessages) {
       index.appendImported(message);
     }
+    index.appendLocal(
+      params.localMessages.map((message, position) => ({ message, seq: position + 1 })),
+    );
     index.finish();
     return Array.from(index.rows(0, index.count), (row) => {
       const message =

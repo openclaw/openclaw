@@ -31,8 +31,6 @@ const dmReplyModeMigration = defineKeyMoveMigration({
 const threadMentionPolicyMigration = defineKeyMoveMigration({
   from: ["thread", "requireExplicitMention"],
   to: ["implicitMentions", "threadParticipation"],
-  // The retired boolean controlled only participated threads; the canonical
-  // setting expresses the inverse while reply-to-bot policy stays independent.
   map: (value) => (typeof value === "boolean" ? { value: !value } : null),
   pruneEmptySource: true,
   movedMessage: ({ sourcePath, targetPath, mappedValue }) =>

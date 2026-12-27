@@ -35,11 +35,6 @@ function writeSnapshot(directory: string): string {
 
 const gitSnapshotName = () => `dist-runtime.openclaw-update-${randomUUID()}.tmp.databases`;
 
-/**
- * Update history in run order: two runs a later verified update supersedes, one of them
- * with a pending recovery; the verified update; a failure after it; and a live run. Each
- * recorded the snapshot directory it kept.
- */
 async function withSnapshotHistory(
   run: (snapshots: Record<string, string>, runs: Record<string, string>) => Promise<void>,
 ) {
@@ -62,7 +57,6 @@ async function withSnapshotHistory(
     const runs: Record<string, string> = {};
     let now = Date.UTC(2026, 10, 1);
     for (const [label, status, directory] of [
-      // A package update's snapshot beside its package backup, recorded as an absolute path.
       [
         "supersededPackage",
         "succeeded",
@@ -72,13 +66,11 @@ async function withSnapshotHistory(
           ".openclaw.package-backup-4242-1795000000000.databases",
         ),
       ],
-      // The checkout later moved; the run still names the previous root's snapshot.
       [
         "supersededPreviousRoot",
         "failed",
         path.join(home, "previous", ".artifacts", gitSnapshotName()),
       ],
-      // The ledger redacts an install root outside the home directory: never found.
       [
         "supersededRedactedRoot",
         "failed",
@@ -123,9 +115,7 @@ async function withSnapshotHistory(
     clock.mockRestore();
     const runtime = { root: home, nodePath: process.execPath, version: "1.0.0", buildId: null };
     createRetainedUpdateRecovery({ runId: runs.pendingRecovery!, from: runtime, to: runtime });
-    // Named like a snapshot, beside recorded ones, but no listed run recorded it.
     snapshots.orphan = writeSnapshot(path.join(artifacts, gitSnapshotName()));
-    // Not a name the updater gives a snapshot: never listed, never touched.
     snapshots.unrelated = writeSnapshot(path.join(artifacts, "build-cache.databases"));
     closeOpenClawStateDatabaseForTest();
     await run(snapshots, runs);
@@ -180,7 +170,6 @@ const expectedPreview = (snapshots: Record<string, string>, runs: Record<string,
     [snapshots.supersededPackage!]: superseded("supersededPackage"),
     [snapshots.supersededPreviousRoot!]: superseded("supersededPreviousRoot"),
     [snapshots.pendingRecovery!]: kept("pendingRecovery", "pending-update-recovery"),
-    // The verified update's own snapshot waits for the next verified update.
     [snapshots.latestVerified!]: kept("latestVerified", "awaiting-later-verified-update"),
     [snapshots.failedAfterVerified!]: kept("failedAfterVerified", "awaiting-later-verified-update"),
     [snapshots.unfinished!]: kept("unfinished", "unfinished-update-run"),
@@ -224,7 +213,6 @@ it("removes only database snapshots a later verified update superseded", async (
 
 it("automatic cleanup after a verified update retires earlier snapshots and reports the kept ones", async () => {
   await withSnapshotHistory(async (snapshots, runs) => {
-    // A clock set back makes an earlier run look superseded to itself: its own snapshot stays.
     await cleanupCompletedUpdateRecovery(runs.supersededPackage!, process.env, () => {});
     expect(fs.existsSync(snapshots.supersededPackage!)).toBe(true);
     const step = await cleanupCompletedUpdateRecovery(runs.latestVerified!, process.env, () => {});
@@ -277,7 +265,6 @@ it("attributes no home-relative snapshot while the ledger's home names two direc
 
 it("still retires recorded snapshots when an earlier install root can no longer be inspected", async () => {
   await withSnapshotHistory(async (snapshots) => {
-    // The previous checkout was replaced by a file, so its recorded location is not a directory path.
     const previous = path.dirname(path.dirname(snapshots.supersededPreviousRoot!));
     fs.rmSync(previous, { recursive: true });
     fs.writeFileSync(previous, "");
@@ -293,7 +280,6 @@ it("drops a snapshot's PostgreSQL server captures before removing it and keeps i
     const exported = path.join(snapshot, "payload", "workboard.sqlite.postgres");
     fs.mkdirSync(exported);
     fs.writeFileSync(path.join(exported, "manifest.json"), "{}");
-    // A mirrored source directory of that name holds no manifest and is not an export.
     fs.mkdirSync(path.join(snapshot, "payload", "state.postgres"));
     const discard = vi.spyOn(snapshotBackup, "discardPostgresSchemaCaptures");
     discard.mockImplementationOnce(async () => {

@@ -99,7 +99,13 @@ it("leaves concurrent whatsapp decisions to the Gateway and retires both termina
   const winner = createDeferred<ApprovalResolveResult>();
   const cleanup = createDeferred();
   const cleanupStarted = createDeferred();
-  const resolver = resolveGateway.mockReset().mockReturnValue(winner.promise);
+  const resolversStarted = createDeferred();
+  const resolver = resolveGateway.mockReset().mockImplementation(() => {
+    if (resolveGateway.mock.calls.length === 2) {
+      resolversStarted.resolve();
+    }
+    return winner.promise;
+  });
   const clearTarget = vi.fn(() => {
     if (clearTarget.mock.calls.length === 2) {
       cleanupStarted.resolve();
@@ -110,7 +116,7 @@ it("leaves concurrent whatsapp decisions to the Gateway and retires both termina
   const settle = (decision: "allow-once" | "deny") =>
     settlement("whatsapp", { clearTarget, onResolved }, decision);
   const attempts = [settle("allow-once"), settle("deny")];
-  await Promise.resolve();
+  await resolversStarted.promise;
   expect(resolver).toHaveBeenCalledTimes(2);
   expect(clearTarget).not.toHaveBeenCalled();
   winner.resolve(result);

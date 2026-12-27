@@ -17,7 +17,6 @@ type ConfirmationCaseFixtures = {
   createReplyHarness: () => ReturnType<typeof createClientHarness>;
 };
 
-/** Registers inside the steering suite so its fake-clock lifecycle stays authoritative. */
 export function registerCodexSteeringConfirmationCases({
   createQueue,
   createReplyHarness,
@@ -46,7 +45,6 @@ export function registerCodexSteeringConfirmationCases({
       await tick(1_000);
       expect(outcomes[0]).toBeInstanceOf(CodexSteeringAcceptedUnconfirmedError);
       expect(settled).not.toHaveBeenCalled();
-      // The caller's deadline cannot withdraw the receiving run's accepted input.
       expect(accepted).toHaveBeenCalledExactlyOnceWith(true);
       expect(queue.getAcceptedMessages()).toHaveLength(1);
       expect(queue.confirmConsumed(confirmedId())).toBe(true);

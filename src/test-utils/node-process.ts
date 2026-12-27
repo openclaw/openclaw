@@ -1,4 +1,3 @@
-// Test helpers for spawning Node processes and asserting their output.
 import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
 
@@ -26,7 +25,6 @@ export function resolveTestNodeExecPath(env?: NodeJS.ProcessEnv): string {
   throw new Error("Unable to locate a Node executable while running tests under Bun");
 }
 
-/** Builds node args for ESM eval snippets used by subprocess boundary tests. */
 export function createNodeEvalArgs(source: string, options: NodeEvalArgsOptions = {}): string[] {
   const args = [
     ...(options.execArgv ?? []),

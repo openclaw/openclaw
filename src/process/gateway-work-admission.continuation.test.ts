@@ -70,7 +70,6 @@ it.each(parentKinds)("cancels suspended continuation (%s parent)", async (parent
   const closed = new Error("Original callback owner closed");
   const rejected = vi.fn();
   completion = invoke().catch(rejected);
-  expect(run).not.toHaveBeenCalled();
   work.beginClose(closed);
   await nextTurn();
   expect

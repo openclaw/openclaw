@@ -1,13 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createReadinessChecker } from "../gateway/server/readiness.js";
 import { readChildRuntimeViability } from "./child-runtime-viability.js";
 import { createSqliteReadOnlyWorkerSession } from "./sqlite-readonly-worker-session.js";
@@ -78,8 +74,9 @@ it
     const ordinaryExit = kind === "symbol" || kind === "musl" ? 127 : 1;
     await runtime(
       'if [ "$1" = "--version" ]; then echo v26.12.0; exit 0; fi\n' +
-        // Admit the request before exiting so the control observes a worker crash, not EPIPE.
-        `echo "${diagnostic(kind, true)}" >&2\ndd bs=1 count=1 <&3 >/dev/null 2>&1\nexit ${ordinaryExit}`,
+        `echo "${diagnostic(kind, true)}" >&2\n` +
+        "printf '%s\\n' '\"ready\"' >&3\n" +
+        `dd bs=1 count=1 <&3 >/dev/null 2>&1\nexit ${ordinaryExit}`,
     );
     await expect(runWorker()).rejects.toThrow(
       `SQLite read-only worker exited with code ${ordinaryExit}`,
@@ -125,10 +122,9 @@ it.skipIf(process.platform === "win32").for([false, true])(
   "retains retired reader custody through async diagnosis (cancel=%s)",
   async (cancel, { signal }) => {
     const executable = await runtime(
-      'if [ "$1" = "--version" ]; then echo v26.12.0; exit 0; fi\n' +
-        "dd bs=1 count=1 <&3 >/dev/null 2>&1\nexit 1",
+      'if [ "$1" = "--version" ]; then echo v26.12.0; exit 0; fi\nexit 1',
     );
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const resume = createDeferred();
     const stat = fs.stat;
     let held = false;
@@ -148,12 +144,9 @@ it.skipIf(process.platform === "win32").for([false, true])(
     const outcome = result.catch((error: unknown) => error);
     const request = observeSettlement(result);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          outcome,
-          "Reader settled before asynchronous runtime diagnosis",
-        ),
+      await entered.waitBefore(
+        outcome,
+        "Reader settled before asynchronous runtime diagnosis",
         signal,
       );
       expect(worker.isRetired()).toBe(true);

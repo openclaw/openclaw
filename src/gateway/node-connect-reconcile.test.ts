@@ -156,7 +156,6 @@ it("reapproves and then preserves Windows exec approval commands", async () => {
 });
 
 it("drops a capability whose declared commands were all filtered by policy", async () => {
-  // Denying every command must also remove the advertised capability.
   const { result, requestPairing } = await reconcilePending("req-denied-computer", {
     cfg: {
       gateway: { nodes: { commands: { deny: ["computer.act"] } } },
@@ -292,6 +291,7 @@ it("warns once per node and distinct withheld command set across reconnects", as
   const commands = ["ollama.chat", "ollama.models"];
   expect(await connect("withheld-a", commands)).toEqual(commands);
   expect(await connect("withheld-a", commands.toReversed())).toEqual(commands.toReversed());
+  expect(await connect("self-update", ["node.update.v1"])).toEqual(["node.update.v1"]);
   expect(await connect("withheld-a", [...commands, "ollama.chat"])).toEqual([
     ...commands,
     "ollama.chat",
@@ -301,7 +301,6 @@ it("warns once per node and distinct withheld command set across reconnects", as
   ]);
   expect(logs.debug).toHaveBeenCalledTimes(2);
 
-  // A different node and a changed policy outcome must each remain visible.
   await connect("withheld-b", commands);
   expect(await connect("withheld-a", commands, ["ollama.chat"])).toEqual(["ollama.models"]);
   await connect("withheld-a", commands, ["ollama.chat"]);

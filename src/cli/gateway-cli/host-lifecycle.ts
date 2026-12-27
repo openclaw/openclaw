@@ -13,7 +13,6 @@ import {
 import { scheduleSafeGatewayRestart } from "../../infra/restart-coordinator.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../process/gateway-work-admission.js";
 
-/** The run loop retains this owner; kernels receive only its request capability. */
 export function createGatewayHostLifecycle(params: {
   isCurrent: () => boolean;
   isServing: () => boolean;
@@ -56,8 +55,6 @@ export function createGatewayHostLifecycle(params: {
     state = "retired";
     disarmGatewaySuspendHandoff(externalRestart);
     abort.abort();
-    // Fence now; join the child, preparation, and execution before replacement.
-    // finishStop owns execution errors; retirement only waits for its unwind.
     retirement = Promise.all([
       stop?.dispose(),
       preparationFinished,
@@ -69,7 +66,6 @@ export function createGatewayHostLifecycle(params: {
   const capability: GatewayHostLifecycle = {
     ...(processOwner.ownsProcessLifecycle ? { externalRestart } : {}),
     getShutdownBudget() {
-      // Current shutdown facts remain readable while control authority retires.
       const budget = params.isCurrent() ? params.getShutdownBudget?.() : undefined;
       if (!budget) {
         return undefined;
@@ -115,8 +111,6 @@ export function createGatewayHostLifecycle(params: {
         });
         prepared = await prepareHostedGatewayStop(processOwner, assertRequest, abort.signal);
         assertRequest();
-        // Transfer exactly this intent before closing admission. Caller/kernel
-        // authority ends at close; only this private continuation crosses teardown.
         stop = prepared;
         state = "accepted";
         runOutsideGatewayRootWorkAdmission(params.acceptStop);
@@ -137,8 +131,6 @@ export function createGatewayHostLifecycle(params: {
     retire,
     notifyStopSignal() {
       if (state === "finishing" && params.isCurrent()) {
-        // Native stop can wait for our extinction. Cancel the client, not the
-        // already-drained stop, and join its close before allowing process exit.
         abort.abort(stopSignalReason);
       }
     },

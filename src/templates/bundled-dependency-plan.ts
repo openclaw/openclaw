@@ -11,7 +11,6 @@ import type {
   TemplatePackagePreflight,
 } from "./types.js";
 
-/** Bind local dependency identity, native preflight and destination ownership to one reviewed action. */
 export async function planBundledTemplateDependency(params: {
   dependency: TemplateBundledDependency;
   manifest: TemplateManifest;
@@ -24,7 +23,6 @@ export async function planBundledTemplateDependency(params: {
   skillNames: Set<string>;
   skillTargets: Set<string>;
   referencedSkillTargets: ReadonlySet<string>;
-  /** Bundled plugin install ID to the first folder that declared it. */
   pluginTargets: Map<string, string>;
 }) {
   const { dependency, workspace, packageRoot, snapshot } = params;
@@ -34,6 +32,7 @@ export async function planBundledTemplateDependency(params: {
         packageRoot,
         snapshot,
         config: params.config,
+        prepareDependencies: false,
       });
   const collision =
     dependency.kind === "skill" &&

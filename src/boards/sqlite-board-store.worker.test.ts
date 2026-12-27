@@ -6,6 +6,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as configEnv from "../config/config-env-vars.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.entry.js";
 import { retainSessionEntryWorkerPublication } from "../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
@@ -130,17 +131,13 @@ function interceptSnapshotRead(
 }
 
 async function holdWriter(options: Parameters<typeof runOpenClawAgentWorkerWrite>[0]) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  const held = runOpenClawAgentWorkerWrite(options, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await entered.promise;
+  const enteredGate = createEnteredGate();
+  const held = runOpenClawAgentWorkerWrite(options, enteredGate.wait);
+  await enteredGate.entered;
   const pending: Promise<unknown>[] = [held];
   return {
     async release() {
-      release.resolve();
+      enteredGate.release();
       await held;
     },
     track<T>(promise: Promise<T>): Promise<T> {
@@ -149,7 +146,7 @@ async function holdWriter(options: Parameters<typeof runOpenClawAgentWorkerWrite
       return promise;
     },
     async [Symbol.asyncDispose]() {
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled(pending);
     },
   };
@@ -327,10 +324,9 @@ it.each(["mutation", "document"] as const)(
     const laterRoot = path.join(home, "later-state");
     const mixedEnv = { HOME: home, USERPROFILE: home, OpenClaw_State_Dir: env.OPENCLAW_STATE_DIR };
     const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-    using _ = vi.spyOn(configEnv, "cloneEnvWithPlatformSemantics").mockImplementation((input) =>
-      // Exercise the Windows clone while paths and native SQLite retain the host platform.
-      withMockedPlatform("win32", () => cloneEnv(input)),
-    );
+    using _ = vi
+      .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
+      .mockImplementation((input) => withMockedPlatform("win32", () => cloneEnv(input)));
     const captured = new SqliteBoardStore({
       resolveSession: () => ({ agentId: options.agentId, sessionKey: target.sessionKey }),
       env: mixedEnv,
@@ -380,7 +376,6 @@ it.each([
       }),
       env: options.env,
     });
-    // With no host connection, only the reader's retained close registration can revoke it.
     await closeOpenClawAgentDatabasesAsync();
     expect(database.db.isOpen).toBe(false);
     using publication = vi

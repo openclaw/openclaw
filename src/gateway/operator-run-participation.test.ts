@@ -11,6 +11,7 @@ import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
@@ -250,22 +251,15 @@ it("narrows same-role invitation fields on recovery without widening retained wo
     {
       scopes: ["operator.sessions.read"],
       config: {
-        gateway: {
-          roles: {
-            default: "invited",
-            definitions: {
-              invited: {
-                agents: ["main"],
-                scopes: ["operator.sessions.read"],
-                sessions: {
-                  others: "invited",
-                  maxInvitedAccess: "send",
-                  invitedTools: ["read", "exec"],
-                },
-              },
-            },
+        gateway: gatewayWithRole("invited", {
+          agents: ["main"],
+          scopes: ["operator.sessions.read"],
+          sessions: {
+            others: "invited",
+            maxInvitedAccess: "send",
+            invitedTools: ["read", "exec"],
           },
-        },
+        }),
       },
     },
   ));

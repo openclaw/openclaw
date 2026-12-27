@@ -9,7 +9,6 @@ import type {
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { buildSkillLibraryMock } from "../ui/src/test-helpers/skill-library-fixtures.ts";
 
-/** Runs inside the isolated mock browser, after the generic Gateway fixture. */
 function installSkillLibraryMock(
   seed: ReturnType<typeof buildSkillLibraryMock>,
   models: ModelCatalogEntry[],

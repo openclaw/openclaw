@@ -37,7 +37,6 @@ export function controlUiPluginAssetGrantError(
   if (!config.pluginAssetsRequireAuth) {
     return null;
   }
-  // Secure asset cookies cannot authenticate requests from non-local HTTP.
   if (!window.isSecureContext) {
     return "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback address.";
   }

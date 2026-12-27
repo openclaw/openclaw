@@ -45,7 +45,6 @@ it("exits cooperatively when stopped during the real SDK connection wait", async
   const exited = once(worker, "exit");
   try {
     await joined;
-    // Node Worker has no browser targetOrigin.
     // oxlint-disable-next-line unicorn/require-post-message-target-origin
     worker.postMessage({ type: "stop" });
     expect(await exited).toEqual([0]);

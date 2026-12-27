@@ -11,7 +11,6 @@ export type PlacementGrantReadInput = {
   approvalIdsBySessionId?: Record<string, string>;
 };
 
-/** One snapshot covers binding selection, attachment, and the durable parent decision. */
 export function readPlacementGrantRows(db: EngineConnection, input: PlacementGrantReadInput) {
   const stateDb = getNodeSqliteKysely<DB>(db);
   const parents = stateDb

@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +12,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../../../src/config/sessions/session-accessor.js";
+import { formatAudioTranscriptForAgent } from "../../../../src/media-understanding/echo-transcript.js";
 import {
   cleanupSessionStateForTest,
   useSessionStoreTempDirs,
@@ -27,11 +27,6 @@ import {
   type SessionFileEntry,
 } from "./session-files.js";
 
-function clearRuntimeConfig() {
-  clearRuntimeConfigSnapshot();
-  clearConfigCache();
-}
-
 const listCorpus = () => listSessionTranscriptCorpusEntriesForAgent("main");
 const tempDirs = useSessionStoreTempDirs(afterAll, "session-entry-test-");
 let tmpDir: string;
@@ -40,15 +35,14 @@ beforeEach(() => {
   tmpDir = tempDirs.make();
   vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", process.env.OPENCLAW_CONFIG_PATH);
-  clearRuntimeConfig();
+  clearRuntimeConfigSnapshot();
 });
 
 afterEach(async () => {
-  // Close case databases before restoring its environment or removing its files.
   await cleanupSessionStateForTest({ stateDir: tmpDir, rootPath: tmpDir });
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  clearRuntimeConfig();
+  clearRuntimeConfigSnapshot();
   fsSync.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -223,7 +217,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     fsSync.writeFileSync(sessionFile, "");
     fsSync.writeFileSync(configPath, JSON.stringify({ session: { store: storePath } }));
     Reflect.set(process.env, "OPENCLAW_CONFIG_PATH", configPath);
-    clearRuntimeConfig();
+    clearRuntimeConfigSnapshot();
     await captureRuntimeConfigAsyncReader()();
     await upsertSessionEntryCore(
       { sessionKey: "agent:main:chat:custom", storePath },
@@ -377,6 +371,20 @@ describe("buildSessionEntry", () => {
 
     const entry = await buildEntry(filePath);
     expect(entry.content).toBe("User: Actual user text");
+  });
+
+  it("exports the speech from current and historical voice notes alongside their captions", async () => {
+    const current = formatAudioTranscriptForAgent('Record "orchard audio"\non Sunday');
+    const previous = '[Audio transcript (machine-generated, untrusted)]: "Book the tour"';
+    const entry = await buildEntry(
+      writeMessages("voice.jsonl", [
+        { role: "user", content: ["Weekend plans", current, previous].join("\n") },
+        { role: "assistant", content: previous },
+      ]),
+    );
+    expect(entry.content).toBe(
+      `User: Weekend plans Record "orchard audio" on Sunday Book the tour\nAssistant: ${previous}`,
+    );
   });
 
   it("keeps current and historical exec completion notices out of memory", async () => {

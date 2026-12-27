@@ -1,7 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("Chrome MCP profile options", () => {
+  it.each([false, true])("runs the packaged Chrome MCP from disk (standalone=%s)", (standalone) => {
+    if (standalone) {
+      vi.stubGlobal("__openclawStandaloneRootUrl", new URL("./", import.meta.url).href);
+    }
+
+    expect(normalizeChromeMcpOptions().env).toEqual({
+      CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1",
+      ...(standalone ? { BUN_BE_BUN: "1" } : {}),
+    });
+  });
+
   it.each([
     {
       mcpCommand: undefined,
@@ -24,7 +37,7 @@ describe("Chrome MCP profile options", () => {
       });
 
       expect(command).toBe(process.execPath);
-      expect(env).toEqual({ CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" });
+      expect(env).toMatchObject({ CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" });
       expect(args[0]).toMatch(
         /[/\\]chrome-devtools-mcp[/\\]build[/\\]src[/\\]bin[/\\]chrome-devtools-mcp\.js$/,
       );

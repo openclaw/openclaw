@@ -279,7 +279,6 @@ it.each([
     expect(container.querySelector(".chat-tool-row")).toBeNull();
     return;
   }
-  // The failed wrapper stays inspectable, with its routine child inside it.
   expect(container.querySelector(".chat-tool-disclosure__content")?.textContent).toBe(title);
   expect(container.querySelector(".chat-tool-failure")).not.toBeNull();
   expect(container.querySelector(".chat-tool-children")).toBeNull();
@@ -291,7 +290,7 @@ it.each([
 });
 
 it.each([
-  { source: "prepared outcome", expected: "Blocked" },
+  { source: "prepared outcome", expected: "Has blocked activity" },
   { source: "paginated shell results", expected: "Ran commands" },
   { source: "code failed after dispatch", dispatched: true, expected: "Ran commands" },
   { source: "code rejected before dispatch", dispatched: false, expected: "Commands" },
@@ -310,7 +309,6 @@ it.each([
                   details: { status: "completed", exitCode: 0 },
                 });
               }
-              // The recorded JSON result, not details, says whether the bridge dispatched.
               const result = { status: "failed", bridgeDispatchStarted: dispatched };
               return [
                 createAssistantMessage([createToolCall(id, "exec", { code: "return 1;" })]),
@@ -470,7 +468,6 @@ it("preserves prepared-only outcomes and an open group when a permission row arr
   const bodyId = initial.getAttribute("aria-controls");
   initial.click();
   await draw([first, permission, last]);
-  // The earlier segment keeps its body and open state; prepared-only rows survive the split.
   const summaries = [...summaryContainer.querySelectorAll(".chat-activity-group__summary")];
   expect(summaries.map((summary) => summary.getAttribute("aria-expanded"))).toEqual([
     "true",
@@ -478,7 +475,7 @@ it("preserves prepared-only outcomes and an open group when a permission row arr
   ]);
   expect(summaries[0]?.getAttribute("aria-controls")).toBe(bodyId);
   expect(summaryContainer.querySelectorAll(`#${bodyId} .chat-tool-row`)).toHaveLength(2);
-  expect(summaries[1]?.textContent).toContain("Blocked");
+  expect(summaries[1]?.textContent).toContain("Has blocked activity");
   const permissionCard = summaryContainer.querySelector(".chat-permission-card")!;
   const follows = (a: Node, b: Node) =>
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;

@@ -46,7 +46,6 @@ export type GatewayBrowserDeviceAuthPlan = {
   auth?: ConnectParams["auth"];
 };
 
-/** Browser-safe device pairing and issued-token lifecycle shared by first-party UI clients. */
 export class GatewayBrowserDeviceAuthLifecycle {
   constructor(
     private readonly deps: {
@@ -109,7 +108,6 @@ export class GatewayBrowserDeviceAuthLifecycle {
     if (!identity) {
       return plan;
     }
-    // Undefined is reserved for an explicit no-challenge fallback; a received invalid challenge is null.
     const signedAtMs =
       params.challengeTs === undefined ? (this.deps.nowMs?.() ?? Date.now()) : params.challengeTs;
     if (typeof signedAtMs !== "number" || !Number.isSafeInteger(signedAtMs) || signedAtMs < 0) {

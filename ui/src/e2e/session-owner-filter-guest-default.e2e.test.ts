@@ -34,7 +34,6 @@ suite.define(() => {
         nextOffset: null,
       });
       const storageKey = `openclaw.control.sidebarSessionOwnerFilter.v1:${controlUiBundledGatewayUrl(suite.server.baseUrl)}:${encodeURIComponent(sam.id)}`;
-      // Restore an explicit choice before the app or its subscriptions mount.
       await page.addInitScript(
         ({ key, value }) => {
           if (localStorage.getItem(key) === null) {
@@ -47,7 +46,6 @@ suite.define(() => {
         sessionKey: welcome.key,
         awaitInitialRoster: false,
         hasMultipleSessionSharingIdentities: true,
-        // The restricted role shape Visitor Access requires for invited guests.
         operatorScopes: ["operator.sessions.write"],
         operatorSessionCap: "view",
         roleAllowsAdmin: false,
@@ -67,8 +65,6 @@ suite.define(() => {
       });
 
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, welcome.key));
-      // Connection hydration may discover an unfiltered roster before the sidebar mounts.
-      // The first personal selection must preserve the saved readable owner.
       const personalRequests = async () =>
         (
           await gateway.getRequests("sessions.list", { source: "sidebar", rowMode: "sidebar" })
@@ -119,7 +115,6 @@ suite.define(() => {
       expect(savedStorageKey).toBe(storageKey);
       expect(await page.evaluate((key) => localStorage.getItem(key), storageKey)).toBe("all");
 
-      // Admissible saved choices still win over the guest default.
       for (const [saved, label] of [
         [`owner:${sam.id}`, "My sessions"],
         ["involving-me", "Involving me"],

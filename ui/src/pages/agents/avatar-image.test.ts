@@ -5,9 +5,6 @@ import { fileToAvatarDataUrl } from "./avatar-image.ts";
 
 const pngFile = () => new File([new Uint8Array([1, 2, 3])], "avatar.png", { type: "image/png" });
 
-/** Fakes a canvas whose encoder ignores WebP unless `webp` is set (WebKit
-    ignores it) and whose PNG output length scales with the canvas edge, like
-    detailed artwork. */
 function stubCanvas(options: { opaque: boolean; pngCharsPerEdgePixel: number; webp?: boolean }) {
   vi.stubGlobal(
     "createImageBitmap",
@@ -79,7 +76,6 @@ describe("fileToAvatarDataUrl", () => {
         expect(result.ok && result.dataUrl).toMatch(new RegExp(`^data:image/${mime};base64,`, "u"));
       }
       if (mime === "png") {
-        // 96px and 64px exceed the identity budget; 48px fits without losing alpha.
         expect(encodings.some((encoding) => encoding.mime === "image/jpeg")).toBe(false);
         expect(encodings.at(-1)).toEqual({ mime: "image/png", width: 48 });
       }

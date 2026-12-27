@@ -37,7 +37,6 @@ function selection(agent: AgentEntryConfig, defaults = true) {
 
 it.each<PolicyCase>([
   ["other/primary", { provider: "other", model: "primary" }, []],
-  // An ACP agent model is not a primary; with no defaults the agent has no model.
   ["openai/gpt-5.4", undefined, undefined, "implicit"],
   [HARNESS_MODEL, nativeRef, [], "pinned"],
 ])("resolves %s without changing the authored model", (authored, primary, fallbacks, mode) => {

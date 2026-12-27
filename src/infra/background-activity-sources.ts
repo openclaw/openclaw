@@ -14,7 +14,7 @@
  *   run's `lifecycleGeneration` -- so an orphaned or merely-claimed wait
  *   (the "hollow wait" failure mode) does not count. The run must also owe
  *   its requester a completion (`expectsCompletionMessage`), and must not
- *   already be owned by detached lifecycle typing (`startSubagentTyping`).
+ *   already be covered by requester wait typing (`startRequesterWaitTyping`).
  * - Cron/automation wake: `GatewayCronServiceContract.list()` (src/cron/
  *   service-contract.ts), filtered to jobs that are running now or whose
  *   `state.nextRunAtMs` is imminent, resolved to session keys via
@@ -22,8 +22,9 @@
  */
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import { resolveSubagentLifecycleTypingOwner } from "../agents/subagents/registry/subagent-registry-typing-owner.js";
+import { canAnchorRequesterWaitTyping } from "../agents/subagents/registry/subagent-registry-typing-owner.js";
 import { isSubagentRunLive } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { getLoadedChannelPluginById } from "../channels/plugins/registry-loaded.js";
 import { extractDeliveryInfo } from "../config/sessions/delivery-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobSessionBindings } from "../cron/job-session-bindings.js";
@@ -44,20 +45,29 @@ const CRON_WAKE_IMMINENT_WINDOW_MS = 60_000;
 /** Session (requester) keys with a live subagent run their parent is genuinely awaiting. */
 export function listArmedSubagentWaitSessionKeys(): string[] {
   const keys = new Set<string>();
+  const owned = new Set<string>();
   for (const entry of subagentRuns.values()) {
     const requesterSessionKey = entry.requesterSessionKey?.trim();
     if (
-      requesterSessionKey &&
-      // A run that owes its requester nothing (e.g. a plugin child registered
-      // without a requester) is not something that session is waiting on.
-      entry.expectsCompletionMessage === true &&
-      isSubagentRunLive(entry) &&
-      // Detached lifecycle typing already owns this run's signal, with its own
-      // requester/route currency checks. Never run a second keepalive beside it.
-      !resolveSubagentLifecycleTypingOwner(entry)
+      !requesterSessionKey ||
+      entry.expectsCompletionMessage !== true ||
+      !isSubagentRunLive(entry)
     ) {
+      continue;
+    }
+    if (
+      !entry.collect &&
+      canAnchorRequesterWaitTyping(entry) &&
+      entry.requesterOrigin?.channel &&
+      getLoadedChannelPluginById(entry.requesterOrigin.channel)?.heartbeat?.sendTypingGuarded
+    ) {
+      owned.add(requesterSessionKey);
+    } else {
       keys.add(requesterSessionKey);
     }
+  }
+  for (const key of owned) {
+    keys.delete(key);
   }
   return [...keys];
 }

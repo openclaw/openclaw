@@ -1,4 +1,3 @@
-// Whatsapp tests cover reconnect plugin behavior.
 import { describe, expect, it } from "vitest";
 import { resolveHeartbeatSeconds, resolveReconnectPolicy } from "./reconnect.js";
 
@@ -12,11 +11,11 @@ describe("web reconnect helpers", () => {
       maxAttempts: -1,
     });
 
-    expect(policy.initialMs).toBe(250); // clamped to minimum
-    expect(policy.maxMs).toBeGreaterThanOrEqual(policy.initialMs);
-    expect(policy.factor).toBeLessThanOrEqual(10);
-    expect(policy.jitter).toBeLessThanOrEqual(1);
-    expect(policy.maxAttempts).toBeGreaterThanOrEqual(0);
+    expect(policy.initialMs).toBe(250);
+    expect(policy.maxMs).toBe(250);
+    expect(policy.factor).toBe(10);
+    expect(policy.jitter).toBe(1);
+    expect(policy.maxAttempts).toBe(0);
   });
 
   it("returns heartbeat default when unset", () => {

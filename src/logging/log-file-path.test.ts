@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   isLegacyRollingLogFilePath,
@@ -15,10 +16,7 @@ describe("resolveConfiguredLogFilePath", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(date);
   });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   const resolveForProfile = (profile?: string) => {
     vi.stubEnv("OPENCLAW_PROFILE", profile);

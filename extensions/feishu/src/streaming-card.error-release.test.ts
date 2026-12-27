@@ -1,5 +1,3 @@
-// Feishu streaming card tests exercise error-path response body cancellation
-// through a real guarded HTTP transport against a loopback server.
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

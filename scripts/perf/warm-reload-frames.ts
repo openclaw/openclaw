@@ -63,7 +63,6 @@ function matchingFadePixels(a: Pixels, b: Pixels, region: ReloadRegion) {
   }
   const varianceA = squareA - (sumA * sumA) / count;
   const varianceB = squareB - (sumB * sumB) / count;
-  // Blank/faint pixels cannot establish that content already painted, even when DOM matches.
   return (
     Math.min(varianceA, varianceB) / count >= 16 &&
     (product - (sumA * sumB) / count) / Math.sqrt(varianceA * varianceB) >= 0.999
@@ -92,7 +91,6 @@ function compare(
 ): Difference {
   let changedPixels = 0;
   let comparedPixels = 0;
-  // Count against the unmasked area, so a mask cannot dilute a region's threshold.
   for (let y = region.y; y < region.y + region.height; y++) {
     for (let x = region.x; x < region.x + region.width; x++) {
       if (!mask[y * a.width + x]) {
@@ -162,7 +160,6 @@ function classifier(
       return previous;
     }
     let normalized: Uint8Array | undefined;
-    // Normalize this region's animation pixels without advancing its unexplained changes.
     for (let y = region.y; y < region.y + region.height; y++) {
       for (let x = region.x; x < region.x + region.width; x++) {
         const index = y * pixels.width + x;
@@ -254,7 +251,6 @@ async function contactSheets(states: State[], directory: string, prefix = "conta
   const files: string[] = [];
   const { width, height } = states[0]!.pixels;
   const labelHeight = 44;
-  // Native-size tiles preserve tiny shifts; pages bound the raster allocation.
   for (let start = 0; start < states.length; start += 6) {
     const page = states.slice(start, start + 6);
     const columns = Math.min(2, page.length);

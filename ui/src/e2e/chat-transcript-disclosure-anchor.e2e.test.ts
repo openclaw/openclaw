@@ -1,4 +1,3 @@
-// Control UI E2E tests protect transcript disclosure geometry across animation frames.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Locator } from "playwright";
@@ -111,7 +110,6 @@ function expectStableDisclosureFrames(frames: DisclosureFrame[], label = "disclo
     ),
     `${label} resize`,
   ).toBe(true);
-  // Virtual row measurements can change scrollTop while preserving the visible anchor.
   expect(
     Math.max(...frames.map((frame) => Math.abs(frame.rowTop - initial!.rowTop))),
     `${label} geometry: ${JSON.stringify(frames)}`,
@@ -199,14 +197,12 @@ suite.define(() => {
           await page
             .locator('.chat-bubble[data-entry-id="sizing-message-1"]')
             .waitFor({ state: "visible" });
-          // Preserve the screenshot's font readiness before measuring transcript geometry.
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           if (artifactDir) {
             await page.screenshot({ path: path.join(artifactDir, "01-before-scroll.png") });
           }
           let during: { top: number; max: number };
           if (interruption === "synthetic-pointer") {
-            // Check native gutter hit testing separately from animation timing.
             const pointer = await thread.evaluateHandle((element) => {
               const observed = { trusted: false, scroller: false };
               document.addEventListener(
@@ -224,9 +220,6 @@ suite.define(() => {
             await page.mouse.click(track!.x + track!.width - 3, track!.y + 20);
             expect(await pointer.jsonValue()).toEqual({ trusted: true, scroller: true });
             await pointer.dispose();
-            // Synthetic intent runs in the first positive native scroll callback;
-            // a Node round trip can outlive the fixed row's visible range.
-            // Smooth animation and production cancellation remain real.
             during = await page
               .locator(".chat-scroll-to-bottom")
               .evaluate((button, waitTimeout) => {
@@ -294,7 +287,6 @@ suite.define(() => {
                   });
                 };
                 const onInput = (event: Event) => {
-                  // Sample the real input before the scroller's takeover handler cancels motion.
                   resolveArrival({
                     top: scroller.scrollTop,
                     max: scroller.scrollHeight - scroller.clientHeight,
@@ -320,7 +312,6 @@ suite.define(() => {
               { waitTimeout: controlUiE2eWaitTimeoutMs, wheel },
             );
             try {
-              // Arm before START; its post-click bookkeeping must not delay native input.
               const interrupt = input
                 .evaluate((observation) => observation.ready)
                 .then(async (position) => {
@@ -347,8 +338,6 @@ suite.define(() => {
                   JSON.stringify({ started, arrival }, null, 2),
                 );
               }
-              // A passive wheel listener can run after the compositor scrolls.
-              // Prove motion started from its pre-input native scroll sample.
               during = wheel ? started : arrival;
               expect(during.top).toBeGreaterThan(0);
             } finally {
@@ -360,14 +349,11 @@ suite.define(() => {
             expect(during.top).toBeLessThan(during.max);
           }
           await page.locator(".chat-scroll-to-bottom").waitFor({ state: "visible" });
-          // Chromium can commit its last canceled animation offset after input
-          // returns. Capture the settled reader before releasing text.
           await waitForChatScrollIdle(page);
           if (interruption === "wheel" && reducedMotion === "reduce") {
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
           }
           if (recoveryPosition === "above-viewport") {
-            // One overscan row may be a user. Put an observed assistant at that edge.
             const distance = await thread.evaluate((element) => {
               const viewport = element.getBoundingClientRect();
               const assistant = [
@@ -399,8 +385,6 @@ suite.define(() => {
             expect(interruptedOffset).toBeGreaterThan(0);
           }
           const interruptedAnchor = await captureTopVisibleVirtualRow(thread);
-          // Native input can arrive after the first message has scrolled away.
-          // Select the recovery row from the settled viewport, not its fixture index.
           const messageId = await thread.evaluate((element, position) => {
             const viewport = element.getBoundingClientRect();
             const bubbles = Array.from(
@@ -463,8 +447,6 @@ suite.define(() => {
           });
           await bubble.getByText("Recovered paragraph 1.", { exact: false }).waitFor();
           await waitForChatScrollIdle(page);
-          // Outlast virtual-core's five-second scroll reconciliation deadline:
-          // the assertion protects durable geometry, not a transient resize frame.
           await page.clock.runFor(5_500);
           const final = await bubble.evaluate((element) => {
             const row = element.closest<HTMLElement>(".chat-virtual-row")!;
@@ -490,8 +472,6 @@ suite.define(() => {
               ),
             );
           }
-          // Growth above the reader legitimately adjusts scrollTop; the visible
-          // row must stay anchored regardless of where input stopped scrolling.
           expect(finalAnchor.key).toBe(interruptedAnchor.key);
           expect(
             Math.abs(finalAnchor.viewportTop - interruptedAnchor.viewportTop),
@@ -504,8 +484,6 @@ suite.define(() => {
           expect(final.key).toBe(initial.key);
           expect(final.height).toBeGreaterThan(initial.height);
           const showAdjacency = async () => {
-            // Parked neighbors have no painted rect. Bring the boundary into view
-            // only after verifying that recovery preserved the reader's anchor.
             await thread.hover();
             const delta = await thread.evaluate(
               (element, { offset, height }) =>
@@ -539,8 +517,6 @@ suite.define(() => {
             Math.abs(adjacent.gap),
             JSON.stringify({ initial, during, final, adjacent }),
           ).toBeLessThanOrEqual(1);
-          // Leaving and returning must use the recovered size in the virtual
-          // range too, not merely conceal stale cached geometry with DOM flow.
           if (recoveredIndex < 30) {
             await page.locator(".chat-scroll-to-bottom").click();
             await expect
@@ -559,7 +535,6 @@ suite.define(() => {
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
           }
           await expect.poll(() => bubble.isVisible()).toBe(false);
-          // Returning is reader input: retire any still-reconciling latest command.
           const returned = await showAdjacency();
           expect(returned.height).toBe(final.height);
           expect(Math.abs(returned.gap)).toBeLessThanOrEqual(1);
@@ -864,9 +839,6 @@ suite.define(() => {
     await wrapToggle.waitFor({ state: "visible" });
     const traces: Record<string, DisclosureFrame[]> = {};
     const traceVisibleControl = async (control: Locator, actionSelector?: string) => {
-      // JSON now opens as a tree, so earlier controls can start outside the viewport.
-      // Reveal only as far as needed: centering a tall prompt's footer would put
-      // its entire collapsed row above the reader, where resize compensation is correct.
       await control.evaluate((element) =>
         element.scrollIntoView({ block: "nearest", inline: "nearest" }),
       );

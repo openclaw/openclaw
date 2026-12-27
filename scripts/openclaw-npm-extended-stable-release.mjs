@@ -98,8 +98,6 @@ export function validateNpmPreflightDistTag({ manifest, npmDistTag }) {
   if (SUPPORTED_DIST_TAGS.has(npmDistTag) && manifest?.npmDistTag === npmDistTag) {
     return;
   }
-  // Only the qualified package format proves both regular-release predecessors.
-  // Historical receipts and prerelease/extended-stable packages retain exact channels.
   const pluginSdkApi = decodePluginSdkApiArtifact(manifest?.pluginSdkApi);
   const selectors = pluginSdkApi?.selectors;
   if (
@@ -215,11 +213,13 @@ export function validateExtendedStableNpmReleaseRequest(request) {
   return { extendedStable: true, releaseVersion, extendedStableBranch };
 }
 
-// Core admission, parent dispatch, and plugin mutation share one retirement policy.
+const RETIREMENT_GRACE_DAYS = 14;
+
 export function validateActiveExtendedStableLine(
   releaseVersion,
   mainPackageVersion,
   retiredLineReason,
+  now = Date.now(),
 ) {
   const releaseVersionParsed = validateNpmPublishBoundary(releaseVersion, "extended-stable");
   const mainVersion = parseReleaseVersion(mainPackageVersion);
@@ -238,8 +238,16 @@ export function validateActiveExtendedStableLine(
       throw new Error("A retired-line decision is only valid for an older extended-stable line.");
     }
   }
-  // Keep one active trailing-month line; advancing main another month retires the older line.
-  if (mainCalendarMonth - releaseCalendarMonth !== 1 && retiredLineReason === undefined) {
+  const mainMonthStart = Date.UTC(mainVersion.year, mainVersion.month - 1, 1);
+  const inRetirementGrace =
+    mainCalendarMonth - releaseCalendarMonth === 2 &&
+    now >= mainMonthStart &&
+    now < mainMonthStart + RETIREMENT_GRACE_DAYS * 24 * 60 * 60 * 1000;
+  if (
+    mainCalendarMonth - releaseCalendarMonth !== 1 &&
+    !inRetirementGrace &&
+    retiredLineReason === undefined
+  ) {
     const expectedYear = mainVersion.month === 1 ? mainVersion.year - 1 : mainVersion.year;
     const expectedMonth = mainVersion.month === 1 ? 12 : mainVersion.month - 1;
     throw new Error(
@@ -251,8 +259,6 @@ export function validateActiveExtendedStableLine(
   }
 }
 
-// Retirement is authorized only by the existing human-approved parent receipt.
-// Raw workflow inputs and the core testing bypass do not grant this right.
 async function retiredLineReasonFromParent(releaseVersion, mainPackageVersion) {
   try {
     validateActiveExtendedStableLine(releaseVersion, mainPackageVersion);
@@ -353,11 +359,6 @@ export function validateExtendedStableRunIdentity({
     expectedOrchestratorSha.length > 0 &&
     run.headBranch === expectedOrchestratorBranch &&
     run.headSha === expectedOrchestratorSha;
-  // FRV runs trusted tooling against a separately pinned release source; its
-  // qualified manifest, not the workflow head, binds that source SHA.
-  // A main-branch plugin recovery likewise separates tooling from source. The
-  // caller authenticates its tooling lineage; the immutable run title binds the
-  // exact candidate checked by that trusted workflow.
   const trustedPluginRecovery =
     kind === "plugin" &&
     npmDistTag === "extended-stable" &&

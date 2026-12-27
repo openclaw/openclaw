@@ -554,17 +554,9 @@ struct ChatSessionSidebarCatalogsTests {
             self.row("source", extra: adopted ? #", "sessionKey":"agent:main:adopted""# : ""),
         ])])]))
         fixture.owner.isRendered = true
-        let suite = "ChatCatalogSelection.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let model = OpenClawChatViewModel(
-            sessionKey: key,
-            transport: CatalogSelectionTransport(),
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer {
-            model.detachTransport()
-            defaults.removePersistentDomain(forName: suite)
-        }
+        let modelFixture = try SidebarModelFixture("ChatCatalogSelection")
+        let model = modelFixture.model(ContextUsageTestTransport(), sessionKey: key)
+        defer { modelFixture.close(model) }
         let ordinary = OpenClawChatSessionEntry(key: "agent:main:ordinary", agentId: "main")
         let catalog = OpenClawChatSessionEntry(key: key, agentId: "main")
         model.sessions = adopted ? [ordinary, catalog] : [ordinary]
@@ -634,30 +626,6 @@ struct ChatSessionSidebarCatalogsTests {
         call.reply.resume(returning: Data(#"{"ok":true}"#.utf8))
         #expect(await archive.value == !reconnect)
         #expect(self.rows(fixture, "Source:A", "Host/B") == (reconnect ? ["Thread:A/B"] : []))
-    }
-}
-
-private struct CatalogSelectionTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

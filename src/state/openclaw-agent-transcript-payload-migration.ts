@@ -62,7 +62,6 @@ function assertTranscriptRebuildInputs(database: DatabaseSync): void {
   }
 }
 
-/** Convert original bytes under the admitted agent migration; never hydrate oversized identity rows. */
 export function migrateTranscriptPayloadStorageInTransaction(
   database: DatabaseSync,
   schemaSql: string,
@@ -124,9 +123,7 @@ export function migrateTranscriptPayloadStorageInTransaction(
       let text: string | undefined;
       try {
         text = decoder.decode(bytes);
-      } catch {
-        // Invalid historical UTF-8 remains native TEXT, preserving its exact stored bytes.
-      }
+      } catch {}
       if (text !== undefined) {
         const payload = prepareTranscriptPayload(database, text, undefined, "UTF-8");
         navigation = payload.navigation_json;

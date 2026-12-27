@@ -18,7 +18,6 @@ const functions = runner.slice(
 );
 const cleanup = runner.slice(runner.indexOf("cleanup() {"), runner.indexOf("on_error() {"));
 
-// The Docker survivor's existing strict process-tree contract is POSIX-only.
 describe("survivor independent Doctor lifetime", () => {
   if (process.platform === "win32") {
     it("refuses strict background ownership where tree verification is unsupported", async ({

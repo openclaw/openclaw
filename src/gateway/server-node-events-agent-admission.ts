@@ -10,7 +10,6 @@ import type {
 } from "./server-node-events-types.js";
 import { formatForLog } from "./ws-log.js";
 
-/** Retain accepted work independently, but publish admission only after the final connection check. */
 export async function admitNodeAgentRequest(params: {
   ctx: Pick<NodeEventContext, "deps" | "logGateway">;
   nodeId: string;
@@ -20,7 +19,6 @@ export async function admitNodeAgentRequest(params: {
   onRejected: () => Promise<void>;
 }): Promise<NodeEventHandleResult> {
   const admission = createDeferredCore<boolean>();
-  // A live parent synchronously reserves a root even across suspension/restart fences.
   const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     if (params.isConnectionCurrent && !(await params.isConnectionCurrent())) {
       admission.resolve(false);
@@ -35,7 +33,6 @@ export async function admitNodeAgentRequest(params: {
     params.ctx.logGateway.warn(`agent failed node=${params.nodeId}: ${formatForLog(err)}`);
   });
   params.pending?.push(work);
-  // This receipt confirms dispatch, not completion of the agent run.
   return (await admission.promise)
     ? { ok: true, event: "agent.request", handled: true, reason: "accepted" }
     : pairingChangedResult("agent.request");

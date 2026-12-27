@@ -1,5 +1,3 @@
-// Add deterministic large payloads to already initialized, disposable agent stores.
-// Usage: node scripts/perf/backup-verify-fixture.mjs <state-dir> <workspace-dir> [--workspace-only]
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

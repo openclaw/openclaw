@@ -169,7 +169,6 @@ it.each(["published", "failed"] as const)(
     );
     await vi.advanceTimersByTimeAsync(60_000);
     expect(check).toHaveBeenCalledTimes(1);
-    // In the failure case, leave while the first check is in flight and return later.
     if (terminal === "failed") {
       flow.retirePresentation();
     }
@@ -275,7 +274,6 @@ it("keeps overlapping skill turns bound to their own draft ids", async () => {
   const writerStart = new TemplateCreatorFlow(context).start("writer");
   expect(createResolvers.size).toBe(2);
 
-  // Resolve in reverse order to prove IDs travel with each specific request.
   createResolvers.get("writer")!(createdDraft(ids.writer));
   createResolvers.get("research")!(createdDraft(ids.research));
   await Promise.all([researchStart, writerStart]);

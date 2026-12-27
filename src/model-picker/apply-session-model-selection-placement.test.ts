@@ -87,7 +87,6 @@ it.each(["runtime", "SDK account"] as const)(
     }
     const pending = applySelection(params);
     try {
-      // Preparation accepts the selection; revoke it before the queued write can commit.
       await awaitGateBeforeSettlement(validated.promise, pending, "Validation not reached");
       available = false;
     } finally {
@@ -109,7 +108,6 @@ it("rejects a model selection when placement activates between the pre-write rea
   const { sessionId } = params.sessionEntry;
   const localPlacement = createPlacement(sessionId, "local");
   const activePlacement = { ...localPlacement, state: "active" as const, generation: 2 };
-  // The prepared owner sees local placement; its commit assertion observes activation.
   placementMocks.getMany
     .mockReturnValueOnce(new Map([[sessionId, localPlacement]]))
     .mockReturnValueOnce(new Map([[sessionId, activePlacement]]));

@@ -1,11 +1,9 @@
-/** Neutral placeholders and narrow DOM commits for Knowledge loading states. */
 const node = (tag: string, className: string) => {
   const element = document.createElement(tag);
   element.className = className;
   return element;
 };
 
-/** Content-shaped, non-animated placeholders; the real status text stays accessible. */
 export function loadingPlaceholder(
   shape: "rows" | "cards" | "detail" | "feed",
   label: string,
@@ -18,7 +16,6 @@ export function loadingPlaceholder(
   root.append(status);
   const blocks = node("div", "knowledge-placeholder-blocks");
   blocks.setAttribute("aria-hidden", "true");
-  // Stable block sizes reserve the destination layout without inventing content.
   for (let i = 0; i < count; i++) {
     const block = node("div", "knowledge-placeholder-block");
     for (let line = 0; line < (shape === "rows" ? 1 : 3); line++) {
@@ -30,7 +27,6 @@ export function loadingPlaceholder(
   return root;
 }
 
-/** Update existing controls without replacing the focused input or its unsent text. */
 export function syncBrowseControls(
   current: HTMLElement,
   next: HTMLElement,
@@ -50,7 +46,6 @@ export function syncBrowseControls(
       input.value = nextInput.value;
     }
   }
-  // Origin options depend on the returned facets; preserve the select when unchanged.
   if (preserveOrigin) {
     return;
   }
@@ -71,7 +66,6 @@ export function syncBrowseControls(
   }
 }
 
-/** Preserve a Browse frame and its controls while committing only the changed data. */
 export function commitBrowse(current: HTMLElement, next: HTMLElement): void {
   syncBrowseControls(
     current.querySelector(".knowledge-table-toolbar")!,
@@ -79,7 +73,6 @@ export function commitBrowse(current: HTMLElement, next: HTMLElement): void {
   );
   const facets = current.querySelector<HTMLElement>(".knowledge-facets")!,
     nextFacets = next.querySelector<HTMLElement>(".knowledge-facets")!;
-  // Same-kind facet nodes keep focus; changing kind legitimately changes the vocabulary.
   if (
     current.dataset.kind !== next.dataset.kind ||
     facets.dataset.signature !== nextFacets.dataset.signature
@@ -118,7 +111,6 @@ export function commitBrowse(current: HTMLElement, next: HTMLElement): void {
     nextData = next.querySelector<HTMLElement>(".knowledge-browse-data")!;
   const table = data.querySelector(".knowledge-table"),
     nextTable = nextData.querySelector(".knowledge-table");
-  // Keep column headings and table geometry for paging, filters and lifecycle toggles.
   if (table && nextTable) {
     table.querySelector("tbody")!.replaceWith(nextTable.querySelector("tbody")!);
     nextTable.replaceWith(table);

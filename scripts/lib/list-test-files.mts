@@ -1,13 +1,9 @@
-// Lists tracked test files with a filesystem fallback for non-git contexts.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-// Repository inventories exceed Node's 1 MiB subprocess default; keep Git authoritative.
 export const GIT_LS_FILES_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
-// Non-Git inventories must not enter ignored runtime trees, including Vitest's
-// writable .cache/vitest transforms, which can disappear during discovery.
 const generatedDirectories = new Set([
   ".git",
   "node_modules",
@@ -19,7 +15,6 @@ const generatedDirectories = new Set([
   "coverage",
 ]);
 
-/** List git-tracked test files below a root, falling back to recursive filesystem discovery. */
 export function listTrackedTestFiles(rootDir: string, suffix?: string): string[] {
   const matches = (file: string) =>
     suffix

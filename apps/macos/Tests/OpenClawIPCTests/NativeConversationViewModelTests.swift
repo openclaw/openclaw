@@ -90,8 +90,9 @@ struct NativeConversationViewModelTests {
             viewModel: fixture.model,
             detailHost: AnyView(ConversationDetailFixture(view: detail)))
             .defaultAppStorage(fixture.defaults))
+        let contentSize = NSSize(width: 1000, height: 700)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            contentRect: NSRect(origin: .zero, size: contentSize),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -102,6 +103,8 @@ struct NativeConversationViewModelTests {
         window.titlebarSeparatorStyle = .none
         window.contentViewController = hosting
         hosting.sceneBridgingOptions = [.toolbars]
+        // Installing the hosting controller resizes the window to the hosting view.
+        window.setContentSize(contentSize)
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
 

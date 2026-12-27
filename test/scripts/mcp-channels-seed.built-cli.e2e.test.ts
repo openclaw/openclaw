@@ -30,7 +30,6 @@ beforeAll(async () => {
   }
   await fs.writeFile(path.join(root, "tsconfig.json"), "{}");
   await fs.symlink(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
-  // The seed must keep its packaged SDK imports; only its own two source modules are compiled.
   await prepareCopiedSourceModules(root, entries, {
     externalModules: {
       "../../dist/plugin-sdk/provider-onboard.js": pathToFileURL(
@@ -47,8 +46,6 @@ const execFileAsync = promisify(execFile);
 
 it("MCP channels Docker seed preserves startup-ready SQLite history and attachment identity", async () => {
   await withOpenClawTestState({ label: "mcp-channels-seed", scenario: "empty" }, async (state) => {
-    // Disable checkout aliases so the seed uses built public SDK entrypoints,
-    // just as the installed candidate does in the functional Docker image.
     const tsconfigPath = state.path("tsconfig.json");
     await fs.writeFile(tsconfigPath, "{}");
     await execFileAsync(process.execPath, [seedPath], {

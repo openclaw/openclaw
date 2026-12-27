@@ -1,6 +1,5 @@
 import type { PluginOrigin } from "./plugin-origin.types.js";
 
-// Explicit selection favors operator sources; provider setup prefers bundled metadata.
 export const PLUGIN_ORIGIN_PRIORITIES: Readonly<
   Record<PluginOrigin, { explicit: number; provider: number }>
 > = {

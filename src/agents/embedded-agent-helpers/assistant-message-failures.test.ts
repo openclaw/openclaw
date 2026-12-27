@@ -48,6 +48,15 @@ describe("buildAssistantFailoverSignal provider timing", () => {
 });
 
 describe("classifyAssistantFailoverReason", () => {
+  it("recognizes an NVIDIA outage without a loaded provider only when both details agree", () => {
+    const errorBody = JSON.stringify({
+      detail: "Function id 'sample': DEGRADED function cannot be invoked",
+    });
+    const error = message({ provider: "nvidia", errorMessage: `400 ${errorBody}`, errorBody });
+    expect(classify(error, { providerOwner: null })).toBe("server_error");
+    expect(classify({ ...error, errorBody: "{}" }, { providerOwner: null })).toBe("format");
+  });
+
   it("uses the recorded provider floor even when the display message was clipped", () => {
     const error = message({
       errorMessage: "429: rate limited; Retry-After: 7 seconds",

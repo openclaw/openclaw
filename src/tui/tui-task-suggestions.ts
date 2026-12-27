@@ -156,7 +156,6 @@ export function createTuiTaskSuggestionController(deps: {
         return;
       }
       closeActive();
-      // Navigation clears manual dismissals, not ownership of an unfinished action.
       resolvingIds.add(suggestion.id);
       deps.requestRender();
       try {
@@ -251,7 +250,6 @@ export function createTuiTaskSuggestionController(deps: {
       if (disposed || !listed) {
         return false;
       }
-      // An event raced this snapshot. Retry instead of resurrecting resolved work.
       if (revision !== startRevision) {
         requestRerun();
         return true;
