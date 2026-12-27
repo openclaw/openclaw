@@ -566,6 +566,24 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["400 Invalid request", "Parameter incorrect"])(
+    "uses the supported-values boundary for quoted inputs after %s",
+    (prefix) => {
+      const value = JSON.stringify('reported "too many requests"');
+      const message = prefix + ": " + value + ". Supported values are: low.";
+      for (const errorMessage of [message, JSON.stringify({ error: { message } })]) {
+        const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(
+          shouldRetryFailoverSignal({
+            signal: buildAssistantFailoverSignal(assistant),
+            classification: null,
+          }),
+        ).toBe(false);
+      }
+    },
+  );
+
   it.each(["", ". Supported values are: low."])(
     "recognizes a named field across proxy encodings (%s)",
     (suffix) => {
@@ -598,6 +616,9 @@ describe("formatAssistantErrorText", () => {
     'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
     'Invalid value: [{"attempts":[{"status":429,"message":"too many requests"}]}]',
     'Invalid value: [{"error":{"message":"too many requests"}}]',
+    'Invalid value: [{"status":429,"type":"rate_limit_error","message":"Too many requests"}]',
+    'Invalid value: {"status":429,"type":"rate_limit_error","message":"Too many requests"}',
+    '400 Invalid request: "too many requests".',
     'Invalid value: "too many requests',
     'Invalid choice {"broken":"too many requests"',
     '{"error":"Upstream response","received":"too many requests"}',
@@ -621,22 +642,30 @@ describe("formatAssistantErrorText", () => {
         fc.boolean(),
         (prefix, status, note, array) => {
           const item = { status, message: 'nested ["input"] } ' + note };
-          const echoed = JSON.stringify(array ? [item] : item);
-          const base = prefix + echoed + ". Supported values are: low.";
-          const classify = (message: string) => {
-            const error = new APIError(
-              400,
-              { type: "invalid_request_error", param: "reasoning.effort", message },
-              undefined,
-              new Headers(),
-            );
-            return classifyAssistantFailoverReason(
-              makeAssistantMessageFixture(projectProviderError(error)),
-            );
-          };
-          expect(classify(base)).toBe("format");
-          expect(classify(base + " HTTP 429 Too Many Requests.")).toBe("rate_limit");
-          expect(classify(base + " HTTP 503 Service Unavailable.")).toBe("overloaded");
+          for (const value of [array ? [item] : item, status + note]) {
+            const base = prefix + JSON.stringify(value) + ". Supported values are: low.";
+            const check = (suffix: string, reason: string) => {
+              const message = base + suffix;
+              const detail = { type: "invalid_request_error", param: "reasoning.effort", message };
+              const raw = makeAssistantMessageFixture({
+                errorMessage: "400: " + message,
+                errorType: detail.type,
+              });
+              expect(classifyAssistantFailoverReason(raw)).toBe(reason);
+
+              const error = new APIError(400, detail, undefined, new Headers());
+              const projected = makeAssistantMessageFixture(projectProviderError(error));
+              // A brace inside a quoted scalar can trigger whole-message redaction.
+              // In that case the classifier only receives the 400 validation failure.
+              const redacted =
+                typeof value === "string" &&
+                projected.errorMessage === "400: [Malformed diagnostic JSON redacted]";
+              expect(classifyAssistantFailoverReason(projected)).toBe(redacted ? "format" : reason);
+            };
+            check("", "format");
+            check(" HTTP 429 Too Many Requests.", "rate_limit");
+            check(" HTTP 503 Service Unavailable.", "overloaded");
+          }
         },
       ),
       { numRuns: 64, seed: 26122026 },

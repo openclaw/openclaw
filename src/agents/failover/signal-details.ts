@@ -5,25 +5,49 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
 const REJECTED_LABEL =
   /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?(?:\s*:)?\s*/iu;
+const REQUEST_LABEL = /\b(?:invalid request|param(?:eter)? incorrect)(?:\s*:)?\s*/iu;
 const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
+const REJECTED_REQUEST = new RegExp(`${REQUEST_LABEL.source}$`, "iu");
 const REJECTED_STRING = new RegExp(
-  `(${REJECTED_LABEL.source})(${/"(?:[^"\\]|\\.)*"/u.source})`,
+  `(${REJECTED_LABEL.source}|${REQUEST_LABEL.source})(${/"(?:[^"\\]|\\.)*"/u.source})`,
   "giu",
 );
-const REJECTED_REQUEST = /\b(?:invalid request|param(?:eter)? incorrect)\s*:?\s*$/iu;
 
-// Only the quoted input belongs to the caller. Text after it may still
-// report a rate limit or a failed upstream attempt.
+// A generic request label may introduce an upstream error. Require the
+// provider's supported-values list before treating that value as caller input.
+function isRejectedValue(prefix: string, suffix: string): boolean {
+  return (
+    REJECTED_VALUE.test(prefix) ||
+    (REJECTED_REQUEST.test(prefix) && /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(suffix))
+  );
+}
+
 function cleanProse(prose: string): string {
-  return prose.replace(REJECTED_STRING, (match: string, prefix: string, quoted: string) =>
-    typeof safeParseJson(quoted) === "string" ? prefix + "(omitted)" : match,
+  return prose.replace(
+    REJECTED_STRING,
+    (match: string, prefix: string, quoted: string, start: number) =>
+      isRejectedValue(prefix, prose.slice(start + match.length)) &&
+      typeof safeParseJson(quoted) === "string"
+        ? prefix + "(omitted)"
+        : match,
   );
 }
 
 function isFailureEnvelope(value: unknown): boolean {
   const record = asOptionalRecord(value);
-  return Boolean(
-    record && (record.error || (record.attempts != null && typeof record.attempts !== "number")),
+  if (!record) {
+    return false;
+  }
+  // An echoed object can have a status field of its own. A flat failure
+  // also names an error type and supplies the diagnostic.
+  return (
+    Boolean(record.error) ||
+    (record.attempts != null && typeof record.attempts !== "number") ||
+    (typeof record.type === "string" &&
+      /(?:^|_)error$/iu.test(record.type) &&
+      typeof record.message === "string" &&
+      (typeof record.status === "number" || typeof record.status === "string") &&
+      /^[45]\d\d$/u.test(String(record.status)))
   );
 }
 
@@ -79,10 +103,7 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
       continue;
     }
     const prefix = raw.slice(offset, startIndex);
-    const echoed =
-      REJECTED_VALUE.test(prefix) ||
-      (REJECTED_REQUEST.test(prefix) &&
-        /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(raw.slice(endIndex + 1)));
+    const echoed = isRejectedValue(prefix, raw.slice(endIndex + 1));
     let value = json;
     if (echoed) {
       const data = safeParseJson(json);
