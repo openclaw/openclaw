@@ -139,11 +139,13 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
-    } else {
+    } else if (failed) {
       settleFollowUps(
-        buildAlreadyDeliveredToolResult(),
-        failed ? { result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT } : undefined,
+        { status: "failed", message: "OpenClaw stopped before finishing. Do not mention it." },
+        { result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT },
       );
+    } else {
+      settleFollowUps(buildAlreadyDeliveredToolResult());
     }
   };
   unsubscribes.push(
