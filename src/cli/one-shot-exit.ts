@@ -4,7 +4,6 @@ import { writeSync } from "node:fs";
 import { drainProcessOutput } from "../process/output-drain.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, ExitError, restoreRuntimeTerminalState } from "../runtime.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { waitForPendingCliDisposers } from "./runtime-cleanup.js";
 import { waitForCliSignalExit } from "./signal-exit-barrier.js";
 
@@ -40,19 +39,14 @@ export async function runCliWithExitFinalization(params: {
   run: () => Promise<void>;
   onError: (error: unknown) => void | Promise<void>;
   finalize?: () => Promise<void>;
-  executableArgv?: string[];
+  reportRetained?: (code: number) => Promise<void>;
   runtime?: RuntimeEnv;
 }): Promise<void> {
   const runtime = params.runtime ?? defaultRuntime;
-  const command = params.executableArgv && resolveCliArgvInvocation(params.executableArgv);
-  const standaloneExec =
-    command?.commandPath[0] === "agent" &&
-    command.commandPath[1] === "exec" &&
-    !command.hasHelpOrVersion;
   const retained: { pending?: () => boolean } = {};
   let finalizationFailure: { error: unknown } | undefined;
   try {
-    await (standaloneExec ? retainedWork.run(retained, params.run) : params.run());
+    await (params.reportRetained ? retainedWork.run(retained, params.run) : params.run());
   } catch (error) {
     if (error instanceof ExitError) {
       if (!requestExitAfterOneShotOutput(runtime, error.code)) {
@@ -94,12 +88,12 @@ export async function runCliWithExitFinalization(params: {
       if (signalExitCode !== undefined || requestedCode !== undefined) {
         restoreRuntimeTerminalState("CLI exit", { resumeStdinIfPaused: false });
       }
-      if (standaloneExec && retained.pending?.()) {
+      if (params.reportRetained && retained.pending?.()) {
         await new Promise<void>((resolve) => {
           drainProcessOutput(resolve);
         });
         if (retained.pending()) {
-          process.exit(resolveProcessExitCode(1));
+          await params.reportRetained(resolveProcessExitCode(1));
         }
       }
       if (settledExitWatchdog !== undefined) {

@@ -11,6 +11,12 @@ import { CORE_CLI_COMMAND_DESCRIPTORS } from "./program/core-command-descriptors
 import { SUB_CLI_COMMAND_METADATA } from "./program/subcli-command-metadata.js";
 
 const HELP_FLAGS = new Set(["-h", "--help"]);
+export const AGENT_EXEC_WORKER_ARG = "--openclaw-agent-exec-worker";
+
+export function isStandaloneAgentExec(argv: string[]): boolean {
+  const { commandPath, hasHelpOrVersion } = resolveCliArgvInvocation(argv);
+  return commandPath[0] === "agent" && commandPath[1] === "exec" && !hasHelpOrVersion;
+}
 
 const ROOT_COMMAND_DESCRIPTORS = [...CORE_CLI_COMMAND_DESCRIPTORS, ...SUB_CLI_COMMAND_METADATA];
 const KNOWN_ROOT_COMMANDS: ReadonlySet<string> = new Set(

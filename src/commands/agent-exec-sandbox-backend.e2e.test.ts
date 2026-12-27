@@ -9,6 +9,8 @@ import { afterEach, expect, it } from "vitest";
 import { buildFakeProvider, writeReply } from "../../test/helpers/fake-model-transports.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readRegistry } from "../agents/sandbox/registry.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { isPidAlive } from "../shared/pid-alive.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -79,8 +81,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       });
       if (api.pluginConfig?.failRegistration) {
         api.lifecycle.onDispose(() => {
-          record("registration rollback " + Date.now());
-          return new Promise(resolve => setTimeout(() => { record("rollback finished"); resolve(); }, 30_000));
+          record("registration rollback " + Date.now() + " " + process.pid);
+          return new Promise(() => { setInterval(() => {}, 30_000); });
         });
         throw new Error("fixture registration refused");
       }
@@ -88,8 +90,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
   `,
   );
   const configFile = path.join(state, "openclaw.json");
-  const launch = (args: string[]) =>
-    promisify(execFile)(process.execPath, [cli, ...args], {
+  const launch = (args: string[], input?: string) => {
+    const running = promisify(execFile)(process.execPath, [cli, ...args], {
       cwd,
       timeout: 60_000,
       maxBuffer: 128_000,
@@ -107,12 +109,28 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         TMP: temp,
       },
     });
+    if (input !== undefined) {
+      running.child.stdin!.end(input);
+    }
+    return running;
+  };
   const requests: unknown[] = [];
+  const prompt = 'Review without tools.\nPreserve "quotes" and spaces.';
+  let receivedPrompt = false;
+  let pendingModel: ReturnType<typeof createDeferredCore<void>> | undefined;
   await withServer(
     (req, res) => {
       void text(req)
         .then((body) => {
-          requests.push(JSON.parse(body).tools ?? []);
+          const request = JSON.parse(body);
+          requests.push(request.tools ?? []);
+          if (pendingModel) {
+            pendingModel.resolve();
+            return;
+          }
+          receivedPrompt ||= JSON.stringify(request.messages).includes(
+            JSON.stringify(prompt).slice(1, -1),
+          );
           writeReply(
             "openai-completions",
             res,
@@ -154,7 +172,15 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           "direct",
           ...args,
         ]);
-      const { stdout } = await review();
+      const coldStart = performance.now();
+      const { stdout } = await launch(
+        ["agent", "exec", "--message-file", "-", "--cwd", cwd, "--json", "--code-mode", "direct"],
+        prompt,
+      );
+      console.info(
+        `[agent-exec] cold restricted CLI success ${Math.round(performance.now() - coldStart)} ms`,
+      );
+      expect(receivedPrompt).toBe(true);
       expect(
         stdout,
         `reviewer returned empty stdout after ${requests.length} model requests`,
@@ -224,11 +250,19 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       ).toMatchObject({ error: { message: expect.stringContaining("exact same manifest ID") } });
       expect(await fs.readFile(receipt, "utf8")).toBe(durableEvents);
       expect(requests).toEqual([[]]);
-      expect(
-        JSON.parse(
-          (await review("--state-dir", persistent, ...pluginConfig({ durable: true }))).stdout,
-        ),
-      ).toMatchObject({ status: "ok" });
+      const plain = await launch([
+        "agent",
+        "exec",
+        prompt,
+        "--cwd",
+        cwd,
+        "--code-mode",
+        "direct",
+        "--state-dir",
+        persistent,
+        ...pluginConfig({ durable: true }),
+      ]);
+      expect(plain.stdout.trimEnd()).toBe("restricted review complete");
       expect((await fs.readFile(receipt, "utf8")).slice(durableEvents.length)).toContain(
         "reserved\nprovisioned none\n",
       );
@@ -273,12 +307,49 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         `Retained state: ${path.join(temp, rollbackDirs[0]!)}`,
       );
       const rollbackEvents = (await fs.readFile(receipt, "utf8")).slice(previousEvents.length);
-      const started = rollbackEvents.match(/^registration rollback (\d+)$/m);
+      const started = rollbackEvents.match(/^registration rollback (\d+) (\d+)$/m);
       expect(started).toBeTruthy();
       expect(childExitedAt - Number(started![1])).toBeLessThan(15_000);
+      expect(isPidAlive(Number(started![2]))).toBe(false);
       expect(rollbackEvents).not.toContain("rollback finished");
       expect(rollbackEvents).not.toContain("provisioned");
       expect(requests).toEqual([[], [], [], []]);
+      pendingModel = createDeferredCore();
+      try {
+        const timeout = await review("--timeout", "1").then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(timeout).toMatchObject({ code: 2, signal: null, stdout: expect.any(String) });
+        expect(JSON.parse((timeout as { stdout: string }).stdout)).toMatchObject({
+          status: "timeout",
+        });
+        // Node's Windows child.kill terminates a process without delivering a console signal.
+        // Use native POSIX signal delivery here. Windows application cancellation is exercised by MXC.
+        if (process.platform !== "win32") {
+          for (const [signal, code] of [
+            ["SIGINT", 130],
+            ["SIGTERM", 143],
+          ] as const) {
+            pendingModel = createDeferredCore();
+            const running = review();
+            const result = running.then(
+              () => undefined,
+              (error: unknown) => error,
+            );
+            await Promise.race([
+              pendingModel.promise,
+              result.then(() => {
+                throw new Error("CLI exited before model admission");
+              }),
+            ]);
+            expect(running.child.kill(signal)).toBe(true);
+            expect(await result).toMatchObject({ code, signal: null });
+          }
+        }
+      } finally {
+        pendingModel = undefined;
+      }
     },
   );
 }, 180_000);

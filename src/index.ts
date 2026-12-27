@@ -9,7 +9,11 @@ import {
   resolveOpenClawCompileCacheRespawnEnv,
 } from "../node-compile-cache.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
-import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
+import {
+  AGENT_EXEC_WORKER_ARG,
+  isStandaloneAgentExec,
+  resolveCliArgvInvocation,
+} from "./cli/argv-invocation.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { isForegroundGatewayRunArgv } from "./cli/gateway-run-argv.js";
 import {
@@ -29,14 +33,18 @@ import "./shared/detached-async-context.js";
 const isMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
 });
-if (isMain) {
+const packageRootUrl = new URL("../", import.meta.url);
+const forwarded = isMain && (await forwardToReleaseLauncher(packageRootUrl));
+const reportRetained =
+  isMain && !forwarded && process.argv[2] === AGENT_EXEC_WORKER_ARG
+    ? await (await import("./cli/agent-exec-process.js")).admitAgentExecWorker(process.argv)
+    : undefined;
+if (isMain && !forwarded) {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
 }
-const packageRootUrl = new URL("../", import.meta.url);
 const handledAdmission =
   isMain &&
-  ((await forwardToReleaseLauncher(packageRootUrl)) ||
-    (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv))));
+  (forwarded || (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv))));
 if (
   !handledAdmission &&
   !existsSync(new URL("entry.ts", import.meta.url)) &&
@@ -141,6 +149,7 @@ const compileCacheDirectory = shouldRunCli
   : undefined;
 const compileCacheRespawnEnv =
   shouldRunCli &&
+  !reportRetained &&
   !isForegroundGmailRunArgv(process.argv) &&
   !shouldKeepNativeHookRelayInProcess(process.argv, process.platform)
     ? resolveOpenClawCompileCacheRespawnEnv({
@@ -163,7 +172,15 @@ if (compileCacheRespawnEnv) {
     }),
   );
 }
-if (shouldRunCli && !compileCacheRespawnEnv) {
+if (
+  shouldRunCli &&
+  !compileCacheRespawnEnv &&
+  !reportRetained &&
+  isStandaloneAgentExec(process.argv)
+) {
+  const { runSupervisedAgentExec } = await import("./cli/agent-exec-process.js");
+  process.exitCode = await runSupervisedAgentExec(process.argv);
+} else if (shouldRunCli && !compileCacheRespawnEnv) {
   enableOpenClawCompileCache({
     directory: compileCacheDirectory,
     foregroundGateway: isForegroundGatewayRunArgv(process.argv),
@@ -196,7 +213,7 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
   installCliUncaughtExceptionHandler();
 
   void runCliWithExitFinalization({
-    executableArgv: process.argv,
+    reportRetained,
     run: () =>
       withCliProcessScope(() =>
         runLegacyCliEntry(process.argv, undefined, {
