@@ -31,6 +31,11 @@ import {
   enqueueSystemEventWithReceipt,
   peekSystemEventEntries,
 } from "../../../infra/system-events.js";
+import {
+  recordSentMediaDigest,
+  sentMediaDigestScope,
+  sentMediaDigestsKey,
+} from "../../../media/sent-media-digests.js";
 import type { AgentToolResultMiddlewareEvent } from "../../../plugins/agent-tool-result-middleware-types.js";
 import {
   initializeGlobalHookRunner,
@@ -147,6 +152,19 @@ function createContractTool(
     parameters: {},
     execute: vi.fn(async () => params.result),
   } as AnyAgentTool;
+}
+
+export function sentMediaDeliveryEvidence(
+  files: ReadonlyMap<string, Buffer>,
+  allMediaDelivered: boolean,
+) {
+  const digests = new Map<string, string>();
+  sentMediaDigestScope.run(digests, () => {
+    for (const [filePath, data] of files) {
+      recordSentMediaDigest(filePath, data);
+    }
+  });
+  return { [sentMediaDigestsKey]: digests, allMediaDelivered };
 }
 
 export function createTerminalPresentationContractTool(

@@ -25,6 +25,7 @@ export {
   installCodexToolResultMiddleware,
   installOpenClawOwnedToolHooks,
   resetOpenClawOwnedToolHooks,
+  sentMediaDeliveryEvidence,
   textToolResult,
 } from "./test-helpers/agents/openclaw-owned-tool-runtime-contract.js";
 export {

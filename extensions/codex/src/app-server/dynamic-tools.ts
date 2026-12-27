@@ -598,7 +598,7 @@ export function createCodexDynamicToolBridge(params: {
             extractSourceReplyPayload: extractMessagingToolSourceReplyPayload,
             collectMessagingMediaUrls: collectAgentHarnessMessagingMediaUrls,
             resolveMessagingMediaSourceUrls: (mediaUrls) =>
-              resolveCodexMediaSourceUrls(mediaUrls, preparedMessageMedia),
+              resolveCodexMediaSourceUrls(mediaUrls, preparedMessageMedia?.sourcePathsByStagedPath),
             toolName,
             args: executedArgs,
             result,
