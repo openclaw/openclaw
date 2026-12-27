@@ -10,6 +10,7 @@ import {
 } from "../infra/path-existence.js";
 import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
+import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
 const compactBuildPrefix = "b";
@@ -53,6 +54,33 @@ export function resolvePluginSourceCapturesDirectory(stateDir: string): string {
 
 export function resolvePluginGenerationDirectory(stateDir: string): string {
   return path.join(stateDir, "tmp", "pg");
+}
+
+// Compact preparation and durable native admissions write to distinct state-owned
+// namespaces. Compare physical source paths to these outputs so a redirected
+// sibling cannot exempt unrelated package inputs from inspection.
+export function pluginPreparationOutputRoots(
+  managedRoot: string | undefined,
+  storage: PluginSourceCaptureStorage,
+  platform = process.platform,
+): readonly string[] {
+  if (!managedRoot) {
+    return [];
+  }
+  if (
+    platform !== "win32" ||
+    storage.placement !== "state" ||
+    path.basename(managedRoot).toLowerCase() !== "pg"
+  ) {
+    return [managedRoot];
+  }
+  const physicalState = fs.realpathSync.native(storage.stateDir);
+  if (path.relative(resolvePluginGenerationDirectory(physicalState), managedRoot) !== "") {
+    return [managedRoot];
+  }
+  const ordinary = resolvePluginSourceCapturesDirectory(physicalState);
+  const entry = fs.lstatSync(ordinary, { throwIfNoEntry: false });
+  return !entry || entry.isDirectory() ? [managedRoot, ordinary] : [managedRoot];
 }
 
 export async function managedPluginCaptureRoots(

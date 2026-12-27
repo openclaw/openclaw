@@ -32,6 +32,7 @@ import {
   linkPluginNativeReference,
 } from "./plugin-native-reference.js";
 import { retainPluginNativeRoot } from "./plugin-native-root-lease.js";
+import type { PluginNativeCaptureRoot as NativeSnapshot } from "./plugin-native-root.types.js";
 import { resolvePluginModulePackageRoot } from "./plugin-package-metadata-capture.js";
 import { getPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import type {
@@ -39,10 +40,10 @@ import type {
   PluginNativeNamespaceFact,
 } from "./plugin-source-admission.types.js";
 import {
-  type createPluginNativeCaptureRoot,
   isPluginSourceCaptureRetained,
   retainPluginNativeCapturePath,
 } from "./plugin-source-capture-directory.js";
+import { pluginPreparationOutputRoots } from "./plugin-source-capture-path.js";
 import {
   hashPluginSourceFile,
   isPluginNativeExecutable,
@@ -51,7 +52,6 @@ import {
   pluginSourceStatIdentity,
 } from "./plugin-source-file.js";
 
-type NativeSnapshot = ReturnType<typeof createPluginNativeCaptureRoot>;
 type NativeReceipt = { signature: string; sourceDigest: string };
 export type PluginNativeRecovery = {
   receipt: NativeReceipt;
@@ -214,6 +214,12 @@ export function createPluginNativeAdmission(
 ) {
   recovery?.retain(getPluginCache());
   const state = nativeAdmissionStateFor();
+  const outputRoots = new Set(pluginPreparationOutputRoots(outputRoot, state.captureStorage));
+  for (const root of state.roots) {
+    if (root.generationRoot) {
+      outputRoots.add(root.generationRoot);
+    }
+  }
   const entryKey =
     entryFiles?.length === 1
       ? path.resolve(entryFiles[0]!)
@@ -310,6 +316,11 @@ export function createPluginNativeAdmission(
     retainedRoot?: string,
   ) => {
     const root = state.createRoot();
+    if (root.generationRoot) {
+      // A redirected native parent can also contain genuine package inputs.
+      // Exclude only the physical generation vouched for by this allocation.
+      outputRoots.add(root.generationRoot);
+    }
     state.roots.add(root);
     snapshotOwners.set(root, new Set([state]));
     const { fact, changed } = capturePluginNativeNamespace({
@@ -321,7 +332,7 @@ export function createPluginNativeAdmission(
       retainedRoot,
       managedRoots: [...state.managedRoots.keys()],
       capturedRoot: root.directory,
-      outputRoot,
+      outputRoots,
       inspectionRoots: [...new Set([boundary, ...(owner ? [owner.rootDir] : [])])],
       inspectedFiles: [owner?.source, owner?.setupSource, ...(entryFiles ?? [])].filter(
         (file): file is string => Boolean(file),
@@ -521,6 +532,18 @@ export function createPluginNativeAdmission(
   };
   return {
     prepared,
+    outputFilter(boundary: string) {
+      let size = -1;
+      let eligible: string[] = [];
+      return (physicalPath: string) => {
+        // A native directory may first be allocated while its package is being read.
+        if (size !== outputRoots.size) {
+          eligible = [...outputRoots].filter((output) => isPathInside(boundary, output));
+          size = outputRoots.size;
+        }
+        return eligible.some((output) => isPathInside(output, physicalPath));
+      };
+    },
     resolvePreparedSource,
     sourceForPrepared,
     captureRecovery(
@@ -618,7 +641,7 @@ export function createPluginNativeAdmission(
             return false;
           }
           try {
-            return pluginNativeNamespaceIsCurrent(candidate, admittedBoundary, outputRoot);
+            return pluginNativeNamespaceIsCurrent(candidate, admittedBoundary, outputRoots);
           } catch {
             return false;
           }

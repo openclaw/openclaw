@@ -203,6 +203,29 @@ it("excludes the owned generation fallback when both state parents are unavailab
   expect(fs.existsSync(root)).toBe(false);
 });
 
+it.each([
+  ["EACCES", "Select a writable TEMP directory"],
+  ["ENOSPC", "Free space or select another TEMP volume"],
+])("explains the final %s allocation failure without echoing its path", (code, action) => {
+  fs.mkdirSync(path.join(stateDir, "tmp"));
+  fs.writeFileSync(capturePlacement.resolvePluginGenerationDirectory(stateDir), "occupied");
+  fs.writeFileSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir), "occupied");
+  const refusal = Object.assign(new Error("private-temporary-location"), { code });
+  vi.spyOn(capturePlacement, "mkdtempPluginCaptureSync").mockImplementation(() => {
+    throw refusal;
+  });
+  const owner = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+  cleanups.push(() => owner.releaseAsync());
+  let failure: unknown;
+  try {
+    owner.createDirectory("p");
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toMatchObject({ cause: refusal, message: expect.stringContaining(action) });
+  expect((failure as Error).message).not.toContain(refusal.message);
+});
+
 it("continues ordinary cleanup when Windows generation discovery is denied", async () => {
   const ordinary = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
   const retired = path.join(ordinary, "retired");

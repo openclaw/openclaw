@@ -239,6 +239,7 @@ function createPreparationSession(
     }
     const root = {
       directory: reference.directory,
+      generationRoot: reference.generationRoot,
       commit() {},
       dispose() {},
       async disposeAsync() {},

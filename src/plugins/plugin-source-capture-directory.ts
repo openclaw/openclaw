@@ -520,11 +520,16 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
     if (!instance.compactGeneration || instance.closing || isPluginSourceAcquisitionError(error)) {
       throw error;
     }
+    let guidance = "Check the Gateway state directory and configured TEMP, then retry.";
+    if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+      guidance =
+        "The configured TEMP directory denied the write. Select a writable TEMP directory for the Gateway and retry.";
+    } else if (hasErrnoCode(error, "ENOSPC") || hasErrnoCode(error, "EDQUOT")) {
+      guidance =
+        "The configured TEMP volume has no available space or quota. Free space or select another TEMP volume and retry.";
+    }
     throw markPluginSourceAcquisitionError(
-      new Error(
-        "Cannot allocate Windows plugin capture storage. Check the Gateway state directory and configured TEMP, then retry.",
-        { cause: error },
-      ),
+      new Error(`Cannot allocate Windows plugin capture storage. ${guidance}`, { cause: error }),
     );
   }
 }
@@ -651,7 +656,11 @@ export function retainPluginSourceCaptureInstance(
       }
       const directory = createCaptureDirectory(retained, "admission-", "native");
       retained.pendingNative.add(directory);
-      return { directory, commit: () => retained.pendingNative.delete(directory) };
+      return {
+        directory,
+        generationRoot: retained.root!,
+        commit: () => retained.pendingNative.delete(directory),
+      };
     },
     release() {
       const root = retire();
@@ -708,6 +717,7 @@ export function createPluginNativeCaptureRoot(
     let disposed = false;
     return {
       directory: root.directory,
+      generationRoot: root.generationRoot,
       commit(): void {
         if (disposed) {
           throw new Error("Plugin native capture has been disposed");

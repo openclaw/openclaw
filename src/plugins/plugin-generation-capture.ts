@@ -187,10 +187,7 @@ export function* createPluginGenerationArtifactSteps(
       : undefined;
     const metadataOnly = requestedMetadataOnly && !sourceOnly && !resolveFrozenInput;
     const boundary = root;
-    const outputRoot =
-      sourceCapture.outputRoot && isPathInside(boundary, sourceCapture.outputRoot)
-        ? sourceCapture.outputRoot
-        : undefined;
+    const isOutput = nativeAdmission.outputFilter(boundary);
     const existing = packages.get(root);
     if (existing) {
       if (!metadataOnly) {
@@ -277,7 +274,7 @@ export function* createPluginGenerationArtifactSteps(
       destination,
       directory,
       packageKind,
-      outputRoot,
+      isOutput,
       capturedPaths,
       capturedDirectories,
       hostModuleLinks,
@@ -385,7 +382,7 @@ export function* createPluginGenerationArtifactSteps(
           boundary,
           prepared,
           nativeAdmission.isRetainedReference,
-          outputRoot,
+          isOutput,
         );
         if (!input) {
           return;

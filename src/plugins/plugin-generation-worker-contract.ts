@@ -71,7 +71,7 @@ export type GenerationWorkerCallback =
   | {
       kind: "callback-result";
       id: number;
-      root?: { id: number; directory: string };
+      root?: { id: number; directory: string; generationRoot?: string };
       error?: string;
     }
   | { kind: "native-load"; filename: string };
