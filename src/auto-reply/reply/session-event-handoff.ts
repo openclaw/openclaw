@@ -406,7 +406,7 @@ export function enqueueSessionEventForHost(
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
-          idempotencyKey: `restart-resume:${runId}`,
+          idempotencyKey: `main-session-restart-recovery:restart-resume:${runId}`,
         })
         .catch(() => log.warn("Could not deliver restart progress notice"));
       stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
