@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -15,6 +18,7 @@ import {
 } from "./session-event-handoff.js";
 import {
   configureEventState,
+  openEventToolHost,
   runEventFixture,
   startEmbeddedTurn,
 } from "./session-event.test-support.js";
@@ -151,6 +155,136 @@ it.for([
         expect(userBehavior).toContain("Normal final replies are private");
       }
       expect(eventBehavior).toBe(userBehavior);
+    }),
+);
+
+type Room = {
+  groupSpace?: string | null;
+  groupParentId?: string | null;
+  groupChannel?: string | null;
+};
+
+type RoomRule = {
+  label: string;
+  deny: (room: Room) => boolean;
+  runs: boolean;
+  thread?: false;
+  parentPolicy?: { deny: string[] };
+  producer?: { groupSpace?: string; groupParentId: string };
+  eventRuns?: boolean;
+};
+
+it.for<RoomRule>([
+  { label: "server deny", deny: (room: Room) => room.groupSpace === "server", runs: false },
+  { label: "server allow", deny: (room: Room) => room.groupSpace !== "server", runs: true },
+  { label: "parent deny", deny: (room: Room) => room.groupParentId === "parent", runs: false },
+  { label: "parent allow", deny: (room: Room) => room.groupParentId !== "parent", runs: true },
+  {
+    label: "name deny",
+    thread: false,
+    deny: (room: Room) => room.groupChannel === "#ops",
+    runs: false,
+  },
+  {
+    label: "name allow",
+    thread: false,
+    deny: (room: Room) => room.groupChannel !== "#ops",
+    runs: true,
+  },
+  {
+    label: "name allow, where only a thread's own title has that name,",
+    deny: (room: Room) => room.groupChannel !== "#ops",
+    parentPolicy: { deny: ["read"] },
+    runs: false,
+  },
+  {
+    label: "name deny, which the event's producer left out,",
+    deny: (room: Room) => room.groupChannel === "#ops",
+    runs: false,
+    producer: { groupSpace: "server", groupParentId: "parent" },
+    eventRuns: true,
+  },
+  {
+    label: "parent deny, with only the parent from the event's producer,",
+    deny: (room: Room) => room.groupParentId === "forum",
+    runs: true,
+    producer: { groupParentId: "forum" },
+    eventRuns: false,
+  },
+])(
+  "applies a room's $label rule to a user turn and to an exec completion",
+  ({ deny, runs, thread, parentPolicy, producer, eventRuns = runs }, { onTestFinished, signal }) =>
+    runEventFixture("event-room-rules", onTestFinished, async (state) => {
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "discord",
+            source: "test",
+            plugin: {
+              ...createChannelTestPluginBase({
+                id: "discord",
+                capabilities: { chatTypes: ["channel", "thread"] },
+              }),
+              groups: {
+                resolveToolPolicy: (room: Room) => (deny(room) ? { deny: ["read"] } : undefined),
+              },
+            },
+          },
+        ]),
+      );
+      const cfg = await configureEventState(state, {
+        channels: { discord: { groupPolicy: "open" } },
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const sessionKey = "agent:main:discord:channel:thread";
+      await fs.writeFile(path.join(state.workspaceDir, "notes.txt"), "build notes");
+      const seen: boolean[] = [];
+      model.mockReset().mockImplementation(async (params) => {
+        const { tools, close } = await openEventToolHost(params, "room rules");
+        const read = expectDefined(
+          tools.find((tool) => tool.name === "read"),
+          "read tool",
+        );
+        const output = await read.execute("read", { path: "notes.txt" }).finally(close);
+        seen.push(JSON.stringify(output).includes("build notes"));
+        return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+      });
+      await getReplyFromConfig(
+        finalizeInboundContext({
+          Body: "Run the build",
+          Provider: "discord",
+          Surface: "discord",
+          OriginatingChannel: "discord",
+          OriginatingTo: "channel:thread",
+          From: "discord:channel:thread",
+          ChatType: "channel",
+          SessionKey: sessionKey,
+          SenderId: "alice",
+          GroupSpace: "server",
+          GroupChannel: "#ops",
+          ThreadParentId: thread === false ? undefined : "parent",
+          ConversationToolPolicy: parentPolicy,
+          ConversationRoutePeerId: "thread",
+          ConversationRouteContextObserved: true,
+          InboundAccessAuthorized: true,
+          CommandAuthorized: true,
+          WasMentioned: true,
+        }),
+        undefined,
+        cfg,
+      );
+      const receipt = enqueueSessionEventForHost("Exec completed (build, code 0).", {
+        agentId: "main",
+        sessionKey,
+        source: "exec",
+        ...producer,
+        contextKey: "exec:build",
+        deliveryContext: { channel: "discord", to: "channel:thread" },
+        expectedTarget: await captureSessionEventTargetForHost("main", sessionKey),
+        abortSignal: signal,
+      });
+      await withinTest(receipt.settled, signal);
+      expect(seen).toEqual([runs, eventRuns]);
     }),
 );
 

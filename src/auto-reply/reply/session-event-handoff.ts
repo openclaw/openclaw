@@ -14,6 +14,7 @@ import {
   isAgentRunRestartAbortReason,
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
+import { resolveCurrentSessionPrimaryConversation } from "../../config/sessions/conversation-registry.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -49,6 +50,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import {
   resolveStoppedResultEndCause,
   settleUserTurnPendingInput,
@@ -743,6 +745,24 @@ export function enqueueSessionEventForHost(
         automationJob.createdActor,
       ),
     };
+    const stored =
+      !(options.groupSpace || options.groupParentId || options.groupChannel) &&
+      resolveSessionKeyConversationScope(sessionKey)
+        ? (
+            await resolveCurrentSessionPrimaryConversation({
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId: target.sessionId,
+              env,
+            })
+          )?.routeContext
+        : undefined;
+    const room = stored && {
+      groupSpace: stored.guildId ?? stored.teamId,
+      groupParentId: stored.parentPeerId,
+      groupChannel: stored.parentPeerId ? undefined : target.groupChannel,
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
       ...creator,
@@ -750,7 +770,7 @@ export function enqueueSessionEventForHost(
       agentId,
       sessionKey,
       text: promptText,
-      options,
+      options: { ...options, ...room },
       readmissionAttempt: retry.attempt,
       occurrenceId,
       deliveryContext: route,
