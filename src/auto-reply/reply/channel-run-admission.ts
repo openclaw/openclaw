@@ -24,7 +24,10 @@ import {
   readGatewayLocalUserIngressFacts,
   type GatewayLocalUserIngress,
 } from "../../gateway/local-user-ingress.js";
-import { admitUnlinkedChannelRequester } from "../requester-profile.js";
+import {
+  admitLinkedDiscordRequester,
+  admitUnlinkedChannelRequester,
+} from "../requester-profile.js";
 
 function consumeChannelRunAdmission(
   evidence: ChannelAdmissionEvidence | undefined,
@@ -161,6 +164,9 @@ export function prepareChannelRunAdmission(params: {
               } catch (error) {
                 throw new ChannelRunAuthorizationError(error);
               }
+            }
+            if (params.sourceContext && params.ingressKind === "channel") {
+              admitLinkedDiscordRequester(params.sourceContext, context.operationalRunInstance);
             }
             if (
               params.sourceContext &&

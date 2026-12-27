@@ -253,3 +253,12 @@ it("lets a remote placement reach another node but not the Gateway host", () => 
   expect(hostSchema(createExecTool(placed)).enum).toEqual(["auto", "sandbox", "node"]);
   expect(hostSchema(createExecTool({ sandbox })).enum).toEqual(["auto", "sandbox"]);
 });
+
+it("budgets protected Gateway exec for approval and input, not just command runtime", () => {
+  for (const createTool of [createExecTool, createLazyExecTool]) {
+    const gateway = pinExecToolTarget(createTool(), { host: "gateway" });
+    const args = { command: "/usr/bin/wc -c", timeoutSeconds: 20 };
+    expect(gateway.getExecutionTimeoutMs?.(args)).toBeUndefined();
+    expect(gateway.getExecutionTimeoutMs?.({ ...args, protectedInput: true })).toBe(1_860_000);
+  }
+});

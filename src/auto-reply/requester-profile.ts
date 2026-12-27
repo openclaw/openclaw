@@ -7,6 +7,8 @@ import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { MsgContext } from "./templating.js";
 
 const REQUESTER_PROFILE = Symbol("openclaw.requesterProfile");
+const LINKED_DISCORD_REQUESTER = Symbol("openclaw.linkedDiscordRequester");
+const linkedDiscordRuns = new WeakMap<OperationalRunInstanceRef, PreparedRequesterProfile>();
 const unlinkedChannelRuns = new WeakMap<OperationalRunInstanceRef, () => void>();
 
 export type PreparedRequesterProfile = Readonly<{
@@ -133,6 +135,19 @@ export function transferRequesterProfile(
     Object.assign(carrier, { [REQUESTER_PROFILE]: Reflect.get(context, REQUESTER_PROFILE) });
   }
   if (unlinkedRun) {
+    const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
+    if (
+      identity &&
+      "id" in identity &&
+      context.Provider === "discord" &&
+      context.SenderIsBot !== true &&
+      context.InternalTurnSource === undefined &&
+      (!context.InputProvenance || context.InputProvenance.kind === "external_user")
+    ) {
+      Object.assign(unlinkedRun, {
+        [LINKED_DISCORD_REQUESTER]: Reflect.get(context, REQUESTER_PROFILE),
+      });
+    }
     RequesterProfile.transferUnlinked(context, unlinkedRun);
   }
 }
@@ -155,6 +170,20 @@ export function readVerifiedChannelRequester(
 ): { profileId: string | null } | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
   return identity && { profileId: "id" in identity ? identity.id : null };
+}
+
+export function admitLinkedDiscordRequester(carrier: object, run: OperationalRunInstanceRef): void {
+  const requester = RequesterProfile.read(Reflect.get(carrier, LINKED_DISCORD_REQUESTER));
+  if (requester && "id" in requester) {
+    linkedDiscordRuns.set(run, requester);
+  }
+}
+
+export function readAdmittedLinkedDiscordProfileId(
+  run: OperationalRunInstanceRef,
+): string | undefined {
+  const requester = linkedDiscordRuns.get(run);
+  return requester?.isCurrent() ? requester.id : undefined;
 }
 
 export function admitUnlinkedChannelRequester(

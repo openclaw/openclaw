@@ -4,6 +4,11 @@ import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-sta
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { saveSubagentRegistryToSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
+import { prepareChannelRunAdmission } from "../../auto-reply/reply/channel-run-admission.js";
+import {
+  bindRequesterProfile,
+  transferRequesterProfile,
+} from "../../auto-reply/requester-profile.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
@@ -20,6 +25,7 @@ import {
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
+import { withProtectedExecReservation } from "../../infra/protected-exec-runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
@@ -145,6 +151,73 @@ async function pendingRecord(fixture: ApprovalFixture) {
 }
 
 describe("exec approval signed agent runtime", () => {
+  for (const linked of [true, false]) {
+    it(`binds protected stdin to the linked channel requester, not Shared Owner (linked: ${linked})`, async (testContext) => {
+      const ctx = { Provider: "discord", SenderId: "discord-sender", AccountId: "default" };
+      if (linked) {
+        bindRequesterProfile(ctx, {
+          id: "linked-person",
+          displayName: null,
+          isCurrent: () => true,
+        });
+      }
+      const sourceContext = {};
+      transferRequesterProfile(ctx, {}, sourceContext);
+      const admission = prepareChannelRunAdmission({
+        cfg: {},
+        sourceContext,
+        runId: "protected-discord-run",
+        agentId: "main",
+        ingressKind: "channel",
+        boundary: "test.channel",
+      });
+      try {
+        const run = await admission.admit("embedded");
+        const runtime: AgentRuntimeIdentity = {
+          ...identity(false),
+          operationalRunInstance: { ...run.operationalRunInstance },
+          approvalRequesterProfileId: "gateway-owner",
+          turnSourceChannel: "discord",
+        };
+        await withApproval(testContext, async (fixture) => {
+          const opts = requestOptions(runtime);
+          const command = {
+            approvalId: "protected-discord-approval",
+            runId: run.operationalRunInstance.runId,
+            executable: "/usr/bin/wc",
+            argv: ["-c"],
+            cwd: "/tmp",
+          };
+          Object.assign(opts.params as object, {
+            id: command.approvalId,
+            host: "gateway",
+            command: "/usr/bin/wc -c",
+            commandArgv: [command.executable, ...command.argv],
+            resolvedPath: command.executable,
+          });
+          await withProtectedExecReservation(command, async () => {
+            if (!linked) {
+              await createExecApprovalHandlers(fixture.manager)["exec.approval.request"]!(opts);
+              expect(opts.respond).toHaveBeenCalledWith(
+                false,
+                undefined,
+                expect.objectContaining({
+                  message: "Protected input requires a verified linked Discord requester.",
+                }),
+              );
+              expect(await fixture.manager.listPendingRecords()).toHaveLength(0);
+              return;
+            }
+            await requestApproval(fixture, opts);
+            expect((await pendingRecord(fixture)).requestedByProfileId).toBe("linked-person");
+          });
+        });
+      } finally {
+        admission.close();
+      }
+    });
+  }
+
   it("prepares retained approval lineage without synchronously loading full registry payloads", async (testContext) => {
     await withOpenClawTestState(
       {

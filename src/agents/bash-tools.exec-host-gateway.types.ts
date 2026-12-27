@@ -11,6 +11,7 @@ import type { AgentToolResult } from "./runtime/index.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   workdir: string;
+  protectedInput?: boolean;
   shellPathBaseline?: string;
   title?: string;
   legacyScratchRequestedEnv?: Record<string, string>;

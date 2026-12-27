@@ -167,6 +167,23 @@ What you may notice:
   `agents.entries.<id>.tools.github.allowInSandbox: true` (Docker and Podman only; the security audit warns about it). See
   [sandbox GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
 
+### One-time stdin from Discord
+
+For a one-time value, request Gateway `exec` with `protectedInput: true`. Provide one
+absolute executable path and literal, space-separated arguments. Do not include the
+value in the command. This mode does not support shell syntax, environment overrides,
+PTYs, elevation, background jobs, Windows, or execution on a node.
+
+The command requires a human **Allow once** decision even if ordinary exec would not
+ask for approval. OpenClaw then sends a link to an HTTPS Control UI form from the
+originating Discord conversation. The requester signs in and enters the value in
+the masked field, not in Discord chat. The prompt expires with the approval.
+
+The Gateway hands the value to the approved command on stdin without saving it to the
+secret store. It redirects stdout and stderr before the command starts and reports
+only its exit status. Only approve commands you trust to handle the value; this mode
+does not prevent an approved command from writing to its own files or using the network.
+
 ### Commands exec rejects
 
 In every mode, including `full`, `exec` rejects commands that it cannot check:

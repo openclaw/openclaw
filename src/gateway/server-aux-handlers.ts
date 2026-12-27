@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../agents/mcp-codex-tool-approval.js";
+import { readAdmittedLinkedDiscordProfileId } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { AgentRunApprovalClosureReason } from "../infra/agent-run-approval-leases.js";
 import {
   type AgentRunDelegatedAuthority,
+  getActiveAgentRunDelegatedAuthority,
   registerAgentRunDelegatedAuthorityClosedHandler,
 } from "../infra/agent-run-registry.js";
 import type { ApprovalNativeRouteCoordinator } from "../infra/approval-native-route-coordinator.js";
@@ -17,6 +19,7 @@ import {
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
+import { bindProtectedExecRuntime } from "../infra/protected-exec-runtime.js";
 import {
   SYSTEM_AGENT_APPROVAL_DECISIONS,
   type SystemAgentApprovalRequestPayload,
@@ -43,6 +46,8 @@ import {
   type PlacementStandingGrantRuntime,
 } from "./operator-approval-placement-grants.js";
 import { recoverOperatorApprovalsOnStartup } from "./operator-approval-store.js";
+import { offerProtectedCommandInput } from "./protected-command-offer.js";
+import { createProtectedCommandSubmissions } from "./protected-command-submission.js";
 import { QuestionManager } from "./question-manager.js";
 import { publishAppliedApprovalResolution } from "./server-methods/approval-publication.js";
 import {
@@ -50,6 +55,7 @@ import {
   cancelUnboundRunApprovals,
   cancelWorkerTurnClaimBoundApprovals,
 } from "./server-methods/approval-run-cancellation.js";
+import { createProtectedCommandInputHandler } from "./server-methods/protected-command-input.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandler,
@@ -182,6 +188,60 @@ export function createGatewayAuxHandlers(
     },
     { cacheRejections: true },
   );
+  const protectedCommandSubmissions = createProtectedCommandSubmissions();
+  const unbindProtectedExec = bindProtectedExecRuntime(async (options) => {
+    const approval = execApprovalManager.getLocalSnapshot(options.approvalId);
+    const claim = approval && execApprovalManager.readProtectedStdinClaim(approval);
+    const requesterId = approval?.requestedByProfileId;
+    const runtime = approval?.agentRuntimeDelegatedAuthority;
+    const readCurrentRequester = () => {
+      const run =
+        runtime &&
+        getActiveAgentRunDelegatedAuthority(runtime.operationalRunInstance)?.operationalRunInstance;
+      return run && readAdmittedLinkedDiscordProfileId(run);
+    };
+    if (
+      !approval ||
+      !claim ||
+      !requesterId ||
+      readCurrentRequester() !== requesterId ||
+      approval.request.runId !== options.runId ||
+      options.signal?.aborted
+    ) {
+      return { status: "denied" };
+    }
+    let exit: Promise<number | null> | undefined;
+    const prompt = await offerProtectedCommandInput({
+      manager: execApprovalManager,
+      cfg: getRuntimeConfig(),
+      submissions: protectedCommandSubmissions,
+      claim,
+      approved: { ...options, hostId: "gateway", requesterId },
+      assertCurrent: () => {
+        options.assertCurrent();
+        if (readCurrentRequester() !== requesterId) {
+          throw new Error("Protected input requester is no longer current.");
+        }
+      },
+      revalidate: options.revalidate,
+      signal: options.signal,
+      observeExit: (result) => {
+        exit = result;
+      },
+      send: options.send,
+    });
+    if (!prompt) {
+      return { status: "denied" };
+    }
+    const status = await prompt.result;
+    if (status === "written") {
+      const exitCode = await exit;
+      return typeof exitCode === "number"
+        ? { status: "exited", exitCode }
+        : { status: "unconfirmed" };
+    }
+    return { status: status === "unconfirmed" ? "unconfirmed" : "denied" };
+  });
   const questionManager = new QuestionManager(params.scheduler, () =>
     params.log.warn?.("Question terminal publication failed; answer state retained."),
   );
@@ -419,6 +479,8 @@ export function createGatewayAuxHandlers(
         for (const manager of approvalManagers) {
           manager.retire();
         }
+        unbindProtectedExec();
+        protectedCommandSubmissions.close();
         questionManager.close();
         await Promise.allSettled([ready]);
         await questionManager.drain();
@@ -477,6 +539,7 @@ export function createGatewayAuxHandlers(
     stopOperatorInteractions,
     questionManager,
     extraHandlers: {
+      "exec.protectedInput.submit": createProtectedCommandInputHandler(protectedCommandSubmissions),
       "exec.approval.get": execApprovalHandler("exec.approval.get"),
       "exec.approval.list": execApprovalHandler("exec.approval.list"),
       "exec.approval.request": execApprovalHandler("exec.approval.request"),

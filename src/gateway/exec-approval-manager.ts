@@ -65,6 +65,8 @@ export type {
 export class ExecApprovalManager<
   TPayload = ExecApprovalRequestPayload,
 > extends ExecApprovalExpiry<TPayload> {
+  private readonly protectedStdinClaims = new WeakMap<ExecApprovalRecord<TPayload>, symbol>();
+
   constructor(protected readonly options: ExecApprovalManagerOptions<TPayload>) {
     super(options.scheduler);
   }
@@ -80,6 +82,36 @@ export class ExecApprovalManager<
   create(request: TPayload, timeoutMs: number, id?: string | null): ExecApprovalRecord<TPayload> {
     this.assertNotRetired();
     return createExecApprovalRecord(request, timeoutMs, id);
+  }
+
+  createProtectedStdinApproval(
+    request: TPayload,
+    timeoutMs: number,
+    id?: string | null,
+  ): { record: ExecApprovalRecord<TPayload>; claim: symbol } {
+    if (this.approvalKind !== "exec") {
+      throw new Error("Protected stdin requires an exec approval manager");
+    }
+    const record = this.create(
+      {
+        ...request,
+        allowedDecisions: ["allow-once", "deny"],
+        warningText: "Allows this exact command to receive one private value over stdin.",
+      },
+      timeoutMs,
+      id,
+    );
+    const claim = Symbol("protected stdin approval");
+    this.protectedStdinClaims.set(record, claim);
+    return { record, claim };
+  }
+
+  readProtectedStdinClaim(record: ExecApprovalRecord<TPayload>): symbol | undefined {
+    return this.protectedStdinClaims.get(record);
+  }
+
+  isProtectedStdinClaim(record: ExecApprovalRecord<TPayload>, claim: symbol): boolean {
+    return this.protectedStdinClaims.get(record) === claim;
   }
 
   async register(
@@ -98,7 +130,9 @@ export class ExecApprovalManager<
       const prepared = prepareExecApprovalPresentation(
         this.approvalKind,
         record.request,
-        this.options.resolveAllowedDecisions?.(record.request),
+        this.protectedStdinClaims.has(record)
+          ? ["allow-once", "deny"]
+          : this.options.resolveAllowedDecisions?.(record.request),
       );
       const presentation =
         prepared.kind === "plugin" && record.participantSessionGrant
@@ -192,6 +226,16 @@ export class ExecApprovalManager<
     options.guard?.assertCurrent();
     options.assertCurrent?.();
     const capturedEntry = this.pending.get(recordId);
+    if (
+      capturedEntry &&
+      this.protectedStdinClaims.has(capturedEntry.record) &&
+      (decision === "allow-always" ||
+        (decision === "allow-once" && localResolutionSource !== "operator"))
+    ) {
+      throw new ApprovalMutationRefusedError(
+        "Protected stdin requires an explicit, single-use approval.",
+      );
+    }
     const retainedPersistence = capturedEntry?.expiryPersistence;
     this.assertPendingPersistenceCurrent(capturedEntry);
     return this.trackMutation(async () => {
@@ -621,9 +665,10 @@ export class ExecApprovalManager<
   prepareConsumeAllowOnce(
     recordId: string,
     consumerId = recordId,
+    protectedStdinClaim?: symbol,
   ): ExecApprovalPreparedConsumption | null {
     const entry = this.pending.get(recordId);
-    if (!entry) {
+    if (!entry || this.protectedStdinClaims.get(entry.record) !== protectedStdinClaim) {
       return null;
     }
     return prepareExecApprovalConsumption({
@@ -637,13 +682,17 @@ export class ExecApprovalManager<
     });
   }
 
-  async consumeAllowOnce(recordId: string, consumerId = recordId): Promise<boolean> {
+  async consumeAllowOnce(
+    recordId: string,
+    consumerId = recordId,
+    protectedStdinClaim?: symbol,
+  ): Promise<boolean> {
     const entry = this.pending.get(recordId);
     if (!this.canUseRetainedBinding() || !entry) {
       return false;
     }
     return this.trackMutation(async () => {
-      const prepared = this.prepareConsumeAllowOnce(recordId, consumerId);
+      const prepared = this.prepareConsumeAllowOnce(recordId, consumerId, protectedStdinClaim);
       if (!prepared) {
         return false;
       }

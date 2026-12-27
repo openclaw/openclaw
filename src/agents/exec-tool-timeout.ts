@@ -1,4 +1,5 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
@@ -86,6 +87,9 @@ export function createExecToolExecutionTimeoutResolver(
     const params = asNonArrayRecord(args);
     const requestedHost = resolveRequestedExecTarget(params);
     const host = requestedHost && requestedHost !== "auto" ? requestedHost : defaultHost;
+    if (host === "gateway" && params?.protectedInput === true) {
+      return DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 60_000;
+    }
     if (host !== "node") {
       return undefined;
     }

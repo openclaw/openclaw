@@ -2,10 +2,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import {
+  bindProtectedExecRuntime,
+  readProtectedExecReservation,
+} from "../infra/protected-exec-runtime.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
@@ -30,6 +38,10 @@ vi.mock("../process/supervisor/index.js", () => ({
 vi.mock("./tools/gateway.js", () => ({
   callGatewayTool: vi.fn(),
   readGatewayCallOptions: vi.fn(() => ({})),
+}));
+
+vi.mock("./tools/gateway-caller-availability.js", () => ({
+  hasInProcessGatewayToolCaller: () => true,
 }));
 
 describe.skipIf(process.platform === "win32")("gateway dispatch executable binding", () => {
@@ -89,6 +101,60 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       messageProvider: "webchat",
     });
   }
+
+  it.each(["allow-once", "deny"])("routes protected exec only after %s", async (decision) => {
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "allowlist",
+      ask: "on-miss",
+      cwd: root,
+      runId: "protected-fixture-run",
+      messageProvider: "discord",
+      currentMessagingTarget: "channel:123",
+    });
+    const open = vi.fn(async () => ({ status: "exited" as const, exitCode: 0 }));
+    const unbind = bindProtectedExecRuntime(open);
+    setRuntimeConfigSnapshot({ channels: { discord: { enabled: true } } });
+    try {
+      vi.mocked(callGatewayTool).mockImplementation(async (method, _options, payload) => {
+        if (method === "exec.approval.request") {
+          expect(payload).toEqual(
+            expect.objectContaining({ commandArgv: ["/bin/echo", "fixture"] }),
+          );
+          const id = (payload as { id: string }).id;
+          expect(readProtectedExecReservation(id)).toMatchObject({
+            runId: "protected-fixture-run",
+            executable: "/bin/echo",
+            argv: ["fixture"],
+          });
+          return { status: "accepted", id, decision };
+        }
+        return { decision };
+      });
+      const result = await tool.execute("protected-fixture-tool", {
+        command: "/bin/echo fixture",
+        protectedInput: true,
+      });
+      expect(spawn).not.toHaveBeenCalled();
+      if (decision === "allow-once") {
+        expect(open).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            executable: "/bin/echo",
+            argv: ["fixture"],
+            cwd: root,
+          }),
+        );
+        expect(result.details).toMatchObject({ status: "completed" });
+      } else {
+        expect(open).not.toHaveBeenCalled();
+        expect(result.details).toMatchObject({ status: "failed" });
+      }
+    } finally {
+      unbind();
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);

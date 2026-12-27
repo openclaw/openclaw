@@ -8,7 +8,10 @@ import {
   validateExecApprovalRequestParams,
   validateExecApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
+import { readAdmittedLinkedDiscordProfileId } from "../../auto-reply/requester-profile.js";
 import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
@@ -32,6 +35,7 @@ import {
   resolveExecApprovalsFromFile,
   loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
+import { readProtectedExecReservation } from "../../infra/protected-exec-runtime.js";
 import {
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
@@ -347,9 +351,40 @@ export function createExecApprovalHandlers(
               })
             : null,
         };
+        const protectedExec = readProtectedExecReservation(explicitId);
+        if (
+          protectedExec &&
+          (host !== "gateway" ||
+            nodeId ||
+            !trustedAgentRuntime ||
+            request.runId !== protectedExec.runId ||
+            request.turnSourceChannel !== "discord" ||
+            request.resolvedPath !== protectedExec.executable ||
+            request.cwd !== protectedExec.cwd ||
+            JSON.stringify(request.commandArgv) !==
+              JSON.stringify([protectedExec.executable, ...protectedExec.argv]))
+        ) {
+          rejectRequest("Protected exec approval binding is unavailable.");
+          return;
+        }
+        const protectedRun =
+          protectedExec && trustedAgentRuntime
+            ? getActiveAgentRunDelegatedAuthority(trustedAgentRuntime.operationalRunInstance)
+                ?.operationalRunInstance
+            : undefined;
+        const protectedRequester = protectedRun && readAdmittedLinkedDiscordProfileId(protectedRun);
+        if (
+          protectedExec &&
+          (!protectedRequester || protectedRequester === GATEWAY_OWNER_PROFILE_ID)
+        ) {
+          rejectRequest("Protected input requires a verified linked Discord requester.");
+          return;
+        }
         let record: ReturnType<typeof manager.create>;
         try {
-          record = manager.create(request, timeoutMs, explicitId);
+          record = protectedExec
+            ? manager.createProtectedStdinApproval(request, timeoutMs, explicitId).record
+            : manager.create(request, timeoutMs, explicitId);
         } catch (error) {
           if (error instanceof InvalidApprovalIdError) {
             respond(
@@ -368,6 +403,9 @@ export function createExecApprovalHandlers(
           runtimeConfig,
         );
         bindApprovalRequesterMetadata({ record, client });
+        if (protectedRequester) {
+          record.requestedByProfileId = protectedRequester;
+        }
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
           bindAudit?.(record, {
