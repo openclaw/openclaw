@@ -199,9 +199,13 @@ describe("resolvePluginSkillRoots", () => {
     register();
     hoisted.loadPluginRegistrySnapshot.mockReturnValue({ plugins: [] });
   });
-  it.each([true, false])(
-    "loads admitted flat agents with root-first SKILL.md fallback (valid root=%s)",
-    async (validRoot) => {
+  it.each([
+    { validRoot: true, hardlinked: false },
+    { validRoot: false, hardlinked: false },
+    { validRoot: true, hardlinked: true },
+  ])(
+    "loads admitted flat agents with root-first fallback (valid root=$validRoot, hardlinked=$hardlinked)",
+    async ({ validRoot, hardlinked }) => {
       const files = {
         "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
         "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
@@ -234,10 +238,12 @@ describe("resolvePluginSkillRoots", () => {
         path.join(f.p, ".claude-plugin/plugin.json"),
         JSON.stringify({ name: "helper", agents: ["extra/special.md", "nested-agents"] }),
       );
-      await fs.link(
-        path.join(f.p, ".claude-plugin/plugin.json"),
-        path.join(f.p, "manifest-hardlink.json"),
-      );
+      if (hardlinked) {
+        await fs.link(
+          path.join(f.p, ".claude-plugin/plugin.json"),
+          path.join(f.p, "manifest-hardlink.json"),
+        );
+      }
       const bundle = loadBundleManifest({
         rootDir: f.p,
         bundleFormat: "claude",
