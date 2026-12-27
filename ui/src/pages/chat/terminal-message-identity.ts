@@ -25,10 +25,7 @@ export function rememberLiveTerminalRun(
   disposition?: LiveTerminalIdentity["disposition"],
 ): unknown {
   if (runId && message && typeof message === "object") {
-    liveTerminalIdentities.set(message, {
-      runId,
-      ...(disposition ? { disposition } : {}),
-    });
+    liveTerminalIdentities.set(message, { runId, disposition });
     liveTerminalRevision += 1;
   }
   return message;
@@ -39,7 +36,7 @@ export function readLiveTerminalRevision(): number {
 }
 
 export function isLiveTerminalForRun(message: unknown, runId: string): boolean {
-  return readLiveTerminalRunId(message) === runId;
+  return readLiveTerminalIdentity(message)?.runId === runId;
 }
 
 function readLiveTerminalIdentity(message: unknown): LiveTerminalIdentity | undefined {
@@ -65,15 +62,26 @@ export function readLiveTerminalDisposition(
 
 export function assistantMessageIsInterrupted(message: unknown): boolean {
   const record = asNullableRecord(message);
-  const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";
+  const reason = record?.stopReason;
   return (
     readLiveTerminalDisposition(message) !== null ||
     asNullableRecord(record?.openclawAbort)?.aborted === true ||
-    ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(stopReason)
+    (typeof reason === "string" &&
+      ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(reason.toLowerCase()))
   );
 }
 
-export function rememberAuthoritativeTerminal(options: {
+function assistantId(message: unknown, messageId?: unknown) {
+  const identity = readSessionMessageIdentity(message, { messageId });
+  return identity?.role === "assistant" && !identity.isImported ? identity.id : null;
+}
+export function rememberAuthoritativeTerminal({
+  event,
+  host,
+  runIdBeforeApply,
+  matchesChat,
+  payload: input,
+}: {
   event: {
     clientRunId?: string | null;
     hasActiveRun?: boolean | null;
@@ -85,50 +93,40 @@ export function rememberAuthoritativeTerminal(options: {
   payload: unknown;
   runIdBeforeApply: string | null;
 }): void {
-  const payload = asNullableRecord(options.payload);
-  const identity = readSessionMessageIdentity(payload?.message, {
-    messageId: payload?.messageId,
-  });
-  const messageId = identity?.role === "assistant" && !identity.isImported ? identity.id : null;
-  if (
-    !options.runIdBeforeApply ||
-    !options.matchesChat ||
-    options.event.hasActiveRun === true ||
-    !messageId
-  ) {
+  const payload = asNullableRecord(input);
+  const messageId = assistantId(payload?.message, payload?.messageId);
+  if (!runIdBeforeApply || !matchesChat || event.hasActiveRun === true || !messageId) {
     return;
   }
-  authoritativeTerminals.set(options.host, {
+  authoritativeTerminals.set(host, {
     historyApplied: false,
     messageId,
-    runId: options.event.clientRunId ?? options.event.runId ?? options.runIdBeforeApply,
-    sessionKey: options.event.key,
+    runId: event.clientRunId ?? event.runId ?? runIdBeforeApply,
+    sessionKey: event.key,
   });
 }
 
-export function reconcileAuthoritativeTerminalHistory<T>(options: {
+export function reconcileAuthoritativeTerminalHistory<T>({
+  host,
+  previousMessages,
+  visibleMessages,
+  sessionKey,
+}: {
   host: object;
   previousMessages: T[];
   sessionKey: string;
   visibleMessages: T[];
 }): T[] {
-  const terminal = authoritativeTerminals.get(options.host);
+  const terminal = authoritativeTerminals.get(host);
   if (
     !terminal ||
-    !areUiSessionKeysEquivalent(terminal.sessionKey, options.sessionKey) ||
-    !options.visibleMessages.some((message) => {
-      const identity = readSessionMessageIdentity(message);
-      return (
-        identity?.role === "assistant" && !identity.isImported && identity.id === terminal.messageId
-      );
-    })
+    !areUiSessionKeysEquivalent(terminal.sessionKey, sessionKey) ||
+    !visibleMessages.some((message) => assistantId(message) === terminal.messageId)
   ) {
-    return options.previousMessages;
+    return previousMessages;
   }
-  authoritativeTerminals.set(options.host, { ...terminal, historyApplied: true });
-  return options.previousMessages.filter(
-    (message) => !isLiveTerminalForRun(message, terminal.runId),
-  );
+  terminal.historyApplied = true;
+  return previousMessages.filter((message) => !isLiveTerminalForRun(message, terminal.runId));
 }
 
 export function authoritativeHistoryAppliedForRun(host: object, runId: string): boolean {
