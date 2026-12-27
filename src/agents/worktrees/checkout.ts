@@ -440,6 +440,7 @@ async function savedBranchSettings(
     ...options,
     baseEnv,
   });
+  options?.signal?.throwIfAborted();
   if (
     keys.termination !== "exit" ||
     (keys.code !== 0 && keys.code !== 1) ||
@@ -542,6 +543,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     }
   }
   await assertExistingSeed();
+  const registrationOptions = checkoutGitOptions(input, 0);
+  if (createdBranch) {
+    registrationOptions.env = { ...registrationOptions.env, LC_ALL: "C" };
+  }
   let added = await timeWorktreePreparationPhase("registration", () =>
     runGit(
       input.repoRoot,
@@ -554,7 +559,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         input.destination,
         existingBranch ?? input.base,
       ],
-      checkoutGitOptions(input, 0),
+      registrationOptions,
     ),
   );
   let attachedCommit: string | undefined;

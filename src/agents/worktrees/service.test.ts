@@ -345,7 +345,30 @@ exec git-upload-pack "$1"
       const before = await branches();
       const lock = await holdLock();
       const warnings = createWarnLogCapture("worktree-config-locked");
-      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      const inheritedLocale = "de_DE.UTF-8";
+      vi.stubEnv("LC_ALL", inheritedLocale);
+      const run = commandRunner.runCommandWithTimeout;
+      const locales: (string | undefined)[] = [];
+      const command = vi
+        .spyOn(commandRunner, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const result = await run(argv, options);
+          if (isWorktreeAdd(argv)) {
+            const commandEnv = typeof options === "number" ? undefined : options.env;
+            locales.push(commandEnv?.LC_ALL);
+            expect(commandEnv?.GIT_NO_LAZY_FETCH).toBe("1");
+            if (argv.includes("-b") && commandEnv?.LC_ALL === inheritedLocale) {
+              return {
+                ...result,
+                stderr: result.stderr.replace(
+                  /could not lock config file (.*): File exists/u,
+                  "Konnte Konfigurationsdatei $1 nicht sperren: Die Datei existiert bereits",
+                ),
+              };
+            }
+          }
+          return result;
+        });
       try {
         const created = await service.create({
           repoRoot: repo,
@@ -360,11 +383,13 @@ exec git-upload-pack "$1"
         expect(await upstreamOf(created.path)).toBeUndefined();
         expect((await branches()).toSorted()).toEqual([...before, ref].toSorted());
         expect(registrations(command)).toEqual(["create", "attach"]);
+        expect(locales).toEqual(["C", inheritedLocale]);
         expect(await warnings.findText("openclaw/config-locked was created while")).toContain(
           "config.lock was left in place",
         );
         expect(await fs.readFile(lock, "utf8")).toBe("held\n");
       } finally {
+        vi.unstubAllEnvs();
         warnings.cleanup();
         await fs.rm(lock, { force: true });
       }
@@ -661,19 +686,28 @@ exec git-upload-pack "$1"
       }
     });
 
-    it("rolls back when the caller aborts during the checkout settings read", async () => {
-      await addRemote(root, repo);
-      const lock = await holdLock();
-      const controller = new AbortController();
-      const run = commandRunner.runCommandWithTimeout;
-      let reads = 0;
-      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
-        if (args[0].includes("^branch\\.") && ++reads === 2) {
-          controller.abort(new Error("cancelled during the checkout settings read"));
-        }
-        return await run(...args);
-      });
-      try {
+    it.each(["repository", "checkout"] as const)(
+      "preserves caller cancellation during the %s settings read",
+      async (probe) => {
+        const lock = await holdLock();
+        const controller = new AbortController();
+        const cancelled = new Error("cancelled during the settings read");
+        const add = vi.spyOn(worktreeCheckout, "addManagedWorktree");
+        const run = commandRunner.runCommandWithTimeout;
+        const stopAt = probe === "repository" ? 1 : 2;
+        let reads = 0;
+        const command = vi
+          .spyOn(commandRunner, "runCommandWithTimeout")
+          .mockImplementation(async (...args) => {
+            const running = run(...args);
+            if (args[0].includes("^branch\\.") && ++reads === stopAt) {
+              controller.abort(cancelled);
+              const result = await running;
+              expect(result.termination).toBe("signal");
+              return result;
+            }
+            return await running;
+          });
         await expect(
           service.create({
             repoRoot: repo,
@@ -681,15 +715,26 @@ exec git-upload-pack "$1"
             baseRef: "origin/main",
             signal: controller.signal,
           }),
-        ).rejects.toThrow();
-        expect(reads).toBe(2);
+        ).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED", cause: cancelled });
+        expect(reads).toBe(stopAt);
+        expect(registrations(command)).toEqual(
+          probe === "repository" ? ["create"] : ["create", "attach"],
+        );
         expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(
           "config-read-cancelled",
         );
-      } finally {
-        await fs.rm(lock, { force: true });
-      }
-    });
+        const ref = "refs/heads/openclaw/config-read-cancelled";
+        if (probe === "repository") {
+          expect(await git(repo, "rev-parse", ref)).toBe(
+            await git(repo, "rev-parse", "origin/main"),
+          );
+        } else {
+          expect(await branches()).not.toContain(ref);
+        }
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+        await expect(add.mock.results[0]?.value).rejects.toBe(cancelled);
+      },
+    );
 
     it("keeps a branch moved by another writer and names the next step", async () => {
       await addRemote(root, repo);
