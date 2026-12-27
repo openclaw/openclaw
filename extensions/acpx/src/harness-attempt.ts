@@ -140,8 +140,9 @@ const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_TWO_LINE_NOTICE =
   /(?:^|\n)⚠ ?(agent executor error: generating and executing: A response attempt was discarded due to a generation error\n([^\n]*\S))\s*$/;
 const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
+// A wrapped error's code repeats its HTTP status; any other code is quoted in a message.
 const AGY_BACKEND_ERROR =
-  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .*: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): .*?: (?=[A-Z][A-Z_]* \(code \1\)))?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
@@ -165,8 +166,8 @@ const continuesAgyError = (segment: string, next: string) => {
     return false;
   }
   if (AGY_BACKEND_ERROR.test(before)) {
-    // The message has no fixed end, so only text that carries on its sentence belongs to it.
-    return /^(?: |[\p{Ll}.,:;)'"])/u.test(next);
+    // The message has no fixed end, so only text that carries on an open sentence belongs to it.
+    return !/[.!?]$/.test(before) && /^[ .,:;)'"]/.test(next);
   }
   const body = matchAgyNotice(segment + next)?.[1];
   return (
@@ -636,6 +637,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
+  let onlyUsageBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
   let pendingNewAssistantStream = false;
@@ -1813,6 +1815,7 @@ export async function runAcpHarnessAttempt(params: {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
           contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
           if (event.tag === "usage_update" && params.agent === "antigravity") {
+            onlyUsageBoundary ||= !fallbackBoundary;
             fallbackBoundary = true;
           }
           const status = event.compaction?.status;
@@ -1865,6 +1868,7 @@ export async function runAcpHarnessAttempt(params: {
           }
           if (event.stream === "thought") {
             fallbackBoundary = true;
+            onlyUsageBoundary = false;
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
@@ -1884,9 +1888,7 @@ export async function runAcpHarnessAttempt(params: {
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
                 : fallbackBoundary &&
-                  (toolBoundaryPending ||
-                    !antigravity ||
-                    !continuesAgyError(segmentText, event.text)))
+                  !(antigravity && onlyUsageBoundary && continuesAgyError(segmentText, event.text)))
             ) {
               finishSegment();
             }
@@ -1903,6 +1905,7 @@ export async function runAcpHarnessAttempt(params: {
               }
             }
             fallbackBoundary = false;
+            onlyUsageBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
@@ -1914,6 +1917,7 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          onlyUsageBoundary = false;
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
@@ -2000,7 +2004,7 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const [, code, httpStatus, message] = backend;
+      const [, , code, httpStatus, message] = backend;
       const status = Number(httpStatus);
       return {
         retry:
