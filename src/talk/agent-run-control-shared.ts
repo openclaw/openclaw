@@ -216,6 +216,9 @@ export function buildRealtimeVoiceAgentControlSpeechMessage(text: string): strin
   ].join("\n");
 }
 
+export const REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE =
+  "The person stopped this request in the chat. Do not restart it.";
+
 export function buildRealtimeVoiceAgentCancelProviderResult(
   message = "Cancelled the active OpenClaw run.",
 ): RealtimeVoiceAgentControlProviderResult {

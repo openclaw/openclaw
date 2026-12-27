@@ -376,8 +376,15 @@ struct ChatSessionsCodingTests {
         #expect(existingRow.content.first?.text == "Previously cached answer")
         let nested = try #require(await OpenClawChatViewModel.decodeMessages([Self.nestedRaw(Self.nestedEnvelope)])
             .first)
+        var unrelatedEnvelope = Self.nestedEnvelope
+        unrelatedEnvelope["customType"] = "openclaw.nested-tool.v1 "
+        let unrelated = try #require(await OpenClawChatViewModel.decodeMessages([Self.nestedRaw(unrelatedEnvelope)])
+            .first)
+        #expect(!unrelated.isNestedToolActivity)
         await store.storeCanonicalTranscript(
             sessionKey: "main", agentID: nil, messages: existing + [nested], canonicalMessageIdempotencyKeys: [])
+        await store.storeCanonicalTranscript(
+            sessionKey: "unrelated", agentID: nil, messages: [unrelated], canonicalMessageIdempotencyKeys: [])
         try reopened.close()
 
         let cold = try OpenClawClientDatabases(directoryURL: directory)
@@ -394,10 +401,21 @@ struct ChatSessionsCodingTests {
         #expect(items.count == 1 && item.id == "nested-call" && item.name == "knowledge_status")
         #expect(item.resultText == "Nested success output")
         #expect(item.displayState == .finished && !item.isPending && !item.isError)
+        let unrelatedRows = await cold.store(gatewayID: "nested-cache").loadTranscript(sessionKey: "unrelated")
+        let restoredUnrelated = try #require(unrelatedRows.first)
+        #expect(restoredUnrelated.customType == "openclaw.nested-tool.v1 ")
+        #expect(!restoredUnrelated.isNestedToolActivity)
+        #expect(ChatToolActivity.items(message: restoredUnrelated).isEmpty)
     }
 
     @Test @MainActor func `ios nested recognition is exact and ignores unrelated custom metadata`() async throws {
-        for discriminator in [nil, "unknown", "Openclaw.nested-tool.v1", "openclaw.nested-tool.v1 ", 7] as [Any?] {
+        for (discriminator, expectedCustomType) in [
+            (nil, nil),
+            ("unknown", "unknown"),
+            ("Openclaw.nested-tool.v1", "Openclaw.nested-tool.v1"),
+            ("openclaw.nested-tool.v1 ", "openclaw.nested-tool.v1 "),
+            (7, nil),
+        ] as [(Any?, String?)] {
             var envelope = Self.nestedEnvelope
             envelope["customType"] = discriminator
             let messages = try await OpenClawChatViewModel.decodeMessages([Self.nestedRaw(envelope)])
@@ -406,7 +424,11 @@ struct ChatSessionsCodingTests {
             #expect(ChatToolActivity.items(message: message).isEmpty)
             #expect(message.content.last?.text == nil)
             let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any]
-            #expect(encoded?["customType"] == nil)
+            if let expectedCustomType {
+                #expect(encoded?["customType"] as? String == expectedCustomType)
+            } else {
+                #expect(encoded?["customType"] == nil)
+            }
         }
         for role in ["assistant", "system", "Custom", " custom"] {
             var envelope = Self.nestedEnvelope
