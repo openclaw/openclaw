@@ -9,6 +9,7 @@ import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -388,13 +389,35 @@ function fingerprint(root: string, relative = ""): string[] {
     });
 }
 
-function moveDirectory(source: string, destination: string): void {
+function syncFile(pathname: string): void {
+  const file = fs.openSync(pathname, process.platform === "win32" ? "r+" : "r");
+  try {
+    fs.fsyncSync(file);
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+async function syncTree(root: string): Promise<void> {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const pathname = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      await syncTree(pathname);
+    } else if (entry.isFile()) {
+      syncFile(pathname);
+    }
+  }
+  await syncDirectoryIfSupported(root);
+}
+
+async function moveDirectory(source: string, destination: string): Promise<void> {
   if (!fs.existsSync(source)) {
     return;
   }
   if (!fs.existsSync(destination)) {
     try {
       fs.renameSync(source, destination);
+      await syncDirectoryIfSupported(path.dirname(destination));
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
@@ -413,6 +436,8 @@ function moveDirectory(source: string, destination: string): void {
     }
     fs.renameSync(partial, destination);
   }
+  await syncTree(destination);
+  await syncDirectoryIfSupported(path.dirname(destination));
   const archived = new Set(fingerprint(destination));
   if (fingerprint(source).some((entry) => !archived.has(entry))) {
     throw new Error(`${source} changed after it was copied to ${destination}`);
@@ -429,10 +454,12 @@ function createArchiveVersion(env: NodeJS.ProcessEnv, candidate: FormerDatabase)
   return target;
 }
 
-function writeManifest(target: string, manifest: Manifest): void {
+async function writeManifest(target: string, manifest: Manifest): Promise<void> {
   const pathname = path.join(target, MANIFEST_NAME);
   fs.writeFileSync(`${pathname}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+  syncFile(`${pathname}.tmp`);
   fs.renameSync(`${pathname}.tmp`, pathname);
+  await syncDirectoryIfSupported(target);
 }
 
 function findArchivedDatabases(env: NodeJS.ProcessEnv, warnings: string[]): string[] {
@@ -541,10 +568,11 @@ async function upgradeArchivedDatabases(env: NodeJS.ProcessEnv) {
 export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const changes: string[] = [];
   const warnings: string[] = [];
+  const notices: string[] = [];
   const candidates = findCandidates(cfg, env, warnings);
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
-    return { changes, warnings };
+    return { changes, warnings, notices };
   }
   for (const candidate of candidates) {
     maintenance.assertAdmission();
@@ -575,13 +603,14 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       };
       const target = candidate.interrupted ?? createArchiveVersion(env, candidate);
       if (!resumed) {
-        writeManifest(target, { ...manifest, state: "moving" });
+        await writeManifest(target, { ...manifest, state: "moving" });
+        await syncDirectoryIfSupported(path.dirname(target));
       }
       for (const name of ARCHIVED_DIRECTORIES) {
-        moveDirectory(path.join(agentRoot, name), path.join(target, name));
+        await moveDirectory(path.join(agentRoot, name), path.join(target, name));
       }
       unregisterOpenClawAgentDatabase({ agentId: candidate.agentId, path: candidate.path, env });
-      writeManifest(target, { ...manifest, state: "archived" });
+      await writeManifest(target, { ...manifest, state: "archived" });
       const isWorkingDirectory = listAgentIds(cfg).some((agentId) => {
         const cwd = resolveAgentRunCwd(cfg, agentId);
         return (
@@ -597,7 +626,7 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       const archivedDatabase = movedDatabase(target);
       const holdsHistory =
         !fs.existsSync(archivedDatabase) || readSchema(archivedDatabase).version > 0;
-      warnings.push(
+      notices.push(
         `Chats of agent ${candidate.agentId} stored in ${candidate.path} are no longer shown: the database belongs to ${candidate.agentId} but was in the folder of agent ${path.basename(agentRoot)}, so Doctor archived it. ${
           holdsHistory
             ? `The files are kept in ${target}, including any authorization data; delete that folder if you do not need them.`
@@ -611,5 +640,5 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
   const upgraded = await upgradeArchivedDatabases(env);
   changes.push(...upgraded.changes);
   warnings.push(...upgraded.warnings);
-  return { changes, warnings };
+  return { changes, warnings, notices };
 }

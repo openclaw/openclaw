@@ -68,6 +68,7 @@ describe("former agent folders: behavior no other test pins", () => {
       expect(await archiveFormerAgentDatabases(scribe, env)).toEqual({
         changes: [],
         warnings: [],
+        notices: [],
       });
       expect(fs.existsSync(former)).toBe(true);
       expect(registered(env)).toContain(former);
@@ -139,7 +140,7 @@ describe("former agent folders: behavior no other test pins", () => {
   it("says nothing and does nothing on a second repair (holds steady)", async () => {
     await withFormer("scribe", async ({ env, archive }) => {
       await repair(scribe, env);
-      expect(await repair(scribe, env)).toEqual({ changes: [], warnings: [] });
+      expect(await repair(scribe, env)).toEqual({ changes: [], warnings: [], notices: [] });
       expect(fs.existsSync(archive(2))).toBe(false);
     });
   });

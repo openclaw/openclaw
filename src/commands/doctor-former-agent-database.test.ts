@@ -178,7 +178,13 @@ it("copies across devices before removing the source", async () => {
       }
       rename(from, to);
     });
+    const sync = vi.spyOn(fs, "fsyncSync");
+    const remove = vi.spyOn(fs, "rmSync");
     await archive(config({ scribe: {} }));
+    const removal = remove.mock.calls.findIndex(([target]) => target === path.dirname(former));
+    expect(Math.min(...sync.mock.invocationCallOrder)).toBeLessThan(
+      remove.mock.invocationCallOrder[removal]!,
+    );
     expect(fs.existsSync(path.dirname(former))).toBe(false);
     expect(
       sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite")),
@@ -795,7 +801,8 @@ it.each([
 it("reports why a former store was archived", async () => {
   await withFormerStore(async () => {
     const result = await archive(config({ scribe: {} }));
-    expect(result.warnings.join("\n")).toContain(
+    expect(result.warnings).toEqual([]);
+    expect(result.notices?.join("\n")).toContain(
       "are no longer shown: the database belongs to scribe but was in the folder of agent former",
     );
   });
