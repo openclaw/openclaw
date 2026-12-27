@@ -1381,6 +1381,32 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun resultOnlyProcessPollStaysQuietWithoutHidingLogsOrFailures() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun result(
+        id: String,
+        details: String,
+      ) = controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"process","toolCallId":"$id","isError":false,"result":{"details":$details}}}""",
+      )
+
+      result("waiting", """{"sessionId":"build","status":"running","aggregated":""}""")
+      result("finished", """{"sessionId":"build","status":"completed","aggregated":"Complete","exitCode":0}""")
+      assertTrue(controller.attachedRows().isEmpty())
+      result("failure", """{"sessionId":"build","status":"completed","aggregated":"Build failed","exitCode":2}""")
+      val rows = controller.attachedRows()
+      assertEquals("Complete", rows.single { it.toolCallId == "finished" }.result)
+      assertEquals("Failed", completedToolResultPresentation(rows.single { it.toolCallId == "failure" }).outcome)
+      result("log", """{"sessionId":"build","status":"completed","output":"Log tail","totalLines":10}""")
+      val log = controller.toolActivities.value.single { it.toolCallId == "log" }
+      assertTrue(log.showsProgress)
+    }
+
+  @Test
   fun rawApprovalAndSteeringOutcomesDeferToPreparedEndItems() =
     runTest {
       val controller = loadSubscribedController()
@@ -1453,14 +1479,23 @@ class ChatControllerStreamReplayTest {
   @Test
   fun lateDispatcherStartIdentifiesANonzeroCommandExit() = assertDispatchedExit(resultFirst = true)
 
-  private fun assertDispatchedExit(resultFirst: Boolean) =
+  @Test
+  fun liveCompletionDoesNotEraseADispatchedCommandExit() = assertDispatchedExit(resultFirst = false, prepared = true)
+
+  private fun assertDispatchedExit(
+    resultFirst: Boolean,
+    prepared: Boolean = false,
+  ) =
     runTest {
       val controller = loadSubscribedController()
       controller.handleGatewayEvent("sessions.changed", remoteActive)
       for (name in listOf("dispatch_action", "tool_call")) {
         val start = """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}"""
+        val end = """{"kind":"tool","itemId":"tool:$name","toolCallId":"$name","phase":"end","name":"exec","title":"Exec","status":"completed"}"""
         if (!resultFirst) controller.attachedFrame("tool", start)
+        if (prepared && name == "tool_call") controller.attachedFrame("item", end)
         controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"status":"completed","exitCode":2,"aggregated":"Missing report"}}}""")
+        if (prepared && name == "dispatch_action") controller.attachedFrame("item", end)
         if (resultFirst) controller.attachedFrame("tool", start)
         val tool = controller.attachedRows().single { it.toolCallId == name }
         assertEquals("check report", completedCommandText(tool))

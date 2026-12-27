@@ -71,7 +71,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     val commandFailed = call.exitedNonzero && displayCall.name.lowercase() in setOf("exec", "bash", "process")
     val rawError = saved?.let { it.isError && !it.activityPrepared } ?: (call.isError == true || commandFailed)
     val liveActivity = call.activity?.takeUnless { saved?.hasTerminalOutcome == true || (saved != null && rawError && it.status == "completed") }
-    val rawFailure = rawError && liveActivity?.status !in setOf("blocked", "skipped", "completed")
+    val rawFailure = rawError && liveActivity?.status !in setOf("blocked", "skipped") && (commandFailed || liveActivity?.status != "completed")
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == recorded && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null

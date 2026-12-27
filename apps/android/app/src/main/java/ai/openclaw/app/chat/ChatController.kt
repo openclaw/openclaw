@@ -7774,7 +7774,7 @@ class ChatController internal constructor(
                 return
               }
             }
-          val rawPoll = name.equals("process", ignoreCase = true) && args.nonBlankString("action") == "poll"
+          val rawPoll = name.equals("process", ignoreCase = true) && data.isProcessPoll()
           val quiet = activity == null && (rawPoll || data["hideFromChannelProgress"].asBooleanOrNull() == true)
           val updated = if (quiet) merged.copy(hideFromChannelProgress = true) else merged
           if (awaiting != null) {
@@ -9899,6 +9899,15 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
     }
   return activity?.copy(phase = "end", status = status)
     ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
+}
+
+private fun JsonObject.isProcessPoll(): Boolean {
+  val action = this["args"].asObjectOrNull().nonBlankString("action")
+  if (action != null) return action == "poll"
+  val details = this["result"].asObjectOrNull()?.get("details").asObjectOrNull() ?: return false
+  return (details["sessionId"] as? JsonPrimitive)?.isString == true &&
+    details.nonBlankString("status") in setOf("running", "completed") &&
+    (details["aggregated"] as? JsonPrimitive)?.isString == true
 }
 
 private fun exitedNonzero(details: JsonObject?): Boolean {
