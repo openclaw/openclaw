@@ -210,15 +210,16 @@ const continuesAgyError = (segment: string, next: string) => {
   }
   const backend = AGY_BACKEND_ERROR.exec(before);
   if (backend) {
-    // Only the first copy of a message shows where it ends, so a bare error never continues.
-    const [, , fullMessage, , , message] = backend;
+    // Only a wrapped error's first copy shows where it ends, so a bare error never continues.
+    const [, , fullMessage, , , message = ""] = backend;
     const joined = AGY_BACKEND_ERROR.exec(body)?.[5];
-    return Boolean(
-      fullMessage &&
-      joined &&
-      message !== fullMessage &&
-      (fullMessage.startsWith(joined) || joined.startsWith(fullMessage)) &&
-      !/^\s*\n/.test(next),
+    if (!fullMessage || !joined || message === fullMessage || /^\s*\n/.test(next)) {
+      return false;
+    }
+    return (
+      !fullMessage.startsWith(message) ||
+      fullMessage.startsWith(joined) ||
+      joined.startsWith(fullMessage)
     );
   }
   if (AGY_EXHAUSTED_START.startsWith(body)) {
@@ -235,18 +236,20 @@ const continuesAgyError = (segment: string, next: string) => {
 };
 // A silent wake-up can share the error's message, so drop it to leave the error last.
 const dropSilenceAfterAgyError = (text: string, streaming = false) => {
-  const start = text.lastIndexOf("⚠");
-  if (start < 0) {
-    return text;
+  // Reasoning in the wake-up can hold its own "⚠" line, so try every one.
+  for (const { index } of [...text.matchAll(/^⚠/gm)].toReversed()) {
+    const untagged = untaggedAgyText(text.slice(index));
+    const tail = streaming ? untagged.replace(UNFINISHED_TAG, "") : untagged;
+    const silence = SILENT_TAIL.exec(tail)?.[0] ?? "";
+    const settled = text.slice(0, index) + tail.slice(0, tail.length - silence.length);
+    if (
+      (streaming || !silence.trim() || isSilentReplyText(plainSilentLine(silence))) &&
+      isAgyError(matchAgyNotice(settled)?.[1] ?? "")
+    ) {
+      return settled;
+    }
   }
-  const untagged = untaggedAgyText(text.slice(start));
-  const tail = streaming ? untagged.replace(UNFINISHED_TAG, "") : untagged;
-  const silence = SILENT_TAIL.exec(tail)?.[0] ?? "";
-  if (!streaming && silence.trim() && !isSilentReplyText(plainSilentLine(silence))) {
-    return text;
-  }
-  const settled = text.slice(0, start) + tail.slice(0, tail.length - silence.length);
-  return isAgyError(matchAgyNotice(settled)?.[1] ?? "") ? settled : text;
+  return text;
 };
 const dropAgyError = (text: string) => {
   const notice = matchAgyNotice(text);
@@ -701,7 +704,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
-  let followedUp = false;
+  let unsharedInputs = 0;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -874,9 +877,16 @@ export async function runAcpHarnessAttempt(params: {
           if (!canSteer()) {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
+          unsharedInputs += submitting ? 0 : 1;
           submitting = true;
-          followedUp = true;
         },
+      });
+      submission.catch((error: unknown) => {
+        const code = (error as { code?: unknown } | undefined)?.code;
+        // acpx uses these codes only when the agent did not take the input.
+        if (submitting && (code === "ACP_TURN_NOT_ACTIVE" || code === "ACP_STEERING_UNSUPPORTED")) {
+          unsharedInputs -= 1;
+        }
       });
       if (deadline) {
         const submitted = await racePromiseWithAbortSignal(submission, deadline).then(
@@ -1862,7 +1872,11 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
-        return awaitUser(() => elicit(request, context));
+        return awaitUser(async () => {
+          const response = await elicit(request, context);
+          unsharedInputs += response.action === "accept" ? 1 : 0;
+          return response;
+        });
       },
       ...(images.length
         ? {
@@ -2370,8 +2384,8 @@ export async function runAcpHarnessAttempt(params: {
   const toolMetas = [...toolUpdates.values()];
   const replayMetadata = {
     hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-    // Another model never sees an accepted follow-up, so a rerun would end without an answer.
-    replaySafe: replaySafe || (backendFailed && !followedUp && toolUpdates.size === 0),
+    // Another model never sees an accepted follow-up or form answer.
+    replaySafe: replaySafe || (backendFailed && !unsharedInputs && toolUpdates.size === 0),
   };
   if (
     retriesExhausted &&
