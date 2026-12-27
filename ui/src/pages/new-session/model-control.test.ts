@@ -1389,3 +1389,23 @@ it.each([
   });
   expect(thinkingDefaults.thinkingLevels?.map(({ id }) => id)).toEqual(expected);
 });
+
+it.each([
+  { recoverEffortLevels: false, expected: undefined },
+  { recoverEffortLevels: true, expected: true },
+])("adds the Default reset only where effort levels recover %j", (input) => {
+  const { thinkingDefaults } = modelTarget.resolveDraftModelControls({
+    model: "openai/gpt-5.6-sol",
+    selection: { contextWindow: "", thinkingLevel: "ultra" },
+    metadata: {
+      ...modelTarget.createEmptyDraftModelMetadata(),
+      hasSnapshot: true,
+      catalog: [recoveredSol],
+    },
+    agent: { ...startupRoster, thinkingLevels: placeholderLevels(["off", "low", "ultra"]) },
+    recoverEffortLevels: input.recoverEffortLevels,
+  });
+  expect((thinkingDefaults as { keepThinkingReset?: boolean }).keepThinkingReset).toBe(
+    input.expected,
+  );
+});

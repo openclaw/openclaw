@@ -149,6 +149,7 @@ export function resolveDraftModelControls(params: {
     );
   const thinkingProfile = useSubmission ? submissionProfile : recovered;
   const keepThinkingReset =
+    params.recoverEffortLevels &&
     !useSubmission &&
     Boolean(submissionProfile?.thinkingLevels?.length) &&
     submissionProfile?.thinkingLevels?.every(
