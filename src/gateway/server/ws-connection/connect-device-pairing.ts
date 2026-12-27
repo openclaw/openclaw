@@ -57,6 +57,12 @@ import {
 } from "./connect-device-metadata.js";
 import { createGatewayConnectDeviceTokenPreparation } from "./connect-device-tokens.js";
 import { authorizeExistingGatewayDevice } from "./connect-existing-device.js";
+import {
+  checkNodeIdentityHolder,
+  formatNodeIdentityConflictMessage,
+  formatNodeIdentityReplacementMessage,
+  nodeIdentityPeerFromSession,
+} from "./connect-node-identity-conflict.js";
 import { startGatewayNodePairingSshApproval } from "./connect-node-pairing-ssh.js";
 import { prepareOpenClawIdMemberConnect } from "./connect-openclaw-id-member-grant.js";
 import {
@@ -706,6 +712,55 @@ export async function authorizeGatewayConnectDevice(
       pairedClientId = paired.clientId;
       pairedBrowserOrigin = paired.browserOrigin;
       hasServerApprovedDeviceTokenBaseline = true;
+      // Refuse before metadata pinning files a change: a copied state directory
+      // must not let two live nodes on different machines evict each other.
+      if (role === "node") {
+        const incoming = {
+          connId,
+          displayName: connectParams.client.displayName,
+          platform: connectParams.client.platform,
+          deviceFamily: connectParams.client.deviceFamily,
+          remoteIp: reportedClientIp,
+        };
+        const holderCheck = await checkNodeIdentityHolder({
+          registry: buildRequestContext().nodeRegistry,
+          nodeId: device.id,
+          connId,
+          claim: {
+            clientId: connectParams.client.id,
+            clientMode: connectParams.client.mode,
+            platform: connectParams.client.platform,
+            deviceFamily: connectParams.client.deviceFamily,
+          },
+        });
+        if (holderCheck.kind === "conflict") {
+          const message = formatNodeIdentityConflictMessage({
+            deviceId: device.id,
+            holder: nodeIdentityPeerFromSession(holderCheck.holder),
+            refused: incoming,
+          });
+          logGateway.warn(message);
+          setHandshakeState("failed");
+          setCloseCause("device-identity-in-use", {
+            deviceId: device.id,
+            holderConnId: holderCheck.holder.connId,
+          });
+          sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, message, {
+            details: { code: ConnectErrorDetailCodes.DEVICE_IDENTITY_IN_USE, deviceId: device.id },
+          });
+          close(1008, "device identity in use by another live node");
+          return undefined;
+        }
+        if (holderCheck.kind === "replacement") {
+          logGateway.info(
+            formatNodeIdentityReplacementMessage({
+              deviceId: device.id,
+              previous: nodeIdentityPeerFromSession(holderCheck.holder),
+              replacement: incoming,
+            }),
+          );
+        }
+      }
       const existingDevice = await authorizeExistingGatewayDevice({
         context,
         state: { ...state, scopes, handoffBootstrapProfile },
