@@ -8,7 +8,9 @@ import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { modelCatalogEventInvalidation } from "../../lib/model-catalog-cache.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
 import {
   projectGateway,
@@ -56,7 +58,8 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
-  const [credentialRevisions, setCredentialRevisions] = createSignal<Record<string, number>>({});
+  const [credentialEpoch, setCredentialEpoch] = createSignal(0);
+  const [credentialRevisions, setCredentialRevisions] = createSignal(new Map<string, number>());
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
@@ -396,7 +399,14 @@ export function createModelProviders(
           location = next.location;
         }
       }),
-      modelCatalog.subscribeModelCatalogChanges(context.gateway, () => {
+      context.gateway.subscribeEvents((event) => {
+        const agentId = state.selectedAgentId;
+        if (modelAuthEventInvalidates(event, agentId)) {
+          // Credential publications identify the agent, but not the changed profile.
+          setCredentialEpoch((epoch) => epoch + 1);
+        } else if (!modelCatalogEventInvalidation(event, { agentId })) {
+          return;
+        }
         if (login.busy) {
           pendingCredentialInvalidation = true;
         } else {
@@ -495,7 +505,7 @@ export function createModelProviders(
     state.busy = {};
     state.messages = {};
     state.probeResults = {};
-    setCredentialRevisions({});
+    setCredentialRevisions(new Map());
     closeKeyEditor();
     profileActions.cancelLogout();
     profileActions.resetOrders();
@@ -572,7 +582,9 @@ export function createModelProviders(
     setProbeResult,
     refresh: () => refresh("replacement"),
     onKeySaved: (id) =>
-      setCredentialRevisions((revisions) => ({ ...revisions, [id]: (revisions[id] ?? 0) + 1 })),
+      setCredentialRevisions((revisions) =>
+        new Map(revisions).set(id, (revisions.get(id) ?? 0) + 1),
+      ),
     setBusy,
     setMessage,
   });
@@ -674,7 +686,7 @@ export function createModelProviders(
           ...usageScope,
           client: usageClient,
           method,
-          credentialRevision: credentialRevisions()[profileId],
+          credentialRevision: credentialEpoch() + (credentialRevisions().get(profileId) ?? 0),
         };
       },
       connected: gatewaySnapshot.phase === "connected",

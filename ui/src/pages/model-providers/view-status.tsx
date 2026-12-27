@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
@@ -178,12 +179,29 @@ export function accountUsageMethod(
   return profile.accountUsage ? "usage.account" : undefined;
 }
 
+export function hasIndependentUsageKey(card: ModelProviderCard): boolean {
+  // A provider setting can point at the same saved key that owns an account row.
+  return (
+    Boolean(card.apiKey) ||
+    card.configApiKeys.some(
+      ({ key }) =>
+        !card.profiles.some(
+          (profile) =>
+            profile.configuredForProvider &&
+            profile.accountUsage &&
+            normalizeProviderId(card.profileProviderIds[profile.profileId] ?? card.id) ===
+              normalizeProviderId(key),
+        ),
+    )
+  );
+}
+
 export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
   return (
     card.profiles.some((profile) =>
       accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
     ) &&
-    (card.profiles.length > 1 || Boolean(card.apiKey) || card.configApiKeys.length > 0)
+    (card.profiles.length > 1 || hasIndependentUsageKey(card))
   );
 }
 

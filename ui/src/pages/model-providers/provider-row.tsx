@@ -25,6 +25,7 @@ import {
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
   accountUsageMethod,
+  hasIndependentUsageKey,
   hasSeparateAccountLimits,
   isProviderUsable,
   needsAuthAttention,
@@ -648,12 +649,13 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
   };
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
-    const { id, profiles, profileProviderIds, usage, apiKey, configApiKeys } = card();
+    const { id, profiles, profileProviderIds, usage } = card();
     return (
       props.canViewProfiles &&
       usage &&
       canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
+      (usage.authProfileId || (!usage.error && !hasIndependentUsageKey(card()))) &&
       profiles.some((profile) => {
         const { profileId } = profile;
         const owner = profileProviderIds[profileId] ?? id;
@@ -662,8 +664,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
           method &&
           props.accountUsage?.(method, profileId) &&
           canonicalModelAuthProviderId(owner) === id &&
-          (usage.authProfileId === profileId ||
-            (!usage.authProfileId && !usage.error && !apiKey && !configApiKeys.length))
+          (!usage.authProfileId || usage.authProfileId === profileId)
         );
       })
     );

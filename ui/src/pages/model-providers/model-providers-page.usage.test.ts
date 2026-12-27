@@ -107,63 +107,107 @@ describe("ModelProvidersPage usage convergence", () => {
     },
   );
 
-  it("clears a replaced key's balance while retaining the other saved account", async () => {
-    const { context, request } = createHarness("main");
-    const original = request.getMockImplementation()!;
-    const provider = "deepseek";
-    const profileId = "deepseek:saved";
-    const profiles = [profileId, "deepseek:other"].map((id) =>
-      profile(id, { type: "api_key", status: "static", accountUsage: true }),
-    );
-    const balance = (amount: number) => ({
-      updatedAt: 1,
-      providers: [
-        {
-          provider,
-          displayName: "DeepSeek",
-          windows: [],
-          billing: [{ type: "balance" as const, amount, unit: "USD" }],
-        },
-      ],
-    });
-    const pending = deferred<ReturnType<typeof balance>>();
-    let saved = false;
-    request.mockImplementation(async (method, params?: { profileId?: string }) => {
-      if (method === "models.authStatus") {
-        return {
-          ...createAuthStatus([{ provider, displayName: "DeepSeek", profiles }]),
-          providerCapabilities: [{ provider, apiKeySupported: true, quickApiKeySetup: true }],
-        };
-      }
-      if (method === "models.authSetApiKey") {
-        saved = true;
-        return { provider, profileId };
-      }
-      if (method === "usage.account") {
-        if (params?.profileId !== profileId) {
-          return balance(37);
+  it.each(["save", "publication"] as const)(
+    "clears a replaced key's balance on %s",
+    async (source) => {
+      const { context, request, setUsageStatus, publishEvent } = createHarness("main");
+      const original = request.getMockImplementation()!;
+      const provider = "deepseek";
+      const profileId = "deepseek:saved";
+      const profiles = [profileId, "deepseek:other"].map((id) =>
+        profile(id, {
+          type: "api_key",
+          status: "static",
+          accountUsage: true,
+          ...(id === profileId ? { configuredForProvider: true as const } : {}),
+        }),
+      );
+      const balance = (amount: number) => ({
+        updatedAt: 1,
+        providers: [
+          {
+            provider,
+            displayName: "DeepSeek",
+            windows: [],
+            billing: [{ type: "balance" as const, amount, unit: "USD" }],
+          },
+        ],
+      });
+      setUsageStatus(balance(12));
+      const pending = deferred<ReturnType<typeof balance>>();
+      let saved = false;
+      request.mockImplementation(async (method, params?: { profileId?: string }) => {
+        if (method === "config.get") {
+          return {
+            hash: "test",
+            valid: true,
+            config: { models: { providers: { deepseek: { apiKey: profileId } } } },
+          };
         }
-        return saved ? pending.promise : balance(12);
+        if (method === "models.authStatus") {
+          return {
+            ...createAuthStatus([{ provider, displayName: "DeepSeek", profiles }]),
+            providerCapabilities: [{ provider, apiKeySupported: true, quickApiKeySetup: true }],
+          };
+        }
+        if (method === "models.authSetApiKey") {
+          saved = true;
+          return { provider, profileId };
+        }
+        if (method === "usage.account") {
+          if (params?.profileId !== profileId) {
+            return balance(37);
+          }
+          return saved ? pending.promise : balance(12);
+        }
+        return original(method);
+      });
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const row = await expandProvider(page, provider);
+      try {
+        await waitForSolid(() =>
+          expect(row.querySelector('[data-profile-id="deepseek:saved"]')?.textContent).toContain(
+            "$12.00",
+          ),
+        );
+        for (const payload of [
+          { agentId: "other", authChanged: true },
+          { agentId: "main", authChanged: false, modelCatalogChanged: true },
+        ]) {
+          publishEvent({ type: "event", event: "chat.metadata.changed", payload });
+        }
+        await page.updateComplete;
+        expect(requestCount(request, "usage.account")).toBe(2);
+        if (source === "save") {
+          page.view.props.onOpenKeyEditor(provider);
+          page.view.props.onKeyDraftChange("fixture-replacement");
+          page.view.props.onSaveKey(provider, provider, profileId);
+        } else {
+          saved = true;
+          publishEvent({
+            type: "event",
+            event: "chat.metadata.changed",
+            payload: { agentId: "main", authChanged: true, modelCatalogChanged: false },
+          });
+        }
+        await waitForSolid(() =>
+          expect(requestCount(request, "usage.account")).toBe(source === "save" ? 3 : 4),
+        );
+        expect(row.textContent).not.toContain("$12.00");
+        if (source === "save") {
+          expect(row.textContent).toContain("$37.00");
+        } else {
+          await waitForSolid(() => expect(row.textContent).toContain("$37.00"));
+        }
+        pending.resolve(balance(48));
+        await waitForSolid(() => expect(row.textContent).toContain("$48.00"));
+        expect(row.querySelector(".provider-row__limits-pane")).toBeNull();
+      } finally {
+        pending.resolve(balance(48));
       }
-      return original(method);
-    });
-    const page = appendPage(context);
-    await waitForProviders(page);
-    const row = await expandProvider(page, provider);
-    try {
-      await waitForSolid(() => expect(row.textContent).toContain("$12.00"));
-      page.view.props.onOpenKeyEditor(provider);
-      page.view.props.onKeyDraftChange("fixture-replacement");
-      page.view.props.onSaveKey(provider, provider, profileId);
-      await waitForSolid(() => expect(requestCount(request, "usage.account")).toBe(3));
-      expect(row.textContent).not.toContain("$12.00");
-      expect(row.textContent).toContain("$37.00");
-      pending.resolve(balance(48));
-      await waitForSolid(() => expect(row.textContent).toContain("$48.00"));
-    } finally {
-      pending.resolve(balance(48));
-    }
-  });
+    },
+  );
 
   it.each(["refused", "accepted with a status warning", "missing its reply"])(
     "previews only the renamed usage label while a save is held and then %s",
