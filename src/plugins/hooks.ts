@@ -489,7 +489,8 @@ export function createHookRunner(
     (event: HookEvent<K>, ctx: HookContext<K>) =>
       runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
         context,
-        event: hook.conversationAccessAllowed === true ? event : omitConversationMessages(event),
+        event:
+          hook.conversationAccessAllowed === true ? { ...event } : omitConversationMessages(event),
         dispose() {},
       }));
 

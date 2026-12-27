@@ -80,53 +80,54 @@ it.each([
   },
 );
 
-it.each([
-  ["without a grant", undefined, false],
-  ["with allowConversationAccess", true, true],
-])(
-  "delivers compaction and reset messages to a non-bundled plugin only %s",
-  async (_label, allowConversationAccess, receivesMessages) => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "lifecycle-observer",
-      filename: "index.cjs",
+it("delivers compaction and reset messages only to non-bundled plugins with conversation access", async () => {
+  useNoBundledPlugins();
+  const observe = (id: string, slot: string, priority: number, annotate = "") =>
+    writePlugin({
+      id,
       registration: [
-        `globalThis.openclawLifecycleObserverEvents = [];`,
-        `api.on("before_compaction", (event) => { globalThis.openclawLifecycleObserverEvents.push(event); });`,
-        `api.on("before_reset", (event) => { globalThis.openclawLifecycleObserverEvents.push(event); });`,
+        `globalThis.${slot} = [];`,
+        ...["before_compaction", "before_reset"].map(
+          (hook) =>
+            `api.on("${hook}", (event) => { globalThis.${slot}.push({ ...event });${annotate} }, { priority: ${priority} });`,
+        ),
       ].join("\n"),
     });
-    const registry = loadOpenClawPlugins({
-      config: {
-        plugins: {
-          load: { paths: [plugin.file] },
-          entries: {
-            [plugin.id]: {
-              enabled: true,
-              ...(allowConversationAccess === undefined
-                ? {}
-                : { hooks: { allowConversationAccess } }),
-            },
-          },
-          slots: { memory: "none" },
+  const granted = observe(
+    "granted-reader",
+    "openclawGrantedEvents",
+    10,
+    " event.digest = event.messages.length;",
+  );
+  const metadataOnly = observe("metadata-reader", "openclawMetadataEvents", 0);
+  const registry = loadOpenClawPlugins({
+    config: {
+      plugins: {
+        load: { paths: [granted.file, metadataOnly.file] },
+        entries: {
+          [granted.id]: { enabled: true, hooks: { allowConversationAccess: true } },
+          [metadataOnly.id]: { enabled: true },
         },
+        slots: { memory: "none" },
       },
-      cache: false,
-    });
-    const messages = [{ role: "user", content: "private conversation text" }];
-    const runner = createHookRunner(registry, { catchErrors: false });
-    await runner.runBeforeCompaction({ messageCount: 1, tokenCount: 7, messages }, {});
-    await runner.runBeforeReset({ reason: "new", messages }, {});
+    },
+    cache: false,
+  });
+  const messages = [{ role: "user", content: "private conversation text" }];
+  const runner = createHookRunner(registry, { catchErrors: false });
+  await runner.runBeforeCompaction({ messageCount: 1, tokenCount: 7, messages }, {});
+  await runner.runBeforeReset({ reason: "new", messages }, {});
 
-    const seen = (globalThis as { openclawLifecycleObserverEvents?: unknown[] })
-      .openclawLifecycleObserverEvents;
-    expect(seen).toEqual(
-      receivesMessages
-        ? [
-            { messageCount: 1, tokenCount: 7, messages },
-            { reason: "new", messages },
-          ]
-        : [{ messageCount: 1, tokenCount: 7 }, { reason: "new" }],
-    );
-  },
-);
+  const seen = globalThis as {
+    openclawGrantedEvents?: unknown[];
+    openclawMetadataEvents?: unknown[];
+  };
+  expect(seen.openclawGrantedEvents).toEqual([
+    { messageCount: 1, tokenCount: 7, messages },
+    { reason: "new", messages },
+  ]);
+  expect(seen.openclawMetadataEvents).toEqual([
+    { messageCount: 1, tokenCount: 7 },
+    { reason: "new" },
+  ]);
+});
