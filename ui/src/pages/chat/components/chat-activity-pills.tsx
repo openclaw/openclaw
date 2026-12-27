@@ -537,8 +537,8 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
     };
   };
   const subagents = () => props.subagents?.rows ?? [];
-  const subagentsActive = createMemo(() =>
-    subagents().some(({ status }) => status === "running" || status === "waiting"),
+  const working = createMemo(
+    () => subagents().filter(({ status }) => status === "running" || status === "waiting").length,
   );
   const hasGoal = () => Boolean(props.goal);
   onSettled(() => {
@@ -637,10 +637,10 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
             view={{
               label: subagentCountLabel(subagents().length),
               icon: "bot",
-              shine: subagentsActive(),
+              shine: working() > 0,
             }}
             onOpen={(source) => open(props.subagents!.onOpen, source)}
-            flow={subagentsActive() && subagents().length >= 10}
+            flow={working() >= 10}
             leading={
               <span class="activity-pill__avatars" aria-hidden="true">
                 <For each={subagents().slice(0, 3)} keyed={(agent) => agent.key}>
@@ -648,7 +648,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
                     <span
                       class="activity-pill__avatar"
                       style={{
-                        animation: subagentsActive() ? undefined : "none",
+                        animation: working() ? undefined : "none",
                         "--subagent-avatar-hue": fnv1aUtf16(agent().key) % 360,
                         "--avatar-bg": avatarColors(agent().key)[0],
                         "--avatar-ink": avatarColors(agent().key)[1],
