@@ -114,7 +114,7 @@ function matchesStreamStatus(
 async function reviewerDiagnostic(stderr: string) {
   if (!stderr) return "";
   const { redactSensitiveText } = await import("openclaw/plugin-sdk/logging-core");
-  return redactSensitiveText(stderr, { mode: "tools" }).slice(-4096);
+  return redactSensitiveText(stderr, { mode: "tools" }).trim().slice(-4096);
 }
 
 function createStreamTransport(exchange: Exchange): ReviewTransport {

@@ -106,7 +106,7 @@ export function bindInstalledSkillExchange(
           await finishScope();
         } catch (cause) {
           const message =
-            "Sandbox command cleanup could not confirm process-tree exit. Its command directories were retained. Confirm the command has stopped before removing them.";
+            "Sandbox command cleanup could not confirm process-tree exit. Its remaining command directories were retained. Confirm the command has stopped before removing them.";
           log.error(message, {
             sandbox: backend.runtimeId,
             scope: scopeKey,

@@ -663,6 +663,12 @@ it("returns the Windows timeout while command cleanup is still pending", async (
   }
 });
 
+it("provides a recovery message after Windows EOF with whitespace-only stderr", async () => {
+  windowsExchange([], 1, "autoreview-stdio-v1", " \r\n\t");
+  await expect(execute({})).rejects.toThrow(/without a final report. Rerun the review/);
+  expect(command).not.toHaveBeenCalled();
+});
+
 it("preserves bounded guest diagnostics and the reviewer failure after Windows EOF", async () => {
   Object.assign(result, { code: 1, termination: "exit", stderr: "reviewer stopped" });
   const detail = "source changed; rerun autoreview against the updated tree";

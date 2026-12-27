@@ -347,7 +347,7 @@ Read the selected path from `installedSkillRoots` in the factory, then pass its 
 a relative executable path, argument vector, and per-frame byte limits. The callback reads
 and writes UTF-8 records terminated by LF and calls `finish()` to check process completion.
 An optional `verify` command runs the same executable first and requires exact stdout and a zero exit.
-If the sandbox cannot confirm that every process exited, the exchange fails, retains the command directories and records the cleanup failure in the sandbox log.
+If the sandbox cannot confirm that every process exited, the exchange fails, retains the remaining command directories and records the cleanup failure in the sandbox log.
 The callback methods expire when it ends. Caller cancellation terminates the process.
 MXC supplies this capability during execution of an admitted version 2 tool registered with `workspaceAccess: "execute"`.
 
