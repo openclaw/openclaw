@@ -32,6 +32,7 @@ type TelegramTestApiProxy = {
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
+  messageWriteStatuses(): string[] | undefined;
 };
 
 type TelegramUserbotSkillRuntime = {
@@ -176,6 +177,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
       }
       const close = value.close;
       const drainUpdates = value.drainUpdates;
+      const getRequestLog = value.getRequestLog;
       return {
         apiRoot: value.apiRoot,
         async close() {
@@ -183,6 +185,31 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         },
         async drainUpdates(token) {
           await Reflect.apply(drainUpdates, value, [token]);
+        },
+        messageWriteStatuses() {
+          if (typeof getRequestLog !== "function") {
+            return undefined;
+          }
+          const rows: unknown = Reflect.apply(getRequestLog, value, []);
+          return Array.isArray(rows)
+            ? rows.flatMap((row: unknown) => {
+                if (!isRecord(row)) {
+                  return [];
+                }
+                const { method, status } = row;
+                switch (method) {
+                  case "sendMessage":
+                  case "sendRichMessage":
+                  case "editMessageText":
+                  case "editMessageRichMessage":
+                    return [
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "unrecorded"}`,
+                    ];
+                  default:
+                    return [];
+                }
+              })
+            : [];
         },
       };
     },
