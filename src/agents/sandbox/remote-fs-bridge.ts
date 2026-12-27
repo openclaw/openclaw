@@ -63,11 +63,6 @@ type ResolvedRemotePath = SandboxResolvedPath & {
   mountRootPath: string;
 };
 
-type RemotePathIdentityResult =
-  | { kind: "identity"; value: string }
-  | { kind: "missing" }
-  | { kind: "error" };
-
 export type RemoteShellSandboxHandle = {
   remoteWorkspaceDir: string;
   remoteAgentWorkspaceDir: string;
@@ -134,216 +129,325 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     signal?: AbortSignal;
   }): Promise<[string, ...string[]]> {
     const target = this.resolveTarget(params);
-    if (await this.remotePathIsDirectory(target.containerPath, params.signal)) {
-      const canonical = await this.resolveCanonicalPath({
-        containerPath: target.containerPath,
-        mountRootPath: target.mountRootPath,
-        action: "authorize file reads",
-        signal: params.signal,
-      });
-      if (!resolveRemoteMountByContainerPath(this.getMounts(), canonical.logicalPath)) {
-        throw new Error(
-          `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
-        );
-      }
-      return await this.resolveCanonicalPolicyPaths(
-        canonical.canonicalPath,
-        canonical.logicalPath,
-        target.containerPath,
-        params.signal,
-      );
-    }
-    const { parentCanonical, basename, policyPath } = await this.resolveCanonicalCopyParent(
-      target,
-      "authorize file reads",
-      params.signal,
-    );
-    return await this.resolveCanonicalPolicyPaths(
-      parentCanonical.canonicalPath,
-      policyPath,
-      target.containerPath,
-      params.signal,
-      basename,
-    );
-  }
-
-  private async resolveCanonicalPolicyPaths(
-    canonicalDirectoryPath: string,
-    selectedPolicyPath: string,
-    copySourcePath: string,
-    signal?: AbortSignal,
-    leafBasename?: string,
-  ): Promise<[string, ...string[]]> {
-    const paths: [string, ...string[]] = [selectedPolicyPath];
     const mounts = this.getMounts();
-    const policyDirectory = leafBasename
-      ? path.posix.dirname(selectedPolicyPath)
-      : selectedPolicyPath;
-    const selectedMount = resolveRemoteMountByContainerPath(mounts, policyDirectory);
-    if (!selectedMount) {
-      throw new Error("remote mount lookup failed");
+    const sourcePath = target.containerPath;
+    const selectedRoot = normalizeContainerPath(target.mountRootPath);
+    const script = [
+      "set -eu",
+      'source_path="$1"',
+      'selected_root="$2"',
+      "shift 2",
+      'fatal() { printf "fatal\\0%s\\0" "$1"; exit 0; }',
+      "path_status() {",
+      '  path="$1"',
+      '  if out=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok:%s" "$out";',
+      '  else case "$out" in *": No such file or directory"|*": Not a directory") printf "missing";; *) printf "error";; esac; fi',
+      "}",
+      "canon_with_suffix() {",
+      '  target="$1"',
+      '  suffix=""',
+      '  cursor="$target"',
+      '  while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do',
+      "    cursor=${cursor%/}",
+      "    parent=${cursor%/*}; parent=${parent:-/}",
+      '    if [ "$parent" = "$cursor" ]; then break; fi',
+      "    base=${cursor##*/}",
+      '    suffix="/$base$suffix"',
+      '    cursor="$parent"',
+      "  done",
+      '  raw=$(readlink -n -f -- "$cursor" && printf .) || return 1',
+      "  raw=${raw%.}",
+      '  printf "%s%s." "$raw" "$suffix"',
+      "}",
+      'if [ -d "$source_path" ]; then',
+      "  kind=dir",
+      '  probe_path="$source_path"',
+      "else",
+      "  kind=file",
+      '  case "$source_path" in',
+      '    */*) probe_path=${source_path%/*}; if [ -z "$probe_path" ]; then probe_path=/; fi ;;',
+      "    *) probe_path=. ;;",
+      "  esac",
+      "fi",
+      'probe_raw=$(canon_with_suffix "$probe_path") || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
+      "probe_canon=${probe_raw%.}",
+      'selected_raw=$(readlink -n -f -- "$selected_root" && printf .) || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
+      "selected_canon=${selected_raw%.}",
+      'endpoint=$(path_status "$source_path")',
+      'cursor="$probe_canon"',
+      "while true; do",
+      '  status=$(path_status "$cursor")',
+      '  case "$status" in',
+      '    ok:*) anchor="$cursor"; break ;;',
+      "    missing)",
+      '      if [ "$cursor" = "/" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      "      parent=${cursor%/*}; parent=${parent:-/}",
+      '      if [ "$parent" = "$cursor" ]; then fatal "remote mount identity lookup failed for copy source $source_path"; fi',
+      '      cursor="$parent"',
+      "      ;;",
+      '    *) fatal "remote mount identity lookup failed for copy source $source_path" ;;',
+      "  esac",
+      "done",
+      'printf "%s\\0" "$kind"',
+      'printf "%s\\0" "$probe_canon"',
+      'printf "%s\\0" "$selected_canon"',
+      'printf "%s\\0" "$endpoint"',
+      'printf "%s\\0" "$anchor"',
+      'printf "%s\\0" "ancestors_begin"',
+      'cursor="$anchor"',
+      "while true; do",
+      '  status=$(path_status "$cursor")',
+      '  case "$status" in ok:*) printf "%s\\0%s\\0" "$cursor" "${status#ok:}" ;; *) fatal "remote mount identity lookup failed for copy source $source_path" ;; esac',
+      '  if [ "$cursor" = "/" ]; then break; fi',
+      '  cursor=${cursor%/*}; if [ -z "$cursor" ]; then cursor=/; fi',
+      "done",
+      'printf "%s\\0" "ancestors_end"',
+      'printf "%s\\0" "mounts_begin"',
+      'for root in "$@"; do',
+      '  status=$(path_status "$root")',
+      '  case "$status" in',
+      "    ok:*)",
+      "      id=${status#ok:}",
+      '      canon=$(readlink -n -f -- "$root" && printf .) || canon=""',
+      '      if [ -n "$canon" ]; then canon=${canon%.}; printf "ok\\0%s\\0%s\\0" "$canon" "$id"; else printf "error\\0\\0\\0"; fi',
+      "      ;;",
+      '    missing) printf "missing\\0\\0\\0" ;;',
+      '    *) printf "error\\0\\0\\0" ;;',
+      "  esac",
+      "done",
+      'printf "%s\\0" "mounts_end"',
+    ].join("\n");
+    const result = await this.runtime.runRemoteShellScript({
+      script,
+      args: [sourcePath, selectedRoot, ...mounts.map((mount) => mount.containerRoot)],
+      signal: params.signal,
+    });
+    const tokens = result.stdout.toString("utf8").split("\0");
+    if (tokens.at(-1) === "") {
+      tokens.pop();
     }
-    const selectedRelativeDirectory = path.posix.relative(
-      selectedMount.containerRoot,
-      policyDirectory,
-    );
-    const segments = selectedRelativeDirectory.split("/").filter(Boolean);
-    const prefixes: string[] = [];
-    const prefixPaths: string[] = [];
-    for (let index = 0; index <= segments.length; index += 1) {
-      const prefix = segments.slice(0, index).join("/");
-      prefixes.push(prefix);
-      prefixPaths.push(
-        prefix ? path.posix.join(selectedMount.containerRoot, prefix) : selectedMount.containerRoot,
-      );
+    const canonicalizationError = () =>
+      new Error(`Sandbox path canonicalization failed; cannot authorize file reads: ${sourcePath}`);
+    if (tokens[0] === "fatal") {
+      throw new Error(tokens[1] ?? canonicalizationError().message);
     }
-    const results = await this.resolveRemotePathIdentities(
-      [...prefixPaths, ...mounts.map((mount) => mount.containerRoot)],
-      copySourcePath,
-      signal,
-    );
-    const prefixIdentities = new Map<string, string>();
-    let existingPrefixCount = 0;
-    let firstMissingIndex: number | undefined;
-    for (const [index, prefix] of prefixes.entries()) {
-      const result = results[index]!;
-      if (result.kind === "error") {
-        throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
+    let tokenCursor = 0;
+    const nextToken = () => {
+      const value = tokens[tokenCursor++];
+      if (value === undefined) {
+        throw canonicalizationError();
       }
-      if (result.kind === "identity" && firstMissingIndex === undefined) {
-        prefixIdentities.set(result.value, prefix);
-        existingPrefixCount = index + 1;
-      } else if (result.kind === "missing" && firstMissingIndex === undefined) {
-        firstMissingIndex = index;
-      }
+      return value;
+    };
+    const kindToken = nextToken();
+    const probeRaw = nextToken();
+    const selectedRaw = nextToken();
+    const endpointRaw = nextToken();
+    const anchorRaw = nextToken();
+    if (kindToken !== "dir" && kindToken !== "file") {
+      throw canonicalizationError();
     }
-    if (existingPrefixCount === 0) {
-      throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
+    if (nextToken() !== "ancestors_begin") {
+      throw canonicalizationError();
     }
-    const anchorPrefix = prefixes[existingPrefixCount - 1]!;
-    const missingDirectorySegments =
-      firstMissingIndex === undefined ? [] : segments.slice(existingPrefixCount - 1);
-    const anchorPolicyDirectory = anchorPrefix
-      ? path.posix.join(selectedMount.containerRoot, anchorPrefix)
-      : selectedMount.containerRoot;
-    const anchorCanonicalDirectoryPath =
-      missingDirectorySegments.length > 0
-        ? (
-            await this.resolveCanonicalPath({
-              containerPath: anchorPolicyDirectory,
-              mountRootPath: selectedMount.containerRoot,
-              action: "authorize file reads",
-              signal,
-            })
-          ).canonicalPath
-        : canonicalDirectoryPath;
-    const mountIdentities = new Map<string, RemotePathIdentityResult>();
-    for (const [index, mount] of mounts.entries()) {
-      mountIdentities.set(mount.containerRoot, results[prefixPaths.length + index]!);
+    const ancestors: Array<{ path: string; identity: string }> = [];
+    while (tokens[tokenCursor] !== "ancestors_end") {
+      const ancestorPath = normalizeContainerPath(nextToken());
+      const identity = nextToken();
+      ancestors.push({ path: ancestorPath, identity });
     }
-    const candidates: Array<{
-      basePolicyPath: string;
-      candidateCanonicalPath: string;
+    tokenCursor += 1;
+    if (nextToken() !== "mounts_begin") {
+      throw canonicalizationError();
+    }
+    const parsedMounts: Array<{
+      mount: RemoteMountInfo;
+      status: "ok" | "missing" | "error";
+      canonicalRoot?: string;
+      identity?: string;
     }> = [];
     for (const mount of mounts) {
-      const mountIdentity = mountIdentities.get(mount.containerRoot);
-      if (mountIdentity?.kind === "error") {
-        throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
+      const statusToken = nextToken();
+      const canonicalRootRaw = nextToken();
+      const identityRaw = nextToken();
+      const status =
+        statusToken === "ok" && canonicalRootRaw && identityRaw
+          ? "ok"
+          : statusToken === "missing"
+            ? "missing"
+            : "error";
+      parsedMounts.push({
+        mount,
+        status,
+        canonicalRoot: status === "ok" ? normalizeContainerPath(canonicalRootRaw) : undefined,
+        identity: status === "ok" ? identityRaw : undefined,
+      });
+    }
+    if (nextToken() !== "mounts_end") {
+      throw canonicalizationError();
+    }
+    let endpointIdentity: string | undefined;
+    if (endpointRaw.startsWith("ok:")) {
+      endpointIdentity = endpointRaw.slice(3);
+    } else if (endpointRaw === "error") {
+      throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
+    }
+    const probeCanonicalPath = normalizeContainerPath(probeRaw);
+    const selectedCanonicalRoot = normalizeContainerPath(selectedRaw);
+    const anchorPath = normalizeContainerPath(anchorRaw);
+    const probeRelative = path.posix.relative(selectedCanonicalRoot, probeCanonicalPath);
+    if (relativePathEscapesContainerRoot(probeRelative)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${sourcePath}`,
+      );
+    }
+    const selectedPolicyDirectory =
+      probeRelative === "" || probeRelative === "."
+        ? selectedRoot
+        : normalizeContainerPath(path.posix.join(selectedRoot, probeRelative));
+    const missingDirectoryRelative = path.posix.relative(anchorPath, probeCanonicalPath);
+    if (relativePathEscapesContainerRoot(missingDirectoryRelative)) {
+      throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
+    }
+    const missingDirectorySegments =
+      missingDirectoryRelative === "" || missingDirectoryRelative === "."
+        ? []
+        : missingDirectoryRelative.split("/").filter(Boolean);
+    const leafBasename =
+      kindToken === "file" ? path.posix.basename(target.containerPath) : undefined;
+    if (
+      leafBasename !== undefined &&
+      (!leafBasename || leafBasename === "." || leafBasename === "/")
+    ) {
+      throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
+    }
+    const selectedPolicyPath =
+      leafBasename !== undefined
+        ? normalizeContainerPath(path.posix.join(selectedPolicyDirectory, leafBasename))
+        : selectedPolicyDirectory;
+    const paths: [string, ...string[]] = [selectedPolicyPath];
+    const ancestorIdentityByPath = new Map(ancestors.map((entry) => [entry.path, entry.identity]));
+    const anchorIdentity = ancestorIdentityByPath.get(anchorPath);
+    if (!anchorIdentity) {
+      throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
+    }
+    const ancestorIdentityAtDistance = (distance: number): string | undefined => {
+      if (distance === 0) {
+        return anchorIdentity;
       }
-      if (mountIdentity?.kind === "missing") {
+      const segments = anchorPath.split("/").filter(Boolean);
+      if (distance > segments.length) {
+        return undefined;
+      }
+      const remaining = segments.slice(0, segments.length - distance);
+      const ancestorPath = remaining.length > 0 ? `/${remaining.join("/")}` : "/";
+      return ancestorIdentityByPath.get(ancestorPath);
+    };
+    const sourceMount = resolveRemoteMountByContainerPath(mounts, target.containerPath);
+    const sourceLocalPath = sourceMount
+      ? path.resolve(
+          sourceMount.localRoot,
+          ...path.posix
+            .relative(sourceMount.containerRoot, target.containerPath)
+            .split("/")
+            .filter(Boolean),
+        )
+      : undefined;
+    const mountMayAlias = (mount: RemoteMountInfo): boolean => {
+      if (mount.source === "workspace" || mount.source === "agent") {
+        return true;
+      }
+      if (isPathInsideContainerRoot(mount.containerRoot, target.containerPath)) {
+        return true;
+      }
+      if (!sourceLocalPath) {
+        return false;
+      }
+      const relative = path.relative(mount.localRoot, sourceLocalPath);
+      return !(
+        relative === ".." ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative)
+      );
+    };
+    const usableMounts: RemoteMountInfo[] = [];
+    for (const entry of parsedMounts) {
+      if (entry.status === "ok" && entry.canonicalRoot && entry.identity) {
+        usableMounts.push(entry.mount);
+      } else if (entry.status === "error" && mountMayAlias(entry.mount)) {
+        throw new Error(`remote mount identity lookup failed for copy source ${sourcePath}`);
+      }
+    }
+    const mountResultByRoot = new Map(
+      parsedMounts.map((entry) => [entry.mount.containerRoot, entry]),
+    );
+    const candidates: Array<{ basePolicyPath: string; mount: RemoteMountInfo }> = [];
+    for (const entry of parsedMounts) {
+      if (entry.status !== "ok" || !entry.canonicalRoot || !entry.identity) {
         continue;
       }
-      const canonicalRoot = await this.resolveCanonicalPath({
-        containerPath: mount.containerRoot,
-        mountRootPath: mount.containerRoot,
-        action: "authorize file reads",
-        signal,
-      });
-      const relative = path.posix.relative(
-        canonicalRoot.canonicalPath,
-        anchorCanonicalDirectoryPath,
-      );
-      let basePolicyPath = relativePathEscapesContainerRoot(relative)
-        ? undefined
-        : relative === ""
-          ? mount.containerRoot
-          : path.posix.join(mount.containerRoot, relative);
-      if (!basePolicyPath) {
-        const matchedPrefix =
-          mountIdentity?.kind === "identity"
-            ? prefixIdentities.get(mountIdentity.value)
-            : undefined;
-        if (matchedPrefix === undefined) {
-          continue;
-        }
-        const remainder = path.posix.relative(matchedPrefix || ".", anchorPrefix || ".");
+      const mount = entry.mount;
+      let basePolicyPath: string | undefined;
+      const canonicalRelative = path.posix.relative(entry.canonicalRoot, anchorPath);
+      if (!relativePathEscapesContainerRoot(canonicalRelative)) {
         basePolicyPath =
-          remainder === "." ? mount.containerRoot : path.posix.join(mount.containerRoot, remainder);
+          canonicalRelative === "" || canonicalRelative === "."
+            ? mount.containerRoot
+            : normalizeContainerPath(path.posix.join(mount.containerRoot, canonicalRelative));
+      } else {
+        const matchedAncestor = ancestors.find((ancestor) => ancestor.identity === entry.identity);
+        if (matchedAncestor) {
+          const remainder = path.posix.relative(matchedAncestor.path, anchorPath);
+          if (!relativePathEscapesContainerRoot(remainder)) {
+            basePolicyPath =
+              remainder === "" || remainder === "."
+                ? mount.containerRoot
+                : normalizeContainerPath(path.posix.join(mount.containerRoot, remainder));
+          }
+        }
       }
       if (!basePolicyPath || !isPathInsideContainerRoot(mount.containerRoot, basePolicyPath)) {
         continue;
       }
-      const candidateCanonical = await this.resolveCanonicalPath({
-        containerPath: basePolicyPath,
-        mountRootPath: mount.containerRoot,
-        action: "authorize file reads",
-        signal,
-      });
-      candidates.push({
-        basePolicyPath,
-        candidateCanonicalPath: candidateCanonical.canonicalPath,
-      });
+      candidates.push({ basePolicyPath, mount });
     }
-    const identityCandidates = candidates.filter(
-      (candidate) => candidate.candidateCanonicalPath !== anchorCanonicalDirectoryPath,
-    );
-    let sourceIdentity: string | undefined;
-    const candidateIdentityByPath = new Map<string, RemotePathIdentityResult>();
-    if (identityCandidates.length > 0) {
-      const uniqueCandidatePaths = [
-        ...new Set(identityCandidates.map((candidate) => candidate.basePolicyPath)),
-      ];
-      const identityResults = await this.resolveRemotePathIdentities(
-        [anchorCanonicalDirectoryPath, ...uniqueCandidatePaths],
-        copySourcePath,
-        signal,
-      );
-      const sourceResult = identityResults[0]!;
-      if (sourceResult.kind !== "identity") {
-        throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
-      }
-      sourceIdentity = sourceResult.value;
-      for (const [index, candidatePath] of uniqueCandidatePaths.entries()) {
-        candidateIdentityByPath.set(candidatePath, identityResults[index + 1]!);
-      }
-    }
-    const policyCandidates: Array<{
-      policyPath: string;
-      accepted: boolean;
-      shadowCheck?: { sourcePrefixPath: string; effectiveMountRootPath: string };
-    }> = [];
+    const policySegments = [
+      ...missingDirectorySegments,
+      ...(leafBasename !== undefined ? [leafBasename] : []),
+    ];
     for (const candidate of candidates) {
-      if (candidate.candidateCanonicalPath !== anchorCanonicalDirectoryPath) {
-        const candidateIdentity = candidateIdentityByPath.get(candidate.basePolicyPath)!;
-        if (candidateIdentity.kind === "error") {
-          throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
-        }
-        if (candidateIdentity.kind !== "identity" || candidateIdentity.value !== sourceIdentity) {
-          continue;
-        }
-      }
       const { basePolicyPath } = candidate;
-      const policySegments = [...missingDirectorySegments, ...(leafBasename ? [leafBasename] : [])];
       const policyPath =
         policySegments.length > 0
-          ? path.posix.join(basePolicyPath, ...policySegments)
+          ? normalizeContainerPath(path.posix.join(basePolicyPath, ...policySegments))
           : basePolicyPath;
-      const effectiveMount = resolveRemoteMountByContainerPath(mounts, policyPath);
+      const effectiveMount = resolveRemoteMountByContainerPath(usableMounts, policyPath);
       if (!effectiveMount) {
         continue;
       }
+      const effectiveEntry = mountResultByRoot.get(effectiveMount.containerRoot);
+      if (!effectiveEntry || effectiveEntry.status !== "ok" || !effectiveEntry.identity) {
+        continue;
+      }
       if (isPathInsideContainerRoot(effectiveMount.containerRoot, basePolicyPath)) {
-        policyCandidates.push({ policyPath, accepted: true });
+        const effectiveAnchorRelative = path.posix.relative(
+          effectiveMount.containerRoot,
+          basePolicyPath,
+        );
+        if (relativePathEscapesContainerRoot(effectiveAnchorRelative)) {
+          continue;
+        }
+        const distance =
+          effectiveAnchorRelative === "" || effectiveAnchorRelative === "."
+            ? 0
+            : effectiveAnchorRelative.split("/").filter(Boolean).length;
+        const expectedIdentity = ancestorIdentityAtDistance(distance);
+        if (!expectedIdentity || expectedIdentity !== effectiveEntry.identity) {
+          continue;
+        }
+        if (!paths.includes(policyPath)) {
+          paths.push(policyPath);
+        }
         continue;
       }
       if (!isPathInsideContainerRoot(basePolicyPath, effectiveMount.containerRoot)) {
@@ -353,7 +457,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       if (relativePathEscapesContainerRoot(consumedRelative)) {
         continue;
       }
-      const consumedSegments = consumedRelative.split("/").filter(Boolean);
+      const consumedSegments =
+        consumedRelative === "" || consumedRelative === "."
+          ? []
+          : consumedRelative.split("/").filter(Boolean);
       if (consumedSegments.length > policySegments.length) {
         continue;
       }
@@ -366,50 +473,14 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       if (normalizedEffectiveRelative !== remainingSegments.join("/")) {
         continue;
       }
-      const sourcePrefixPath =
-        consumedSegments.length > 0
-          ? path.posix.join(anchorPolicyDirectory, ...consumedSegments)
-          : anchorPolicyDirectory;
-      policyCandidates.push({
-        policyPath,
-        accepted: false,
-        shadowCheck: {
-          sourcePrefixPath,
-          effectiveMountRootPath: effectiveMount.containerRoot,
-        },
-      });
-    }
-    const shadowIndices = policyCandidates.flatMap((candidate, index) =>
-      candidate.shadowCheck ? [index] : [],
-    );
-    if (shadowIndices.length > 0) {
-      const shadowCheckPaths = shadowIndices.flatMap((index) => {
-        const check = policyCandidates[index]!.shadowCheck!;
-        return [check.sourcePrefixPath, check.effectiveMountRootPath];
-      });
-      const shadowResults = await this.resolveRemotePathIdentities(
-        shadowCheckPaths,
-        copySourcePath,
-        signal,
-      );
-      for (const [pairIndex, candidateIndex] of shadowIndices.entries()) {
-        const sourceResult = shadowResults[pairIndex * 2]!;
-        const mountResult = shadowResults[pairIndex * 2 + 1]!;
-        if (sourceResult.kind === "error" || mountResult.kind === "error") {
-          throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
+      if (
+        consumedSegments.length === policySegments.length &&
+        endpointIdentity &&
+        effectiveEntry.identity === endpointIdentity
+      ) {
+        if (!paths.includes(policyPath)) {
+          paths.push(policyPath);
         }
-        if (
-          sourceResult.kind === "identity" &&
-          mountResult.kind === "identity" &&
-          sourceResult.value === mountResult.value
-        ) {
-          policyCandidates[candidateIndex]!.accepted = true;
-        }
-      }
-    }
-    for (const candidate of policyCandidates) {
-      if (candidate.accepted && !paths.includes(candidate.policyPath)) {
-        paths.push(candidate.policyPath);
       }
     }
     return paths;
@@ -1017,18 +1088,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return result.stdout.toString("utf8").trim() === "1";
   }
 
-  private async remotePathIsDirectory(
-    containerPath: string,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    const result = await this.runtime.runRemoteShellScript({
-      script: 'if [ -d "$1" ]; then printf "1\\n"; else printf "0\\n"; fi',
-      args: [containerPath],
-      signal,
-    });
-    return result.stdout.toString("utf8").trim() === "1";
-  }
-
   private async remotePathIsSymbolicLink(
     containerPath: string,
     signal?: AbortSignal,
@@ -1050,48 +1109,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return await resolveRemoteCanonicalPath({
       ...params,
       runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
-    });
-  }
-
-  private async resolveRemotePathIdentities(
-    containerPaths: readonly string[],
-    copySourcePath: string,
-    signal?: AbortSignal,
-  ): Promise<RemotePathIdentityResult[]> {
-    if (containerPaths.length === 0) {
-      return [];
-    }
-    const result = await this.runtime.runRemoteShellScript({
-      script: [
-        'for path in "$@"; do',
-        '  if identity=$(LC_ALL=C stat -Lc "%d:%i" -- "$path" 2>&1); then printf "ok %s\\n" "$identity";',
-        '  else case "$identity" in *": No such file or directory"|*": Not a directory") printf "missing\\n";; *) printf "error\\n";; esac; fi',
-        "done",
-      ].join("\n"),
-      args: [...containerPaths],
-      signal,
-    });
-    const lines = result.stdout.toString("utf8").split("\n");
-    if (lines.at(-1) === "") {
-      lines.pop();
-    }
-    if (lines.length !== containerPaths.length) {
-      throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
-    }
-    return lines.map((line): RemotePathIdentityResult => {
-      if (line === "missing") {
-        return { kind: "missing" };
-      }
-      if (line === "error") {
-        return { kind: "error" };
-      }
-      if (line.startsWith("ok ")) {
-        const value = line.slice(3).trim();
-        if (value) {
-          return { kind: "identity", value };
-        }
-      }
-      throw new Error(`remote mount identity lookup failed for copy source ${copySourcePath}`);
     });
   }
 

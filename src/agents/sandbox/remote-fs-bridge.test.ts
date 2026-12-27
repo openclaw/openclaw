@@ -530,6 +530,18 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "resolves remote copy admission in one backend call",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      await expect(
+        fixture.bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports", "note.txt")]);
+      expect(fixture.calls).toHaveLength(1);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "skips confirmed-absent alternate remote mount roots",
     async () => {
       const fixture = await createFixture();
@@ -556,6 +568,59 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "ignores inaccessible unrelated remote mount roots",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(path.join(agentHost, ".agents", "skills", "demo"), { recursive: true });
+      await fs.writeFile(path.join(agentHost, ".agents", "skills", "demo", "SKILL.md"), "skill");
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'case "$4" in',
+          '  *"/.agents/skills") printf "stat: cannot statx %s: Permission denied\\n" "$4" >&2; exit 1 ;;',
+          "esac",
+          'exec /usr/bin/stat "$@"',
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
+      const runtimeBase = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentHost,
+      }).runtime;
+      const originalRun = runtimeBase.runRemoteShellScript.bind(runtimeBase);
+      const runtime = {
+        ...runtimeBase,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("ancestors_begin")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports", "note.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "applies effective mount precedence to the complete remote copy path",
     async () => {
       const fixture = await createFixture();
@@ -578,13 +643,21 @@ describe("remote sandbox fs bridge", () => {
         ...originalRuntime,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
           const result = await originalRun(command);
-          if (command.script.includes('for path in "$@"; do')) {
-            const shadowIndex = (command.args ?? []).indexOf(shadowContainerPath);
-            if (shadowIndex >= 0) {
-              const lines = result.stdout.toString("utf8").split("\n");
-              lines[shadowIndex] = `ok ${unrelatedIdentity}`;
-              return { ...result, stdout: Buffer.from(lines.join("\n")) };
+          if (command.script.includes("ancestors_begin")) {
+            const tokens = result.stdout.toString("utf8").split("\0");
+            const mountsStart = tokens.indexOf("mounts_begin");
+            if (mountsStart >= 0) {
+              for (let index = mountsStart + 1; tokens[index] !== "mounts_end"; index += 3) {
+                if (
+                  tokens[index] === "ok" &&
+                  tokens[index + 1] === path.join(fixture.workspaceDir, "reports", "note.txt")
+                ) {
+                  tokens[index + 2] = unrelatedIdentity;
+                  break;
+                }
+              }
             }
+            return { ...result, stdout: Buffer.from(tokens.join("\0")) };
           }
           return result;
         },
@@ -633,7 +706,7 @@ describe("remote sandbox fs bridge", () => {
       const runtime = {
         ...originalRuntime,
         async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
-          const nextCommand = command.script.includes('for path in "$@"; do')
+          const nextCommand = command.script.includes("ancestors_begin")
             ? {
                 ...command,
                 script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
