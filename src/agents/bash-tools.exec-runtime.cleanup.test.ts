@@ -1,10 +1,15 @@
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
-import { stopReleasedProcesses } from "../process/supervisor/released-processes.js";
+import {
+  registerSandboxStop,
+  stopReleasedProcesses,
+} from "../process/supervisor/released-processes.js";
+import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
+import { createStubChildAdapter } from "../process/supervisor/supervisor.test-support.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
@@ -32,6 +37,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
+import { sandboxSurvivors } from "./sandbox/process-survivors.js";
 import { bindShellProcess } from "./shell-call-receipt.js";
 import {
   getGatewayToolCallerIdentity,
@@ -43,6 +49,9 @@ vi.mock("../config/sessions/session-accessor.sqlite-entry.js", () => ({
 }));
 const wakeMock = vi.hoisted(() => vi.fn());
 const enqueueSystemEventWithReceiptMock = vi.hoisted(() => vi.fn());
+const createChildAdapter = vi.hoisted(() => vi.fn());
+// mock-isolation: Drive the real supervisor's shutdown without starting a child process.
+vi.mock("../process/supervisor/adapters/child.js", () => ({ createChildAdapter }));
 const supervisorMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 // mock-isolation: Control completion receipts while testing process cancellation and cleanup.
 vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
@@ -382,8 +391,90 @@ function expectRoutingReleased(session: ProcessSession | undefined) {
   }
 }
 
+it.each([false, true])(
+  "supervisor shutdown joins an in-flight sandbox stop (retry=%s)",
+  async (retry) => {
+    const supervisor = createProcessSupervisor();
+    const adapter = createStubChildAdapter({
+      onKill: (signal, child) => child.settle(null, signal ?? "SIGTERM"),
+    });
+    createChildAdapter.mockResolvedValueOnce({ adapter, ready: Promise.resolve() });
+    supervisorMock.spawn.mockImplementationOnce((input: SpawnInput) => supervisor.spawn(input));
+    const first = createEnteredGate();
+    const probe = createEnteredGate();
+    const terminate = vi
+      .fn(async () => {})
+      .mockImplementationOnce(async () => {
+        await first.wait();
+        if (retry) {
+          throw new Error("temporary cleanup failure");
+        }
+      });
+    const run = await runTestExecProcess({
+      scopeKey: "shutdown-pending",
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate,
+          [sandboxSurvivors]: {
+            probe: async () => {
+              await probe.wait();
+              return true;
+            },
+          },
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+      },
+    });
+    const draining = createDeferred();
+    const unregister = registerSandboxStop(async () => {
+      draining.resolve();
+      return { status: "stopped" };
+    });
+    const done = vi.fn();
+    const shutdown = supervisor.shutdown().then(done);
+    try {
+      await Promise.all([first.entered, draining.promise]);
+      await nextEventLoopTurn();
+      expect(done).not.toHaveBeenCalled();
+      expect(terminate).toHaveBeenCalledOnce();
+      first.release();
+      if (retry) {
+        await probe.waitForEntry(shutdown, "shutdown skipped retry ownership");
+        expect(done).not.toHaveBeenCalled();
+        probe.release();
+      }
+      await shutdown;
+      await run.promise;
+      expect(terminate).toHaveBeenCalledOnce();
+      if (retry) {
+        await stopReleasedProcesses();
+        expect(terminate).toHaveBeenCalledTimes(2);
+      }
+      expect(
+        listRunningSessions().filter((item) => item.scopeKey === "shutdown-pending"),
+      ).toHaveLength(0);
+    } finally {
+      unregister();
+      first.release();
+      probe.release();
+      await Promise.allSettled([shutdown, run.promise]);
+      await stopReleasedProcesses();
+    }
+  },
+);
+
 it.each([
   "empty",
+  "no process",
   "stop",
   "shutdown",
   "cancel during probe",
@@ -396,7 +487,7 @@ it.each([
   const release = vi.fn();
   const retainSurvivors = vi.fn(() => release);
   const retry = mode === "retry" || mode === "early retry";
-  const survives = retry || ["stop", "shutdown", "kill", "overlap"].includes(mode);
+  const survives = retry || ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
   const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
   const terminate = vi.fn(async () => {});
 
@@ -405,11 +496,12 @@ it.each([
   }
   await withExecRequestTurn({ identity }, async () => {
     const stop = captureExecRequestCancellation(identity);
+    const probeGate = createEnteredGate();
     const probe = vi.fn(async () => {
       if (mode === "cancel during probe") {
         stop.cancel();
       } else if (mode === "shutdown during probe" || mode === "retry") {
-        await stopReleasedProcesses();
+        await probeGate.wait();
       }
       return mode !== "empty";
     });
@@ -435,6 +527,7 @@ it.each([
     const warnings: string[] = [];
     const run = await runTestExecProcess({
       scopeKey: "sandbox-handoff",
+      processContinuationAvailable: mode !== "no process",
       requestOwners: captureExecRequestOwners(identity),
       warnings,
       sandbox: {
@@ -444,8 +537,7 @@ it.each([
         prepareProcessCleanup: (env) => ({
           env,
           terminate,
-          hasSurvivors: probe,
-          retainSurvivors,
+          [sandboxSurvivors]: { probe, retain: retainSurvivors },
           interrupt: async () => false,
         }),
         buildExecSpec: async ({ env }) => ({
@@ -455,6 +547,21 @@ it.each([
         }),
       },
     });
+    if (mode === "shutdown during probe" || mode === "retry") {
+      await probeGate.waitForEntry(run.promise, "launcher did not probe");
+      const done = vi.fn();
+      const shutdown = stopReleasedProcesses().then(done);
+      try {
+        await nextEventLoopTurn();
+        expect(terminate).toHaveBeenCalledOnce();
+        if (retry) {
+          expect(done).not.toHaveBeenCalled();
+        }
+      } finally {
+        probeGate.release();
+      }
+      await shutdown;
+    }
     await run.promise;
     expect(probe).toHaveBeenCalledOnce();
     const groups = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
@@ -469,6 +576,12 @@ it.each([
     expect(terminate).toHaveBeenCalledTimes(retry ? 1 : 0);
     if (survives) {
       expect(warnings.join(" ")).toContain(groups[0]!.id);
+      if (mode === "no process") {
+        expect(warnings.join(" ")).toContain("Use Stop on the current request");
+        expect(warnings.join(" ")).not.toContain("process kill");
+      } else {
+        expect(warnings.join(" ")).toContain("process kill");
+      }
       const captured = groups[0]!.adopted!.stop;
       if (mode === "kill" || retry) {
         await createProcessTool({ scopeKey: "sandbox-handoff" }).execute("kill-group", {

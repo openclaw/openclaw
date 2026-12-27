@@ -73,6 +73,7 @@ function adoptSurvivor(
   parent: ProcessSession,
   survivor: { pid?: number; command?: string },
   attach: (onExit: () => void) => { stop: () => Promise<StopOutcome> } | undefined,
+  releaseEgress?: () => void,
 ) {
   const requestOwners = readExecRequestOwners(parent);
   const owners = parent.accessLossOwners ?? requestOwners;
@@ -117,6 +118,7 @@ function adoptSurvivor(
   };
   const adopted = attach(() => {
     signal?.removeEventListener("abort", cancel);
+    releaseEgress?.();
     session.cleanupUncertain = false;
     markExited(
       session,
@@ -127,19 +129,23 @@ function adoptSurvivor(
     );
   });
   if (!adopted) {
+    releaseEgress?.();
     return undefined;
   }
   let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
     stop: () =>
       (stopping ??= (async () => {
+        releaseEgress?.();
         const outcome = await adopted.stop();
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
           appendOutput(
             session,
             "stderr",
-            `\nOpenClaw could not confirm that ${survivor.pid === undefined ? "sandbox processes" : `pid ${survivor.pid}`} stopped: ${outcome.reason}. It may still be running.\n`,
+            survivor.pid === undefined
+              ? `\nSandbox processes may still be running: ${outcome.reason}.\n`
+              : `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
           );
         }
         return outcome;
@@ -158,10 +164,19 @@ function adoptSurvivor(
 export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],
+  revokeEgress?: () => void,
 ): string[] {
+  const egressHolders = new Set(survivors);
   const adopted = survivors.flatMap((survivor) => {
-    const session = adoptSurvivor(parent, survivor, (exit) =>
-      adoptReleasedProcess(parent.scopeKey ?? "", survivor, exit),
+    const session = adoptSurvivor(
+      parent,
+      survivor,
+      (exit) => adoptReleasedProcess(parent.scopeKey ?? "", survivor, exit),
+      () => {
+        if (egressHolders.delete(survivor) && egressHolders.size === 0) {
+          revokeEgress?.();
+        }
+      },
     );
     return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
@@ -170,6 +185,28 @@ export function adoptExecSurvivors(
         `Still running: ${adopted.join(", ")}. process kill <session> stops one; their later output is discarded.`,
       ]
     : [];
+}
+
+function sandboxStopFailure(error: unknown): string {
+  // Backend stderr can include credentials or command output. Return only known categories.
+  const message = error instanceof Error ? error.message : "";
+  if (message.startsWith("Sandbox process IDs survived SIGKILL:")) {
+    return "sandbox processes survived SIGKILL";
+  }
+  const code = /^Sandbox process tree cleanup failed with code (\d{1,3})\b/.exec(message);
+  if (code) {
+    return `sandbox cleanup exited with code ${code[1]}`;
+  }
+  if (/permission denied|operation not permitted|EACCES|EPERM/i.test(message)) {
+    return "sandbox cleanup permission denied";
+  }
+  if (
+    (error instanceof Error && error.name === "TimeoutError") ||
+    /timed out|timeout|ETIMEDOUT/i.test(message)
+  ) {
+    return "sandbox cleanup timed out";
+  }
+  return "sandbox backend could not confirm cleanup";
 }
 
 export function adoptSandboxGroup(
@@ -196,7 +233,13 @@ export function adoptSandboxGroup(
       }
     };
     const check = async () => {
-      if (!(await probe().catch(() => true)) && !stopping) {
+      let running = true;
+      try {
+        running = await probe();
+      } catch {
+        // A failed probe cannot establish exit. Keep tracking and retry with backoff.
+      }
+      if (!running && !stopping) {
         finish();
       } else if (!done) {
         delay = Math.min(30000, delay * 2);
@@ -218,8 +261,11 @@ export function adoptSandboxGroup(
           await terminate();
           finish();
           return { status: "stopped" };
-        } catch {
-          return { status: "uncertain", reason: "sandbox cleanup failed" };
+        } catch (error) {
+          return {
+            status: "uncertain",
+            reason: `${sandboxStopFailure(error)}. Retry Stop or inspect the sandbox and terminate remaining processes manually`,
+          };
         } finally {
           stopping = false;
         }

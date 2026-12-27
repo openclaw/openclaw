@@ -301,8 +301,18 @@ export type SessionControllerOperation = ReplyOperation & {
 };
 
 export type LiveSessionControllerOperation = SessionControllerOperation & {
-  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+  readonly [sessionControllerOperationState]: {
+    readonly sourceReplyProgress: ProgressPost[];
+    defersImplicitReset(sessionId: string): boolean;
+  };
 };
+
+export function operationDefersImplicitReset(
+  operation: Partial<LiveSessionControllerOperation>,
+  sessionId: string,
+): boolean {
+  return operation[sessionControllerOperationState]?.defersImplicitReset(sessionId) ?? false;
+}
 
 export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
   return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
@@ -487,6 +497,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
   rpcAccepted?: boolean;
@@ -528,10 +539,12 @@ export type SessionControllerInput = {
     submit(): void;
   };
   injectionAttempted?: true;
+  injectionWithdrawn?: true;
   injection?: {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
+    readonly withdrawal: AbortController;
     admitted?: boolean;
     accepted?: boolean;
   };
@@ -614,6 +627,7 @@ export type SessionControllerMailbox = {
   wake(): void;
   dispatch?: (claim: SessionControllerMailboxClaim) => Promise<void>;
   dispatchEnabled?: boolean;
+  stalled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   abortController: AbortController;
   readonly items: FollowupRun[];

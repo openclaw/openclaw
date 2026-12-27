@@ -27,6 +27,7 @@ import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
+import { getSandboxSurvivors, sandboxSurvivors } from "./process-survivors.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
@@ -314,16 +315,18 @@ export function bindLocalSandboxWorkspace(
     backend.prepareProcessCleanup = (env) => {
       projection.assertCurrent();
       const cleanup = prepareCleanup(env);
-      const probe = cleanup.hasSurvivors?.bind(cleanup);
+      const probe = getSandboxSurvivors(cleanup)?.probe;
       return {
         env: cleanup.env,
         ...(probe
           ? {
-              hasSurvivors: () =>
-                projection.probeCleanup
-                  ? projection.probeCleanup(probe)
-                  : projection.provision(probe),
-              retainSurvivors: projection.retainCleanup ?? projection.retain,
+              [sandboxSurvivors]: {
+                probe: () =>
+                  projection.probeCleanup
+                    ? projection.probeCleanup(probe)
+                    : projection.provision(probe),
+                retain: projection.retainCleanup ?? projection.retain,
+              },
             }
           : {}),
         terminate: () => projection.terminate(() => cleanup.terminate()),

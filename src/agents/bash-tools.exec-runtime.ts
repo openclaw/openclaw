@@ -26,6 +26,7 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
+import { registerSandboxStop } from "../process/supervisor/released-processes.js";
 import type { SpawnInput, TerminationReason } from "../process/supervisor/types.js";
 import type {
   SecretEgressProcessGrant,
@@ -81,6 +82,7 @@ import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { getSandboxSurvivors } from "./sandbox/process-survivors.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 import {
@@ -442,12 +444,29 @@ export async function runExecProcess({
   let probeSandboxProcess: (() => Promise<boolean>) | undefined;
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
+  let releasePendingStop: (() => void) | undefined;
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
   const beginSandboxTermination = () => {
     const terminate = terminateSandboxProcess;
     if (!terminate || sandboxTermination || session.exited) {
       return;
     }
+    // Shutdown drains released groups as soon as the local launcher exits. Join the
+    // same stop, including publication of a retry handle if the backend fails.
+    const terminationSettled = createDeferredCore();
+    const unregister = registerSandboxStop(async () => {
+      const failure = await sandboxTermination;
+      if (!failure) {
+        return { status: "stopped" };
+      }
+      await terminationSettled.promise;
+      return { status: "uncertain", reason: "sandbox cleanup failed" };
+    });
+    releasePendingStop = () => {
+      unregister();
+      terminationSettled.resolve();
+      releasePendingStop = undefined;
+    };
     sandboxTermination = runInProcessContext(async () => {
       try {
         await terminate();
@@ -481,12 +500,19 @@ export async function runExecProcess({
     stopFailure?: unknown,
     observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
-    secretEgressGrant?.revoke();
     let finalOutcome = outcome;
     session.finalizing = true;
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
-        finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
+        finalOutcome = await settleHostExecDescendants(
+          session,
+          managedRun,
+          outcome,
+          opts.warnings,
+          secretEgressGrant?.revoke,
+        );
+      } else {
+        secretEgressGrant?.revoke();
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
@@ -517,9 +543,11 @@ export async function runExecProcess({
             terminateSandboxProcess = undefined;
             return release;
           },
+          opts.processContinuationAvailable !== false,
         );
       }
       await sandboxTermination;
+      releasePendingStop?.();
       const [artifacts] = await Promise.allSettled([
         finalizeSandboxExec({
           status: outcome.status,
@@ -572,7 +600,7 @@ export async function runExecProcess({
             resolveNotificationContext,
           ),
         failureOutcome: runtimeErrorOutcome,
-      });
+      }).finally(() => releasePendingStop?.());
     }
     return finalOutcome;
   };
@@ -582,10 +610,14 @@ export async function runExecProcess({
       if (!opts.sandbox.buildExecSpec) {
         throw new Error("sandbox backend does not provide buildExecSpec");
       }
+      if (opts.sandbox.ready) {
+        await opts.sandbox.ready(startupSignal);
+      }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
-      retainSandboxGroup = cleanup?.retainSurvivors?.bind(cleanup);
-      probeSandboxProcess = cleanup?.hasSurvivors?.bind(cleanup);
+      const survivors = getSandboxSurvivors(cleanup);
+      retainSandboxGroup = survivors?.retain;
+      probeSandboxProcess = survivors?.probe;
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,

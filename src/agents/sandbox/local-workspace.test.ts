@@ -16,6 +16,7 @@ import {
   getSandboxInputStager,
 } from "./input-staging.js";
 import { bindLocalSandboxWorkspace } from "./local-workspace.js";
+import { getSandboxSurvivors, sandboxSurvivors } from "./process-survivors.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -76,7 +77,7 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
   const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
     prepareProcessCleanup: (env) => ({
       env,
-      hasSurvivors: probe,
+      [sandboxSurvivors]: { probe },
       terminate: async () => {},
       interrupt: async () => false,
     }),
@@ -90,10 +91,10 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
       return await run();
     },
   });
-  const cleanup = backend.prepareProcessCleanup!({});
-  await expect(cleanup.hasSurvivors!()).resolves.toBe(true);
+  const cleanup = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  await expect(cleanup.probe()).resolves.toBe(true);
   current = false;
-  await expect(cleanup.hasSurvivors!()).rejects.toThrow("stale projection");
+  await expect(cleanup.probe()).rejects.toThrow("stale projection");
   expect(probe).toHaveBeenCalledOnce();
 });
 

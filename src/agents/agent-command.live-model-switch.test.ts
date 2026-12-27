@@ -1905,6 +1905,9 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       ]);
       const notices = ended.map((event) => event.data?.errorNotice);
       expect(notices.filter(Boolean)).toEqual(errorNotice ? [errorNotice] : []);
+      expect(ended[0]?.data?.error === "the agent made no progress, so OpenClaw stopped it").toBe(
+        errorNotice !== undefined,
+      );
     },
   );
 

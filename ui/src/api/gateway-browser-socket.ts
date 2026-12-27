@@ -4,7 +4,13 @@ import {
   type GatewayProtocolSocket,
   type GatewayProtocolSocketHandlers,
 } from "@openclaw/gateway-client/browser";
+import { isGatewayResponseFrame } from "@openclaw/gateway-protocol/frame-guards";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  MAX_SESSION_REPLY_BYTES,
+  SESSION_REPLY_PART_BYTES,
+  SESSION_REPLY_PARTS,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { beginForegroundActivity } from "../app/foreground-activity.ts";
 import { hasEmbedderTransport } from "../app/remote-ingress.ts";
 import { gatewayWebSocketTransportUrl, uiDevGatewayResourceUrl } from "../dev-gateway.ts";
@@ -102,6 +108,83 @@ export function startGatewayProbe(url: string, timeoutMs: number) {
       return controller.signal.aborted ? "unavailable" : result;
     }),
   };
+}
+
+const prefix = `["${SESSION_REPLY_PARTS}",`;
+const utf8 = new TextEncoder();
+
+export class SessionReplyParts {
+  confirmed = false;
+  readonly #requests = new Set<string>();
+  #current?: { id: string; total: number; next: number; text: string };
+
+  track(id: string) {
+    this.#requests.add(id);
+  }
+
+  dispose() {
+    this.#requests.clear();
+    this.#current = undefined;
+  }
+
+  retire(id: string) {
+    this.#requests.delete(id);
+    if (this.#current?.id === id) {
+      this.#current = undefined;
+    }
+  }
+
+  receive(raw: string): string | false | undefined {
+    if (!raw.startsWith(prefix)) {
+      return raw;
+    }
+    if (!this.confirmed || raw.length > 2 * SESSION_REPLY_PART_BYTES + 1024) {
+      return undefined;
+    }
+    try {
+      const entry: unknown = JSON.parse(raw);
+      if (!Array.isArray(entry) || entry.length !== 5) {
+        return undefined;
+      }
+      const [, id, start, total, data]: unknown[] = entry;
+      const current = this.#current;
+      if (
+        typeof id !== "string" ||
+        !this.#requests.has(id) ||
+        typeof total !== "number" ||
+        !Number.isSafeInteger(total) ||
+        total <= SESSION_REPLY_PART_BYTES ||
+        total > MAX_SESSION_REPLY_BYTES ||
+        start !== (current?.next ?? 0) ||
+        (current && (current.id !== id || current.total !== total)) ||
+        typeof data !== "string" ||
+        !data ||
+        (!current && !data.startsWith("{")) ||
+        !data.isWellFormed()
+      ) {
+        return undefined;
+      }
+      const size = utf8.encode(data).length;
+      const next = start + size;
+      if (size > SESSION_REPLY_PART_BYTES || next > total) {
+        return undefined;
+      }
+      const text = (current?.text ?? "") + data;
+      if (next === total) {
+        const reply: unknown = JSON.parse(text);
+        if (isGatewayResponseFrame(reply) && reply.id === id && reply.ok) {
+          this.retire(id);
+          return text;
+        }
+      } else if (size >= SESSION_REPLY_PART_BYTES - 3) {
+        this.#current = { id, total, next, text };
+        return false;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
 }
 
 export function createBrowserGatewaySocket(

@@ -37,6 +37,7 @@ import {
   randomIdempotencyKey,
   type GatewayRequestFunction,
 } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
@@ -526,7 +527,10 @@ async function agentViaGatewayCommand(
   const idempotencyKey = normalizeOptionalString(opts.runId) || randomIdempotencyKey();
   const modelOverride = normalizeOptionalString(opts.model);
   const needsAdminGatewayIdentity = Boolean(modelOverride) || isSessionResetCommand(body);
-  const gatewayIdentity = resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway);
+  const gatewayOptions = {
+    ...resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway),
+    ...cliGatewayTraceOptions(),
+  };
 
   let activeConnectionAbortAttempted = false;
   let activeConnectionAbortSucceeded = false;
@@ -645,7 +649,7 @@ async function agentViaGatewayCommand(
               progress,
             });
           },
-          ...gatewayIdentity,
+          ...gatewayOptions,
         }),
     );
 
@@ -681,7 +685,7 @@ async function agentViaGatewayCommand(
             timeoutMs: requestOpts?.timeoutMs,
             expectFinal: requestOpts?.expectFinal,
             config: cfg,
-            ...gatewayIdentity,
+            ...gatewayOptions,
           }),
         );
       }

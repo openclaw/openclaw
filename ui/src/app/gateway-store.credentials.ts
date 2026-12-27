@@ -22,7 +22,8 @@ import { clearWarmBootState } from "./warm-boot-retirement.ts";
 type GatewayCredentials = Pick<
   GatewayBrowserClientOptions,
   "offlineRecoveryScope" | "url" | "token" | "bootstrapToken" | "bootstrapProfile" | "password"
->;
+> &
+  Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth">;
 
 export function readCredentialBootRecord(
   connection: Pick<
@@ -66,6 +67,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         selectBootRecordSignIn(boot.authMethod);
       }
       return {
+        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
             ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)

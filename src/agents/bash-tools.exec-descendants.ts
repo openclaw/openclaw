@@ -4,6 +4,7 @@ import { redactToolPayloadText } from "../logging/redact.js";
 import type { ManagedRun } from "../process/supervisor/index.js";
 import { registerSandboxStop, type StopOutcome } from "../process/supervisor/released-processes.js";
 import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { adoptExecSurvivors, adoptSandboxGroup } from "./bash-process-adopted.js";
 import { appendOutput, type ProcessSession } from "./bash-process-registry.js";
 import { joinExecFailureOutput, type ExecProcessOutcome } from "./bash-tools.exec-output.js";
@@ -34,35 +35,48 @@ export async function settleSandboxDescendants(
   terminate: () => Promise<void>,
   stopParent: () => Promise<StopOutcome>,
   handOff: () => (() => void) | undefined,
+  processToolAvailable: boolean,
 ): Promise<ExecProcessOutcome> {
-  const unregister = registerSandboxStop(stopParent);
-  let uncertain = false;
-  try {
-    if (!(await probe())) {
-      return outcome;
+  const settled = createDeferredCore();
+  const unregister = registerSandboxStop(async () => {
+    const result = await stopParent();
+    if (result.status === "uncertain") {
+      await settled.promise;
     }
-  } catch {
-    uncertain = true;
+    return result;
+  });
+  try {
+    let uncertain = false;
+    try {
+      if (!(await probe())) {
+        return outcome;
+      }
+    } catch {
+      uncertain = true;
+    }
+    if (session.requestCancelled || session.cancellationRequested) {
+      if ((await stopParent()).status === "stopped") {
+        return outcome;
+      }
+      // Keep a retryable process handle when parent cleanup could not confirm extinction.
+      uncertain = true;
+    }
+    const group = adoptSandboxGroup(session, probe, terminate, handOff());
+    const note = uncertain
+      ? "Sandbox processes may still be running"
+      : "Sandbox processes still running";
+    return withNote(
+      session,
+      outcome,
+      warnings,
+      processToolAvailable
+        ? `${note} as session ${group.id}. Use process kill ${group.id} to stop them.`
+        : `${note} as session ${group.id}. Use Stop on the current request to stop them.`,
+    );
   } finally {
     unregister();
+    settled.resolve();
   }
-  if (session.requestCancelled || session.cancellationRequested) {
-    if ((await stopParent()).status === "stopped") {
-      return outcome;
-    }
-    // Keep a retryable process handle when parent cleanup could not confirm extinction.
-    uncertain = true;
-  }
-  const group = adoptSandboxGroup(session, probe, terminate, handOff());
-  const note = uncertain
-    ? "Sandbox processes may still be running"
-    : "Sandbox processes still running";
-  return withNote(
-    session,
-    outcome,
-    warnings,
-    `${note} as session ${group.id}. Use process kill ${group.id} to stop them.`,
-  );
 }
 
 export async function settleHostExecDescendants(
@@ -70,12 +84,14 @@ export async function settleHostExecDescendants(
   managedRun: ManagedRun,
   outcome: ExecProcessOutcome,
   warnings: string[],
+  revokeEgress?: () => void,
 ): Promise<ExecProcessOutcome> {
   const handsOff =
     managedRun.releasesOnRootExit === true &&
     !session.requestCancelled &&
     (outcome.exitReason === "exit" || outcome.exitReason === "signal");
   if (!handsOff) {
+    revokeEgress?.();
     managedRun.cancel();
   }
   let finalOutcome = outcome;
@@ -83,6 +99,7 @@ export async function settleHostExecDescendants(
   try {
     extinction = await managedRun.waitForExtinction?.();
   } catch (error) {
+    revokeEgress?.();
     if (outcome.status !== "completed" || session.requestCancelled) {
       throw error;
     }
@@ -95,10 +112,12 @@ export async function settleHostExecDescendants(
   }
   session.cleanupUncertain ||= extinction?.status === "uncertain";
   if (extinction?.status === "released" && extinction.survivors.length > 0) {
-    const lines = adoptExecSurvivors(session, extinction.survivors);
+    const lines = adoptExecSurvivors(session, extinction.survivors, revokeEgress);
     if (lines.length > 0) {
       finalOutcome = withNote(session, finalOutcome, warnings, lines.join("\n"));
     }
+  } else {
+    revokeEgress?.();
   }
   if (session.requestCancelled && session.cleanupUncertain) {
     throw new Error("Command descendant cleanup could not be confirmed");

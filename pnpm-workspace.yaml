@@ -75,7 +75,7 @@ overrides:
   file-type: 22.3.0
   form-data: 4.0.6
   ip-address: 10.7.6
-  minimatch: 10.2.6
+  "minimatch@<11": 10.2.6
   path-to-regexp: 8.4.2
   proxy-addr: 2.0.8
   qs: 6.17.1
@@ -116,8 +116,8 @@ packageExtensions:
   "playwright-core@1.66.0":
     dependencies:
       acorn: 8.19.0
-  # rc14 imports long directly; protobufjs's transitive edge is not visible in isolated graphs.
-  "baileys@7.0.0-rc14":
+  # Baileys imports long directly; protobufjs's transitive edge is not visible in isolated graphs.
+  "baileys@7.0.1":
     dependencies:
       long: 5.3.2
   # The transient npm lock generator also needs the peer marked optional.
@@ -130,7 +130,7 @@ patchedDependencies:
   "@discord/embedded-app-sdk@2.5.0": patches/@discord__embedded-app-sdk@2.5.0.patch
   "@shinyoshiaki/binary-data@0.6.1": patches/@shinyoshiaki__binary-data@0.6.1.patch
   playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
-  "baileys@7.0.0-rc14": patches/baileys@7.0.0-rc14.patch
+  "baileys@7.0.1": patches/baileys@7.0.1.patch
   "matrix-js-sdk@44.0.0": patches/matrix-js-sdk@44.0.0.patch
   "@novnc/novnc@1.7.0": patches/@novnc__novnc@1.7.0.patch
   vitest@5.1.2: patches/vitest@5.1.2.patch

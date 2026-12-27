@@ -69,6 +69,7 @@ export type SandboxBackendHandle = {
   };
   buildExecSpec(params: {
     command: string;
+    argv?: readonly string[];
     workdir?: string;
     env: Record<string, string>;
     usePty: boolean;
@@ -82,8 +83,6 @@ export type SandboxBackendHandle = {
   }) => Promise<void>;
   prepareProcessCleanup?: (env: Record<string, string>) => {
     env: Record<string, string>;
-    retainSurvivors?: () => () => void;
-    hasSurvivors?: () => Promise<boolean>;
     terminate: () => Promise<void>;
     interrupt: (timeoutMs: number) => Promise<boolean>;
   };

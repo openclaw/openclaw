@@ -122,7 +122,7 @@ export function createAgentCommandLifecycle(params: {
         startedAt: startedAt(),
         endedAt: Date.now(),
         error: formatLifecycleError(error),
-        errorNotice: readSessionStallFields(params.abortSignal?.reason).errorNotice,
+        ...readSessionStallFields(params.abortSignal?.reason),
         ...extraData,
         executionSettled: true,
       },
@@ -166,7 +166,7 @@ export function createAgentCommandLifecycle(params: {
           ? { errorObservation: params.state.lifecycleErrorObservation }
           : {}),
         ...(phase !== "finishing" ? { executionSettled: true } : {}),
-        errorNotice: readSessionStallFields(params.abortSignal?.reason).errorNotice,
+        ...readSessionStallFields(params.abortSignal?.reason),
         ...(terminalDelivery ? { terminalDelivery } : {}),
         ...(terminalReceipt ? { terminalReceipt } : {}),
         ...(terminalReply ? { terminalReply } : {}),
