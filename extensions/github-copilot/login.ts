@@ -13,10 +13,6 @@ const CLIENT_ID = "Iv1.b507a08c87ecfe98";
 const GITHUB_DEVICE_FLOW_REQUEST_TIMEOUT_MS = 30_000;
 const GITHUB_DEVICE_FLOW_DEFAULT_INTERVAL_MS = 5_000;
 const GITHUB_DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS = 5_000;
-// Data-residency GitHub Enterprise support: the device flow, runtime auth, and
-// completions endpoints all live under the tenant host (e.g. "acme.ghe.com")
-// instead of github.com. The host is threaded in from the selected auth flow so
-// the SSRF allowlist and every request target stay consistent for one login.
 const deviceCodeUrl = (domain: string) => `https://${domain}/login/device/code`;
 const accessTokenUrl = (domain: string) => `https://${domain}/login/oauth/access_token`;
 const deviceVerificationUrl = (domain: string) => `https://${domain}/login/device`;
@@ -50,8 +46,6 @@ function parseDeviceCodeResponse(value: Record<string, unknown>, issuedAtMs: num
     value.interval === undefined
       ? GITHUB_DEVICE_FLOW_DEFAULT_INTERVAL_MS
       : nonNegativeSecondsToSafeMilliseconds(value.interval);
-  // Monotonic performance.now() deadline; wall-clock jumps must not stretch or
-  // shrink the device-code window. Sleeps also consume setTimeout (monotonic).
   const deadlineMs = expiresInMs === undefined ? undefined : issuedAtMs + expiresInMs;
 
   if (
@@ -163,7 +157,6 @@ export async function runGitHubCopilotDeviceFlow(
     });
     try {
       if (!response.ok) {
-        // Release closes the dispatcher, so cancel its unread response body first.
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 429) {
           throw new ProviderAuthFailure("rate_limited");
@@ -188,9 +181,6 @@ export async function runGitHubCopilotDeviceFlow(
       ...(signal ? { signal } : {}),
     });
     assertCurrent();
-    // Anchor expiry to when GitHub issued the code, before UI prompts or browser
-    // launch, and keep the budget on the monotonic clock so wall-clock steps
-    // (NTP correction, sleep/resume, manual changes) cannot stretch or shrink it.
     return parseDeviceCodeResponse(json, performance.now());
   };
   const device = await requestDeviceCode();
@@ -206,9 +196,7 @@ export async function runGitHubCopilotDeviceFlow(
 
   try {
     await io.openUrl?.(verificationUrl);
-  } catch {
-    // The code and URL have already been shown. Browser launch is best-effort.
-  }
+  } catch {}
   assertCurrent();
 
   const { deviceCode, deadlineMs } = device;
@@ -243,7 +231,6 @@ export async function runGitHubCopilotDeviceFlow(
       continue;
     }
     if (err === "slow_down") {
-      // slow_down is cumulative; a returned interval may raise but never lower the required floor.
       intervalMs = Math.max(
         Math.min(Number.MAX_SAFE_INTEGER, intervalMs + GITHUB_DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS),
         positiveSecondsToSafeMilliseconds(json.interval) ?? 0,

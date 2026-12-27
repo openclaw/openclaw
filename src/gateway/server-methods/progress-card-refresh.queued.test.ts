@@ -13,7 +13,7 @@ import { enqueueFollowupRun, reserveSteerCandidate } from "../../auto-reply/repl
 import { admitFollowupRunLifecycle } from "../../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import type { FollowupRun, QueueSettings } from "../../auto-reply/reply/queue/types.js";
-import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-turn-admission.types.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   bindSessionControllerSource,
@@ -47,21 +47,19 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./chat-send-handler.js", () => ({ handleTrustedInternalChatSend: mocks.send }));
-// Hidden refreshes must never load or invoke visible reply/transcript delivery.
 vi.mock("./chat-send-source-finalization.js", () => ({
   createChatSendLateReplyFinalizer: () => {
     throw new Error("hidden refresh attempted visible reply delivery");
   },
 }));
-// Keep enqueue, drain, adoption, completion, and the followup runner real. Only
-// replace session/provider admission and the execution/accounting/delivery edges.
 vi.mock("../../auto-reply/reply/reply-agent-turn-preparation.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../auto-reply/reply/reply-agent-turn-preparation.js")
   >()),
   prepareReplyAgentTurn: mocks.admit,
 }));
-vi.mock("../../auto-reply/reply/followup-turn-execution.js", () => ({
+vi.mock("../../auto-reply/reply/followup-turn-execution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../auto-reply/reply/followup-turn-execution.js")>()),
   executeFollowupTurn: mocks.execute,
 }));
 vi.mock("../../auto-reply/reply/agent-runner-result-accounting.js", () => ({
@@ -90,7 +88,7 @@ afterEach(async () => {
     await cleanup();
   }
   for (const key of queueKeys) {
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
   }
   queueKeys.clear();
   await vi.advanceTimersByTimeAsync(0);
@@ -136,9 +134,7 @@ function fixture(options: { parkSteer?: boolean; onQueuedFollowupSettled?: () =>
     defaultModel: "test",
     typingMode: "never",
   });
-  // This bounded admission adapter replays the real Gateway dedupe map. It does
-  // not implement queued completion: only the real runner/lifecycle may do that.
-  mocks.send.mockImplementation(async (request) => {
+  mocks.send.mockImplementation(async (request, _onAdmissionOwned, inputOptions) => {
     const runId = request.params.idempotencyKey;
     if (typeof runId !== "string") {
       throw new Error("missing refresh idempotency key");
@@ -181,6 +177,7 @@ function fixture(options: { parkSteer?: boolean; onQueuedFollowupSettled?: () =>
       },
       hasCronCreatorAuthority: false,
       suppressReplies: true,
+      readCompletionError: inputOptions?.readCompletionError,
       releaseSourceWorkAdmission: release,
       retainWorkAdmission: () => release,
     });
@@ -334,7 +331,9 @@ function expectTerminal(respond: ReturnType<typeof vi.fn<RespondFn>>) {
 
 describe("queued progress refresh settlement", () => {
   it("reconciles queued completion before a new intent despite late cancellation", async () => {
-    const onQueuedFollowupSettled = vi.fn(() => requestRpcSourceCancellation(source.sourceRef));
+    const onQueuedFollowupSettled = vi.fn(() =>
+      requestRpcSourceCancellation(source.sourceRef, undefined),
+    );
     const f = fixture({ onQueuedFollowupSettled });
     const originalCard = structuredClone(f.card);
     const source = await f.start();
@@ -353,7 +352,8 @@ describe("queued progress refresh settlement", () => {
     expect(onQueuedFollowupSettled).toHaveReturnedWith(false);
     expectTerminal(await f.refresh());
     expect(f.context.dedupe.get(`chat:` + source.runId)?.payload).toMatchObject({
-      status: "completed",
+      status: "error",
+      summary: expect.stringContaining("could not refresh this card"),
     });
     expect(f.card).toEqual(originalCard);
     expect(f.context.broadcast).not.toHaveBeenCalled();
@@ -411,7 +411,7 @@ describe("queued progress refresh settlement", () => {
       if (mode === "signal") {
         source.controller.abort();
       } else {
-        expect(requestRpcSourceCancellation(source.sourceRef)).toBe(true);
+        expect(requestRpcSourceCancellation(source.sourceRef, undefined)).toBe(true);
       }
       await expectReleased(source);
       expectTerminal(await f.refresh());
@@ -440,7 +440,6 @@ describe("queued progress refresh settlement", () => {
         sessionId: "successor-session",
       },
     );
-    // The old producer retains custody; replacing correlation cannot transfer it.
     rpcSourceTesting.set(source.runId, successor);
     const successorReceipt = {
       ts: Date.now(),
@@ -454,6 +453,6 @@ describe("queued progress refresh settlement", () => {
     expect(f.context.dedupe.get(`chat:` + source.runId)).toBe(successorReceipt);
     expect(source.release).toHaveBeenCalledOnce();
     expectAccepted(await f.refresh());
-    requestRpcSourceCancellation(successor);
+    requestRpcSourceCancellation(successor, undefined);
   });
 });

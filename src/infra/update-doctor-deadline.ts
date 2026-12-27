@@ -1,4 +1,3 @@
-/** Translate a handoff timestamp once; wall-clock corrections cannot replenish Doctor work. */
 export function createDoctorServiceInspectionBudget(deadlineAtMs: number | undefined) {
   const deadline =
     deadlineAtMs === undefined ? undefined : performance.now() + deadlineAtMs - Date.now();

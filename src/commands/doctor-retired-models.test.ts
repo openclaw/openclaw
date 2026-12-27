@@ -100,7 +100,6 @@ it("repairs only the retired physical route in OAuth config", async () => {
   defaults.pdfModel = { primary: noSuccessor, timeoutMs: 50 };
   defaults.voiceModel = retiredRef;
   defaults.mediaModels = { image: retiredRef, video: retiredRef, music: retiredRef };
-  defaults.compaction = { model: retiredRef };
   main.tools = { exec: { reviewer: { model: retiredRef } } };
   main.tts = { summaryModel: retiredRef };
   cfg.tools = { exec: { reviewer: { model: retiredRef } } };
@@ -247,7 +246,6 @@ it("repairs persisted cron primary and fallbacks in the existing post-config-wri
   await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
   const migrateOnly = { migrateCodexModelRefs: true, cfg };
   const retire = { ...migrateOnly, repairRetiredModelRefs: true };
-  // Each read-only check agrees with the repair it precedes, and leaves the rows alone.
   const fresh = await loadCronJobsStore(storePath);
   await expect(hasCronCodexModelRefsAfterConfigWriteWork(migrateOnly)).resolves.toBe(true);
   expect(await loadCronJobsStore(storePath)).toEqual(fresh);

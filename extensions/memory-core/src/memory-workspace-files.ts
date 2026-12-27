@@ -26,7 +26,7 @@ export function getMemoryWorkspaceMaintenance(
   return files;
 }
 
-export async function readWorkspaceFile(workspaceDir: string, filePath: string): Promise<Buffer> {
+async function readWorkspaceFile(workspaceDir: string, filePath: string): Promise<Buffer> {
   const files = getMemoryWorkspaceMaintenance(workspaceDir);
   return files ? await files.readFile(filePath) : await fs.readFile(filePath);
 }
@@ -36,15 +36,6 @@ export async function readWorkspaceText(workspaceDir: string, filePath: string):
     await readWorkspaceFile(workspaceDir, filePath),
     `Memory file ${filePath} (preserve the original and convert a copy to UTF-8 before retrying)`,
   );
-}
-
-export async function accessWorkspacePath(workspaceDir: string, filePath: string): Promise<void> {
-  const files = getMemoryWorkspaceMaintenance(workspaceDir);
-  if (files) {
-    await files.stat(filePath, true);
-  } else {
-    await fs.access(filePath);
-  }
 }
 
 type FileInfo = Pick<
@@ -84,31 +75,6 @@ export async function listWorkspaceDirectory(
     isDirectory: () => entry.isDirectory,
     isSymbolicLink: () => entry.isSymbolicLink,
   }));
-}
-
-export async function makeWorkspaceDirectory(
-  workspaceDir: string,
-  directory: string,
-): Promise<void> {
-  const files = getMemoryWorkspaceMaintenance(workspaceDir);
-  if (files) {
-    await files.mkdir(directory);
-  } else {
-    await fs.mkdir(directory, { recursive: true });
-  }
-}
-
-export async function renameWorkspacePath(
-  workspaceDir: string,
-  from: string,
-  to: string,
-): Promise<void> {
-  const files = getMemoryWorkspaceMaintenance(workspaceDir);
-  if (files) {
-    await files.rename(from, to);
-  } else {
-    await fs.rename(from, to);
-  }
 }
 
 export const listWorkspaceMemoryFiles: typeof listMemoryFiles = async (workspaceDir, ...args) => {

@@ -26,7 +26,6 @@ export class WorkerEnvironmentServiceError extends Error {
   }
 }
 
-/** Maintenance interruption retains the lease for the next reconciliation. */
 export class WorkerEnvironmentReconcileInterruptedError extends Error {}
 
 export const workerEnvironmentServiceError = (
@@ -35,7 +34,6 @@ export const workerEnvironmentServiceError = (
 ) => new WorkerEnvironmentServiceError(code, message);
 
 const FORCED_ABANDONMENT_DIAGNOSTIC_PREFIX = `${FORCED_WORKER_ABANDONMENT_ERROR}; `;
-// A parked diagnostic survives restart; an original bootstrap failure follows on line two.
 export const CONVERSATION_CLEANUP_PARKED = "Conversation environment cleanup parked";
 
 export function hasForcedWorkerEnvironmentAbandonment(
@@ -53,7 +51,6 @@ export function createWorkerEnvironmentErrorRecorder(
 ) {
   return async (record: WorkerEnvironmentRecord, error: unknown, assertCurrent?: () => void) => {
     assertCurrent?.();
-    // Preserve the original terminal failure; forced discard can carry the latest cleanup error.
     if (record.teardownTerminalState === "failed" && record.lastError) {
       return record;
     }

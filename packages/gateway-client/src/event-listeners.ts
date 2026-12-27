@@ -1,6 +1,5 @@
 type GatewayEventListener<TEvent> = (event: TEvent) => void;
 
-/** Subscription identity prevents old frames and disposers from reviving callbacks. */
 export class GatewayEventListeners<TEvent> {
   private readonly listeners = new Map<GatewayEventListener<TEvent>, object>();
 

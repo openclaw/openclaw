@@ -69,8 +69,6 @@ type ApplyMemoryWikiMutationResult = {
   compile: CompileMemoryWikiResult;
 };
 
-// Reads stay tolerant of legacy or hand-written frontmatter. Mutations reject
-// new invalid confidence before source sync or a vault write can persist it.
 function normalizeMutationClaims(claims: unknown[]): WikiClaim[] {
   const normalizedClaims = normalizeWikiClaims(claims);
   for (const [index, claim] of normalizedClaims.entries()) {

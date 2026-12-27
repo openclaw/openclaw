@@ -21,7 +21,6 @@ afterAll(async () => {
   await receipts.close();
 });
 
-/** Real escaped writer, inner fixture lifetime, and two non-isolated worker files. */
 export async function proveNestedRetention(
   root: string,
   pool: "threads" | "forks",
@@ -239,7 +238,6 @@ export default {
   const taskProcesses = () => {
     let pids: string;
     try {
-      // Filter before ps so unrelated host argv never enters diagnostics or cleanup.
       pids = inspect("pgrep", ["-f", root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")]);
     } catch (error) {
       if (error && typeof error === "object" && "status" in error && error.status === 1) {
@@ -327,8 +325,6 @@ export default {
         expect(after).toEqual({ pid: before.pid, written: "after" });
       },
       async () => {
-        // Include detached nested coordinators; killing only the first wrapper
-        // cannot prevent a late inner launch after a failed readiness wait.
         if (child.exitCode === null && child.signalCode === null) {
           abort();
         }
@@ -344,7 +340,6 @@ export default {
           .filter((name) => fs.existsSync(file(name)))
           .map((name) => Number(fs.readFileSync(file(name), "utf8")))
           .filter((pid) => Number.isSafeInteger(pid) && pid > 1);
-        // Close the spawn-to-PID-publication window using the exact task argv.
         const remaining = killSpawners();
         const pids = [...new Set([...recorded, ...remaining.map(({ pid }) => pid)])];
         await runQaGatewayFixture(
@@ -364,7 +359,5 @@ export default {
     signal.removeEventListener("abort", abort);
     write("output.log", output);
   }
-  // Only a successful scenario and every joined cleanup may dispose the complete
-  // fixture. Any body or cleanup failure retains its evidence and inputs.
   fs.rmSync(root, { recursive: true, force: true });
 }

@@ -1,4 +1,3 @@
-// Diagnostic companion for gateway-shutdown-sweep-measure.ts. No IPC or referenced timers.
 import { appendFileSync } from "node:fs";
 import { Session } from "node:inspector";
 import { loadavg } from "node:os";

@@ -113,7 +113,6 @@ describe("Feishu app registration", () => {
       () => settled("rejected"),
     );
     await vi.advanceTimersByTimeAsync(0);
-    // NTP correction or VM resume rewinds the wall clock mid-poll.
     vi.setSystemTime(Date.now() - 10 * 60_000);
     await vi.advanceTimersByTimeAsync(35_000);
     expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "timeout" });
@@ -162,7 +161,6 @@ describe("Feishu app registration", () => {
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     } finally {
       controller.abort();
-      // Join the poll even when a regression leaves its interval asleep after abort.
       await vi.advanceTimersByTimeAsync(30_000);
       await poll;
     }
@@ -178,7 +176,6 @@ describe("Feishu app registration", () => {
 
   it("times out registration POSTs when accounts never return headers", async () => {
     await withRegistrationServer(
-      // Accept TCP but never write headers — idle body timers never start.
       (_req, _res) => {},
       async (options) => {
         const started = Date.now();

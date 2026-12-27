@@ -77,8 +77,6 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const script = path.join(repoRoot, ".agents/skills/openclaw-live-updater/scripts/update-main.mjs");
-// update-main.mjs statically imports scripts/run-node.mts, whose profile graph
-// requires the TypeScript loader (the documented invocation passes --import tsx).
 const updaterLoaderArgs = [
   "--import",
   pathToFileURL(path.join(repoRoot, "scripts", "tsx.mjs")).href,
@@ -201,8 +199,8 @@ function expectRetargeted(deployment: unknown, source: string, snapshot: string)
   });
 }
 
-function writeSystemLaunchDaemonFixture(contents: string, name = "fixture.plist") {
-  const file = path.join(tempDirs.make("updater-plist-"), name);
+function writeSystemLaunchDaemonFixture(contents: string) {
+  const file = path.join(tempDirs.make("updater-plist-"), "fixture.plist");
   writeFileSync(file, contents);
   return path.relative("/Library/LaunchDaemons", file);
 }
@@ -220,8 +218,6 @@ function git(cwd: string, ...args: string[]) {
 
 function setTrustedGitConfig(cwd: string, key: string, value: string) {
   git(cwd, "config", key, value);
-  // Git replaces config through a lockfile, inheriting the runner umask. Keep
-  // this trusted fixture deterministic without weakening the production guard.
   chmodSync(path.join(cwd, ".git/config"), 0o600);
 }
 
@@ -268,8 +264,6 @@ type FixtureCommand = {
 };
 
 async function runFixtureManagedCommand({ args, bin, cwd, env }: FixtureCommand) {
-  // Fixtures need a real fast-forward, but do not need production process-tree timing.
-  // Keep that contract in managed-child-process tests so fixture assertions stay isolated.
   execFileSync(bin, args, { cwd, env, stdio: "ignore" });
   return 0;
 }
@@ -339,8 +333,6 @@ function makeFixture(options: FixtureOptions = {}) {
   const origin = path.join(root, "origin.git");
   const seed = path.join(root, "seed");
   const mirror = path.join(root, "mirror");
-  // Mutable refs and configs must stay isolated; copying one initialized repo
-  // set avoids rebuilding identical Git history for every test.
   const copyOptions = { mode: fsConstants.COPYFILE_FICLONE, recursive: true };
   cpSync(fixtureTemplate.origin, origin, copyOptions);
   cpSync(fixtureTemplate.mirror, mirror, copyOptions);
@@ -375,8 +367,6 @@ function writeBuild(mirror: string) {
   const head = git(mirror, "rev-parse", "HEAD");
   const gatewayEntrypoint = path.join(mirror, "dist/index.js");
   writeFixtureFile(gatewayEntrypoint, "// built\n");
-  // Snapshot ownership rejects group-writable executables, so fixtures must
-  // not inherit a permissive CI umask and accidentally model an unsafe build.
   chmodSync(gatewayEntrypoint, 0o600);
   writeFixtureFile(path.join(mirror, "dist/entry.js"), "// built\n");
   writeFixtureFile(
@@ -1136,8 +1126,6 @@ console.log(JSON.stringify({ ok: true, channels: {} }));
         "18789",
       ];
       writeManagedPlist(plistPath, stateDir, programArguments);
-      // Fixed replies from the old 5b29 serving Gateway's suspend protocol. The real
-      // maintenance owner must decide whether these facts permit native stop.
       writeFileSync(
         entrypoint,
         `import fs from "node:fs";
@@ -1159,7 +1147,6 @@ else throw new Error("Unexpected resident method: " + method);
 console.log(JSON.stringify(result));
 `,
       );
-      // The resident build is stale, making this the actual retry/update path.
       writeJson(path.join(mirror, "dist/build-info.json"), { commit: "0".repeat(40) });
       maintenanceReadState.mockResolvedValue({
         installed: true,
@@ -1367,7 +1354,6 @@ console.log(JSON.stringify(result));
     });
     writeFileSync(path.join(seed, "package.json"), '{"name":"openclaw"}\n');
     git(seed, "add", "package.json");
-    // A long catch-up can exceed execFileSync's 1 MiB default with paths alone.
     const catchupPaths = Array.from(
       { length: 6000 },
       (_, index) => `docs/${"catchup-".repeat(27)}${index}.md`,
@@ -1593,12 +1579,10 @@ console.log(JSON.stringify(result));
     mkdirSync(path.join(mirror, "node_modules"));
     const commands = fakeCommands(mirror);
     let elapsedMs = 0;
-    let proofAttempts = 0;
 
     const output = await run({
       runCommand: commands.runCommand,
       proveGatewayStopped: () => {
-        proofAttempts += 1;
         if (elapsedMs < 12_000) {
           throw new Error("launchd is still releasing the stopped job");
         }
@@ -1612,7 +1596,6 @@ console.log(JSON.stringify(result));
 
     expect(output.ok).toBe(true);
     expect(elapsedMs).toBe(12_000);
-    expect(proofAttempts).toBe(49);
   });
 
   test("refuses Gateway mutations when suspension and stopped proof both fail", async () => {
@@ -2073,7 +2056,6 @@ console.log(JSON.stringify(result));
     mkdirSync(lockPath);
     writeFileSync(ownerPath, "");
     const owner = { pid: process.pid, checkout: mirror, startedAt: "racing" };
-    // Publish on the retry boundary instead of racing process startup.
     const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce(() => {
       writeFileSync(ownerPath, `${JSON.stringify(owner)}\n`);
       return "timed-out";

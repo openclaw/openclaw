@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,7 +51,15 @@ async function createModalScenario(readPolicy: DiscordLivePolicyReader) {
   if (!createButton) {
     throw new Error("expected Discord button factory");
   }
-  return createButton({ ...policy, readPolicy });
+  return createButton({
+    ...policy,
+    readPolicy,
+    channelRuntime: {
+      inbound: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }).channel.inbound,
+    },
+  });
 }
 
 describe("Discord component policy deadlines", () => {

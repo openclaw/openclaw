@@ -35,7 +35,6 @@ function toolRunner(root: string, command: CommandFixture) {
 }
 
 function revisionExecutables(root: string, command: CommandFixture) {
-  // Share only completed bytes: no case borrows another case's temporary paths.
   compiled ??= command.lifetime.run(async () => {
     const run = toolRunner(root, command);
     const source = path.join(root, "revision.c");
@@ -114,7 +113,6 @@ it.runIf(["darwin", "linux"].includes(process.platform)).concurrent.for([
         const executable = `${directory}/bun`;
         const asset = `${directory}.zip`;
         const binary = binaries[scenario === "architecture" ? otherArch : arch];
-        // Staging assigns executable modes and verifies the real extracted bytes.
         const archiveBytes = makeStoredZip({ [executable]: binary });
         await write(`downloads/${asset}`, archiveBytes);
         await write(

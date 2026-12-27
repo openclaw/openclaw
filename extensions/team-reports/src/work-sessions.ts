@@ -32,7 +32,6 @@ export type WorkSessions =
   | { available: true; sessions: WorkSession[]; nextOffset?: number }
   | { available: false };
 
-/** Request-local projection only: never retain one viewer's sessions in the report store. */
 export async function listWorkSessions(
   offset = 0,
   limit = WORK_SESSIONS_PAGE_SIZE,
@@ -60,14 +59,12 @@ export async function listWorkSessions(
     }
     return {
       available: true,
-      // Incognito rows never belong in a team activity view, even for their owner.
       sessions: result.data.sessions.filter((row) => !row.incognito),
       ...(result.data.hasMore && result.data.nextOffset != null
         ? { nextOffset: result.data.nextOffset }
         : {}),
     };
   } catch {
-    // Session discovery must fail visibly without taking stored reports offline.
     return { available: false };
   }
 }
@@ -111,7 +108,6 @@ function resolveOwner(
       visited.add(canonical.id);
       canonical = byId.get(canonical.mergedInto);
     }
-    // Never turn a broken merge reference into an unfiltered session query.
     if (!canonical) {
       return { reason: "ambiguous" };
     }
@@ -125,7 +121,6 @@ function resolveOwner(
       : { reason: "ambiguous" };
 }
 
-/** Instantiate once per HTTP request; identities and per-owner reads never cross viewers. */
 export function createPersonWorkSessions(workSessions: typeof listWorkSessions) {
   let profiles: Promise<Profile[] | undefined> | undefined;
   const pages = new Map<string, Promise<WorkSessions>>();
@@ -161,7 +156,6 @@ export function createPersonWorkSessions(workSessions: typeof listWorkSessions) 
   };
 }
 
-/** Bound concurrent per-member dispatches; each owner needs only one small preview page. */
 export async function listMemberWorkSessions(
   people: Person[],
   list: ReturnType<typeof createPersonWorkSessions>,

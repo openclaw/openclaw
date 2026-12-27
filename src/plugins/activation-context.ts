@@ -121,8 +121,6 @@ export function resolveBundledCompatActivationInputs(params: BundledCompatActiva
       (!params.manifestRegistry
         ? (currentSnapshot?.discovery ?? defaultDiscoverySnapshot?.discovery)
         : undefined);
-    // Only the runtime owner can extend preparation beyond a mutable setup turn.
-    // Config policy receives these identities without importing the snapshot owner.
     const runtimePreparation =
       capturedConfig &&
       currentSnapshot &&

@@ -41,6 +41,6 @@ export async function runPluginsReloadCommand(
     defaultRuntime.log(terminalText`${id}: ${formatSelectedEntry(entry)}`);
   }
   defaultRuntime.log(
-    terminalText`Reloaded ${result.restartRequired ? "registrations for " : ""}${pluginIds.length === 1 ? "plugin" : "plugins"} ${pluginIds.map((id) => `"${id}"`).join(", ")} (generation ${result.runtime.generation}).${result.restartRequired ? " Gateway restart required to load edited code." : ""}`,
+    terminalText`Reloaded ${result.restartRequired ? "registrations for " : ""}${result.pluginIds.length === 1 ? "plugin" : "plugins"} ${result.pluginIds.map((id) => `"${id}"`).join(", ")} (generation ${result.runtime.generation}).${result.restartRequired ? " Gateway restart required to load edited code." : ""}`,
   );
 }

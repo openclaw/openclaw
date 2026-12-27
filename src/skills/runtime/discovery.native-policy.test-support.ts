@@ -46,7 +46,6 @@ try {
           ).entries
         : [{ skill, frontmatter: {} }];
       const snapshot = await buildSkillSnapshot(directory, { entries });
-      // A later permissive read cannot revive preparation refused by its original policy.
       configureFsSafeNative({ mode: "off" });
       const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: directory });
       const content = await readInstalledSkill(catalog, "guide", undefined, "companion.md").then(

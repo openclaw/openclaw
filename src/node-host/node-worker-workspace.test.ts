@@ -69,7 +69,6 @@ it("stores fresh snapshots outside state and replaces the whole workspace on app
   expect((await fsp.readdir(workspace)).toSorted()).toEqual([".git", "link.txt", "tracked.txt"]);
   expect(await read()).toBe("original");
   expect(await fsp.readlink(path.join(workspace, "link.txt"))).toBe("tracked.txt");
-  // Apply must not refresh the store-freshness clock.
   expect((await fsp.stat(path.join(seeds, key))).mtimeMs).toBeLessThanOrEqual(old.getTime());
   expect(await git("rev-parse", "HEAD")).toBe(commit);
   expect(await git("status", "--porcelain")).toBe("");

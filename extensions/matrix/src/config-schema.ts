@@ -12,7 +12,7 @@ import {
   MarkdownConfigSchema,
   MentionPatternsPolicySchema,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
+import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/channel-core";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { z } from "zod";
@@ -162,8 +162,6 @@ export const MatrixConfigSchema = z.object({
   configWrites: z.boolean().optional(),
   joinIntro: z.boolean().optional(),
   defaultAccount: z.string().optional(),
-  // Accounts stay schema-open for most fields, but credential leaves must use
-  // SecretInput so Control UI redaction keeps source/provider and only masks id.
   accounts: z
     .record(
       z.string(),

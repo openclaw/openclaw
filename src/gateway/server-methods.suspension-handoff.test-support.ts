@@ -222,7 +222,6 @@ export function registerSuspensionHandoffLifecycleTests() {
           phase: "interrupting",
         });
         expect(validateGatewaySuspendStatusResult(legacy)).toBe(true);
-        // Expiry cannot reopen a committed shutdown, even after all old roots settle.
         roots.forEach((root) => root?.release());
         await vi.advanceTimersByTimeAsync(120_000);
         expectDraining(await status(true), 0, { phase: "interrupting" });
@@ -300,7 +299,6 @@ export function registerSuspensionHandoffAuthorizationTests() {
           logGateway: { warn: vi.fn() },
         } as unknown as Parameters<typeof handleGatewayRequest>[0]["context"],
       });
-      // Retire after async dispatch but before the synchronous commit.
       if (mode === "retired-host") {
         await host.retire();
       }

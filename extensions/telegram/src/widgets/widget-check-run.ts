@@ -3,30 +3,22 @@ import { TELEGRAM_WIDGET_CHECK_SHIM } from "./widget-check-shim.js";
 
 export type TelegramWidgetCheckInput = {
   source: string;
-  /** State the widget starts with: `chatData` on a new widget, or the tapped widget's old state. */
   state: string | null;
-  /** For a state update: the state delivered by `chatDataChanged` after the first render. */
   nextState?: string | null;
-  /** Simulate a tap on every button and click target (new widgets only). */
   tapAll: boolean;
 };
 
 export type TelegramWidgetCheckResult = {
-  /** Exact problems Telegram would reject or break; the widget is not sent. */
   errors: string[];
-  /** Approximate findings passed back to the model; the widget is still sent. */
   warnings: string[];
-  /** The checker itself failed; callers must not block the widget on it. */
   unavailable?: string;
 };
 
-// A widget is small UI code; a second covers rendering, 3 s of timers and two dozen taps.
 const CHECK_TIME_LIMIT_MS = 1_500;
 const CHECK_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
 
 type IntlRequest = { kind: string; locale?: string | string[]; opts?: object; value: unknown };
 
-// Telegram bridges Intl to the client platform; the trial run bridges it to the host's Intl.
 function runIntl(json: string): string {
   try {
     // SAFETY: the guest shim builds this JSON; each field is type-checked below before use.
@@ -69,7 +61,6 @@ function runIntl(json: string): string {
   }
 }
 
-/** Runs one widget in a fresh QuickJS heap and returns what Telegram would reject or break. */
 export async function runTelegramWidgetCheck(
   input: TelegramWidgetCheckInput,
   wasm: WebAssembly.Module,
@@ -87,7 +78,6 @@ export async function runTelegramWidgetCheck(
       return timedOut;
     },
     onUnhandledRejection: (_promise, reason, handled) => {
-      // fetch() already reports the missing network; its rejection adds nothing.
       if (!handled && rejections.length < 3) {
         const dumped = vm.dump(reason);
         const text =
@@ -141,7 +131,6 @@ export async function runTelegramWidgetCheck(
         }
         const number = call("scriptNumber");
         try {
-          // Each inline script evaluates in global scope, named so stack lines point at it.
           vm.evalCode(code, `script-${String(number)}.js`).dispose();
         } catch (error) {
           if (timedOut) {
@@ -169,7 +158,6 @@ export async function runTelegramWidgetCheck(
       }
       interrupted = true;
     }
-    // Findings so far are still valid after an interrupt; give the report its own short budget.
     timedOut = false;
     deadline = performance.now() + 250;
     // SAFETY: the shim's report() returns JSON.stringify({ errors, warnings, unsupported, ... }).
@@ -186,7 +174,6 @@ export async function runTelegramWidgetCheck(
       );
     }
     if (report.unsupported) {
-      // The widget uses a web API the trial run does not model, so its findings are not reliable.
       return { errors: [], warnings: [], unavailable: `uses ${report.unsupported}` };
     }
     return { errors, warnings: report.warnings };

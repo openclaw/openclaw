@@ -1,4 +1,5 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
@@ -42,7 +43,7 @@ export function printDaemonStatusVersions(
           terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the running Gateway is version ${gatewayVersion}.`,
         );
         out.printWarning(
-          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`; use the CLI matching the running Gateway before repairing shared config or plugins.",
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
         );
       }
     } else if (serviceInstallLine) {

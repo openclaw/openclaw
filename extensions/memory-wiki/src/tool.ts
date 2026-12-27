@@ -135,7 +135,6 @@ type WikiToolMemoryContext = {
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   signal?: AbortSignal;
   memoryContext?: MemoryCallerContext;
-  /** Present while the service runs; it owns import and compile after the search. */
   refreshSources?: () => void;
 };
 
@@ -192,7 +191,6 @@ export function createWikiSearchTool(
         return await racePromiseWithAbortSignal(
           async () => {
             if (!memoryContext.refreshSources) {
-              // One-shot callers have no service to own background work.
               await syncMemoryWikiImportedSources({
                 config,
                 appConfig,
@@ -200,7 +198,6 @@ export function createWikiSearchTool(
               });
             }
             signal.throwIfAborted();
-            // Refresh after the search: a cold read owner activates through the vault queue.
             const results = await searchMemoryWiki({
               config,
               appConfig,

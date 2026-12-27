@@ -2,12 +2,16 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { MsgContext } from "../auto-reply/templating.js";
+import type { GroupKeyResolution, SessionEntry } from "../config/sessions/types.js";
 import type { ChannelModelByChannelConfig } from "../config/types.channels.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   parseRawSessionConversationRef,
+  parseSessionDeliveryRoute,
   parseThreadSessionSuffix,
 } from "../sessions/session-key-utils.js";
+import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import {
   buildChannelKeyCandidates,
@@ -71,7 +75,6 @@ function buildChannelCandidates(
       parentConversationId: rawParentConversation?.rawId,
     }) ?? [];
   const sessionConversation = resolveSessionConversationRef(params.parentSessionKey, {
-    // Bundled parsing is only a fallback when the loaded plugin did not provide candidates.
     bundledFallback: parentOverrideFallbacks.length === 0,
   });
   const groupConversationKind =
@@ -136,6 +139,44 @@ function expandPeerIds(
   return expanded;
 }
 
+export function resolveSessionChannelModelOverride(params: {
+  cfg: OpenClawConfig;
+  sessionEntry: SessionEntry;
+  sessionKey?: string;
+  ctx?: MsgContext;
+  groupResolution?: GroupKeyResolution;
+  channel?: string;
+}) {
+  const { cfg, ctx, sessionEntry: entry } = params;
+  const route = params.sessionKey ? parseSessionDeliveryRoute(params.sessionKey) : undefined;
+  const saved = sessionDeliveryChannel(entry);
+  const live = params.channel ?? ctx?.OriginatingChannel ?? ctx?.Provider ?? ctx?.Surface;
+  const channel =
+    params.groupResolution?.channel ??
+    (ctx?.CommandTurn?.kind === "native" ? live : (saved ?? route?.channel ?? live));
+  const origin =
+    saved && normalizeMessageChannel(saved) === normalizeMessageChannel(channel)
+      ? sessionDeliveryOrigin(entry)
+      : undefined;
+  return resolveChannelModelOverride({
+    cfg,
+    channel,
+    groupId: params.groupResolution?.id ?? entry.groupId ?? route?.peerId,
+    groupChatType: entry.chatType ?? ctx?.ChatType ?? route?.peerKind,
+    groupChannel: entry.groupChannel ?? ctx?.GroupChannel,
+    groupSubject: entry.subject ?? ctx?.GroupSubject,
+    parentSessionKey: ctx?.ModelParentSessionKey ?? ctx?.ParentSessionKey ?? entry.parentSessionKey,
+    directUserIds: [
+      origin?.nativeDirectUserId,
+      origin?.from,
+      origin?.to,
+      ctx?.OriginatingTo,
+      ctx?.From,
+      ctx?.SenderId,
+    ],
+  });
+}
+
 export function resolveChannelModelOverride(
   params: ChannelModelOverrideParams,
 ): ChannelModelOverride | null {
@@ -170,6 +211,9 @@ export function resolveChannelModelOverride(
       : null;
   };
 
+  if (providerEntries["*"] && Object.keys(providerEntries).length === 1) {
+    return resolveMatch([]);
+  }
   if (normalizeChatType(params.groupChatType ?? undefined) === "direct") {
     const directKeys = buildChannelKeyCandidates(
       params.groupId,

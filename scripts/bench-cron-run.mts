@@ -1,4 +1,3 @@
-/** Explicit cron.run through a real, isolated Gateway; synthetic fixtures only. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
@@ -76,7 +75,6 @@ const evidence = {
   harnessVersion: "cron-run-v1 / frozen-observer-3.1.5",
   head: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   children: [] as Array<{ name: string; pid: number }>,
-  // The frozen analyzer distinguishes ordinary chat turns from cron execution.
   turns: [],
   samples,
   cpuProfile: values["cpu-profile"],
@@ -208,7 +206,6 @@ try {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
   const configPath = writeGatewayBenchConfig(fixture, cfg, {});
@@ -219,7 +216,6 @@ try {
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
     OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: process.env.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT,
   };
-  // Provision the stored account through the CLI before Gateway takes custody.
   const account = spawn(
     process.execPath,
     [
@@ -404,7 +400,6 @@ try {
     }
     const finishedAt = Date.now();
     setPhase(`${runPhase}.verify`);
-    // Finished follows the history persistence attempt; verify its success once.
     const page: {
       entries: Array<{ runId?: string; status?: string; summary?: string }>;
     } = await rpc("cron.runs", {

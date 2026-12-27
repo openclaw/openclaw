@@ -3,9 +3,7 @@ import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion"
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  renderMessagePresentationChartFallbackText,
   renderMessagePresentationControlFallbackLabel,
-  renderMessagePresentationTableFallbackText,
   resolveMessagePresentationActionValue,
   resolveMessagePresentationButtonAction,
   resolveMessagePresentationOptionAction,
@@ -16,6 +14,10 @@ import type {
   MessagePresentationButton,
   MessagePresentationOption,
 } from "../../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../../interactive/presentation-data-fallback.js";
 import { chunkItems } from "../../../utils/chunk-items.js";
 import type { ChannelPresentationCapabilities } from "../outbound.types.js";
 
@@ -88,8 +90,6 @@ function splitPresentationText(value: string, limits: TextLimits | undefined): s
       chunks.push(remaining);
       break;
     }
-    // Keep complete fallback lines together when possible. Retain the newline
-    // itself so concatenating the blocks reconstructs every authored character.
     const newlineIndex = prefix.lastIndexOf("\n");
     const splitIndex = newlineIndex > 0 ? newlineIndex + 1 : prefix.length;
     chunks.push(remaining.slice(0, splitIndex));
@@ -107,7 +107,6 @@ function presentationTextBlocks(params: {
   return splitPresentationText(params.text, params.limits).map((text, index) => {
     const block = { type: params.blockType, text };
     if (index > 0 || params.continuation) {
-      // Native fallback renderers must reassemble split fragments without inserting paragraph breaks.
       Object.defineProperty(block, PRESENTATION_FALLBACK_CONTINUATION, { value: true });
     }
     return block;
@@ -129,7 +128,6 @@ function fallbackListBlocks(params: {
   if (labels.length === 0) {
     return [];
   }
-  // Action labels are operator-visible content; split like chart/table fallbacks instead of dropping them.
   return presentationTextBlocks({
     blockType: params.blockType,
     text: `${params.heading}:\n${labels.map((label) => `- ${label}`).join("\n")}`,
@@ -275,7 +273,6 @@ function countRenderableSelectBlocks(
   }
   let count = 0;
   for (const block of blocks) {
-    // A valid maxOptions is at least one, so one accepted option reserves the slot.
     if (block.type === "select" && block.options.some((option) => adaptOption(option, limits))) {
       count += 1;
     }
@@ -301,7 +298,6 @@ function createGlobalButtonSelection(params: {
       params.selectLimits,
     ),
   );
-  // Without a per-row size, row-only limits follow authored block order rather than preselecting buttons.
   const capacity =
     reservationBudget.remainingRows === 0 && reservationBudget.maxActionsPerRow === undefined
       ? reservationBudget.remainingActions
@@ -309,7 +305,6 @@ function createGlobalButtonSelection(params: {
   if (capacity === undefined) {
     return undefined;
   }
-  // Adaptation can only remove buttons, so authored occurrences bound the selection size.
   let rawButtonCount = 0;
   for (const block of params.presentation.blocks) {
     if (block.type === "buttons") {
@@ -345,13 +340,11 @@ function selectButtonsByPriority(
   candidates: RenderableButtonCandidate[],
   capacity: number,
 ): RenderableButtonCandidate[] {
-  // Stable sorting retains authored order for equal priorities.
   return candidates
     .toSorted((left, right) => (right.adapted.priority ?? 0) - (left.adapted.priority ?? 0))
     .slice(0, capacity);
 }
 
-/** Limit native controls while preserving authored and fallback text in full. */
 export function adaptMessagePresentationForChannel(params: {
   presentation: MessagePresentation;
   capabilities?: ChannelPresentationCapabilities;
@@ -464,14 +457,19 @@ export function adaptMessagePresentationForChannel(params: {
     }
     return block.type === "divider" && capabilities?.divider === false ? [] : [block];
   });
+  const { titleUrl, ...presentation } = params.presentation;
+  const linkFallback =
+    titleUrl && capabilities?.titleLinks !== true
+      ? [{ type: "text" as const, text: titleUrl }]
+      : [];
   return {
-    ...params.presentation,
-    ...(params.presentation.title ? { title: titleBlocks[0]?.text } : {}),
-    blocks: [...titleBlocks.slice(1), ...blocks],
+    ...presentation,
+    ...(presentation.title ? { title: titleBlocks[0]?.text } : {}),
+    ...(titleUrl && linkFallback.length === 0 ? { titleUrl } : {}),
+    blocks: [...titleBlocks.slice(1), ...blocks, ...linkFallback],
   };
 }
 
-/** Return the subset of buttons that can still be rendered under action limits. */
 export function applyPresentationActionLimits(
   buttons: readonly MessagePresentationButton[],
   capabilities?: ChannelPresentationCapabilities,
@@ -487,7 +485,6 @@ export function applyPresentationActionLimits(
   return block.flatMap((entry) => (entry.type === "buttons" ? entry.buttons : []));
 }
 
-/** Resolve an action page size that leaves room for reserved actions on the target channel. */
 export function presentationPageSize(
   capabilities?: ChannelPresentationCapabilities,
   reservedActions = 0,

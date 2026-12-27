@@ -41,7 +41,7 @@ describe("agent run session target", () => {
     expect(resolveStoredTarget(params, mode)).resolves;
   const expectRejected = (params: ResolveTargetParams) =>
     expect(resolveStoredTarget(params)).rejects;
-  const partialTarget = (sessionId: string, extra: Partial<ResolveTargetParams> = {}) => ({
+  const partialTarget = (sessionId: string, extra: Partial<ResolveTargetParams>) => ({
     sessionId,
     sessionTarget: { agentId: "main", sessionId },
     ...extra,
@@ -193,6 +193,18 @@ describe("agent run session target", () => {
         sessionFile: marker(),
       }).toMatchObject({ sessionKey: "agent:main:legacy-session", storePath });
     }
+  });
+
+  it("rejects a legacy marker when the supplied key owns another transcript", async () => {
+    await seed("legacy-session", "agent:main:original");
+    const sessionKey = "agent:main:current";
+    await seed("current-session", sessionKey);
+
+    await expectRejected({
+      sessionId: "legacy-session",
+      sessionFile: marker(),
+      sessionKey,
+    }).toThrow("Legacy SQLite transcript marker conflicts with the supplied session key");
   });
 
   it.each([

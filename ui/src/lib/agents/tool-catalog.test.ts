@@ -110,8 +110,6 @@ describe("resolveToolSections", () => {
     expect(sections.map((section) => section.label)).toEqual(["Files", "Runtime", "My Plugin"]);
   });
 
-  // Regression: gateway catalog labels are English-only, so localized UIs
-  // rendered "Files"/"Runtime" section names even though translations exist.
   it("translates known core group labels in non-English locales", async () => {
     await i18n.setLocale("zh-CN");
     try {

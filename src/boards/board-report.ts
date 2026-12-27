@@ -69,7 +69,6 @@ const reportSchema = z.strictObject({
 
 export type BoardReport = z.infer<typeof reportSchema>;
 
-/** Data-only reports run in the host document, so executable fields are never accepted. */
 export function parseBoardReport(value: unknown): BoardReport {
   if (new TextEncoder().encode(JSON.stringify(value)).byteLength > BOARD_WIDGET_PROPS_MAX_BYTES) {
     throw new BoardValidationError("invalid_operation", "Report exceeds 8KB JSON budget");

@@ -59,7 +59,7 @@ beforeEach(async () => {
         await beforeProxyStop?.();
         stopping = proxy.stop();
         await stopping;
-        closed = true; // The real stop joins the server's close event, not a port probe.
+        closed = true;
         if (proxyCleanupFailure) {
           throw proxyCleanupFailure;
         }

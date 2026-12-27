@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { OpenClawSchema } from "../../config/zod-schema.js";
-import { workerInferencePlacement } from "./inference-placement.js";
+import { workerInferencePlacement, workerInferenceProfileError } from "./inference-placement.js";
 
 describe("recorded worker inference placement", () => {
   it.each([undefined, "gateway"])(
@@ -23,6 +24,21 @@ describe("recorded worker inference placement", () => {
     expect(workerInferencePlacement(environment)).toBe("worker");
     expect(environment).toEqual(original);
   });
+
+  it.each(["Device", " DEVICE "])(
+    "refuses worker inference for provider spelled %j",
+    (provider) => {
+      const config: OpenClawConfig = {
+        cloudWorkers: {
+          profiles: {
+            laptop: { provider, settings: { device: "paired-node", inference: "worker" } },
+          },
+        },
+      };
+      expect(workerInferenceProfileError(config, "laptop")).toContain("worker-local inference");
+      expect(workerInferenceProfileError(config, "laptop", true)).toContain("Required profile");
+    },
+  );
 
   it.each(["runtime-local", "unknown", "native", null, false, 1, { mode: "worker" }])(
     "rejects invalid paired-device placement %j",

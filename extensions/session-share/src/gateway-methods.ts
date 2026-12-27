@@ -56,8 +56,6 @@ export function registerSessionShareGatewayMethods(api: OpenClawPluginApi) {
           ) {
             throw new Error("Gateway catalog lists do not support original paths");
           }
-          // The reader remains a device. The supplied person narrows publication; it never changes reader authority.
-          // Respond inside the source owner's final synchronous disclosure callback.
           const handler = createSessionShareNodeCommands(api, {
             assertCurrent,
             consumeResult: (payload) => {
@@ -74,7 +72,6 @@ export function registerSessionShareGatewayMethods(api: OpenClawPluginApi) {
             });
             return;
           }
-          // Never propagate transcript paths, credentials, or raw source failures to the peer.
           request.respond(false, undefined, {
             code: "INVALID_REQUEST",
             message:

@@ -25,7 +25,6 @@ function normalizeArtifactBase64Alphabet(value: string): string {
   if (!/[-_]/.test(value)) {
     return value;
   }
-  // A byte buffer avoids per-character string allocations for large URL-safe payloads.
   const bytes = Buffer.from(value, "ascii");
   for (let index = 0; index < bytes.length; index++) {
     if (bytes[index] === 0x2d) {

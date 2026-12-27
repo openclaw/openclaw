@@ -22,7 +22,6 @@ import type { SkillUploadMetadataRow } from "./upload-store.sqlite.js";
 import type { SkillUploadWorkerOperations } from "./upload-store.worker-contract.js";
 type SkillUploadScope = Pick<SqliteWorkerStore<SkillUploadWorkerOperations>, "execute">;
 
-/** Time window in which uploaded skill archive chunks may be committed. */
 const SKILL_UPLOAD_TTL_MS = 60 * 60 * 1000;
 const SKILL_UPLOAD_INSTALL_LEASE_MS = 15 * 60 * 1000;
 const SKILL_UPLOAD_INSTALL_HEARTBEAT_MS = 30 * 1000;
@@ -315,7 +314,6 @@ export const defaultSkillUploadStore = {
   },
 };
 
-/** The callback is pure host policy; worker transactions recheck it before effects and COMMIT. */
 function uploadWriteAdmission(
   context: ReturnType<typeof captureOpenClawStateWorkerContext>,
   assertCommitAllowed?: () => void,

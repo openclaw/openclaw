@@ -214,7 +214,7 @@ it("carries original tool results into Anthropic and OpenAI-compatible payloads"
 });
 
 it.each(
-  ["EAI_AGAIN", "CERT_REVOKED"].flatMap((code) =>
+  ["EAI_AGAIN", "CERT_REVOKED", "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"].flatMap((code) =>
     [false, true].map((registered) => ({ code, registered })),
   ),
 )("redacts nested fetch $code only when registered ($registered)", ({ code, registered }) => {
@@ -240,6 +240,27 @@ it.each(
   expect(JSON.stringify(projected)).not.toContain("fixture-sensitive-authorization");
 });
 
+it.each(["invalid_api_key", "api_key_expired"])(
+  "keeps provider key failure %s through configured redaction unless registered",
+  (code) => {
+    const failures = [
+      { status: 401, message: "Request failed", cause: { code } },
+      {
+        status: 401,
+        message: '401 {"error":"no_service"}',
+        errorBody: { error: "no_service", code },
+      },
+    ];
+    for (const failure of failures) {
+      expect(projectProviderError(failure).errorCode).toBe(code);
+    }
+    registerSecretValueForRedaction(code);
+    for (const failure of failures) {
+      expect(projectProviderError(failure).errorCode).not.toBe(code);
+    }
+  },
+);
+
 it("requires managed fetch only inside a request-owned egress guard", async () => {
   const host = getAiTransportHost();
   const model = makeProviderModelFixture<"openai-chatgpt-responses">({
@@ -255,12 +276,9 @@ it("requires managed fetch only inside a request-owned egress guard", async () =
     await Promise.resolve();
     expect(host.requiresManagedTransport(model, "fetch")).toBe(true);
   });
-  // The concurrent unguarded caller keeps its ordinary transport selection.
   expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
   await guarded;
   expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
-  // Native session forks already carry a send-time lifecycle assertion; that
-  // lifetime-only scope must not disable their independent WebSocket transport.
   await withGuardedFetchRequestAuthority(guard, async () => {
     expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
     await withGuardedFetchBeforeRequest(guard, async () => {
@@ -271,7 +289,5 @@ it("requires managed fetch only inside a request-owned egress guard", async () =
     });
     expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
   });
-  // Selecting a transport is not itself a physical submission.
-  // The two lifetime entries assert; no transport-selection call does.
   expect(guard).toHaveBeenCalledTimes(2);
 });

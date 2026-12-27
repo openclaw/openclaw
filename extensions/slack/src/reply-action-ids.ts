@@ -20,7 +20,6 @@ export const SLACK_SELECT_ACTION_IDS = {
   reply: SLACK_REPLY_SELECT_ACTION_ID,
 } as const;
 
-// Keep accepted blocks and their callback data plugin-private; string-keyed receipts are serialized.
 export const SLACK_QUESTION_FINALIZATION_BLOCKS: unique symbol = Symbol(
   "slackQuestionFinalizationBlocks",
 );
@@ -51,7 +50,6 @@ export function isSlackQuestionActionForQuestion(
   );
 }
 
-/** Read only question control identities from the blocks actually sent to Slack. */
 export function resolveSlackQuestionActionIds(
   blocks?: readonly (Block | KnownBlock)[],
   questionId?: string,

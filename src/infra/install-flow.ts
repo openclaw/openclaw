@@ -66,7 +66,6 @@ export async function withExtractedArchiveRoot<
           archivePath: params.archivePath,
           destDir: extractDir,
           stripComponents: 0,
-          // fs-safe uses zero for an extraction without an elapsed deadline.
           timeoutMs: resolveInstallWorkTimeoutMs(params.workTimeoutMs, params.timeoutMs) ?? 0,
           logger: params.logger,
           limits: params.verification?.limits ?? params.limits,
@@ -81,7 +80,6 @@ export async function withExtractedArchiveRoot<
       return { ok: false, error: `failed to extract archive: ${String(err)}` };
     }
 
-    // Verify the entire archive before root selection can hide sibling files.
     const verificationFailure = await params.verification?.verify(extractDir);
     if (verificationFailure) {
       return verificationFailure;

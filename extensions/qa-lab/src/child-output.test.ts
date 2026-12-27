@@ -1,4 +1,3 @@
-// Qa Lab tests cover child output byte caps.
 import { describe, expect, it } from "vitest";
 import {
   appendQaChildOutput,

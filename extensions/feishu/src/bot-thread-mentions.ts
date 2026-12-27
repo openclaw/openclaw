@@ -39,7 +39,6 @@ export async function prepareFeishuThreadRoot(params: {
   const configuredBotThreadMention =
     resolveFeishuGroupConfig({ cfg: account.config, groupId: ctx.chatId })
       ?.requireMentionInBotThreads ?? account.config.requireMentionInBotThreads;
-  // root_id alone also occurs on inline quotes; thread metadata identifies a topic reply.
   if (
     isFeishuGroupChatType(ctx.chatType) &&
     configuredBotThreadMention !== undefined &&

@@ -18,17 +18,14 @@ export type DashboardAuthorOption = {
   count: number;
 };
 
-// The author search earns its place only once the list is long.
 const AUTHOR_SEARCH_MIN = 8;
 
 function authorDisplayName(author: { id: string; label: string }, selfId?: string) {
   return author.id === selfId ? t("dashboardsPage.you") : author.label;
 }
 
-// Phone already has the app-wide search magnifier in its topbar, so page search stays a field there.
 const PHONE_QUERY = "(max-width: 768px)";
 
-/** Search icon that becomes the field; it stays open while it holds a query. On phone it is always a field. */
 export function DashboardSearch(props: { query: string; onQueryChange: (query: string) => void }) {
   const media = typeof matchMedia === "function" ? matchMedia(PHONE_QUERY) : null;
   const [phone, setPhone] = createSignal(media?.matches ?? false);
@@ -63,6 +60,7 @@ export function DashboardSearch(props: { query: string; onQueryChange: (query: s
           placeholder={t("dashboardsPage.searchPlaceholder")}
           query={props.query}
           focus={open()}
+          inputProps={{ onFocus: () => setOpen(true) }}
           onQueryChange={props.onQueryChange}
           onClose={close}
         />
@@ -104,7 +102,6 @@ function AuthorName(props: { name: string; query: string }) {
   );
 }
 
-/** One filter, so the button opens the author list directly. */
 export function DashboardAuthorFilter(props: {
   authors: readonly DashboardAuthorOption[];
   selfId?: string;
@@ -114,7 +111,6 @@ export function DashboardAuthorFilter(props: {
   const [query, setQuery] = createSignal("");
   const selected = () => props.filters.ownerIds;
   const searchable = () => props.authors.length > AUTHOR_SEARCH_MIN;
-  // You first, then the selected authors, then everyone by dashboard count (ties A–Z).
   const rows = createMemo(() => {
     const q = fold(query().trim());
     const byCount = (left: DashboardAuthorOption, right: DashboardAuthorOption) =>
@@ -226,7 +222,6 @@ export function DashboardAuthorFilter(props: {
                   onChange={(event) => {
                     const input = event.currentTarget;
                     toggle(author().id);
-                    // Selection reorders rows; retain focus on the moved checkbox.
                     onSettled(() => input.focus({ preventScroll: true }));
                   }}
                 />
@@ -247,7 +242,6 @@ export function DashboardAuthorFilter(props: {
   );
 }
 
-/** The applied filter: one author by name, several collapse to a count. */
 export function DashboardAuthorChip(props: {
   authors: readonly DashboardAuthorOption[];
   selfId?: string;

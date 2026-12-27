@@ -8,12 +8,14 @@ read_when:
 title: "1Password"
 ---
 
-OpenClaw pairs with **1Password** in four independent ways:
+OpenClaw works with **1Password** in four independent ways:
 
-- **Config secrets:** any [SecretRef](/gateway/secrets) field in `openclaw.json` can resolve through the `op` CLI at runtime, so API keys never live in the config file.
-- **Agent workflows:** the bundled `1password` skill teaches agents to sign in and read or inject secrets with `op` for their own tasks.
-- **Desktop environments:** the official 1Password MCP server gives interactive desktop agents approved access to 1Password Environments.
-- **Browser sign-in:** the `claude-cli` backend can use Claude Code's Chrome integration with [1Password for Claude](https://support.1password.com/1password-claude/), letting the agent sign in to websites without the password ever reaching the model or OpenClaw.
+| Use                                                       | How                                                                                                    |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Keep API keys out of `openclaw.json`                      | The plugin resolves [SecretRef](/gateway/secrets) fields with the `op` CLI.                            |
+| Let agents read or inject secrets in their own tasks      | The bundled `1password` skill.                                                                         |
+| Use 1Password Environments on a desktop                   | The official 1Password MCP server.                                                                     |
+| Let an agent sign in to websites without seeing passwords | [1Password for Claude](https://support.1password.com/1password-claude/) with the `claude-cli` backend. |
 
 ## Requirements
 
@@ -25,10 +27,9 @@ OpenClaw pairs with **1Password** in four independent ways:
 
 ## Resolve config secrets with the plugin
 
-Enable the bundled plugin and create its service-account token file. Export the
-service account's token as `OP_SERVICE_ACCOUNT_TOKEN` in the shell you run this
-in first — the block writes that value to disk and then clears it from the
-environment, so without it you get an empty token file:
+Set `OP_SERVICE_ACCOUNT_TOKEN` in your shell to the service account's token first.
+These commands save it to a file and clear the variable. If the variable is not set,
+you get an empty token file:
 
 ```bash
 openclaw plugins enable onepassword
@@ -56,79 +57,60 @@ openclaw secrets audit --check --allow-exec
 openclaw secrets reload
 ```
 
-The setup command requires at least one target. Before the plan is applied,
-status may report that the provider is not configured while still reporting
-`prerequisites ready: yes`; after apply, `ready: yes` confirms the provider,
-trusted `op` executable, and accepted non-empty token file are all ready.
+Before you apply the plan, `status` should show `prerequisites ready: yes`. After
+applying it should show `ready: yes`.
 
-The plugin accepts native
-`op://<vault>/<item>/<field>` and
-`op://<vault>/<item>/<section>/<field>` references. It resolves only
-registered OpenClaw credential targets, bounds parallel `op read` calls, and
-forces desktop-app integration off. See the
+References have the form `op://<vault>/<item>/<field>` or
+`op://<vault>/<item>/<section>/<field>`. See the
 [plugin guide](/plugins/onepassword) for manual configuration, custom targets,
 and the separate audited agent tool.
 
 ## The 1password skill for agents
 
-OpenClaw bundles a `1password` skill that teaches agents to select an available
-auth mode, verify access, and prefer `op run` or `op inject` over writing secret
-values to disk.
-
-Agents use it for workflows that intentionally exceed the plugin's narrow
-contracts, for example creating or rotating an item or injecting credentials
-into a one-off command. When a credential is already wired to an OpenClaw
-SecretRef target, the owning OpenClaw workflow should resolve it; the agent does
-not need to call `op` directly.
+The bundled `1password` skill teaches agents to sign in with `op` and to use
+`op run` or `op inject` instead of writing secrets to disk. Use it for tasks the
+plugin does not cover, such as creating or rotating an item, or giving a one-off
+command a credential.
 
 ## Official 1Password MCP server
 
-The official MCP server is a beta desktop workflow for
+The official MCP server is a beta for
 [1Password Environments](https://developer.1password.com/docs/environments/mcp-server/).
-It requires the 1Password desktop app and explicit approval for each
-interaction. It can manage environment variable names and mount values into a
-local process through an in-memory `.env` file; secret values are not returned
-to the MCP client or model.
+It needs the 1Password desktop app and your approval for each use. It can manage
+variable names and mount values into a local process. Secret values are not returned
+to the model.
 
-It does not provide headless service-account access to arbitrary vault items,
-and the OpenClaw plugin does not call it. If an MCP-managed Environment launches
-OpenClaw with variables already mounted, use OpenClaw's `env` SecretRefs for
-those values. Use the plugin when the Gateway itself should resolve 1Password
-references on startup or reload.
+It does not work headless and does not read arbitrary vault items. If it starts
+OpenClaw with variables already set, use `env` SecretRefs for them. If the Gateway
+should read 1Password itself, use the plugin.
 
 ## Browser sign-in with 1Password for Claude
 
-[1Password for Claude](https://support.1password.com/1password-claude/) lets Claude request a login while the 1Password browser extension fills the credential directly into the page over an encrypted channel. The secret never enters the model context, the transcript, or OpenClaw. When OpenClaw runs the [`claude-cli` backend](/gateway/cli-backends#claude-cli-specifics) with Claude Code's Chrome integration enabled, agent tasks can use that flow for websites that need a real signed-in session.
+With [1Password for Claude](https://support.1password.com/1password-claude/), Claude requests a login and the 1Password browser extension fills it into the page. The password never reaches the model, the transcript, or OpenClaw. This works when OpenClaw runs the [`claude-cli` backend](/gateway/cli-backends#claude-cli-specifics) with Claude Code's Chrome integration.
 
-What this requires, beyond the backend itself:
+Requirements:
 
 - A macOS gateway host with Chrome, the [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) connected, the 1Password desktop app, and the 1Password browser extension (both 8.12.28 or later).
-- Claude Code signed in to a direct Anthropic plan (Pro, Max, Team, or Enterprise). Chrome integration is not available through Amazon Bedrock, Google Cloud, or other third-party providers.
-- The one-time 1Password connection on the Anthropic side: 1Password for Claude is set up through the Claude desktop app or extension flow described in [1Password's guide](https://support.1password.com/1password-claude/), and it is currently a macOS beta. On 1Password Business, an administrator must first enable "Allow AI agents to autofill for users" under Policies; Anthropic Team/Enterprise plans also ship with the integration off until an Owner enables it.
+- Claude Code signed in to a direct Anthropic plan. Chrome integration is not available through Amazon Bedrock, Google Cloud, or other third-party providers.
+- The one-time 1Password connection on the Anthropic side: 1Password for Claude is set up through the Claude desktop app or extension flow described in [1Password's guide](https://support.1password.com/1password-claude/), a macOS beta. On 1Password Business, an administrator must first enable "Allow AI agents to autofill for users" under Policies; Anthropic Team/Enterprise plans also ship with the integration off until an Owner enables it.
 - A [CLI backend plugin](/plugins/cli-backend-plugins) that adds `--chrome` to the Claude launch args; the bundled backend does not enable Chrome.
-- A person at the gateway host: every credential use shows a 1Password prompt confirmed there (for example with Touch ID). Under a restrictive exec policy the browser tool calls themselves are also relayed to your channel as OpenClaw approvals first.
+- A person at the gateway host: every credential use shows a 1Password prompt confirmed there (for example with Touch ID). With a restrictive exec policy, OpenClaw also asks for approval of the browser tool calls.
 
-Before wiring this into OpenClaw, verify the pieces in an interactive session on the gateway host: run `claude --chrome`, confirm the extension connects, and check that the `claude-in-chrome` tools include the credential tools. If they do not appear there, they will not appear through OpenClaw either.
+Test it first in an interactive session on the gateway host: run `claude --chrome` and check that the `claude-in-chrome` tools include the credential tools. If they are missing there, OpenClaw cannot use them either.
 
-One-time passcodes are filled by 1Password on the same page; never relay verification codes or passwords through chat. Headless or remote gateways cannot use this flow today because the approval and the browser both live on the gateway host.
+1Password also fills one-time passcodes. Never send passwords or verification codes through chat. This does not work on headless or remote gateways, because the browser and the approval are both on the gateway host.
 
 ## Security notes
 
-- Secret values resolved through exec providers stay in Gateway memory; config
-  snapshots and `config.get` responses redact SecretRef fields.
-- The plugin resolver and broker force
-  `OP_LOAD_DESKTOP_APP_SETTINGS=false` and
-  `OP_BIOMETRIC_UNLOCK_ENABLED=false` so unattended reads cannot trigger
-  desktop approval or macOS permission dialogs.
-- Before passing the service-account token, the plugin resolves the `op`
-  executable and rejects paths that are writable by another local account or
-  have unverifiable Windows ACLs or ownership. An absolute
-  `CLAW_1PASSWORD_OP` override is subject to the same check.
-- A resolver request is limited to 32 references. Reads run four at a time with
-  a seven-second per-read timeout; the provider-wide 90-second timeout covers
-  the full supported batch plus process and permission-check overhead.
-- Never place secret values in `openclaw.json`, logs, or chat. Scope the service
-  account to only the vaults and items OpenClaw needs.
+- Give the service account access only to the vaults and items OpenClaw needs.
+- Never put secret values in `openclaw.json`, logs, or chat.
+- Resolved secrets stay in Gateway memory. Config output hides them.
+- The plugin never uses the 1Password desktop app, so unattended reads do not
+  trigger prompts.
+- The plugin refuses an `op` executable that other local accounts can change. This
+  also applies to `CLAW_1PASSWORD_OP`.
+- One request can resolve at most 32 references. Each read has a
+  seven-second limit, and the whole request has 90 seconds.
 
 ## Troubleshooting
 
@@ -144,38 +126,32 @@ One-time passcodes are filled by 1Password on the same page; never relay verific
 
 ### Homebrew command symlinks
 
-If a manual exec provider reports `command must not be a symlink` for
-`/opt/homebrew/bin/op` or `/usr/local/bin/op`, use the
-[plugin setup flow](/gateway/1password#resolve-config-secrets-with-the-plugin). Manual exec
-providers require a non-symlink command. Resolving the Homebrew link to a
-versioned `Caskroom` path works only while that version remains installed;
-a later package upgrade or cleanup can remove it.
+A manual exec provider that points to `/opt/homebrew/bin/op` or
+`/usr/local/bin/op` fails with `command must not be a symlink`. A versioned
+`Caskroom` path works only until the next upgrade. Move to the
+[plugin](/gateway/1password#resolve-config-secrets-with-the-plugin), which finds
+`op` again after each upgrade.
 
-The plugin resolves `op` from the Gateway process's `PATH` for each resolver
-request, then checks the real executable and its parent directories before
-passing the service-account token. An existing `CLAW_1PASSWORD_OP` override
-can name the stable absolute Homebrew link and receives the same checks.
-The plugin follows a replacement link after an upgrade without storing its
-versioned target in `openclaw.json`. Group- or other-writable executables still
-fail, as do parent directories that let another user replace the checked path.
+1. For each credential, note the exact 1Password reference that the old command
+   reads. It is often in `args`, not in the SecretRef `id`.
+2. Create the plugin token file as shown above.
+3. If `onepassword` is already the name of your manual provider, pass
+   `--provider-alias <alias>` with an unused name.
+4. Generate a plan with explicit targets:
 
-Before migrating, map every existing credential target to the exact 1Password
-reference its old command reads. A manual provider may put that reference in
-`args` and use an unrelated SecretRef `id`; copying that id into the plugin
-would select a different secret or fail. Choose an unused provider alias with
-`--provider-alias <alias>` if `onepassword` already names a manual provider:
-replacing that provider would also change unlisted references that use its alias.
-Create the plugin token file as shown above, then generate a plan with explicit
-mappings, for example:
+   ```bash
+   openclaw onepassword secretref setup \
+     --target 'models.providers.anthropic.apiKey=op://Automation/Anthropic/credential' \
+     --target 'models.providers.openai.apiKey=op://Automation/OpenAI/credential' \
+     --plan-out ./openclaw-1password-secrets-plan.json
+   ```
 
-```bash
-openclaw onepassword secretref setup \
-  --target 'models.providers.anthropic.apiKey=op://Automation/Anthropic/credential' \
-  --target 'models.providers.openai.apiKey=op://Automation/OpenAI/credential' \
-  --plan-out ./openclaw-1password-secrets-plan.json
-```
+5. Review the plan, then run the status, dry-run, apply, audit, and reload commands
+   above.
+6. Remove the old provider only after nothing uses it. Check auth profiles and
+   channel credentials too.
 
-Inspect the plan's provider alias and every target before using the status,
-dry-run, apply, audit, and reload commands above. Remove an old manual provider
-only after all references to it have moved; include auth-profile and channel
-credentials in that check.
+## Related
+
+- [Secrets](/gateway/secrets)
+- [1Password plugin](/plugins/onepassword)

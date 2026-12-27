@@ -1,5 +1,3 @@
-// Ground event-load fixtures in the real Gateway, tools and transcript publisher.
-// Only the loopback model is scripted; captures contain synthetic events, never auth frames.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -21,7 +19,6 @@ assert(values.output, "--output must name a new directory");
 const output = path.resolve(values.output);
 await mkdir(output);
 const state = await createOpenClawTestState({
-  // The existing helper joins this prefix to os.tmpdir(); keep TMPDIR unchanged.
   prefix: path.relative(os.tmpdir(), path.join(output, "state-")),
   applyEnv: true,
 });

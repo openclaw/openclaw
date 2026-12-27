@@ -60,8 +60,6 @@ export function registerAccessStateSpawnCases(options: AccessStateOptions) {
   ] as const)(
     "persists $label Access through real spawn and command admission",
     async (scenario) => {
-      // The shared model-catalog fixture defaults agent resolution to "default".
-      // Exercise the real session-key resolver, including visible incarnation checks.
       const actual = await vi.importActual<typeof agentScope>("../../agent-scope.js");
       const resolver = vi
         .spyOn(agentScope, "resolveSessionAgentIds")
@@ -90,12 +88,10 @@ export function registerAccessStateSpawnCases(options: AccessStateOptions) {
         const details = result.details as { childSessionKey: string; runId: string };
         childRunId = details.runId;
         await waitForEmbeddedRun(bound, details.runId, modelRun.started);
-        // Read the child written by the production Gateway, not a mocked patch.
         expect(
           loadSessionEntry({ storePath: bound.storePath, sessionKey: details.childSessionKey })
             ?.cyberAccessProgram,
         ).toBe(expected);
-        // Agent-command consumes that saved child preference for its own runtime.
         expect(runEmbeddedAgent.mock.calls[0]?.[0].cyberAccessProgram).toBe(expected);
       } catch (error) {
         failures.push(error);

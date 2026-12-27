@@ -18,7 +18,6 @@ import { ignoreMissingPath } from "./errno.js";
 import { captureRetainedNativeWorkerSource } from "./worker-native-lifecycle.js";
 
 beforeAll(async () => {
-  // A warm broker outside the case root would hide the removed-socket regression.
   const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
   expect(await retireIdleOpenClawStateReadWorkers(source)).toBe(true);
   expect(await source.retireIdleBroker()).toBe(true);
@@ -47,7 +46,6 @@ async function readFamily(filename: string) {
 
 it.each(["WAL", "DELETE"] as const)(
   "preserves the active %s source family and row IDs while sanitizing the archive",
-  // Keep native socket paths below the fallback limit so they live in case scratch.
   isolatedBackupCase({ prefix: "bk-" })(async (state, mode) => {
     await state.writeConfig({ plugins: { enabled: false } });
     const sourcePath = state.statePath("state/openclaw.sqlite");
@@ -59,8 +57,6 @@ it.each(["WAL", "DELETE"] as const)(
         VALUES ('synthetic-backup', 'witness', 'source', 1, 1);
     `);
     await closeOpenClawStateDatabaseAsync();
-    // Keep the native source owner in another process: raw inspection must not
-    // release a same-process writer's POSIX locks when its descriptors close.
     const script = `const {DatabaseSync}=require("node:sqlite");
       const db=new DatabaseSync(process.argv[1]);
       db.exec("PRAGMA journal_mode=${mode}; PRAGMA wal_autocheckpoint=0;");

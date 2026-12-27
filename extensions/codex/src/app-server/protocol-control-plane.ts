@@ -73,6 +73,20 @@ export type CodexPluginListResponse = CodexPluginInstalledResponse & {
   featuredPluginIds: string[];
 };
 
+export type CodexPluginSearchParams = {
+  searchTerm: string;
+  scope?: "global" | "workspace" | "personal" | null;
+  cwds?: string[] | null;
+  cursor?: string | null;
+  limit?: number | null;
+};
+
+export type CodexPluginSearchResponse = CodexCursorPage<{
+  plugin: CodexPluginSummary;
+  marketplaceName: string;
+  marketplacePath: string | null;
+}>;
+
 export type CodexPluginReadResponse = {
   plugin: CodexPluginDetail;
 };
@@ -98,7 +112,6 @@ export type CodexPluginInstallResponse = {
   appsNeedingAuth: CodexAppSummary[];
 };
 
-/** App inventory shape consumed by OpenClaw's existing plugin policy. */
 export type CodexAppInfo = {
   id: string;
   name: string;
@@ -113,7 +126,6 @@ export type CodexAppInfo = {
   isAccessible: boolean;
   isEnabled: boolean;
   pluginDisplayNames: string[];
-  /** Present when app/read was requested with includeTools. */
   toolSummaries?: CodexAppToolSummary[];
 };
 
@@ -238,7 +250,6 @@ type CodexConfigLayerMetadata = {
   version: string;
 };
 
-// Codex permits optional response object entries; outbound JSON stays strict.
 type CodexWireJsonValue =
   | null
   | boolean

@@ -8,7 +8,6 @@ import {
   shouldBypassTrustedOfficialUnchangedNpmCheck,
 } from "./update-source.js";
 
-/** Prepare one attempt's initial registry facts without replacing installer validation. */
 export async function prepareNpmPluginUpdateMetadata(params: {
   spec: string;
   metadata: NpmSpecResolution;

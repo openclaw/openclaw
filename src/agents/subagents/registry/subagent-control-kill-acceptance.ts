@@ -6,10 +6,6 @@ import {
 } from "../../../sessions/session-controller.lifecycle.js";
 import type { captureSubagentCommands } from "./subagent-control-commands.js";
 
-/**
- * One native Stop retains acceptance and its cleanup observations. The caller's authority
- * was checked once before the kill claim; an accepted Stop finishes without re-checking it.
- */
 export function createSubagentKillAcceptance(params: {
   stopAcceptance: { accepted: boolean };
   assertNativeCurrent: () => void;
@@ -40,8 +36,6 @@ export function createSubagentKillAcceptance(params: {
           { cause: nativeError },
         );
       }
-      // Preparation can fail after an abort observer revokes the requester. Keep
-      // that failure while the accepted native claim finishes its own settlement.
       acceptedPreparationFailure = { error };
     }
   };
@@ -65,8 +59,6 @@ export function createSubagentKillAcceptance(params: {
     }
     let released: boolean;
     try {
-      // Signaling can revoke the caller synchronously. Its failed fresh-command
-      // guard cannot abandon the admission release already owned by this Stop.
       released = await waitForSessionControllerSettlement(
         release,
         SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
@@ -125,7 +117,6 @@ export function createSubagentKillAcceptance(params: {
       },
     );
     if (!options.settleCommands) {
-      // The bulk traversal retains and observes this plan across every exit.
       return await cancellation;
     }
     return await cancellation.then(

@@ -80,10 +80,8 @@ function seedAuditEvents(database: OpenClawStateDatabase, occurredAt: number, co
 export function assertAuditOverflowRetention(database: OpenClawStateDatabase): void {
   const { options, rows, number, sequence, exec } = auditStore(database);
   const occurredAt = Date.now();
-  // Public retention contract: 100,000 rows, with 1,024 rows of headroom after overflow.
   const retainedRows = 100_000 - 1_024;
   seedAuditEvents(database, occurredAt, 100_008);
-  // Gaps must not move the retained row boundary or reset sequence allocation.
   exec("DELETE FROM audit_events WHERE source_sequence BETWEEN 2 AND 11");
   const { start: input, finish } = auditRunInputs("overflow-run", occurredAt + 100_010, 100_010);
   expect(sequence({ ...input, sourceId: "overflow-warm", sourceSequence: 100_009 })).toBe(100_009);
@@ -122,10 +120,20 @@ export function assertAuditRetentionCountDrift(database: OpenClawStateDatabase):
   const write = (sourceSequence: number) =>
     sequence({ ...input, sourceId: `count-drift-${sourceSequence}`, sourceSequence });
   expect(write(1)).toBe(100_000);
-  // Change durable rows without the audit owner's retention invalidation.
-  exec("DELETE FROM audit_events WHERE sequence < 100000");
-  expect([write(2), write(3), write(4)]).toEqual([100_001, 100_002, 100_003]);
+  exec("DELETE FROM audit_events WHERE sequence <= 2");
+  expect(write(2)).toBe(100_001);
+  expect([number("COUNT(*)"), number("MIN(sequence)")]).toEqual([99_999, 3]);
+
+  seedAuditEvents(database, occurredAt, 1);
+  expect(write(3)).toBe(100_003);
+  expect(number("COUNT(*)")).toBe(100_000 - 1_024);
+
+  exec("DELETE FROM audit_events WHERE sequence < 100003");
+  expect(write(4)).toBe(100_004);
+  seedAuditEvents(database, occurredAt, 1);
+  expect(write(5)).toBe(100_006);
   expect(number("COUNT(*)")).toBe(4);
+  expect(write(6)).toBe(100_007);
 }
 
 function auditRunInputs(runId: string, occurredAt = Date.now(), sourceSequence = 1) {
@@ -173,7 +181,6 @@ export function assertAuditRunReplay(database: OpenClawStateDatabase): void {
       recordAuditEventInDatabase(finish, options, eventIds[1]);
     }
     if (!hasStart || !hasFinish) {
-      // Real maintenance drops cached sequence facts before the partial replay.
       pruneExpiredAuditEventsInDatabase({ database: options });
     }
     recordAuditRunInDatabase(
@@ -205,7 +212,6 @@ export function assertAuditRunAtomicity(database: OpenClawStateDatabase): void {
 
   const retained = auditRunInputs("retained-run");
   recordAuditRunInDatabase(retained.start, retained.finish, options, ["kept-start", "kept-finish"]);
-  // The same invalid finish must not leave a start once the SQLite owner is warm.
   expect(rejectPair).toThrow("invalid actorId");
   const rolledBack = auditRunInputs("rolled-back-run");
   expect(() =>
@@ -225,6 +231,5 @@ export function assertAuditRunAtomicity(database: OpenClawStateDatabase): void {
     "kept-finish",
     "after-rollback",
   ]);
-  // PG keeps sequence gaps after rollback; both engines must return the durable sequence.
   expect(number("sequence", "WHERE event_id = 'after-rollback'")).toBe(next);
 }

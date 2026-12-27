@@ -26,8 +26,8 @@ export type PreparedAgentChat = (() => Promise<void>) & {
 
 export type ChatTemplateAddInput = ClawHubFetchOptions & {
   source: ClawHubCoordinate;
-  /** Retry the admitted agent; never allocate another identity. */
   resume?: true;
+  onSetupResumed?: (agentId: string) => void;
   acknowledgeClawHubRisk?: boolean;
   getPlanningContext: () => Promise<GatewayTemplateAddPlanningContext>;
   assertCurrent: () => void;
@@ -41,28 +41,21 @@ export type ChatTemplateAddInput = ClawHubFetchOptions & {
     expectedAgentConfig: TemplateAgentConfig,
     expectedCronJobs: PersistedTemplateCronRef[],
   ) => Promise<void>;
-  /**
-   * Creation has finished; the agent's first turn starts here with its outcome.
-   * `onModelRequested` reports that the turn has sent its first model request.
-   */
   onAgentCreated?: (
     agent: { agentId: string; sessionKey: string },
     opening: TemplateSetupOpening,
     onModelRequested?: () => void,
   ) => Promise<void>;
-  /** A separate hidden turn reports results after the opening, never concurrently with it. */
   onDependenciesSettled?: (
     agent: { agentId: string; sessionKey: string },
     report: TemplateSetupReport,
   ) => Promise<void>;
-  /** Scheduler-owned declaration keys for this agent's setup conversation, including paused jobs. */
   readSetupAutomationKeys?: (agent: {
     agentId: string;
     sessionKey: string;
   }) => Promise<Set<string>>;
 };
 
-/** Both sources share the same installer; only registry coordinates can continue chat setup. */
 export type GatewayTemplateAddInput = Omit<ChatTemplateAddInput, "source"> &
   (
     | { mode: "chat"; source: ClawHubCoordinate }

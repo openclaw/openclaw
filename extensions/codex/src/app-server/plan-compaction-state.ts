@@ -29,21 +29,12 @@ export function canonicalizeNativeProgressCardInput(input: CodexNativePlan): {
       ? undefined
       : truncateUtf8(stripInvisibleUnicode(input.markdown), PROGRESS_CARD_MAX_UTF8_BYTES);
   const plan: AgentPlanStep[] = [];
-  let hasInProgressStep = false;
   for (const step of input.steps.slice(0, PROGRESS_CARD_MAX_STEPS)) {
     const text = truncateUtf8(stripInvisibleUnicode(step.step), PROGRESS_CARD_MAX_STEP_UTF8_BYTES);
     if (!text.trim()) {
       continue;
     }
-    let status = step.status;
-    if (status === "in_progress") {
-      if (hasInProgressStep) {
-        status = "pending";
-      } else {
-        hasInProgressStep = true;
-      }
-    }
-    plan.push({ step: text, status });
+    plan.push({ step: text, status: step.status });
   }
   return {
     ...(markdown !== undefined ? { markdown } : {}),
@@ -51,7 +42,6 @@ export function canonicalizeNativeProgressCardInput(input: CodexNativePlan): {
   };
 }
 
-/** Retains the latest projected plan so Codex compaction cannot discard it. */
 export class CodexCompactionPlanState {
   private latestPlan: string | undefined;
 
@@ -62,7 +52,6 @@ export class CodexCompactionPlanState {
     this.latestPlan = readBoundedPlan(event.data.explanation, event.data.steps);
   }
 
-  /** Retains markdown that migration-only plan events intentionally omit. */
   recordProgressCardInput(value: unknown): void {
     if (!isJsonObject(value)) {
       return;

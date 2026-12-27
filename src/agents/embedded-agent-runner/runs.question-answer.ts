@@ -8,8 +8,6 @@ import {
 import { getControllerEmbeddedAttachment } from "./run-state.js";
 
 function logActiveRunMessageAccepted(sessionId: string): void {
-  // Active-run steering is consumed by the current turn, not queued as another
-  // turn for the single idle transition to drain. Keep the event and activity.
   logMessageQueuedWithBacklogPolicy(
     {
       sessionId,
@@ -19,7 +17,6 @@ function logActiveRunMessageAccepted(sessionId: string): void {
   );
 }
 
-/** TUI preflight requires V2 ownership; failure leaves ordinary input to local queue policy. */
 export async function claimPendingEmbeddedAgentQuestionAnswer(
   operation: ReplyOperation,
   text: string,
@@ -34,7 +31,6 @@ export async function claimPendingEmbeddedAgentQuestionAnswer(
   const runId = handle.runId;
   let isCurrent: () => boolean;
   try {
-    // Retain the selected physical owner instead of re-resolving a shared session ID.
     isCurrent = () =>
       isCurrentSessionControllerOperation(operation) &&
       getControllerEmbeddedAttachment(operation) === registration &&
@@ -46,8 +42,6 @@ export async function claimPendingEmbeddedAgentQuestionAnswer(
   } catch {
     return null;
   }
-  // V2 carries the captured owner assertion through persistence and final dispatch.
-  // An unconfirmed answer must propagate; queue fallback could replay accepted input.
   const assertCurrent = createMessageInjectionAuthority(() => {
     registration?.toolAuthority?.assertActive();
     return isCurrent();

@@ -1,4 +1,3 @@
-// Manages exec approval policy, allowlist entries, and host targeting.
 import {
   resolveExecApprovalsDisplayPath,
   resolveExecApprovalsSocketPath,
@@ -26,6 +25,7 @@ export type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.ty
 export type { ExecApprovalsDefaultOverrides } from "./exec-approvals-contracts.js";
 export {
   DEFAULT_EXEC_APPROVAL_ASK_FALLBACK,
+  getLegacyExecApprovalsAgentError,
   normalizeExecApprovalsInternal as normalizeExecApprovals,
   resolveExecApprovalsDisplayPath,
 } from "./exec-approvals-config.js";
@@ -47,7 +47,6 @@ export function redactExecApprovals(
 ): Omit<ExecApprovalsSnapshot, "raw"> {
   const { raw: _raw, ...rest } = snapshot;
   const socketPath = snapshot.file.socket?.path?.trim();
-  // Socket connection material is runtime-only; presentation boundaries need only its path.
   return {
     ...rest,
     file: {

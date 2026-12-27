@@ -173,6 +173,7 @@ it.each([
   ["route", { SessionKey: "agent:other:test:dm:dm-1" }],
   ["thread", { MessageThreadId: "thread-2" }],
   ["native channel", { NativeChannelId: "native-2" }],
+  ["reply destination", { ReplyDeliveryTo: "channel:other" }],
   ["message", { MessageSid: "msg-2", MessageSidFull: "msg-2" }],
 ])("copies admission only to a readable, unchanged, unconsumed scope: %s", async (kind, patch) => {
   const source = await admittedContext(createAudit(), "person-a");

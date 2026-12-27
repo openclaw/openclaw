@@ -1,13 +1,3 @@
-/**
- * Owner probe; pair with ws-counter-stress.ts on a built Gateway for >=600 seconds.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-startup-wake-measure.ts
- * Optional first argument: alternate owner module (preserve its relative imports).
- * Add --legacy-map as the second argument for the pre-change Map/dirty-Set shape.
- * Add --registry-leases to publish worktree lease tombstones instead of session facts.
- * Measures real session publications with 1,000 parked startup workspaces, then
- * a completed pass. Run unchanged workload on base/candidate in ABBA order.
- * Allocation is sampled separately from CPU; includes objects collected by GC.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -27,7 +17,6 @@ const source =
         "../../src/gateway/worker-environments/placement-dispatch-orphan-cleanup.ts",
         import.meta.url,
       ).href;
-// The selected historical owner consumes the matching fixture representation below.
 const owner: {
   subscribeWorkspaceResultOrphanChanges: (getPass: () => unknown) => () => void;
 } = await import(source);
