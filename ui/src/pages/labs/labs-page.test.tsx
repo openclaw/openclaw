@@ -219,10 +219,29 @@ describe("LabsPage", () => {
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
   });
 
+  it("shows readiness when the service starts after the preference is saved", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ state: "off" })
+      .mockResolvedValueOnce({ state: "off" })
+      .mockResolvedValue({ state: "ready" });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { page } = await mountPage(
+        { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+        request,
+      );
+      await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
+      await vi.advanceTimersByTimeAsync(3000);
+      await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["failed", "Couldn’t prepare the model"],
     ["damaged", "move the model folder aside"],
-    ["off", "Check that ONNX"],
   ])("refreshes readiness when the reloaded plugin reports %s", async (state, message) => {
     const request = vi.fn().mockResolvedValueOnce({ state: "ready" }).mockResolvedValue({ state });
     const { page, runtimeConfig, connected, publish } = await mountPage(
@@ -233,11 +252,7 @@ describe("LabsPage", () => {
     );
     await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
     publish({ ...connected, pluginCapabilities: { ok: true, generation: 2, descriptors: [] } });
-    await waitForSolid(() => expect(page.textContent).toContain(message), {
-      interval: 20,
-      timeout: 3000,
-    });
-    expect(request).toHaveBeenCalledTimes(state === "off" ? 3 : 2);
+    await waitForSolid(() => expect(page.textContent).toContain(message));
     changeToggle(labToggle(page, "Local embeddings"), false);
     await expectPatch(
       runtimeConfig,

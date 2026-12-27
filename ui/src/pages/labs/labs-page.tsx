@@ -29,6 +29,7 @@ import {
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
 import { UserFacingError } from "../../lib/format-error.ts";
+import { isRetryableGatewayReadError } from "../../lib/gateway-errors.ts";
 import {
   loadPluginCatalog,
   runPluginConfigMutation,
@@ -48,7 +49,10 @@ registerEnglishCatalog(registerLabsEnglish);
 registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 function readEmbeddingStatus(client: GatewayBrowserClient) {
-  return client.request<{ state: string }>("onnx.embeddings.status", {}).catch(() => null);
+  const method = "onnx.embeddings.status";
+  return client
+    .request<{ state: string }>(method, {})
+    .catch((error: unknown) => (isRetryableGatewayReadError(error, method) ? undefined : null));
 }
 
 export function LabsPage() {
@@ -267,7 +271,6 @@ export function LabsPage() {
       "preparing" | "ready" | "failed" | "damaged" | "unavailable"
     >("preparing");
     let pending = false;
-    let missed = false;
     async function refresh() {
       const scope = page.capture();
       if (!scope || pending) {
@@ -279,15 +282,15 @@ export function LabsPage() {
       if (!page.isCurrent(scope)) {
         return;
       }
-      const state = response?.state;
-      if (state === "ready" || state === "failed" || state === "preparing" || state === "damaged") {
-        missed = false;
-        setStatus(state);
-      } else if (missed) {
-        setStatus("unavailable");
-      } else {
-        missed = true;
+      if (response === undefined || response?.state === "off") {
+        return;
       }
+      const state = response?.state;
+      setStatus(
+        state === "ready" || state === "failed" || state === "preparing" || state === "damaged"
+          ? state
+          : "unavailable",
+      );
     }
     useVisiblePoll(1_000, () => void refresh(), {
       enabled: () =>
