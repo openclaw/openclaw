@@ -18,7 +18,6 @@ import {
 } from "./startup-maintenance.js";
 import { triageGatewayStartupFailure } from "./startup-triage.js";
 
-/** Own startup recovery admission and the one-triage limit for this CLI invocation. */
 export function createGatewayStartupRecovery({
   getBootState,
   isSupervised,
@@ -51,8 +50,6 @@ export function createGatewayStartupRecovery({
     ) {
       return;
     }
-    // Unconfirmed startup cleanup retains its generation; never overlap it with a fixer.
-    // Supervised retries reuse the persisted breaker transition to avoid agent storms.
     if (isSupervised() && !getBootState().decision?.shouldWriteStabilityBundle) {
       return;
     }

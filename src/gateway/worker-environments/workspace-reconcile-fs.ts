@@ -32,8 +32,6 @@ export async function removeEmptyWorkspaceDirectory(root: Root, entryPath: strin
     throw error;
   }
   if (children.length > 0) {
-    // Conflicted descendants deliberately keep their containing directory
-    // even when the cloud result removed that directory.
     return;
   }
   try {
@@ -184,7 +182,5 @@ export async function directoryContainsOnlyWorkspaceEntries(
     }
     foundEntry = true;
   }
-  // Journal-owned directories may be empty; an unlisted directory must contain
-  // derived content before it can be treated as disposable residue.
   return journal !== undefined || foundEntry;
 }

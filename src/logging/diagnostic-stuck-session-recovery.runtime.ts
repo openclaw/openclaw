@@ -9,11 +9,9 @@ import {
 } from "./diagnostic-session-recovery.js";
 import { isIncognitoDiagnosticSession } from "./diagnostic-session-state.js";
 
-/** Diagnostics may request a tick, but never decide admission, cancel by ID or clear custody. */
 export async function recoverStuckDiagnosticSession(
   params: StuckSessionRecoveryRequest,
 ): Promise<StuckSessionRecoveryOutcome> {
-  // Keep privacy after the diagnostic alias retires while recovery loads or runs.
   const incognito =
     isIncognitoDiagnosticSession(params) || isIncognitoSessionKey(params.operation?.key);
   const reportOutcome = (outcome: StuckSessionRecoveryOutcome) => {
@@ -39,12 +37,6 @@ export async function recoverStuckDiagnosticSession(
     }
     return { ...base, status: "skipped", action: "observe_only", reason: "missing_session_ref" };
   }
-  // Precise semantic cause the recovery acts on (e.g. blocked_tool_call). Commit it
-  // on the controller-owned operation BEFORE the watchdog tick so the controller's
-  // authoritative stall-stop path records it instead of only its mechanical
-  // effect.reason fallback. The controller keeps this value (it writes the fallback
-  // only when the field is still undefined), so the precise cause survives even when
-  // the watchdog returns "blocked" before the post-tick assignment would run.
   const preciseCause = params.classification?.classification;
   try {
     if (preciseCause !== undefined) {
@@ -52,7 +44,6 @@ export async function recoverStuckDiagnosticSession(
     }
     const decision = await operation.watchdog.tick();
     if (decision.action === "observe" && decision.reason === "model_recovery") {
-      // No abort happened; do not leave the precise cause lingering on the operation.
       if (preciseCause !== undefined) {
         operation.recoveryClassification = undefined;
       }
@@ -64,8 +55,6 @@ export async function recoverStuckDiagnosticSession(
       });
     }
     const state = operation.watchdog.snapshot();
-    // Semantic cause the recovery acted on (e.g. blocked_tool_call), falling back
-    // to the watchdog decision reason when no attention classification was supplied.
     const recoveryReason = params.classification?.classification ?? decision.reason;
     const outcome: StuckSessionRecoveryOutcome =
       state.recovery?.status === "settled" && decision.action === "stop"
@@ -100,18 +89,10 @@ export async function recoverStuckDiagnosticSession(
                     ? "stale_session_state"
                     : "active_reply_work",
             };
-    // The skipped branch (no abort) must not surface the precise cause; clear it so a
-    // later finalization does not mistake an uninterrupted run for a stalled one.
     if (outcome.status === "skipped" && preciseCause !== undefined) {
       operation.recoveryClassification = undefined;
     }
     if (outcome.status === "aborted" && recoveryReason) {
-      // Surface the semantic cause on the controller-owned operation so cron run
-      // finalization can include it in both the run history and the chat alert,
-      // instead of a cause-free literal. No separate diagnostic-owned store needed.
-      // The controller's authoritative stall-stop path (expireOwner -> abortForStall)
-      // already records a mechanical fallback before the abort commits; this overwrites
-      // it with the precise semantic cause supplied by diagnostics when available.
       operation.recoveryClassification = recoveryReason;
     }
     return reportOutcome(outcome);

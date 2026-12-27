@@ -38,7 +38,6 @@ const framesSchema = z.object({
 });
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 
-/** Import an explicit pixel audit without changing the original capture or its clock. */
 export async function applyWarmReloadPaintAudit(reportPath: string, auditPath: string) {
   const directory = await realpath(path.dirname(path.resolve(reportPath)));
   const report = reportSchema.parse(JSON.parse(await readFile(reportPath, "utf8")));

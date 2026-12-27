@@ -15,7 +15,6 @@ export type ActivePluginChannelRegistrySnapshot = {
 
 let activePluginChannelRegistrySnapshot: ActivePluginChannelRegistrySnapshot | undefined;
 
-/** Returns a snapshot of the process-root plugin registry. */
 export function getActivePluginChannelRegistrySnapshotFromState(): ActivePluginChannelRegistrySnapshot {
   const state: GlobalChannelRegistryState[typeof PLUGIN_REGISTRY_STATE] = (
     globalThis as GlobalChannelRegistryState
@@ -31,7 +30,6 @@ export function getActivePluginChannelRegistrySnapshotFromState(): ActivePluginC
   return snapshot;
 }
 
-/** Returns the active plugin channel registry from global runtime state. */
 export function getActivePluginChannelRegistryFromState(): ActivePluginChannelRegistry | null {
   return getActivePluginChannelRegistrySnapshotFromState().registry;
 }

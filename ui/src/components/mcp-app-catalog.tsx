@@ -1,4 +1,4 @@
-import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import type { McpAppDiscoveredServer } from "../../../src/shared/mcp-app-extensions.js";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -16,10 +16,13 @@ export function McpAppCatalog(props: {
   agentId?: string;
   surface?: "global" | "thread" | "sidebar" | "file";
   filePath?: string;
+  open?: boolean;
+  bindResourceCatalog?: (catalog: ReturnType<typeof createMcpAppCatalog>) => () => void;
 }) {
   let host!: HTMLElement;
   const context = useApplication();
   const surface = () => props.surface ?? "global";
+  const [expanded, setExpanded] = createSignal(false);
   const catalog = createMcpAppCatalog(
     context,
     () => ({
@@ -27,7 +30,9 @@ export function McpAppCatalog(props: {
       agentId: props.agentId || context.agentSelection.state.selectedId || undefined,
     }),
     () => surface() === "global",
+    () => surface() === "thread" && !expanded() && !props.open,
   );
+  onSettled(() => props.bindResourceCatalog?.(catalog));
   const entries = (server: McpAppDiscoveredServer) =>
     server.entrypoints.filter(({ entrypoint }) =>
       surface() === "file"
@@ -51,7 +56,6 @@ export function McpAppCatalog(props: {
       !catalog.snapshot().onboarding.length &&
       !catalog.snapshot().servers.some((server) => server.settings)
     );
-  // Once opened, retain interaction state through temporarily empty discovery.
   const revealed = createMemo((previous = false) => previous || visible());
   return (
     <openclaw-mcp-app-catalog
@@ -77,6 +81,8 @@ export function McpAppCatalog(props: {
               rows={rows()}
               entries={entries}
               visible={visible()}
+              expanded={expanded()}
+              onExpandedChange={setExpanded}
             />
           </Loading>
         </Errored>

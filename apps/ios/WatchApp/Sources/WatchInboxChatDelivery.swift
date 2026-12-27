@@ -7,8 +7,11 @@ extension WatchInboxStore {
         self.appSnapshot?.validatedChatDeliveryContext
     }
 
-    var savedChatDeliveryReceipt: OpenClawWatchChatDeliveryReceipt? {
-        self.chatDeliveryEntries.last(where: { $0.receipt?.isFinal == true })?.receipt
+    var savedChatDeliveryReceipts: [OpenClawWatchChatDeliveryReceipt] {
+        guard let latest = self.chatDeliveryEntries.lastIndex(where: { $0.receipt?.isFinal == true }) else { return [] }
+        return self.chatDeliveryEntries[...latest].enumerated().compactMap { index, entry in
+            index == latest || entry.receipt?.terminal?.isSideAnswer == true ? entry.receipt : nil
+        }
     }
 
     var savedPromptDeliveryReceipt: OpenClawWatchChatDeliveryReceipt? {

@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import { isAcpRuntimeSpawnAvailable } from "../../acp/runtime/availability.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -16,6 +17,8 @@ import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
+import { resolveAgentConfig } from "../agent-scope.js";
+import { canDelegateToolAllowlist } from "../delegated-tool-policy.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -23,6 +26,7 @@ import {
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
+import { readPendingSubagentResults } from "../subagents/registry/subagent-pending-results.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
 import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
@@ -34,6 +38,7 @@ import {
 } from "../subagents/swarm/swarm-code-mode.js";
 import {
   bindCollectorSpawnTool,
+  canSpawnCollectors,
   captureCollectorSpawnGuard,
   captureCollectorPluginContext,
 } from "../subagents/swarm/swarm-collector-capability.js";
@@ -70,6 +75,7 @@ import {
 import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
+import { readInheritedChildPlacement } from "./sessions-spawn-cloud.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
 import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
@@ -84,12 +90,18 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "replyTo",
   "reply_to",
 ] as const;
+const ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR =
+  'sessions_spawn: this run ends when it answers, so it can only start runtime="subagent" children in mode="run" that report back to it. Thread, visible, session-mode, ACP and expectsCompletionMessage=false children need a later turn: start that work from a Gateway session (openclaw agent without --local) or a cron job.';
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
-// Tool discovery needs schemas, not the runtimes that create child sessions.
 const loadSubagentSpawnModule = createLazyPromise(
   () => import("../subagents/spawn/subagent-spawn.js"),
 );
 const loadVisibleSpawnModule = createLazyPromise(() => import("./sessions-spawn-visible.js"));
+
+function assertSpawnSource(signal: AbortSignal | undefined, assertSource: () => void): void {
+  signal?.throwIfAborted();
+  assertSource();
+}
 
 function recordAcceptedSessionSpawn(
   result: Record<string, unknown>,
@@ -129,6 +141,13 @@ export function createSessionsSpawnTool(
     sessionId: opts?.expectedParentSessionId,
   });
   const effectiveConfig = opts?.config ?? getRuntimeConfig();
+  // A placed parent's children keep main's worker-tool contract: a visible child on the
+  // parent's exact profile, with only the placed spawn fields.
+  const readPlacedParent = () =>
+    opts?.workerPlacement || opts?.independent
+      ? undefined
+      : readInheritedChildPlacement(opts?.agentSessionKey?.trim());
+  const placedContract = opts?.workerPlacement === true || readPlacedParent() !== undefined;
   const acpAvailable = isAcpRuntimeSpawnAvailable({
     config: effectiveConfig,
     sandboxed: opts?.sandboxed,
@@ -140,6 +159,22 @@ export function createSessionsSpawnTool(
   const threadAvailable = threadAvailability.subagent || threadAvailability.acp;
   const requesterAgentId =
     opts?.requesterAgentIdOverride ?? parseAgentSessionKey(opts?.agentSessionKey)?.agentId;
+  const spawnResponse = <T extends { status: string; note?: string }>(result: T) => {
+    const pending = readPendingSubagentResults({
+      sessionKey: opts?.agentSessionKey,
+      agentId: requesterAgentId,
+      config: effectiveConfig,
+    });
+    return jsonResult(
+      pending
+        ? {
+            ...result,
+            ...pending.counts,
+            note: [result.note, pending.note].filter(Boolean).join(" "),
+          }
+        : result,
+    );
+  };
   const swarmConfig = resolveSwarmConfig(effectiveConfig, requesterAgentId);
   const sessionToolsVisibility = resolveEffectiveSessionToolsVisibility({
     cfg: effectiveConfig,
@@ -159,7 +194,7 @@ export function createSessionsSpawnTool(
     collectDefaultAgentId: swarmConfig.enabled ? swarmConfig.defaultAgentId : undefined,
     spawnContext: opts,
   });
-  const parameters = opts?.workerPlacement
+  const parameters = placedContract
     ? PlacedSessionsSpawnSchema
     : createSessionsSpawnToolSchema({
         acpAvailable,
@@ -173,9 +208,15 @@ export function createSessionsSpawnTool(
     displaySummary: acpAvailable
       ? SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY
       : SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY,
-    description: opts?.workerPlacement
+    description: placedContract
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
+          independent: opts?.independent,
+          delegateToolAllowlist: canDelegateToolAllowlist(
+            requesterAgentId
+              ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents
+              : undefined,
+          ),
           acpAvailable,
           threadAvailable,
           subagentThreadAvailable: threadAvailability.subagent,
@@ -195,12 +236,18 @@ export function createSessionsSpawnTool(
         const senderIsOwner = opts?.senderIsOwner;
         const assertSourceActive = composeSessionSourceAssertion(
           [operatorSelection.assertCurrent, opts?.assertActive],
-          (assertSource) => {
-            executionSignal?.throwIfAborted();
-            assertSource();
-          },
+          assertSpawnSource.bind(undefined, executionSignal),
         );
-        const params = args as Record<PropertyKey, unknown>;
+        const inheritedPlacement = readPlacedParent();
+        let params = args as Record<PropertyKey, unknown>;
+        if (inheritedPlacement) {
+          if (!Value.Check(PlacedSessionsSpawnSchema, args)) {
+            throw new ToolInputError(
+              "sessions_spawn from a placed session accepts only task, label, agentId, model, and runTimeoutSeconds.",
+            );
+          }
+          params = { ...args, visible: true, worktree: true };
+        }
         if (opts?.swarmCollector && params.collect !== true) {
           throw new ToolInputError(
             "sessions_spawn from a collector requires collect=true so approvals stay non-interactive.",
@@ -216,13 +263,23 @@ export function createSessionsSpawnTool(
         }
         const hasCollectParam = Object.hasOwn(params, "collect");
         const collect = params.collect === true;
+        if (
+          opts?.oneShotCliRun &&
+          (params.thread === true ||
+            (params.visible === true && params.task !== undefined) ||
+            params.mode === "session" ||
+            params.runtime === "acp" ||
+            (!collect && params.expectsCompletionMessage === false))
+        ) {
+          return spawnResponse({ status: "forbidden", error: ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR });
+        }
         const assertActive = collect
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
           : assertSourceActive;
         assertActive();
         const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
         if (participationError) {
-          return jsonResult({ status: "forbidden", error: participationError });
+          return spawnResponse({ status: "forbidden", error: participationError });
         }
         if (params.outputSchema !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "outputSchema" requires collect=true.');
@@ -260,7 +317,7 @@ export function createSessionsSpawnTool(
         const runTimeoutSeconds = readNonNegativeIntegerParam(params, "runTimeoutSeconds");
         const taskNameResult = normalizeSubagentTaskName(params.taskName);
         if (taskNameResult.error) {
-          return jsonResult({
+          return spawnResponse({
             status: "error",
             error: taskNameResult.error,
           });
@@ -296,7 +353,7 @@ export function createSessionsSpawnTool(
           visible: params.visible === true,
         });
         if (requesterPolicyError) {
-          return jsonResult({ status: "forbidden", error: requesterPolicyError });
+          return spawnResponse({ status: "forbidden", error: requesterPolicyError });
         }
         const resumeSessionId = readToolStringParam(params, "resumeSessionId");
         const modelOverride = normalizeToolModelOverride(readToolStringParam(params, "model"));
@@ -312,7 +369,7 @@ export function createSessionsSpawnTool(
         const streamTo = runtime === "acp" && params.streamTo === "parent" ? "parent" : undefined;
         const lightContext = params.lightContext === true;
         const spawnResult = <T extends { status: string }>(result: T) =>
-          jsonResult(
+          spawnResponse(
             requestedAgentId && (result.status === "error" || result.status === "forbidden")
               ? { ...result, role: requestedAgentId }
               : result,
@@ -323,10 +380,10 @@ export function createSessionsSpawnTool(
         }
         const spawnVisible = async () => {
           const { maybeSpawnVisibleSession } = await loadVisibleSpawnModule();
-          // Imports are shared; the original invocation must still own this call.
           assertActive();
           return maybeSpawnVisibleSession({
             raw: params,
+            inheritedPlacement,
             task,
             taskName,
             label,
@@ -547,11 +604,23 @@ export function createSessionsSpawnTool(
         );
 
         recordAcceptedSessionSpawn(result, result.context, collect);
-        return spawnResult(result);
+        // Point fan-out at Swarm only when this turn can actually spawn and collect collectors.
+        const suggestCollectors =
+          !collect &&
+          result.status === "forbidden" &&
+          result.error?.includes("subagents.maxChildrenPerAgent") === true &&
+          swarmConfig.enabled &&
+          canSpawnCollectors(tool);
+        return spawnResult(
+          suggestCollectors
+            ? {
+                ...result,
+                error: `${result.error} For parallel fan-out, spawn collector children with collect=true and a shared groupId, then read results with agents_wait; collectors use the separate tools.swarm group limits.`,
+              }
+            : result,
+        );
       }),
     ),
   };
-  return opts?.workerPlacement
-    ? tool
-    : bindCollectorSpawnTool(tool, parameters.properties, opts?.signal);
+  return placedContract ? tool : bindCollectorSpawnTool(tool, parameters.properties, opts?.signal);
 }

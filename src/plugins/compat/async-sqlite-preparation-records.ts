@@ -1,6 +1,5 @@
 import type { PluginCompatRecord } from "./types.js";
 
-// The final compatibility day precedes removal in the first January 2027 stable release.
 const PREPARATION = {
   status: "deprecated",
   owner: "sdk",

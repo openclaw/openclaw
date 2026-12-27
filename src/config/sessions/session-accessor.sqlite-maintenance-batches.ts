@@ -117,8 +117,6 @@ export function buildSessionMaintenanceBatches(params: {
     batches.push(batch);
     batch = { archiveBytes: 0, entryRemovals: [], stateDeletePlans: [], workItems: 0 };
   };
-  // Limits apply between ownership groups. One inseparable group may exceed them so shared or
-  // historical session state is never deleted in a different transaction from its last owner.
   for (const group of groups) {
     group.workItems = Math.max(
       group.entryRemovals.length,

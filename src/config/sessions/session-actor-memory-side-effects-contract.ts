@@ -74,7 +74,6 @@ export type SessionActorMemoryTrajectoryRow = {
   runId: string | null;
 };
 
-/** These records belong to the logical session and survive transcript-window rotation. */
 export type SessionActorMemorySideEffectsState = {
   outbox: Map<string, SessionActorMemoryOutboxRow>;
   messageToolOutcomes: Array<MessageToolRunOutcomeInsert & { id: number }>;
@@ -85,7 +84,6 @@ export function createSessionActorMemorySideEffects(): SessionActorMemorySideEff
   return { outbox: new Map(), messageToolOutcomes: [], trajectory: new Map() };
 }
 
-/** Rows are immutable; commands replace them instead of mutating shared preimages. */
 export function cloneSessionActorMemorySideEffects(
   state: SessionActorMemorySideEffectsState,
 ): SessionActorMemorySideEffectsState {

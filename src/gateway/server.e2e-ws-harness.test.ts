@@ -1,6 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import { afterEach, expect, test, vi } from "vitest";
 import { captureEnv } from "../test-utils/env.js";
+import { restoreAndResetMocks } from "../test-utils/mock-cleanup.js";
 import type { TestPortClaim } from "../test-utils/port-claims.js";
 import { gatewayFixtureLifetime } from "./gateway-fixture-lifetime.test-support.js";
 import { startGatewayServerHarness } from "./server.e2e-ws-harness.js";
@@ -19,10 +20,7 @@ vi.mock("./test-helpers.js", () => ({
   trackConnectChallengeNonce: vi.fn(),
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 test.each(["port", "admission", "server"] as const)(
   "restores its token snapshot when %s acquisition fails before publishing a close handle",

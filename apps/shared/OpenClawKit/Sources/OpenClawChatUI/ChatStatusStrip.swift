@@ -9,11 +9,13 @@ import UIKit
 /// Owners post a status into their own slot (`id`) and clear it when it stops being true; the strip
 /// shows the highest-priority status that is due, so a lower one comes back when a graver one clears.
 public struct OpenClawChatStatus: Sendable {
-    /// How the strip draws the leading mark. Progress is the system spinner; nothing is red.
+    /// How the strip draws the leading mark. Progress is the system spinner, or a ring with a known amount;
+    /// only a critical status, which can stop the agent, turns its symbol red.
     public enum Tone: Sendable {
         case progress
         case info
         case error
+        case critical
     }
 
     /// What, besides its owner, removes the status.
@@ -52,7 +54,13 @@ public struct OpenClawChatStatus: Sendable {
     /// A name inside `text` that shortens at its tail when the sentence would not fit on one line, so the
     /// rest of the sentence and the action stay whole.
     public var truncatable: String?
+    public var compactText: String?
     public var tone: Tone
+    public var systemImage: String?
+    /// A provider whose brand mark leads the sentence instead of a symbol, when the status is about that provider.
+    public var providerMark: String?
+    /// With `.progress`: how much is done, from 0 to 1, drawn as a ring in the spinner's place.
+    public var progress: Double?
     public var action: Action?
     public var clearing: Clearing
     public var scope: Scope
@@ -64,7 +72,11 @@ public struct OpenClawChatStatus: Sendable {
         priority: Int,
         text: String,
         truncatable: String? = nil,
+        compactText: String? = nil,
         tone: Tone,
+        systemImage: String? = nil,
+        providerMark: String? = nil,
+        progress: Double? = nil,
         action: Action? = nil,
         clearing: Clearing = .byOwner,
         scope: Scope = .chat,
@@ -74,7 +86,11 @@ public struct OpenClawChatStatus: Sendable {
         self.priority = priority
         self.text = text
         self.truncatable = truncatable
+        self.compactText = compactText
         self.tone = tone
+        self.systemImage = systemImage
+        self.providerMark = providerMark
+        self.progress = progress
         self.action = action
         self.clearing = clearing
         self.scope = scope
@@ -91,7 +107,9 @@ extension OpenClawChatStatus: Equatable {
     /// Two statuses look and read the same; the action's closure is not part of what shows.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.priority == rhs.priority && lhs.text == rhs.text &&
-            lhs.truncatable == rhs.truncatable && lhs.tone == rhs.tone &&
+            lhs.truncatable == rhs.truncatable && lhs.compactText == rhs.compactText &&
+            lhs.tone == rhs.tone && lhs.systemImage == rhs.systemImage && lhs.progress == rhs.progress &&
+            lhs.providerMark == rhs.providerMark &&
             lhs.action?.title == rhs.action?.title && lhs.clearing == rhs.clearing
     }
 }
@@ -101,6 +119,19 @@ public enum OpenClawChatStatusPriority {
     public static let unreachable = 100
     public static let notConnected = 90
     public static let reconnecting = 70
+    /// A line that stands in the composer's place, such as a removed workspace: it gives way only to the
+    /// connection.
+    public static let composerReplacement = 65
+    /// The selected model can't send until someone signs in; a connection problem comes first.
+    public static let modelSignIn = 60
+    /// A failed reply left the chat in a state the next message would run into.
+    public static let runBlocked = 50
+    /// Your turn waits for the session creator's approval.
+    public static let participantApproval = 30
+    /// The cloud session is getting the update it needs before the next reply.
+    public static let preparingSession = 20
+    /// The cloud session's disk is critically full.
+    public static let diskCritical = 10
 }
 
 /// The one owner of what the strip above the composer shows. One per chat view model.

@@ -371,8 +371,6 @@ async function writeLintReport(rootDir: string, issues: MemoryWikiLintIssue[]): 
         body: "# Lint Report\n",
       }),
   );
-  // The lint report is itself a wiki page. Keep its metadata fail-closed before
-  // replacing the managed body so malformed frontmatter is never rewritten.
   parseWikiMarkdown(original);
   const updated = replaceManagedMarkdownBlock({
     original,

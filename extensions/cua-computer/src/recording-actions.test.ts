@@ -110,7 +110,6 @@ it("finalizes an in-flight recording once on every execution close", async () =>
   });
 
   const start = active.act("start_recording");
-  // Close only after the driver is in flight, regardless of resource-creation latency.
   await Promise.race([startEntered.promise, start]);
   const close = active.computer.close("cancel");
   startGate.resolve();

@@ -62,8 +62,6 @@ it.each(["partial", "async", "denied", "cancel"] as const)(
         return threadStartResult("thread-1", { cwd: remoteWorkspaceRoot });
       }
       if (method === "command/exec") {
-        // The only synthetic boundary is the remote transport: execute the native
-        // bounded reader against a separate workspace with different file bytes.
         remoteReads += 1;
         const request = requestParams as CodexCommandExecParams;
         expect(request.command[0]).toBe("node");

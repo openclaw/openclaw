@@ -21,6 +21,7 @@ import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { retireUnsafeCodexTurnClientBestEffort } from "./attempt-client-cleanup.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   resolveCodexBindingAppServerConnection,
@@ -30,6 +31,7 @@ import {
   isCodexAppServerIndeterminateRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
+import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import {
   canUseCodexModelBackedApprovalsReviewerForModel,
   hasCodexMcpToolApprovalOverrides,
@@ -65,11 +67,13 @@ import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
-import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
+import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
 import {
-  mergeCodexThreadConfigs,
-  refreshCodexPluginAppApprovalPolicy,
-} from "./plugin-thread-config.js";
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
+import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
+import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
 import {
   assertCodexThreadForkResponse,
   assertCodexTurnStartResponse,
@@ -83,6 +87,7 @@ import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import { runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -105,14 +110,16 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
+import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
+  CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL,
   CodexSideQuestionFork,
+  CodexSideQuestionUnavailableError,
   DENIED_DYNAMIC_TOOL_RESPONSE,
   forkCodexSideThread,
   prepareCodexSideQuestionRelay,
   registerCodexSideQuestionRelay,
-  resolveCodexSideQuestionRelayEvents,
 } from "./side-question-fork.js";
 import { SIDE_DEVELOPER_INSTRUCTIONS } from "./side-question-instructions.js";
 import {
@@ -130,7 +137,6 @@ import {
   CodexThreadPolicyHandoffError,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
-import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
@@ -156,9 +162,6 @@ export async function runCodexAppServerSideQuestion(
     config: params.cfg,
   });
   const denyToolCalls = params.toolCalls === "deny";
-  if (denyToolCalls && (!options.nativeHookRelay || options.nativeHookRelay.enabled === false)) {
-    throw new Error("Session fork tool denial requires the Codex native hook relay to be enabled.");
-  }
   const { binding, authority, release } = await resolveCodexSessionBinding({
     bindingStore: options.bindingStore,
     identity: bindingIdentity,
@@ -333,12 +336,16 @@ export async function runCodexAppServerSideQuestion(
       surface: "/btw side-question mode",
     });
     if (nativeExecutionBlock) {
-      throw new Error(nativeExecutionBlock);
+      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock, {
+        userMessage:
+          "Codex can't answer side questions in this chat because its commands run in a sandbox or on another machine. Ask in the chat instead.",
+      });
     }
-    if (!nativeToolSurfaceEnabled) {
-      throw new Error(
-        "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
-      );
+    if (!nativeToolSurfaceEnabled && !denyToolCalls) {
+      throw new CodexSideQuestionUnavailableError(CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL, {
+        userMessage:
+          "Codex can't answer side questions with this chat's tool settings. Ask in the chat instead.",
+      });
     }
     const clientOptions = {
       assertCurrent: assertNativeCurrent,
@@ -457,6 +464,7 @@ export async function runCodexAppServerSideQuestion(
         sandboxSessionKey,
         sandbox,
         nativeToolSurfaceEnabled,
+        hostedWebSearchSurfaceEnabled: nativeToolSurfaceEnabled,
         nativeExecutionPolicy,
         nativeProviderWebSearchSupport,
         sessionPermissionPolicy,
@@ -475,12 +483,10 @@ export async function runCodexAppServerSideQuestion(
         nativeProviderWebSearchSupport,
         webSearchAllowed,
       });
-      // Forks inherit dynamic declarations; BTW retains its native-only search policy.
       const webSearchPlan =
         !denyToolCalls && requestedWebSearchPlan.kind === "managed"
           ? resolveCodexWebSearchPlan({ config: sideRunParams.config, webSearchAllowed: false })
           : requestedWebSearchPlan;
-      // Side threads do not own the compaction lifecycle that expires screenshot coordinates.
       const exposedTools = denyToolCalls
         ? tools
         : tools.filter((tool) => tool.name !== "web_search" && tool.name !== "computer");
@@ -517,8 +523,6 @@ export async function runCodexAppServerSideQuestion(
           toolOverrides: params.sessionEntry.toolOverrides,
         }),
       });
-      // Native app prompts must reach their reviewer even when the side thread's
-      // general policy is Never, matching normal plugin-backed turns.
       const approvalPolicy =
         Object.keys(binding.pluginAppPolicyContext?.apps ?? {}).length > 0 ||
         hasCodexMcpToolApprovalOverrides(
@@ -587,6 +591,7 @@ export async function runCodexAppServerSideQuestion(
             paramsForRun: sideRunParams,
             threadId: childThreadId,
             turnId,
+            defaultCwd: sandboxEnvironment?.cwd ?? cwd,
             nativeHookRelay,
             autoApprove: autoApproveMcpTools,
             signal,
@@ -644,14 +649,21 @@ export async function runCodexAppServerSideQuestion(
       };
 
       const serviceTier = binding.serviceTier ?? appServer.serviceTier;
-      const nativeHookRelayEvents = await resolveCodexSideQuestionRelayEvents({
-        denyToolCalls,
-        client,
-        signal: runAbortController.signal,
-        appServer,
-        options: options.nativeHookRelay,
-        assertCurrent,
-      });
+      const nativeHookRelayEvents = denyToolCalls
+        ? []
+        : resolveCodexNativeHookRelayEvents({
+            configuredEvents: options.nativeHookRelay?.events,
+            appServer,
+          });
+      const nativeToolNames = buildCodexNativeToolNames(
+        !denyToolCalls && options.nativeHookRelay && options.nativeHookRelay.enabled !== false
+          ? resolveCodexNativeModelInputTools(
+              (await readCodexEffectiveConfig(client, cwd, { signal: runAbortController.signal }))
+                .config,
+            )
+          : undefined,
+      );
+      assertCurrent();
       nativeHookRelay = registerCodexSideQuestionRelay(
         {
           denyToolCalls,
@@ -663,6 +675,7 @@ export async function runCodexAppServerSideQuestion(
         },
         {
           autoApproveMcpTools,
+          nativeToolNames,
           projectedMcpServers,
           runId: sideRunParams.runId,
           allowedEvents: nativeHookRelayEvents,
@@ -684,13 +697,10 @@ export async function runCodexAppServerSideQuestion(
       );
       const nativeHookRelayConfig = await prepareCodexSideQuestionRelay({
         relay: nativeHookRelay,
+        nativeToolNames,
         events: nativeHookRelayEvents,
         options: options.nativeHookRelay,
         assertCurrent,
-      });
-      const runtimeThreadConfig = buildCodexRuntimeThreadConfig(webSearchPlan.threadConfig, {
-        nativeCodeModeEnabled: nativeToolSurfaceEnabled,
-        nativeCodeModeOnlyEnabled: appServer.codeModeOnly,
       });
       const sideThreadId = await withCodexAppServerClientRequestScope({
         lease: clientLease,
@@ -705,7 +715,6 @@ export async function runCodexAppServerSideQuestion(
                 runAbortController.signal.throwIfAborted();
               };
               assertCurrentBinding();
-              // The lease pins this snapshot; later native effects still require live authority.
               const current = options.bindingStore.read(bindingIdentity);
               if (
                 !(denyToolCalls
@@ -752,41 +761,54 @@ export async function runCodexAppServerSideQuestion(
                   embeddedAgentLog.warn(diagnostic.message);
                 }
               }
+              const forkParams = fork
+                ? await fork
+                    .threadParams(executionCwd, runAbortController.signal)
+                    .finally(assertCurrentBinding)
+                : undefined;
               assertCurrentBinding();
-              // Fork reloads native config; refresh ask overrides before replaying the
-              // bound app policy, including when /btw is the first run after restart.
-              const threadConfig =
-                mergeCodexThreadConfigs(
-                  nativeHookRelayConfig,
-                  runtimeThreadConfig,
-                  pluginAppsConfigPatch,
-                  appServer.networkProxy?.configPatch,
-                ) ?? runtimeThreadConfig;
               const response = assertCodexThreadForkResponse(
                 await forkCodexSideThread(
                   forkClient,
-                  fork
-                    ? fork.threadParams(nativeHookRelayConfig)
-                    : {
-                        threadId: binding.threadId,
-                        model: modelSelection.model,
-                        ...(modelSelection.modelProvider
-                          ? { modelProvider: modelSelection.modelProvider }
-                          : {}),
-                        cwd: executionCwd,
-                        ...(sessionPermissionPolicy
-                          ? { runtimeWorkspaceRoots: [sessionPermissionPolicy.root] }
-                          : {}),
-                        approvalPolicy,
-                        approvalsReviewer: appServer.approvalsReviewer,
-                        ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
-                        ...(serviceTier ? { serviceTier } : {}),
-                        config: threadConfig,
-                        developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
-                        ephemeral: true,
-                        excludeTurns: true,
-                        threadSource: "user",
-                      },
+                  forkParams ?? {
+                    threadId: binding.threadId,
+                    model: modelSelection.model,
+                    ...(modelSelection.modelProvider
+                      ? { modelProvider: modelSelection.modelProvider }
+                      : {}),
+                    cwd: executionCwd,
+                    ...(sessionPermissionPolicy
+                      ? { runtimeWorkspaceRoots: [sessionPermissionPolicy.root] }
+                      : {}),
+                    approvalPolicy,
+                    approvalsReviewer: appServer.approvalsReviewer,
+                    ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
+                    ...(serviceTier ? { serviceTier } : {}),
+                    config: await buildCodexSideForkThreadConfig({
+                      webSearchThreadConfig: webSearchPlan.threadConfig,
+                      nativeToolSurfaceEnabled,
+                      parentHasDeferredTools: binding.dynamicToolsContainDeferred,
+                      appServer,
+                      directToolEndpoints: usesSupervisionConnection
+                        ? undefined
+                        : pluginConfig.appServer?.directToolEndpoints,
+                      modelProvider: modelSelection.modelProvider,
+                      preparedAuthKind: codexPreparedInferenceAuthKind(startupPreparedAuth),
+                      cwd: executionCwd,
+                      request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
+                        forkClient.request<T>(
+                          req.method,
+                          req.requestParams,
+                          currentRequestOptions(),
+                        ),
+                      nativeHookRelayConfig,
+                      pluginAppsConfigPatch,
+                    }).finally(assertCurrentBinding),
+                    developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
+                    ephemeral: true,
+                    excludeTurns: true,
+                    threadSource: "user",
+                  },
                   currentRequestOptions(),
                 ),
               );
@@ -811,13 +833,12 @@ export async function runCodexAppServerSideQuestion(
               await fork?.registerChild(
                 forkClient,
                 childThreadId,
+                forkParams?.config ?? undefined,
                 sideRunParams.hostCapabilities,
                 runAbortController,
                 assertCurrent,
                 assertCurrentBinding,
               );
-              // A terminal answer may still be projecting after transport closure;
-              // native hook authority ends with the route, not that projection.
               if (nativeHookRelay) {
                 collector.route.signal.addEventListener("abort", nativeHookRelay.unregister, {
                   once: true,
@@ -845,7 +866,6 @@ export async function runCodexAppServerSideQuestion(
               } catch (error) {
                 policyWriteUncertain =
                   error instanceof CodexThreadPolicyHandoffError && error.outcome === "unknown";
-                // A child already exists: selection recovery cannot repeat this callback.
                 throw error instanceof CodexThreadPolicyHandoffError
                   ? error
                   : new CodexThreadPolicyHandoffError("not-written", error);
@@ -875,7 +895,7 @@ export async function runCodexAppServerSideQuestion(
                   threadId: sideThreadId,
                   input: buildCodexUserInput(params.question.trim(), params.images),
                   additionalContext: buildCodexTemporalAdditionalContext(sideRunParams, {
-                    sessionStatusAvailable: toolBridge.availableTools.some(
+                    sessionStatusAvailable: toolBridge.callableTools.some(
                       (tool) => tool.name === "session_status",
                     ),
                   }),
@@ -919,7 +939,6 @@ export async function runCodexAppServerSideQuestion(
           )
           .catch((error: unknown) => {
             if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
-              // Codex serializes an empty-id startup interrupt after this written turn/start.
               turnId = "";
             }
             throw error;
@@ -984,13 +1003,11 @@ export async function runCodexAppServerSideQuestion(
       primaryFailure = { error };
       throw error;
     } finally {
-      // Cleanup aborts are ownership teardown, not a terminal run outcome.
       nativeToolRunWasAbortedBeforeCleanup = runAbortController.signal.aborted;
       params.opts?.abortSignal?.removeEventListener("abort", abortFromUpstream);
       if (!runAbortController.signal.aborted) {
         runAbortController.abort("codex_side_question_finished");
       }
-      // Join dispatched side tools before releasing their native subscription.
       await Promise.allSettled(activeDynamicToolCalls);
       await cleanupCodexSideQuestion(childClient ?? client, {
         threadId: childThreadId,
@@ -1049,4 +1066,3 @@ function formatCodexErrorMessage(params: JsonObject, rateLimits: JsonValue | und
     "Codex /btw side thread failed.";
   return new Error(formatErrorMessage(message));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

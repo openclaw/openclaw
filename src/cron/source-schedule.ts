@@ -38,7 +38,6 @@ function cronSourceScheduleKey(
   return undefined;
 }
 
-/** Stream's shipped field remains canonical for stream jobs; event jobs use the generic field. */
 export function cronSourceIdentity(job: Pick<CronJob, "schedule" | "state">): string | undefined {
   return job.schedule.kind === "stream"
     ? job.state.streamSourceIdentity
@@ -55,7 +54,6 @@ export function setCronSourceIdentity(
   job.state.sourceIdentity = job.schedule.kind === "event" ? identity : undefined;
 }
 
-/** Shared admission fence for every externally driven source, including stream batches. */
 export function ownsCronSource(job: CronStoredJob, scheduleKey: string, identity: string): boolean {
   return (
     cronSourceScheduleKey(job.schedule, job.streamSandbox, job.streamOperatorSource) ===
@@ -63,7 +61,6 @@ export function ownsCronSource(job: CronStoredJob, scheduleKey: string, identity
   );
 }
 
-/** Configuration commits, not adapters, own source generation changes (including A→B→A). */
 export function reconcileCronSourceIdentity(
   previous: CronStoredJob,
   next: CronStoredJob,

@@ -14,7 +14,7 @@ const enLinkReader = {
     image: "Image",
     openImage: "Open full-size image",
     openImageTitle: "Open full-size image: {title}",
-    imageUnavailable: "Image unavailable: {title}",
+    imageUnavailable: "Couldn’t show this image here: {title}",
     commentPermalink: "Link to this comment",
     reviewContext: "Show diff context",
     replyContext: "View parent comment",
@@ -68,13 +68,14 @@ const enLinkReader = {
     filesTruncated: "Couldn’t show all files. Open the original for the full changes.",
     patchTruncated: "This diff was shortened. Open the original for the full patch.",
     patchUnavailable:
-      "No text diff available in this view. Open the original to inspect this file.",
+      "This view doesn’t show a line-by-line comparison. Open the original to inspect this file.",
     unavailableTitle: "Couldn’t load this item",
     previewUnavailable: "Couldn’t load preview",
     previewPullRequest: "PR {reference}",
     previewIssue: "Issue {reference}",
     unavailable: "Try again or open the original.",
-    disconnected: "Reconnect to view this item, or open the original.",
+    disconnected:
+      "OpenClaw isn’t connected to the Gateway. Open the original or wait for the connection to return.",
     retry: "Retry",
   },
 } satisfies TranslationMap;

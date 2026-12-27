@@ -3,7 +3,6 @@ import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 
 export const TEXT_ATTACHMENT_PREVIEW_MAX_BYTES = 256 * 1024;
 
-/** Preview readers share the same bounded, ticket-only text fetch. */
 export async function readAttachmentText(
   src: string,
   sizeBytes: number | undefined,
@@ -19,11 +18,6 @@ export async function readAttachmentText(
   const timeoutController = new AbortController();
   const timeout = setTimeout(() => timeoutController.abort(), 10_000);
   const combinedSignal = AbortSignal.any([signal, timeoutController.signal]);
-  // Node's bundled fetch crashes the process when a data: response is aborted after
-  // delivery but before its body is consumed: the data-scheme path builds the body
-  // without the stream controller its abort handler dereferences. A data: body is
-  // already local, so settle cancellation around the read instead of handing the
-  // signal to fetch.
   const isDataUrl = src.startsWith("data:");
   try {
     const response = await fetch(src, {
@@ -47,7 +41,6 @@ export async function readAttachmentText(
       throw new Error("Text attachment exceeds preview limit");
     }
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, {
-      // An excerpt can end inside a UTF-8 sequence; leave that trailing code point out.
       stream: excerpt,
     });
     if (text.includes("\0")) {

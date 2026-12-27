@@ -11,8 +11,8 @@ import {
 import { splitBatchRequestsByLimits } from "./batch-utils.js";
 import { runWithConcurrency } from "./concurrency.js";
 
-/** Execution controls for provider embedding batch submissions and polling. */
 export type EmbeddingBatchExecutionParams = {
+  signal?: AbortSignal;
   wait: boolean;
   pollIntervalMs: number;
   timeoutMs: number;
@@ -38,7 +38,6 @@ type EmbeddingBatchSplitArgs<TRequest> = {
   depth: number;
 };
 
-/** Clamp polling to both configured poll interval and total timeout budget. */
 function resolveEmbeddingBatchPollIntervalMs(params: {
   pollIntervalMs: number;
   timeoutMs: number;
@@ -53,9 +52,9 @@ function resolveEmbeddingBatchPollIntervalMs(params: {
   return Math.min(safePollIntervalMs, safeTimeoutMs);
 }
 
-/** Run request groups with bounded concurrency and return embeddings by custom id. */
 export async function runEmbeddingBatchGroups<TRequest>(params: {
   requests: TRequest[];
+  signal?: AbortSignal;
   maxRequests: number;
   maxJsonlBytes?: number;
   wait: EmbeddingBatchExecutionParams["wait"];
@@ -68,6 +67,7 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
   onSplitGroup?: (args: EmbeddingBatchSplitArgs<TRequest>) => void;
   runGroup: (args: EmbeddingBatchGroupRunArgs<TRequest>) => Promise<void>;
 }): Promise<Map<string, number[]>> {
+  params.signal?.throwIfAborted();
   if (params.requests.length === 0) {
     return new Map();
   }
@@ -78,6 +78,7 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
   const byCustomId = new Map<string, number[]>();
   const pollIntervalMs = resolveEmbeddingBatchPollIntervalMs(params);
   const runGroup = async (group: TRequest[], groupIndex: number, depth = 0): Promise<void> => {
+    params.signal?.throwIfAborted();
     try {
       await params.runGroup({
         group,
@@ -87,7 +88,9 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
         pollIntervalMs,
         timeoutMs: params.timeoutMs,
       });
+      params.signal?.throwIfAborted();
     } catch (error) {
+      params.signal?.throwIfAborted();
       if (group.length <= 1 || !params.shouldSplitGroupOnError?.(error, group)) {
         throw error;
       }
@@ -123,7 +126,6 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
   return byCustomId;
 }
 
-/** Build normalized batch-group options for provider-specific runners. */
 export function buildEmbeddingBatchGroupOptions<TRequest>(
   params: { requests: TRequest[] } & EmbeddingBatchExecutionParams,
   options: { maxRequests: number; maxJsonlBytes?: number; debugLabel: string },
@@ -131,6 +133,7 @@ export function buildEmbeddingBatchGroupOptions<TRequest>(
   const pollIntervalMs = resolveEmbeddingBatchPollIntervalMs(params);
   return {
     requests: params.requests,
+    signal: params.signal,
     maxRequests: options.maxRequests,
     maxJsonlBytes: options.maxJsonlBytes,
     wait: params.wait,
@@ -142,7 +145,6 @@ export function buildEmbeddingBatchGroupOptions<TRequest>(
   };
 }
 
-/** Run compatible batch jobs while providers retain submission, polling, and HTTP ownership. */
 export async function runEmbeddingBatches<
   TRequest extends { custom_id: string },
   TStatus extends EmbeddingBatchStatus,
@@ -174,7 +176,6 @@ export async function runEmbeddingBatches<
         groups,
         requests: group.length,
       });
-      // A completed error file takes precedence over requiring or downloading success output.
       await throwIfBatchCompletionError({
         provider: params.provider,
         status,
@@ -209,7 +210,6 @@ export async function runEmbeddingBatches<
           label: `${params.provider}.batch-file-content`,
           maxRecords: group.length,
           onRecord: (line) => {
-            // Only the first response for a submitted id may mutate results.
             const customId = line.custom_id;
             if (!customId || !remaining.has(customId)) {
               return errors.length === 0 && remaining.size > 0;

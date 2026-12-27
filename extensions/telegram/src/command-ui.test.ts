@@ -10,7 +10,11 @@ import { createPluginCommandRuntime } from "openclaw/plugin-sdk/plugin-command-r
 import { matchPluginCommand, registerPluginCommand } from "openclaw/plugin-sdk/plugin-runtime";
 import { expect, it } from "vitest";
 import { buildPluginTelegramMenuCommands } from "./bot-native-command-menu.js";
-import { buildCommandsPaginationKeyboard } from "./command-ui.js";
+import {
+  buildCommandsPaginationKeyboard,
+  buildTelegramCommandsListChannelData,
+  buildTelegramSkillsListChannelData,
+} from "./command-ui.js";
 import { inputRichBlocksToPlainText } from "./rich-block-model.js";
 import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
 
@@ -35,7 +39,7 @@ function menuCommands() {
   return buildPluginTelegramMenuCommands({
     specs: createPluginCommandRuntime().listNativeCandidates("telegram"),
     existingCommands: new Set(),
-  }).commands;
+  }).selectedCommands.map(({ command, description }) => ({ command, description }));
 }
 
 it.each(["forward", "reverse", "alias"])("preserves command owners (%s)", (mode) => {
@@ -88,6 +92,29 @@ it.each([false, true])("encodes delivered command names as code (rich=%s)", (ric
     }
   });
 });
+
+it.each([
+  ["off", false, false],
+  ["off", true, false],
+  ["dm", false, true],
+  ["dm", true, false],
+  ["group", false, false],
+  ["group", true, true],
+  ["allowlist", true, true],
+] as const)(
+  "offers list buttons with inlineButtons %s in a group=%s only when taps work there",
+  (inlineButtons, isGroup, available) => {
+    const chat = {
+      cfg: { channels: { telegram: { capabilities: { inlineButtons } } } },
+      isGroup,
+      currentPage: 1,
+      totalPages: 2,
+    };
+    const skills = [{ name: "trip_plan", label: "trip-plan" }];
+    expect(buildTelegramCommandsListChannelData(chat) !== null).toBe(available);
+    expect(buildTelegramSkillsListChannelData({ ...chat, skills }) !== null).toBe(available);
+  },
+);
 
 it.each([
   [4, ":aaaa"],

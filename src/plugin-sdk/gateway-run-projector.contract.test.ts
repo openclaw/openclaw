@@ -6,7 +6,6 @@ type BroadcastOptions = NonNullable<
 >;
 type ProjectionContext = Parameters<NonNullable<BroadcastOptions["prepareSessionProjection"]>>[3];
 
-// Third-party publication callbacks can use the shipped logical session selection.
 function projectPublishedSelection(context: ProjectionContext) {
   return context.createRunProjector()({
     requestedKey: "agent:main:example",

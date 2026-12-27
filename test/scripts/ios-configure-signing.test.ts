@@ -1,4 +1,3 @@
-// iOS configure signing tests cover generated local signing defaults.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";

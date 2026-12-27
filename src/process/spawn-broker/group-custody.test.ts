@@ -75,7 +75,6 @@ it.runIf(process.platform === "linux" && ["x64", "arm64"].includes(process.arch)
   "closes a broker and stops its children when the kernel denies group signals",
   async () => {
     const fixture = resolveRuntimeWorkerUrl(processProbeEntrypoints.groupCustodyDenied);
-    // The scenario needs Node command pipes and runs under the real filter; vitest itself cannot.
     const node = resolveTestNodeExecPath();
     const { stdout } = await promisify(execFile)(node, resolveRuntimeWorkerArgv(fixture, node), {
       cwd: process.cwd(),

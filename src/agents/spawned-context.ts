@@ -1,8 +1,3 @@
-/**
- * Spawned run metadata helpers.
- *
- * Projects tool runtime context into persisted lineage, group routing, workspace, and inherited policy metadata.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -22,18 +17,14 @@ export type SpawnedRunMetadata = {
 };
 
 export type SpawnedToolContext = DelegatedToolPolicyContext & {
-  /** Host-verified current requester, used only to scope Git credit from main. */
   gitContributorProfileId?: string;
   agentGroupId?: string | null;
   agentGroupChannel?: string | null;
   agentGroupSpace?: string | null;
   agentMemberRoleIds?: string[];
   workspaceDir?: string;
-  /** Effective parent-turn level, including one-shot overrides, for child inheritance. */
   requesterThinkingLevel?: ThinkLevel;
-  /** Effective parent-turn model; saved preferences may describe a later turn. */
   requesterModel?: ModelRef;
-  /** Prepared by tool-policy resolution so building the spawn schema reads no session store; unset uses session-key shape. */
   requesterIsSubagent?: boolean;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
 };
@@ -46,7 +37,6 @@ type NormalizedSpawnedRunMetadata = {
   workspaceDir?: string;
 };
 
-/** Normalize optional spawn metadata fields from persisted or tool-provided input. */
 export function normalizeSpawnedRunMetadata(
   value?: SpawnedRunMetadata | null,
 ): NormalizedSpawnedRunMetadata {
@@ -59,7 +49,6 @@ export function normalizeSpawnedRunMetadata(
   };
 }
 
-/** Project tool runtime context down to the persisted spawned-run metadata shape. */
 export function mapToolContextToSpawnedRunMetadata(
   value?: SpawnedToolContext | null,
 ): Pick<NormalizedSpawnedRunMetadata, "groupId" | "groupChannel" | "groupSpace" | "workspaceDir"> {
@@ -71,16 +60,6 @@ export function mapToolContextToSpawnedRunMetadata(
   };
 }
 
-/**
- * The single explicit-working-directory contract shared by every spawn owner.
- *
- * Native and ACP children both persist `SessionEntry.spawnedCwd` through this
- * helper, so downstream readers — sandbox explain, agent command cwd
- * resolution, the shared-directory advisory — see one normalization instead of
- * per-owner drift. Returns undefined when the caller inherited a workspace
- * rather than naming a directory: inheritance is not an explicit cwd, and the
- * advisory must stay silent for it.
- */
 export function resolveExplicitSpawnedCwd(
   requestedCwd: string | null | undefined,
 ): string | undefined {
@@ -88,7 +67,6 @@ export function resolveExplicitSpawnedCwd(
   return requested ? resolveUserPath(requested) : undefined;
 }
 
-/** Resolve which workspace a spawned run should inherit. */
 export function resolveSpawnedWorkspaceInheritance(params: {
   config: OpenClawConfig;
   targetAgentId?: string;
@@ -99,7 +77,6 @@ export function resolveSpawnedWorkspaceInheritance(params: {
   if (explicit) {
     return explicit;
   }
-  // For cross-agent spawns, use the target agent's workspace instead of the requester's.
   const agentId =
     params.targetAgentId ??
     (params.requesterSessionKey
@@ -108,7 +85,6 @@ export function resolveSpawnedWorkspaceInheritance(params: {
   return agentId ? resolveAgentWorkspaceDir(params.config, normalizeAgentId(agentId)) : undefined;
 }
 
-/** Resolve the persisted workspace used when a session re-enters an agent runtime. */
 export function resolveIngressWorkspaceOverrideForSessionRun(
   metadata?:
     | (Pick<SpawnedRunMetadata, "spawnedBy" | "workspaceDir"> & {
@@ -120,7 +96,5 @@ export function resolveIngressWorkspaceOverrideForSessionRun(
   if (normalized.spawnedBy && normalized.workspaceDir) {
     return normalized.workspaceDir;
   }
-  // Visible children can record lineage without an inherited workspace.
-  // Their managed cwd must remain the sandbox workspace on later turns too.
   return normalizeOptionalString(metadata?.cwd);
 }

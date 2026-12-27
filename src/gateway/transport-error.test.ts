@@ -4,6 +4,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/req
 import {
   createGatewayCloseTransportError,
   createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
   GatewayTransportError,
   isGatewayRpcUnavailableError,
 } from "./transport-error.js";
@@ -19,6 +20,20 @@ const transportError = (
 const closed = (code?: number) => transportError({ kind: "closed", code, message: "unavailable" });
 
 describe("Gateway RPC transport availability", () => {
+  it.each(["ECONNREFUSED", "ECONNRESET"])(
+    "omits startup advice from %s diagnostics for a different target",
+    (code) => {
+      const error = createGatewayUnreachableTransportError({
+        cause: Object.assign(new Error("connection failed"), { code }),
+        connectionDetails,
+        matchesLocalGatewayConfig: false,
+        requestDispatched: false,
+      });
+      expect(error.message).toContain("openclaw gateway status");
+      expect(error.message).not.toContain("openclaw gateway run");
+    },
+  );
+
   it.each([false, true])(
     "retains requestDispatched=%s across transport failures",
     (requestDispatched) => {

@@ -43,7 +43,6 @@ import { verifyDoctorLintPrivateAuthRetirement } from "./doctor-lint.private-aut
 import { snapshotDoctorLintSqliteFamily } from "./doctor-lint.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-// Bundled Doctor checks still run; this one reports the plugin switch tests turn off.
 const SKILL_WORKSHOP_CHECK_ID = "skill-workshop/tool-policy";
 
 const mocks = vi.hoisted(() => ({
@@ -151,8 +150,6 @@ describe("doctor lint state isolation", () => {
         await closeOpenClawStateDatabaseByPathAsync(databasePath);
         const before = snapshotDoctorLintSqliteFamily(databasePath);
         const pairingCheck = await realHealthCheck("core/doctor/device-pairing");
-        // Keep the real contribution and lint state-mode selection; unrelated core
-        // checks must not turn this local state-boundary test into a service audit.
         mocks.resolveDoctorContributionHealthChecks.mockResolvedValue([pairingCheck]);
         mocks.sqliteOpen.mockClear();
         using stdout = captureStdout();
@@ -193,12 +190,10 @@ describe("doctor lint state isolation", () => {
         env: { OPENCLAW_TEST_FAST: "1", OPENCLAW_PROFILE: undefined },
       },
       async (state) => {
-        // A remote Gateway call loads the local device identity before it connects.
         await state.writeConfig({
           gateway: { mode: "remote", remote: { url: "wss://192.0.2.1:18789", token: "t" } },
           memory: { search: { enabled: false } },
         });
-        // A migrated profile: the shared state database plus its client credential companion.
         openOpenClawStateDatabase({ env: state.env });
         loadOrCreateDeviceIdentity({ env: state.env });
         await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(state.env));
@@ -258,7 +253,6 @@ describe("doctor lint state isolation", () => {
           }),
         ]);
         using stdout = captureStdout();
-        // Learned skills are not part of this report; Workshop's plugin-off check would add one.
         const opts = {
           json: true,
           includeAllChecks: mode === "rehearsal-worker",
@@ -383,7 +377,6 @@ describe("doctor lint state isolation", () => {
       let privateDatabase: ReturnType<typeof openOpenClawStateDatabase> | undefined;
       const privateInspection = vi.fn(async () => {
         expect(process.env.OPENCLAW_STATE_DIR).not.toBe(state.stateDir);
-        // Runtime inspectors can refresh OAuth state; that write must stay private.
         writeConfigMachineState("doctorLint.synthetic.privateWrite", true);
         privateDatabase = openOpenClawStateDatabase();
         return [];
@@ -520,7 +513,6 @@ describe("doctor lint state isolation", () => {
           const readFileSync = fs.readFileSync;
           const mountInfo = vi.spyOn(fs, "readFileSync");
           try {
-            // Source isolation is independent of the temporary directory's backing filesystem.
             mountInfo.mockImplementation(
               (target, options?: fs.ReadFileSyncOptions | BufferEncoding | null) => {
                 if (typeof options === "string") {

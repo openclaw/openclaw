@@ -2,7 +2,6 @@ import { asNullableRecord as readRecord } from "@openclaw/normalization-core/rec
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 
 export type SessionMessageEnvelope = {
-  /** An unsequenced continuation follows this row; null denotes an unsequenced boundary. */
   afterSequence?: number | null;
   messageId?: unknown;
   messageSeq?: unknown;
@@ -16,7 +15,6 @@ export type SessionMessageIdentity = {
   id: string | null;
   sequence: number | null;
   idempotencyKey: string | null;
-  /** User submission identity stays stable when a queued turn acquires a new execution run. */
   sendId: string | null;
   runId: string | null;
   isImported: boolean;
@@ -27,7 +25,6 @@ function readPositiveSafeInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-/** History and status markers carry transcript order even when they have no chat role. */
 export function readSessionMessageSequence(
   message: unknown,
   envelope?: SessionMessageEnvelope,
@@ -36,13 +33,11 @@ export function readSessionMessageSequence(
   return readPositiveSafeInteger(metadata?.seq) ?? readPositiveSafeInteger(envelope?.messageSeq);
 }
 
-/** Run ownership normalizes a user-turn suffix without changing its persisted send key. */
 export function normalizeSessionProjectionRunId(value: unknown): string | null {
   const runId = normalizeNullableString(value);
   return runId?.endsWith(":user") ? runId.slice(0, -":user".length) || null : runId;
 }
 
-/** Persisted row facts win; assistant run ownership comes from its authoritative producer. */
 export function readSessionMessageIdentity(
   message: unknown,
   envelope?: SessionMessageEnvelope,
@@ -64,7 +59,6 @@ export function readSessionMessageIdentity(
     typeof position?.rawSeq === "number" &&
     Number.isSafeInteger(position.rawSeq) &&
     position.rawSeq >= 0;
-  // Reader-owned placement keeps a local row native when CLI history enriches its provenance.
   const isImported = !hasCanonicalPosition && Boolean(importedFrom || cliSessionId || externalId);
   const idempotencyKey =
     normalizeNullableString(metadata?.idempotencyKey) ??
@@ -78,8 +72,6 @@ export function readSessionMessageIdentity(
     readRecord(record.openclawStreamFallback)?.runId,
   );
   const mirroredMessage = normalizeNullableString(metadata?.mirrorOrigin) !== null;
-  // CLI persistence namespaces assistant send keys; the suffix is the
-  // originating Gateway run identity consumed by every projection layer.
   const isCliAssistant =
     role === "assistant" && normalizeNullableString(record.api)?.toLowerCase() === "cli";
   const canonicalPersistedRunId =
@@ -101,7 +93,6 @@ export function readSessionMessageIdentity(
     sendId: role === "user" ? (persistedRunId ?? runId) : null,
     runId,
     isImported,
-    // Imported IDs belong to their provider and CLI session, never the native ID namespace.
     externalSource:
       isImported && importedFrom && cliSessionId && externalId
         ? JSON.stringify([importedFrom, cliSessionId, externalId])
@@ -109,7 +100,6 @@ export function readSessionMessageIdentity(
   };
 }
 
-/** A commentary item's display identity is separate from the transcript row that later owns it. */
 export function readAssistantStreamSegmentIdentity(
   message: unknown,
 ): { itemId: string; runId?: string } | undefined {
@@ -129,7 +119,6 @@ export function readAssistantStreamSegmentIdentity(
   return { itemId, ...(runId ? { runId } : {}) };
 }
 
-/** A saved occurrence can enrich its live projection, never another durable row. */
 export function sameAssistantPersistenceReceipt(
   left: SessionMessageIdentity | null,
   right: SessionMessageIdentity | null,
@@ -145,7 +134,6 @@ export function sameAssistantPersistenceReceipt(
   );
 }
 
-/** Local turns have no durable transcript metadata beyond their own optional send key. */
 export function isLocallyOptimisticSessionMessage(message: unknown): boolean {
   const record = readRecord(message);
   const role = normalizeNullableString(record?.role)?.toLowerCase();
@@ -173,14 +161,11 @@ export function sameTranscriptIdentity(
     if (left.externalSource || right.externalSource) {
       return Boolean(left.externalSource && left.externalSource === right.externalSource);
     }
-    // Partial provider IDs are unsafe, but a same-scope persisted sequence is authoritative.
     return left.sequence !== null && right.sequence !== null && left.sequence === right.sequence;
   }
   if (left.id || right.id) {
-    // A missing durable ID cannot adopt another canonical row by sequence alone.
     return Boolean(left.id && right.id && left.id === right.id);
   }
-  // A run can publish several durable messages; its ID identifies ownership, not a row.
   return left.sequence !== null && right.sequence !== null && left.sequence === right.sequence;
 }
 
@@ -193,7 +178,6 @@ export type SessionProjectionEntry = {
   pendingRunId: string | null;
 };
 
-/** Normalize a message into its live, durable, or pending projection entry. */
 export function createSessionProjectionEntry(
   message: unknown,
   options?: { envelope?: SessionMessageEnvelope; live?: boolean; pendingRunId?: string | null },

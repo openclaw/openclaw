@@ -1,4 +1,3 @@
-// Whatsapp tests cover quoted message plugin behavior.
 import { generateWAMessageFromContent } from "baileys";
 import { withRegisteredChannelIngress } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { describe, expect, it, vi } from "vitest";
@@ -29,7 +28,6 @@ describe("quoted message metadata cache", () => {
         cacheInboundMessageMeta(accountId, remoteJid, messageId, { body: "Candidate quote" });
         expect(read()?.body).toBe("Candidate quote");
       });
-      // Disposing a rejected candidate must not clear the still-admitted owner.
       expect(read()?.body).toBe("Old instance quote");
       retire();
       await Promise.resolve();

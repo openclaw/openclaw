@@ -29,7 +29,6 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
-import { runBtwSideQuestion } from "./btw.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
 import { createContextEngineLogicalTurnLease } from "./harness/context-engine-logical-turn.js";
 import {
@@ -49,6 +48,7 @@ import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.res
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 import { observeSettlement } from "./promise-settlement.test-support.js";
+import { runSessionSideFork } from "./session-side-fork.js";
 
 function fixtureProvider(name = "model", apiKey = "synthetic-test-key") {
   return {
@@ -79,7 +79,6 @@ const selectedSource = vi.hoisted<{
   acquisition?: { entered: () => void; completion: Promise<void> };
 }>(() => ({}));
 
-// Exercise BTW against an already-owned source without enabling configured producer disposal.
 vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("./prepared-model-runtime.js")>();
   return {
@@ -100,9 +99,13 @@ vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   };
 });
 
-it.each(["BTW parent close", "BTW parent close during acquisition"])(
-  "retains an acquired SQLite source through %s and replacement",
-  async (mode) => {
+it.each([
+  { mode: "BTW parent close", limit: "read-only", toolCalls: "deny" },
+  { mode: "BTW parent close during acquisition", limit: "coding profile", toolCalls: "deny" },
+  { mode: "BTW parent close", limit: "none", toolCalls: undefined },
+])(
+  "retains an acquired SQLite source through $mode and replacement with tool limit $limit",
+  async ({ mode, limit, toolCalls }) => {
     await withOpenClawTestState(
       { label: "published-runtime-resources", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
@@ -137,6 +140,7 @@ it.each(["BTW parent close", "BTW parent close during acquisition"])(
           getRegistry: getPluginRuntimeGenerationRegistry,
           requestSignal,
           abortRegistry,
+          toolCalls: [] as unknown[],
           abortObserved: createDeferredCore(),
           entered: createDeferredCore(),
           finish: createDeferredCore(),
@@ -167,7 +171,8 @@ module.exports = {
       id: ${JSON.stringify(pluginId)}, label: "Fixture harness", authBootstrap: "harness",
       supports: () => ({ supported: true, priority: 100 }),
       runAttempt: async () => { throw new Error("Only side questions may run"); },
-      async runSideQuestion() {
+      async runSideQuestion(params) {
+        bridge.toolCalls.push(params.toolCalls);
         try {
           bridge.requestSignal.current = bridge.getRequestSignal();
           const observeAbort = () => {
@@ -191,6 +196,7 @@ module.exports = {
 `,
         );
         const config: OpenClawConfig = {
+          ...(limit === "coding profile" ? { tools: { profile: "coding" as const } } : {}),
           agents: {
             entries: { main: {} },
             defaults: {
@@ -228,7 +234,7 @@ module.exports = {
         const acquisitionEntered = createDeferredCore();
         const acquisitionFinish = createDeferredCore();
         const cancellationReason = new Error("BTW parent closed");
-        let sideQuestion: ReturnType<typeof runBtwSideQuestion> | undefined;
+        let sideQuestion: ReturnType<typeof runSessionSideFork> | undefined;
         try {
           first = await acquireReadOnlyPreparedModelRuntime(input, { catalogMode: "static" });
           const original = expectDefined(connections[0], "original provider registration");
@@ -240,7 +246,13 @@ module.exports = {
             };
           }
           sideQuestion = owner.track(() =>
-            runBtwSideQuestion({
+            runSessionSideFork({
+              owner: "btw",
+              prompt: "What is the answer?",
+              tools: [],
+              // Native tools cannot be narrowed to a list, so limited forks deny tool calls.
+              optionalTools: ["read"],
+              ...(limit === "read-only" ? { readOnly: true as const } : {}),
               cfg: config,
               agentId: "main",
               agentDir: input.agentDir,
@@ -291,6 +303,7 @@ module.exports = {
           expect(original.database.isOpen).toBe(true);
           bridge.cleanupFinish.resolve();
           expect(await sideQuestion).toEqual({ text: "42" });
+          expect(bridge.toolCalls).toEqual([toolCalls]);
           await bridge.abortObserved.promise;
           expect(bridge.abortRegistry.current === first.snapshot.pluginRegistry).toBe(true);
           await owner.drain();
@@ -325,7 +338,6 @@ const engineId = "stale-owner-engine";
 const providerId = "stale-owner-provider";
 type Retention = "gateway" | "direct";
 
-// Off-chain provider selection acquires an inspection borrowing the full-only Gateway engine.
 async function withStaleResourceFixture(
   retention: Retention,
   run: (fixture: {

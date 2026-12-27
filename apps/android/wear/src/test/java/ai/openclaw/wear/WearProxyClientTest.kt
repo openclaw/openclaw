@@ -810,7 +810,7 @@ class WearProxyClientTest {
         failure = WearConversationFailure.INTERNAL_ERROR,
       )
 
-    val reset = state.resetForPhoneChange()
+    val reset = state.resetForPhoneChange("phone-2")
 
     assertTrue(reset.loading)
     assertTrue(!reset.connected)

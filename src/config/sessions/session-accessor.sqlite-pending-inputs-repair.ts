@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import {
   executeSqliteQuerySync,
@@ -21,7 +22,6 @@ import {
 
 type PendingInputDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
-/** Canonical repair preserves accepted text without transferring its old execution authority. */
 export function copySessionPendingInputsForRepair(
   source: PendingInputDatabase,
   destination: PendingInputDatabase,
@@ -95,7 +95,6 @@ export function copySessionPendingInputsForRepair(
           .updateTable("session_pending_inputs")
           .set({
             consumed_event_id: consumedEventId,
-            // A deliberate retirement in either copy must not become retryable.
             end_cause:
               (isRetryableSessionPendingInputEndCause(existing.end_cause)
                 ? row.end_cause
@@ -127,7 +126,17 @@ export function copySessionPendingInputsForRepair(
   }
 }
 
-/** Transfer terminal facts without transferring the old admission's execution authority. */
+export class UnreadableInputCompletionError extends Error {}
+
+function isFinalRepairReceipt(json: string): boolean {
+  const outcome = safeParseJsonRecord(json);
+  if (!outcome) {
+    throw new UnreadableInputCompletionError("Doctor could not read a saved input result.");
+  }
+  // SAFETY: completion writers store typed outcomes; repair only compares their finality.
+  return isFinalInputCompletion(outcome as AgentRunTerminalOutcome);
+}
+
 export function copySessionInputCompletionsForRepair(
   source: PendingInputDatabase,
   destination: PendingInputDatabase,
@@ -139,7 +148,6 @@ export function copySessionInputCompletionsForRepair(
   }
   const db = getSessionKysely(destination.db);
   if (source.db === destination.db) {
-    // Rekey the same physical receipt without replacing any terminal fact.
     executeSqliteQuerySync(
       destination.db,
       db
@@ -162,8 +170,6 @@ export function copySessionInputCompletionsForRepair(
       ensureSessionInputCompletionsSchema(destination.db);
       initialized = true;
     }
-    // Conflict identity excludes session_key: another logical owner must never
-    // be overwritten just because it shares the physical generation/input key.
     const existing = executeSqliteQueryTakeFirstSync(
       destination.db,
       db
@@ -180,16 +186,10 @@ export function copySessionInputCompletionsForRepair(
       ) {
         throw new Error("Canonical repair found conflicting input completions");
       }
-      // SAFETY: the feature-owned receipt writer persists typed terminal outcomes.
-      const existingOutcome = JSON.parse(existing.outcome_json) as AgentRunTerminalOutcome;
-      // A Stop is final even though it is not successful. Never replace a final
-      // destination receipt with an older/retryable source attempt.
-      if (isFinalInputCompletion(existingOutcome)) {
+      if (isFinalRepairReceipt(existing.outcome_json)) {
         continue;
       }
-      // SAFETY: repair preserves feature-owned typed outcomes, just like the receipt reader.
-      const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;
-      if (!isFinalInputCompletion(outcome) && existing.completed_at >= row.completed_at) {
+      if (!isFinalRepairReceipt(row.outcome_json) && existing.completed_at >= row.completed_at) {
         continue;
       }
     }

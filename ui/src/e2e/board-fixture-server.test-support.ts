@@ -35,7 +35,6 @@ export async function startFixtureServer(
     env: { ...process.env, CI: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  // Retain startup children too, so a hook timeout still reaches their cleanup.
   fixtureProcesses.add(child);
   child.once("close", () => fixtureProcesses.delete(child));
   let output = "";

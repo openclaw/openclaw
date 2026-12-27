@@ -24,8 +24,6 @@ export type AgentToolSection = {
   tools: AgentToolEntry[];
 };
 
-// Canonical UI tool-profile list; Security and Agents surfaces share it so
-// labels stay translated and consistent.
 export const PROFILE_OPTIONS = [
   { id: "minimal", labelKey: "agents.toolCatalog.profiles.minimal" },
   { id: "coding", labelKey: "agents.toolCatalog.profiles.coding" },
@@ -33,11 +31,6 @@ export const PROFILE_OPTIONS = [
   { id: "full", labelKey: "agents.toolCatalog.profiles.full" },
 ] as const;
 
-// Gateway catalog labels are English-only strings. Translate the known core
-// group/profile enum labels locally so localized UIs don't render English
-// section names; plugin groups (`plugin:<id>` ids) never match and keep the
-// catalog-provided label. Fallback descriptions use canonical English where
-// the active locale has no translation for the existing description id.
 const CORE_GROUP_LABEL_IDS = new Map<string, string>(
   listCoreToolSections().map((section) => [section.id, section.id === "fs" ? "files" : section.id]),
 );

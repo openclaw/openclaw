@@ -1,4 +1,3 @@
-/** Adds a credential-only provider whose runtime synthetic-auth hook answers for an undeclared ref. */
 import fs from "node:fs";
 import path from "node:path";
 import { threadId } from "node:worker_threads";
@@ -8,8 +7,6 @@ import { saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
 export const CREDENTIAL_ONLY_PROVIDER_ID = "worker-catalog-credential-only";
 const CREDENTIAL_ONLY_TOKEN = "credential-only-token-not-real";
 
-// Shaped like Anthropic's runtime provider: its prepareSyntheticAuth hook answers for the provider's
-// own id, which no manifest declares, and only the stored credential brings it into full discovery.
 export function addCredentialOnlyProviderFixture(fixture: {
   root: string;
   agentDir: string;

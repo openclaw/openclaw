@@ -1,4 +1,3 @@
-/** Owner sign-in surface for shared OAuth MCP servers that are not yet authorized. */
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
@@ -25,7 +24,6 @@ export type OperatorMcpConnectContext = {
   metadata?: PluginMetadataSnapshot;
   senderIsOwner?: boolean;
   chatType?: string;
-  isTurnTainted?: () => boolean;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
 };
@@ -33,14 +31,9 @@ export type OperatorMcpConnectContext = {
 function canOfferOperatorMcpSignIn(
   context: OperatorMcpConnectContext | undefined,
 ): context is OperatorMcpConnectContext {
-  return (
-    context?.senderIsOwner === true &&
-    context.chatType === "direct" &&
-    context.isTurnTainted?.() === false
-  );
+  return context?.senderIsOwner === true && context.chatType === "direct";
 }
 
-/** Shared sign-in is turn-bound; never store its authority on the session runtime. */
 async function createOperatorMcpConnect(
   runtime: SessionMcpRuntime,
   context: OperatorMcpConnectContext | undefined,
@@ -87,11 +80,6 @@ async function createOperatorMcpConnect(
       missing.has(serverName)
         ? async (_toolCallId, input, signal) => {
             signal?.throwIfAborted();
-            if (context.isTurnTainted?.() !== false) {
-              throw new Error(
-                "Shared MCP sign-in requires an untainted owner turn in a direct chat.",
-              );
-            }
             const callbackUrl = isRecord(input) ? input.callbackUrl : undefined;
             if (callbackUrl !== undefined) {
               if (typeof callbackUrl !== "string") {
@@ -128,10 +116,6 @@ async function createOperatorMcpConnect(
   };
 }
 
-/**
- * Connect bootstraps for servers absent from the live catalog: the turn's owner sign-in
- * first, then the session's requester sign-in.
- */
 export async function resolveMcpConnectSurface(
   runtime: SessionMcpRuntime,
   catalog: McpToolCatalog,
@@ -156,6 +140,6 @@ export async function resolveMcpConnectSurface(
         : undefined;
     },
     withSignIn: (tools: AnyAgentTool[]) =>
-      withMcpSignInCards(tools, () => canOfferOperatorMcpSignIn(context)),
+      withMcpSignInCards(tools, canOfferOperatorMcpSignIn(context)),
   };
 }

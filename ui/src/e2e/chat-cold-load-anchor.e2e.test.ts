@@ -378,13 +378,11 @@ suite.define(() => {
             }
           }
         }
-        // Details mounts on demand; its saved progress must still be readable before hello.
         await openChatTaskProgress(page);
         await progress
           .locator(".task-progress-details__plan")
           .getByText("Review final report", { exact: true })
           .waitFor();
-        // Compare the same closed-inspector scene across authentication and roster hydration.
         await closeChatDetails(page);
         const closedStart = await page.evaluate(() => window.coldLoadSamples!.length);
         await page.waitForFunction(
@@ -414,7 +412,6 @@ suite.define(() => {
           window.coldLoadReconcileStart = window.coldLoadSamples?.length ?? 0;
           window.coldLoadTitleTrace?.mark("reconcile");
         });
-        // Cached presentation must not send subscription traffic before hello admission.
         expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
         await gateway.resolveDeferred("connect");
@@ -458,7 +455,6 @@ suite.define(() => {
           );
           return thread && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 200;
         });
-        // Rows the wheel brings in join the flow once measured; read the reader from that frame.
         await scroller.evaluate((element) => {
           const view = element.getBoundingClientRect();
           return new Promise<void>((resolve) => {

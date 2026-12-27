@@ -1,4 +1,4 @@
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import type {
   AgentHarness,
   AgentHarnessModelCatalogParams,
@@ -19,30 +19,30 @@ function toCatalogEntries(result: ModelList, runtime: string): ModelCatalogEntry
     if (model.policy?.state === "disabled" || model.policy?.state === "unconfigured") {
       continue;
     }
+    const { supports } = model.capabilities;
+    const supportsReasoningEffort = supports?.reasoningEffort;
+    const { supportedReasoningEfforts } = model;
     const entry: ModelCatalogEntry = {
       id: model.id,
       name: model.name,
       provider: "github-copilot",
       nativeRuntime: runtime,
-      input: model.capabilities.supports?.vision ? ["text", "image"] : ["text"],
+      input: supports?.vision ? ["text", "image"] : ["text"],
     };
-    if (
-      model.capabilities.supports?.reasoningEffort !== undefined ||
-      model.capabilities.supports?.thinking !== undefined
-    ) {
-      entry.reasoning =
-        model.capabilities.supports.reasoningEffort === true ||
-        model.capabilities.supports.thinking === true;
+    if (supportsReasoningEffort !== undefined || supports?.thinking !== undefined) {
+      entry.reasoning = supportsReasoningEffort === true || supports?.thinking === true;
     }
     if (model.capabilities.limits?.max_context_window_tokens) {
       entry.contextWindow = model.capabilities.limits.max_context_window_tokens;
     }
-    if (model.supportedReasoningEfforts) {
-      entry.compat = { supportedReasoningEfforts: model.supportedReasoningEfforts };
+    if (supportsReasoningEffort !== undefined || supportedReasoningEfforts) {
+      entry.compat = {
+        ...(supportsReasoningEffort !== undefined ? { supportsReasoningEffort } : {}),
+        ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
+      };
     }
     entries.push(entry);
   }
-  // Keep tier selection with the request's execution configuration.
   const fusionAvailable = result.auto?.tiers.some(
     (tier) =>
       tier.status.enabled &&
@@ -104,7 +104,6 @@ export async function loadCopilotModelCatalog(
     }
     const client = handle.client;
     await racePromiseWithAbortSignal(() => client.start(), timeout.signal);
-    // listModels() drops the account's Auto/Fusion descriptors.
     const result = await racePromiseWithAbortSignal(
       () => client.rpc.models.list({}),
       timeout.signal,
@@ -122,7 +121,6 @@ export async function loadCopilotModelCatalog(
       ],
     };
   } catch {
-    // This inventory belongs to GitHub Copilot even when the runtime also serves BYOK models.
     return { entries: [], outcomes: [{ provider: "github-copilot", status: "unavailable" }] };
   } finally {
     timeout.cleanup();

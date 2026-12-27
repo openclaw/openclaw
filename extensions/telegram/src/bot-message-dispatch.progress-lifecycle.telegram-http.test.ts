@@ -162,7 +162,6 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
           fileName: "report.pdf",
         });
       } else if (outcome === "stopped") {
-        // The user deleted the card, so its preview stops editing before the parent yields.
         http.respondToCall = (call) =>
           call.method === "editMessageText"
             ? reject("Bad Request: message to edit not found")
@@ -356,7 +355,20 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       expect(calls.some((call) => call.fields.text === waitingText)).toBe(false);
 
       draft?.push(childEvent("Delegated verification", "child"));
-      await eventually(() => texts()[0]).toContain("Delegated verification");
+      if (toolProgress) {
+        await eventually(() => texts()[0]).toContain("Delegated verification");
+      } else {
+        draft?.push({
+          kind: "model-wait",
+          itemId: "wait",
+          phase: "start",
+          progressText: "Waiting for a response",
+        });
+        await eventually(() => texts()[0]).toContain("Waiting for a response");
+        expect(
+          calls.some((call) => String(call.fields.text).includes("Delegated verification")),
+        ).toBe(false);
+      }
       draft?.retire();
       await eventually(() => [...visibleMessages.keys()]).toEqual([]);
       expect(deletedIds()).toEqual([progressMessageId]);
@@ -376,6 +388,10 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       [...visibleMessages.entries()].filter(([id]) => id !== retainedId),
     ).toEqual([[expect.any(Number), expect.stringContaining("Web Search")]]);
     expect(visibleMessages.get(retainedId)).toBe(retainedText);
+    expect(callsFor("sendMessage").map((call) => call.fields.disable_notification)).toEqual([
+      true,
+      true,
+    ]);
 
     draft.retire();
     await eventually(() => visibleMessages.has(retainedId)).toBe(false);
@@ -385,7 +401,6 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
   it.each([false, true])(
     "rejects a retained edit still awaiting Telegram admission once the draft retires (retried: %s)",
     async (retried) => {
-      // The account scheduler is where an edit waits before network admission.
       http.bot.api.config.use(
         getOrCreateAccountThrottler(http.token, () =>
           apiThrottler({ global: {}, group: { maxConcurrent: 1 }, out: { maxConcurrent: 1 } }),
@@ -403,8 +418,6 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
         entered.push(`${method}:${JSON.stringify(payload)}`);
         return previous(method, payload, signal);
       });
-      // A queued turn's card holds this chat's request lane, so the retained edit
-      // under test waits in the account scheduler, not on the network.
       const held = {
         predicate: (call: { method: string }) => call.method === "sendMessage",
         ...heldCall(),
@@ -416,9 +429,6 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       };
       let queuedTool: Promise<unknown>;
       if (retried) {
-        // The second update arrives while the first edit is in flight, so a
-        // scheduled flush retries it after its first attempt fails, with no new
-        // update to carry authority.
         const first = heldCall();
         const second = heldCall();
         let secondFailed = false;
@@ -461,7 +471,6 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       held.release.resolve();
       await queuedTool;
       await eventually(() => visibleMessages.has(retainedId)).toBe(false);
-      // Only a failed attempt made before retirement ever reached Telegram.
       expect(calls.filter(isEditWith("Late child second"))).toHaveLength(retried ? 1 : 0);
     },
   );

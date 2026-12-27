@@ -7,7 +7,6 @@ import {
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import type { UserTranscriptContext } from "./embedded-agent-runner/run/attempt-llm-boundary.types.js";
 
-/** Snapshot the input consumed by this assistant, before later steering arrives. */
 export function resolveAssistantReplySource(
   contexts: readonly UserTranscriptContext[] | undefined,
   channel: string | undefined,
@@ -40,7 +39,6 @@ export function resolveAssistantReplySource(
   return transport.messageId;
 }
 
-/** An implicit source does not override an explicit quote or quote suppression. */
 export function withAssistantReplySource<T extends ReplyPayload>(payload: T, source?: string): T {
   if (
     !source ||

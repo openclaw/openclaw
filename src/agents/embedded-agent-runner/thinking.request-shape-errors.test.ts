@@ -1,5 +1,3 @@
-// Request-shape 400s that only name a thinking parameter must not trigger the
-// thinking-block recovery retry.
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { describe, expect, it } from "vitest";
 import { castAgentMessages } from "../test-helpers/agent-message-fixtures.js";

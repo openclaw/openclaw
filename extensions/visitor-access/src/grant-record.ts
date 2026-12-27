@@ -1,20 +1,17 @@
 import { z } from "zod";
 import { visitorTargetKey, type VisitorTarget } from "./cloudflare.js";
 
-/** Human profile that ran visitor_invite, from trusted requester context, never tool input. */
 export type VisitorInviter = { profileId: string; label?: string };
 
 export type VisitorInvitationContext = {
   invitedVia?: string;
   invitedBy?: VisitorInviter;
-  /** Trusted Gateway sign-in address for the invitation text; absent when not configured. */
   signInUrl?: string;
   assertCurrent: () => void;
 };
 
 type VisitorOnboardingState = "pending" | "ready" | "failed";
 
-/** Welcome-session setup progress; advanced only through compareAndSetOnboarding. */
 export type VisitorOnboarding = {
   state: VisitorOnboardingState;
   welcomeSessionKey?: string;
@@ -23,7 +20,6 @@ export type VisitorOnboarding = {
   updatedAt: number;
 };
 
-// Onboarding fields are absent on grants recorded before onboarding metadata existed.
 export type VisitorGrant = ({ email: string } | { githubAccountId: number }) & {
   grantId?: string;
   githubLogin?: string;
@@ -35,7 +31,6 @@ export type VisitorGrant = ({ email: string } | { githubAccountId: number }) & {
   expiresAt: number | null;
 };
 
-/** Snapshot of a current grant; changes to it never reach the store. */
 export type ActiveVisitorInvitation = VisitorGrant & { grantId: string };
 
 export type VisitorOnboardingUpdate =
@@ -45,7 +40,6 @@ export type VisitorOnboardingUpdate =
 
 export type VisitorOnboardingCompareAndSet = {
   grantId: string;
-  /** Matched by state and updatedAt; null matches a grant without onboarding progress. */
   expected: Pick<VisitorOnboarding, "state" | "updatedAt"> | null;
   next: Omit<VisitorOnboarding, "updatedAt">;
   assertCurrent?: () => void;
@@ -55,13 +49,10 @@ export const VISITOR_NOTE_MAX_CHARS = 1000;
 const INVITER_LABEL_MAX_CHARS = 200;
 const ONBOARDING_ERROR_MAX_CHARS = 500;
 
-// No trimming: an explicitly supplied note replaces the previous note verbatim.
 export const visitorNoteSchema = z.string().max(VISITOR_NOTE_MAX_CHARS);
 
-/** A signed-in person's verified emails and GitHub account IDs. */
 export type VisitorIdentity = { emails: readonly string[]; githubAccountIds?: readonly number[] };
 
-/** Grant keys for an identity, checking emails before GitHub accounts. */
 export function visitorIdentityKeys({ emails, githubAccountIds = [] }: VisitorIdentity): string[] {
   return [
     ...emails.map((email) => email.trim().toLowerCase()),
@@ -73,10 +64,6 @@ export function visitorGrantTarget(grant: VisitorGrant): VisitorTarget {
   return "email" in grant ? grant.email : grant.githubAccountId;
 }
 
-/**
- * Renewal keeps the recorded inviter, note, and onboarding progress unless replaced; grants
- * recorded before onboarding metadata keep their absent progress. New invitations start pending.
- */
 export function invitationMetadata(
   previous: VisitorGrant | undefined,
   supplied: { invitedBy?: VisitorInviter; note?: string },
@@ -98,7 +85,6 @@ export function invitationMetadata(
   };
 }
 
-/** Decide one compare-and-set against the current durable record of an active grant. */
 export function compareAndSetGrantOnboarding(
   current: VisitorGrant,
   { expected, next }: Pick<VisitorOnboardingCompareAndSet, "expected" | "next">,
@@ -120,8 +106,6 @@ export function compareAndSetGrantOnboarding(
       ...(welcomeSessionKey ? { welcomeSessionKey } : {}),
       ...(welcomeSessionId ? { welcomeSessionId } : {}),
       ...(error ? { error: error.slice(0, ONBOARDING_ERROR_MAX_CHARS) } : {}),
-      // pending-to-pending reserves the session before setup; it must change the CAS token
-      // even when two sign-ins arrive in the same millisecond or the clock moves backward.
       updatedAt: Math.max(now, (recorded?.updatedAt ?? -1) + 1),
     },
   };

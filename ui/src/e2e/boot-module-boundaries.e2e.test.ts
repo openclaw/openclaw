@@ -19,8 +19,6 @@ const suite = createControlUiE2eSuite({
     moduleRequests.clear();
     buildRoot = tempDirs.make("openclaw-ui-module-boundaries-");
     try {
-      // Fault individual import owners without changing production preload,
-      // service-worker, or reload behavior. Other suites retain shipped grouping.
       const server = await startProductionControlUiE2eServer(buildRoot, buildId, undefined, {
         includeBootGroups: false,
       });

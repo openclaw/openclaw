@@ -1,9 +1,6 @@
 # Discord bot API readiness
 
-Use this check to verify the leased bot pair without starting QA Lab. It reuses
-the shared Convex lease and bounded HTTP response owners. The existing
-[channelE2e lifecycle](features.md) remains the owner for message creation,
-edits, deletion, reactions, files, threads, and fixture cleanup.
+Use [the QA Lab lifecycle](features.md) for mutations and cleanup.
 
 ## Run
 
@@ -30,15 +27,7 @@ directory under `.artifacts/skill-e2e/`.
 
 ## What a pass means
 
-View Channel allows the guild-channel reads. History access passes only when a
-valid message from that channel is returned. Discord can return an empty list
-both for a legitimately empty channel and when Read Message History is missing.
-That result is **inconclusive**, not a pass or a permission-denied diagnosis.
-Use the existing QA Lab doctor for effective permission checks; the probe does
-not add a second permission matrix or post a message to resolve the ambiguity.
-
-The command proves identity and observed REST access, **not** write permissions,
-Gateway intents, event delivery, SUT replies, model tool use, or client rendering.
+View Channel permits channel reads. Require a valid message from the leased channel to prove history access. Empty history can also mean missing Read Message History; use QA Lab doctor rather than posting a fixture. REST reads do not prove writes, Gateway events, SUT replies, model tools or rendering.
 
 Message Content is a separate privileged Gateway intent. A successful history
 request, especially an empty channel, does not prove that the bot can observe

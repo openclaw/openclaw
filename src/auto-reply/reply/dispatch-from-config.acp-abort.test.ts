@@ -1,4 +1,3 @@
-// Tests ACP dispatch abort behavior and emitted lifecycle hooks.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
@@ -511,7 +510,6 @@ describe("dispatchReplyFromConfig ACP abort", () => {
         expect(input.claim).toBeUndefined();
         origin.abort();
         await expect(dispatch).resolves.toMatchObject(expectedNoQueuedReplyResult());
-        // The unrelated predecessor did not grant this source its cancellation authority.
         expect(predecessor.result).toBeNull();
         predecessor.complete();
         await predecessor.ownerSettlement;
@@ -574,8 +572,6 @@ describe("dispatchReplyFromConfig ACP abort", () => {
         (hookName) => hookName === "before_dispatch" || hookName === "reply_dispatch",
       );
       hookMocks.runner.runBeforeDispatch.mockImplementationOnce(async () => {
-        // Recovery releases admission only after fencing the old producer's writes.
-        // Its raw cleanup and cancellation remain owned by the predecessor.
         expect(await predecessor.retireAdmissionAfterFencing()).toBe(true);
         return undefined;
       });

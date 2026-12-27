@@ -1,4 +1,3 @@
-// Operator-approval kind migration: exact-legacy fail-closed repair.
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
@@ -129,8 +128,6 @@ describe("repairOperatorApprovalKinds", () => {
     seedRow(db, "exec");
     seedRow(db, "exec", null, "a2-null-ref");
     seedRow(db, "plugin", "short", "a3-bad-ref");
-    // Non-STRICT legacy tables can hold a BLOB in the TEXT column; it must be
-    // filtered out or the STRICT destination insert aborts the whole repair.
     db.prepare(`
       INSERT INTO operator_approvals (
         approval_id, resolution_ref, kind, status, presentation_json,
@@ -172,8 +169,6 @@ describe("repairOperatorApprovalKinds", () => {
 
   it("refuses to replace an arbitrarily different table", () => {
     const db = new DatabaseSync(":memory:");
-    // Same column names, but a different (non-canonical) kind constraint — the
-    // fail-closed guard must not copy its rows under today's schema.
     db.exec(
       legacyTwoKindCreateSql().replace(/'exec',\s*'plugin'/, "'exec', 'plugin', 'custom-thing'"),
     );
@@ -181,7 +176,6 @@ describe("repairOperatorApprovalKinds", () => {
 
     expect(repairOperatorApprovalSchema(db)).toEqual([]);
 
-    // The unrecognized table is left untouched.
     const rows = db.prepare("SELECT approval_id, kind FROM operator_approvals").all();
     expect(rows).toEqual([{ approval_id: "a1", kind: "custom-thing" }]);
     db.close();

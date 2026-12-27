@@ -3,7 +3,6 @@ import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 
-/** Fullscreen belongs to the mounted panel, independently of its desktop connection. */
 export function createDesktopFullscreen(document: Document, onChange: () => void) {
   const [active, setActive] = createSignal(false);
   const [outcome, setOutcome] = createSignal<{ result: Promise<void> }>();
@@ -25,7 +24,6 @@ export function createDesktopFullscreen(document: Document, onChange: () => void
       if (wasActive && !next && restoreFocus) {
         const button = restoreFocus;
         restoreFocus = undefined;
-        // The fullscreen bindings commit before restoring the initiating control.
         queueMicrotask(() => button.isConnected && button.focus());
       }
     };

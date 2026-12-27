@@ -4,12 +4,12 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 import { buildThinkingCatalog, resolveThinkingDefaultCore } from "./model-thinking-default-core.js";
 export {
+  prepareModelThinkingPolicy,
   resolveConfiguredThinkingDefaultCore as resolveConfiguredThinkingDefault,
   resolveThinkingDefaultCore as resolveThinkingDefault,
   resolveThinkingSelectionCore as resolveThinkingSelection,
 } from "./model-thinking-default-core.js";
 
-/** Resolves thinking default after loading runtime catalog only when needed. */
 export async function resolveThinkingDefaultWithRuntimeCatalogCore(params: {
   cfg: OpenClawConfig;
   provider: string;
@@ -27,8 +27,6 @@ export async function resolveThinkingDefaultWithRuntimeCatalogCore(params: {
   const runtimeSelectedEntry = runtimeCatalog?.find(
     (entry) => entry.provider === params.provider && entry.id === params.model,
   );
-  // A runtime row for the selected model is authoritative; otherwise authored rows gain the
-  // bundled row's thinking facts they omit.
   const catalog =
     runtimeSelectedEntry && runtimeCatalog ? runtimeCatalog : buildThinkingCatalog(params);
   return resolveThinkingDefaultCore({

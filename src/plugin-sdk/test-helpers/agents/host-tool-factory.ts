@@ -6,7 +6,6 @@ type ToolsFactory = typeof createOpenClawCodingToolsInternal;
 let createTools: typeof createOpenClawCodingToolsInternalAsync | undefined;
 const factories = new Map<string, ToolsFactory>();
 
-/** Substitutes construction while preserving the real host's private authority and bindings. */
 export async function setHostToolFactoryForTest(
   params: { runId: string },
   factory: ToolsFactory,

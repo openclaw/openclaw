@@ -1,8 +1,6 @@
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
-// Compatibility constants for existing imports. Discord no longer enforces
-// channel-owned listener or inbound run timeouts.
 export const DISCORD_DEFAULT_LISTENER_TIMEOUT_MS = 120_000;
 export const DISCORD_DEFAULT_INBOUND_WORKER_TIMEOUT_MS = 30 * 60_000;
 
@@ -96,7 +94,6 @@ export async function withAbortTimeout<T>(params: {
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutTimer = setTimeout(() => {
-      // Settle the deadline before synchronous abort listeners can settle the work.
       reject(params.createTimeoutError());
       controller.abort();
     }, timeoutMs);

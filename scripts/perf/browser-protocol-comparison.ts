@@ -1,14 +1,3 @@
-/**
- * Interleaved real-Gateway A1/B/A2 control, five triples each for timing/allocation.
- * node --import ./scripts/tsx.mjs scripts/perf/browser-protocol-comparison.ts \
- *   --baseline-entry /baseline/src/entry.ts --candidate-entry src/entry.ts \
- *   --executable /path/to/chromium --output .local/browser-comparison
- * Three isolated Gateways stay alive; each warms 20 steps before its first heap.
- * A1 and A2 are independent baseline instances with the same cumulative workload as B.
- * Each measured batch repeats 20 identical mixed steps. CPU and allocation come
- * from the Gateway main isolate, not the driver. Full heaps bracket all batches;
- * each batch separately records pre-GC and post-GC memory, outside its timing.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
@@ -100,7 +89,6 @@ async function start(name: string, entry: string, rounds: number, port: number) 
 const results: Array<Record<string, unknown>> = [];
 try {
   const baseline = await start("A1", values["baseline-entry"], 10, 43921);
-  // Separate the full derived browser/control/extension-relay port ranges.
   const candidate = await start("B", values["candidate-entry"], 10, 44021);
   const control = await start("A2", values["baseline-entry"], 10, 44121);
   for (const measure of ["timing", "allocation"]) {
@@ -121,11 +109,9 @@ try {
       }
     }
   }
-  // Heap capture starts only after every timed batch has finished.
   for (const child of children) {
     child.send({ finish: true });
   }
-  // Drivers write their measured/closed heaps and result.json before exiting.
   await Promise.all(
     children.map(
       (child) =>

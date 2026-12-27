@@ -1,7 +1,3 @@
-/**
- * Tests mock this module to exercise local session reads and chat.history
- * behavior without importing the full Gateway server graph.
- */
 export { resolveSessionAgentId } from "../../agents/agent-scope.js";
 export { resolveSessionModelRef } from "../session-model-ref.js";
 export { getRuntimeConfig } from "../../config/config.js";

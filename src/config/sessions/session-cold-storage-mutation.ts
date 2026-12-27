@@ -1,3 +1,4 @@
+import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
@@ -5,8 +6,10 @@ import {
   captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import type { AgentBackgroundWriteBudget } from "../../state/openclaw-agent-write-admission.js";
 import { runSqliteTranscriptArchiveWorkerOperation } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
+import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
 import { withSqliteSessionPageReclamation } from "./session-accessor.sqlite-page-reclamation.js";
 import { withSqliteReclamationAuthorization } from "./session-accessor.sqlite-reclamation-commit.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
@@ -27,9 +30,15 @@ import { createSessionWorkerExecutionSource } from "./session-worker-execution-s
 export async function runColdMutation(
   plan: SessionColdMutationPlan,
   source: SessionColdSource,
-  assertCurrent?: () => void,
+  assertCurrent?: (operation?: RetainedWorkerTransactionAdmission) => void,
   callerSignal?: AbortSignal,
-  acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"],
+  {
+    acceptSourceValidation,
+    cleanupBudget,
+  }: {
+    acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"];
+    cleanupBudget?: AgentBackgroundWriteBudget;
+  } = {},
 ): Promise<SessionColdMutationResult> {
   const sourceMatches =
     plan.kind === "cold-restore" && plan.guard?.sources
@@ -51,8 +60,6 @@ export async function runColdMutation(
           assertCurrent?.();
         };
         if (plan.kind === "cold-sweep" && execution) {
-          // Derived FTS cleanup can reuse the canonical writer. Offline maintenance
-          // keeps its existing exclusive-custody worker path below.
           const admitted = createSessionWorkerExecutionSource(
             assertOpeningCurrent,
             "Cold transcript cleanup retired",
@@ -62,14 +69,17 @@ export async function runColdMutation(
             plan.databaseOptions,
             async () => {
               const sweep = await execution.runExisting(admitted, (worker) =>
-                worker.execute({
-                  type: "session.cold.sweep",
-                  input: {
-                    sessionId: plan.sessionId,
-                    afterSeq: plan.afterSeq,
-                    maxRows: plan.maxRows,
+                worker.execute(
+                  {
+                    type: "session.cold.sweep",
+                    input: {
+                      sessionId: plan.sessionId,
+                      afterSeq: plan.afterSeq,
+                      maxRows: plan.maxRows,
+                    },
                   },
-                }),
+                  { signal },
+                ),
               );
               if (!sweep) {
                 throw new Error("Cold transcript cleanup lost its database");
@@ -83,7 +93,7 @@ export async function runColdMutation(
             },
             "session.cold.sweep",
             { kind: "cold-sweep" },
-            "worker",
+            cleanupBudget ?? "worker",
             signal,
           );
         }
@@ -116,11 +126,29 @@ export async function runColdMutation(
         if (!claim || `file:${claim.identity}` !== source.readIdentity.key) {
           throw new Error("Cold transcript operation lost its owning database");
         }
-        const assertAllowed = () => {
+        const assertAllowed = (operation?: RetainedWorkerTransactionAdmission) => {
           claim.assertCurrent();
           assertRequestCurrent();
-          assertCurrent?.();
+          assertCurrent?.(operation);
         };
+        const reclaimFreePages = () =>
+          withSqliteSessionPageReclamation(
+            plan.databaseOptions,
+            (reclaimPages) =>
+              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
+                reclaimPages,
+                maxPages: 64 * 512,
+                maxElapsedMs: 1_000,
+                assertCurrent: assertAllowed,
+              }),
+            assertAllowed,
+            source,
+            signal,
+          );
+        if (plan.kind === "cold-maintain" && !("cleanupMarks" in plan)) {
+          await reclaimFreePages();
+          return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
+        }
         const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
         const [completed] = await withSqliteReclamationAuthorization(
           commitGate,
@@ -160,7 +188,6 @@ export async function runColdMutation(
           (authorize) =>
             runSqliteTranscriptArchiveWorkerOperation<{
               result: SessionColdMutationResult;
-              cleanupIncomplete?: boolean;
             }>({
               diagnostics,
               signal,
@@ -178,13 +205,13 @@ export async function runColdMutation(
                   ? { database: retained.database, isCurrent: retained.claim.isCurrent }
                   : undefined,
               onCommitRequest: authorize,
-              withWriteAdmission: async (run, reclamationAdmission) =>
+              withWriteAdmission: async (run, reclamationAdmission, operation) =>
                 runExclusiveSqliteSessionWrite(
                   plan.databaseOptions,
                   async () => {
                     let refusal: { error: unknown } | undefined;
                     try {
-                      assertAllowed();
+                      assertAllowed(operation);
                     } catch (error) {
                       refusal = { error };
                     }
@@ -192,7 +219,7 @@ export async function runColdMutation(
                   },
                   "session.reclamation.worker-commit",
                   { ...diagnostics, reclamationAdmission },
-                  "worker",
+                  plan.kind === "cold-batch" ? "background-worker" : (cleanupBudget ?? "worker"),
                   signal,
                 ),
               workerData: {
@@ -204,31 +231,28 @@ export async function runColdMutation(
               } satisfies SessionColdWorkerData,
             }),
         );
-        if (!completed || completed.cleanupIncomplete) {
+        if (!completed) {
           throw new Error(
             "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
           );
         }
         publishUnchangedSessionTranscriptReceipts(completed.result.transcriptPublication);
-        if (plan.kind === "cold-maintain") {
-          await withSqliteSessionPageReclamation(
-            plan.databaseOptions,
-            (reclaimPages) =>
-              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
-                reclaimPages,
-                maxPages: 64 * 512,
-                assertCurrent: assertAllowed,
-              }),
-            assertAllowed,
-            source,
+        if (plan.kind === "cold-detach" && completed.result.detachedSessions) {
+          publishCommittedSessionEntryRemoval(
+            plan.databaseOptions.agentId,
+            claim.identity,
+            plan.candidate.current_session_id,
+            [plan.candidate.session_key],
           );
+        }
+        if (plan.kind === "cold-maintain") {
+          await reclaimFreePages();
         } else if (
           completed.result.restored &&
           completed.result.sessionKey !== undefined &&
           (executionClaim || (retained?.found && retained.claim.isCurrent()))
         ) {
           assertAllowed();
-          // Receipt publications update facts only; display readers also need the committed notification.
           sessionChanges.emit({
             storePath: retained?.found ? retained.database.path : plan.databaseOptions.path,
             sessionKey: completed.result.sessionKey,

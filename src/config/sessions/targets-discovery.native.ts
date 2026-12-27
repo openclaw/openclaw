@@ -1,5 +1,3 @@
-// Native discovery for worker readers plus deprecated synchronous SDK compatibility.
-
 import fsSync from "node:fs";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -34,7 +32,6 @@ import {
   type SessionStoreTargetReadOptions,
 } from "./targets.js";
 
-/** Lists configured owners plus persisted owners whose registered DB still matches this store. */
 export function listKnownSessionStoreAgentIds(
   cfg: OpenClawConfig,
   params: Pick<SessionStoreTargetReadOptions, "env" | "registeredDatabases"> = {},
@@ -55,15 +52,11 @@ export function listKnownSessionStoreAgentIds(
       registeredDatabases: params.registeredDatabases,
       isSameDatabasePath,
     });
-    // Fixed stores can outlive their registry row. Preserve the database-recorded
-    // owner so combined views and reapers do not drop a retired agent's live sessions.
     if (durableTarget.unsuffixedOwnerAgentId) {
       ids.add(normalizeAgentId(durableTarget.unsuffixedOwnerAgentId));
     } else if (durableTarget.ownerSource === "database-path" && durableTarget.agentId) {
       ids.add(normalizeAgentId(durableTarget.agentId));
     }
-    // Retired owners may survive only in suffixed fixed-store databases after
-    // their registry rows are removed. Scan this store's exact sibling family.
     for (const durableOwner of listDurableSqliteTargetOwnersForSessionStorePath(storePath)) {
       ids.add(normalizeAgentId(durableOwner));
     }
@@ -82,9 +75,7 @@ export function listKnownSessionStoreAgentIds(
             ids.add(logicalOwner);
           }
         }
-      } catch {
-        // Best-effort discovery: unreadable stores remain owned by their normal diagnostics path.
-      }
+      } catch {}
     }
   }
   for (const registered of readSessionStoreRegistryRows(params.registeredDatabases, env)) {
@@ -104,7 +95,6 @@ export function listKnownSessionStoreAgentIds(
   return [...ids];
 }
 
-/** Reuse configured fixed-store ownership only within one synchronous discovery operation. */
 export function createExistingAgentSessionStoreTargetResolver(
   cfg: OpenClawConfig,
   params: SessionStoreTargetReadOptions & {
@@ -129,7 +119,6 @@ export function createExistingAgentSessionStoreTargetResolver(
     );
 }
 
-/** Resolves only already-existing stores for one configured, retired, or manual agent. */
 export function resolveExistingAgentSessionStoreTargetsSync(
   cfg: OpenClawConfig,
   agentId: string,
@@ -179,7 +168,6 @@ function resolveExistingAgentSessionStoreTargets(
     if (!resolvedTarget.shared && !isSelectedTarget()) {
       return [];
     }
-    // Validate ownership even when the caller already has this fixed target.
     if (fixedTarget.storePath === params.excludeStorePath) {
       return [];
     }
@@ -196,8 +184,6 @@ function resolveExistingAgentSessionStoreTargets(
           (database) => {
             for (const sessionKey of iterateSessionEntryKeys(database)) {
               const parsed = parseAgentSessionKey(sessionKey);
-              // Unscoped keys belong to the validated database owner. Explicit agent keys must
-              // match so a fixed store containing only another agent's rows proves nothing.
               const ownerAgentId = parsed ? normalizeAgentId(parsed.agentId) : databaseAgentId;
               if (ownerAgentId === requested) {
                 return true;
@@ -214,7 +200,6 @@ function resolveExistingAgentSessionStoreTargets(
     }
     return [];
   }
-  // Validate the runtime SQLite artifact once; Doctor's broader discovery still accepts JSON.
   let targets = resolveAgentSessionStoreTargets(cfg, requested, {
     env,
     sqliteOnly: true,
@@ -223,11 +208,6 @@ function resolveExistingAgentSessionStoreTargets(
     readPaths: params.readPaths,
   });
   if (!isConfiguredSessionStoreAgentId(cfg, requested)) {
-    // Always run sqlite-target dedupe for retired/manual agents: it probes the agent database
-    // registry, so an unreadable registry surfaces as an ambiguous-ownership result rather than a
-    // silent "absent" verdict in placement evidence (see server-worker-placement-session-evidence
-    // "keeps a placement when the agent database registry is unreadable"). Retired/manual lookups are
-    // not the configured-agent hot path, so the registry probe cost is acceptable here.
     targets = dedupeSessionStoreTargetsBySqliteTarget(targets, {
       defaultAgentId,
       env,

@@ -142,7 +142,6 @@ describe.skipIf(process.platform === "win32")("database port Doctor contract pre
           try {
             return await withPluginCache(cache, () => doctorDatabasePort(options));
           } finally {
-            // Captured plugin code must retire before the fixture removes its state directory.
             const { failures } = await retirePluginCache(cache, undefined, {
               waitForSettlement: true,
             });

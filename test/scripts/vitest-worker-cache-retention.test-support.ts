@@ -36,7 +36,6 @@ const snapshots: WeakRef<CompilerInputSnapshot>[] = [];
 let captures = 0;
 // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the actual snapshot via .call.
 const prepare = CompilerInputSnapshot.prototype.prepare;
-// A plain delegate observes lifetime without a mock's receiver or call history.
 CompilerInputSnapshot.prototype.prepare = function () {
   snapshots.push(new WeakRef(this));
   captures += 1;
@@ -66,7 +65,6 @@ try {
 
   await collectForRetentionCheck("worker-cache-metadata");
   const retained = snapshots.flatMap((reference, index) => (reference.deref() ? [index] : []));
-  // Both live borrowers still seal from their once-captured metadata after GC.
   assert.equal(await miss.seal(manifest), signature);
   assert.equal(await hit.seal(restored), signature);
   assert.equal(captures, 2);

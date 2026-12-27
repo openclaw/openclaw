@@ -9,7 +9,6 @@ export type SqlitePageCacheResidency = {
   sizeBytes: number;
 };
 
-/** Worker-only, bounded file residency sample; it does not identify SQLite's logical hot set. */
 export function readSqlitePageCacheResidency(
   pathname: string,
 ): SqlitePageCacheResidency | undefined {

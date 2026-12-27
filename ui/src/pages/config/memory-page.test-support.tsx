@@ -50,7 +50,7 @@ export function memoryRoute(url: string): ConfigRouteData {
   return configRouteData({ pathname: parsed.pathname, search: parsed.search, hash: parsed.hash });
 }
 
-export function memoryTabRoute(tab: "overview" | "memories" | "dreams" | "settings") {
+export function memoryTabRoute(tab: "overview" | "memories" | "settings") {
   return memoryRoute(`/settings/memory${tab === "overview" ? "" : `/${tab}`}`);
 }
 
@@ -336,11 +336,10 @@ export function createMemoryPage(params: {
     () =>
       mountSolid(
         () => {
-          const state = createConfigPage(
-            completeConfigContext(context),
-            () => ({ pageId: "memory", routeData: (revision(), input.routeData) }),
-            () => element,
-          );
+          const state = createConfigPage(completeConfigContext(context), () => ({
+            pageId: "memory",
+            routeData: (revision(), input.routeData),
+          }));
           return (
             <MemorySettingsPage
               configObject={(revision(), input.configObject)}

@@ -18,7 +18,6 @@ import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import type { CronStoredJob } from "./types.js";
 
-// Loopback stubs named by role: the pinned model fails; the others answer.
 const providerUrls = {
   pinned: "http://127.0.0.1:11434/v1",
   primary: "http://127.0.0.1:11435/v1",
@@ -52,6 +51,7 @@ type ModelCase = [
 ];
 it.each<ModelCase>([
   ["user pin", "user", undefined, []],
+  ["user pin after billing failure", "user", undefined, [], "billing"],
   ["legacy pin", undefined, undefined, []],
   ["explicit fallbacks", "user", { fallbacks: ["jobfallback/model-c"] }, ["jobfallback/model-c"]],
   ["its own model", "user", { model: "pinned/model-x" }, ["fallback/model-b"]],
@@ -121,7 +121,6 @@ it.each<ModelCase>([
         models: {
           mode: "replace",
           providers: {
-            // Credentialless loopback routes, so each route's own account check admits it.
             pinned: stubProvider(providerUrls.pinned, "model-x"),
             primary: stubProvider(providerUrls.primary, "model-a"),
             fallback: stubProvider(providerUrls.fallback, "model-b"),
@@ -171,7 +170,8 @@ it.each<ModelCase>([
       expect(requests).toEqual(["pinned/model-x", ...expected]);
       expect(result.status, result.error).toBe(expected.length ? "ok" : "error");
       if (!expected.length) {
-        expect(result.error).toContain("invalid_api_key");
+        expect(result.error).toContain(failure ? "insufficient_quota" : "invalid_api_key");
+        expect(result.diagnostics?.summary).toBe(result.error);
       }
     });
   },

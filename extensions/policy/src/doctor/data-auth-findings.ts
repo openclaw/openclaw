@@ -170,7 +170,6 @@ function dataHandlingFindingsForRule(
   if (!isRecord(dataHandling)) {
     return [];
   }
-  // Redaction is an unconditional runtime invariant, recorded as satisfied evidence.
   const rules = [
     {
       path: ["telemetry", "denyContentCapture"],

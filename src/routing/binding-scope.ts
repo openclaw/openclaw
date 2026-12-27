@@ -21,8 +21,6 @@ export function normalizeRouteBindingChannelId(raw?: string | null): string | nu
   return normalizeChatChannelId(raw) || normalizeLowercaseStringOrEmpty(raw) || null;
 }
 
-// Convert a binding match into the same canonical ids used by session routing.
-// Diagnostics include implicit defaults; outbound account selection requires explicit bindings.
 export function resolveNormalizedRouteBindingMatch(
   binding: AgentRouteBinding,
   options?: { includeImplicitDefaultAccount?: boolean },
@@ -72,14 +70,10 @@ function hasAnyRouteBindingRole(
   if (hasRoleLookup(memberRoleIds)) {
     return roles.some((role) => memberRoleIds.has(role));
   }
-  // Most callers pass a Set, but arrays/iterables from channel adapters are
-  // accepted to avoid forcing allocation at every routing call site.
   const memberRoleIdSet = new Set(memberRoleIds);
   return roles.some((role) => memberRoleIdSet.has(role));
 }
 
-// Route binding scopes constrain a configured agent/account binding to a guild,
-// team, group space, and optionally channel/platform role ids.
 export function routeBindingScopeMatches(
   constraint: {
     guildId?: string | null;

@@ -1,6 +1,5 @@
 import type { Client, Transport, McpSubscription } from "@modelcontextprotocol/client";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
-/** Shared session MCP runtime constants and ownership contracts. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
@@ -19,7 +18,6 @@ import type { createNativeMcpClientBridge } from "./native-mcp-runtime-client.js
 
 export const SESSION_MCP_RUNTIME_MANAGER_KEY = Symbol.for("openclaw.sessionMcpRuntimeManager");
 export const SESSION_MCP_RUNTIME_SWEEP_INTERVAL_MS = 60 * 1000;
-// Includes runtimes being created or drained; idle owners yield capacity at the limit.
 export const SESSION_MCP_MAX_LIVE_RUNTIMES = 256;
 
 export type McpServerBackoffState = {
@@ -28,7 +26,7 @@ export type McpServerBackoffState = {
   retryAfterMs?: number;
 };
 
-export function projectBundleMcpCatalogFailure(
+function projectBundleMcpCatalogFailure(
   catalog: McpToolCatalog | undefined,
   diagnostic: McpToolCatalogDiagnostic,
   error?: unknown,
@@ -44,7 +42,21 @@ export function projectBundleMcpCatalogFailure(
   };
 }
 
-/** Reuse known server metadata when a live catalog needs an immediate retry. */
+export function projectServerCatalogFailure(
+  serverName: string,
+  safeServerName: string,
+  previous: McpToolCatalog | undefined,
+  launchSummary: string,
+  message: string,
+  error?: unknown,
+): McpToolCatalog {
+  return projectBundleMcpCatalogFailure(
+    previous,
+    { serverName, safeServerName, launchSummary, message },
+    error,
+  );
+}
+
 export function projectBundleMcpCatalogRetry(
   catalog: McpToolCatalog | undefined,
   serverName: string,
@@ -70,12 +82,10 @@ export class SessionMcpRuntimeCapacityError extends Error {
   }
 }
 
-/** TTL eviction is opt-in; capacity eviction also applies when zero. */
 export function resolveSessionMcpRuntimeIdleTtlMs(cfg?: OpenClawConfig): number {
   return Math.floor(cfg?.mcp?.sessionIdleTtlMs ?? 0);
 }
 
-/** Checks whether harness-scoped MCP can affect a turn without loading its runtime graph. */
 export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
   sessionId: string;
   requesterSenderId?: string | null;
@@ -85,7 +95,6 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
     messageProvider?: string | null;
   };
 }): boolean {
-  // This is a load hint only. The runtime requires the host's live turn capture.
   if (
     params.requesterSenderId?.trim() ||
     (params.policyContext?.operatorProfileId &&
@@ -100,8 +109,16 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
   return (manager?.getAdvertisedScopedCatalog(params.sessionId)?.tools.length ?? 0) > 0;
 }
 
+export type ServerMcpCatalogs = {
+  get(identity: string): McpToolCatalog | undefined;
+  remember(identity: string, catalog: McpToolCatalog): void;
+  forget(identity: string): void;
+  discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
+  clear(): void;
+};
+
 export type CreateSessionMcpRuntime = (params: {
-  lastListedCatalogByServerIdentity?: Map<string, McpToolCatalog>;
+  serverCatalogs?: ServerMcpCatalogs;
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
@@ -136,7 +153,7 @@ export type BundleMcpSession = {
   toolMetadata?: McpToolCatalogMetadata;
   withElicitation?: ReturnType<typeof bindMcpClientElicitation>;
   nativeBridge?: ReturnType<typeof createNativeMcpClientBridge>;
-  nativeSubscription?: McpSubscription;
+  catalogSubscription?: McpSubscription;
 };
 
 export type ServerMcpRuntime = SessionMcpRuntime & {

@@ -1,4 +1,3 @@
-// Doctor consumes provider retirement facts only after selecting the exact auth route.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -67,7 +66,6 @@ export type { ModelRefRepair, ModelRefRepairResolver, SessionModelRetirement };
 
 export { repairModelRefAuthProfile } from "./model-ref-auth-profile-repair.js";
 
-/** Metadata and exact profile views stay scoped to Doctor's pre-transaction planning. */
 export function createRetiredModelRefRepairResolver(params: {
   cfg: OpenClawConfig;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
@@ -76,7 +74,6 @@ export function createRetiredModelRefRepairResolver(params: {
   agentIds?: readonly string[];
   warnings?: string[];
   authProfileIdMap?: ReadonlyMap<string, string>;
-  /** Persisted overrides cannot grant successor permissions by changing their owner's config. */
   checkModelPolicy?: boolean;
   modelReplacements?: readonly DoctorModelReplacement[];
 }): ModelRefRepairResolver {
@@ -125,7 +122,6 @@ export function createRetiredModelRefRepairResolver(params: {
             resolveModelRefFromString({ ...modelOptions, raw, defaultProvider, aliasIndex })?.ref,
         };
       };
-      // Preserve old alias/default interpretation without lending it auth or route authority.
       const model = prepareModelResolver(params.retiredModelRefConfig ?? params.cfg);
       const currentModel = params.retiredModelRefConfig ? prepareModelResolver(params.cfg) : model;
       return [
@@ -291,8 +287,6 @@ export function createRetiredModelRefRepairResolver(params: {
     }
     let rule = owner.suppression()({ provider, id, unconditionalOnly: true });
     let retirementScope: ModelRetirementScope = rule?.retirement ? "provider" : "route";
-    // Route context that proved the source retirement. A successor must be
-    // validated against this same owner context before migration (#156155).
     let successorSuppressionConfig: OpenClawConfig | undefined;
     let successorBaseUrl: string | undefined;
     if (!rule?.retirement) {
@@ -308,8 +302,6 @@ export function createRetiredModelRefRepairResolver(params: {
           pinnedProfileId,
           preferredProfileId,
         });
-      // Missing catalog/auth evidence is not proof of retirement. In particular,
-      // a native account owned by a runtime cannot be inferred from OAuth elsewhere.
       const configured =
         auth.routeResolution === null &&
         !auth.availabilityAuthoritative &&
@@ -319,8 +311,6 @@ export function createRetiredModelRefRepairResolver(params: {
       const configuredModel = findConfiguredProviderModel(configured, provider, id, (modelId) =>
         canonicalizeProviderModelId(provider, modelId),
       );
-      // Manifest defaults describe the native API-key transport, not OAuth or
-      // runtime-owned accounts. Keep an authored transport as one route tuple.
       const configuredRoute = configured
         ? {
             api: configuredModel?.api ?? configured.api,
@@ -339,7 +329,6 @@ export function createRetiredModelRefRepairResolver(params: {
         );
         return validatePolicy(preserved);
       }
-      // API and endpoint conditions must describe the same selected auth route.
       const routeConfig = auth.selectedRoute
         ? projectProviderModelRouteConfig({
             provider,
@@ -399,8 +388,6 @@ export function createRetiredModelRefRepairResolver(params: {
     });
   };
   return (input) => {
-    // The auth owner already proved this identity move; model retirement and
-    // successor policy cannot leave a reference pointing at its removed alias.
     const authRepair = repairModelRefAuthProfile(input.modelRef, params.authProfileIdMap);
     if (input.authProfileOnly) {
       return authRepair;
@@ -413,8 +400,6 @@ export function createRetiredModelRefRepairResolver(params: {
     }
     const decisions = agents.map((agentId) => resolveForOwner(mappedInput, agentId));
     const first = decisions[0];
-    // A shared default must remain valid for every inheriting auth owner. Never
-    // rewrite a Platform choice because another agent uses a retired subscription route.
     const consistent =
       first &&
       decisions.every(
@@ -431,7 +416,6 @@ export function createRetiredModelRefRepairResolver(params: {
     if (!consistent || first.kind === "unchanged") {
       return authRepair;
     }
-    // Shared metadata remains valid if any owner still offers another auth route.
     if (!("retirementScope" in first)) {
       return first;
     }
@@ -508,10 +492,8 @@ function createRetiredModelSlotRewriter(params: ModelRefRewriteContext) {
     });
 }
 
-/** Apply the same retirement decision to config selectors and cron payload selectors. */
 export function repairRetiredModelSlots(params: RetiredModelSlotRepair): void {
   const rewriteSlot = createRetiredModelSlotRewriter(params);
-  // Speech and media generation select their own capability provider routes.
   for (const key of ["model", "utilityModel", "imageModel", "pdfModel", "decisionModel"] as const) {
     rewriteSlot(params.owner, key, `${params.path}.${key}`);
     const selector = asOptionalRecord(params.owner[key]);
@@ -528,7 +510,6 @@ export function repairRetiredModelSlots(params: RetiredModelSlotRepair): void {
       true,
     );
   }
-  // Cron stores fallback refs beside payload.model, rather than inside its selector.
   rewriteSlot({ selector: params.owner }, "selector", params.path);
   for (const key of ["heartbeat", "subagents", "compaction"] as const) {
     rewriteSlot(params.owner[key], "model", `${params.path}.${key}.model`);
@@ -613,7 +594,6 @@ export function repairRetiredModelSlots(params: RetiredModelSlotRepair): void {
       }
       const replacement =
         decision.kind === "replace" ? decision.modelRef : params.inheritedModelRef;
-      // Keep a restrictive policy restrictive even when no successor exists.
       if (!replacement || replacement === value) {
         return [value];
       }
@@ -670,8 +650,6 @@ export function repairRetiredConfigModelRefs(
           typeof modelRef === "string" && resolve({ modelRef, agentId }).kind !== "unchanged",
       );
     if (repairInheritedPrimary || repairInheritedFallbacks) {
-      // A new explicit primary disables fallback inheritance. Carry inherited
-      // fallbacks when pinning it, but keep a healthy shared primary inherited.
       const ownModel = asOptionalRecord(agent.model);
       agent.model =
         typeof defaults?.model === "string" && !ownModel

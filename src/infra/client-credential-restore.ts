@@ -55,7 +55,6 @@ function portSharedIdentity(snapshotPath: string, sharedPath: string) {
 
 export class PortClientCredentialMismatchError extends Error {}
 
-/** Capture only receipt metadata; credential rows remain in their existing local owner. */
 export function capturePortClientCredentialBinding(options: {
   env: NodeJS.ProcessEnv;
   sourcePath: string;
@@ -86,7 +85,6 @@ export function capturePortClientCredentialBinding(options: {
   return { localFile, receipt: JSON.stringify(stored.receipt) };
 }
 
-/** Called after durable port completion, when recovery can resume but cannot roll back. */
 export function rebindPortedClientCredentials(options: {
   env: NodeJS.ProcessEnv;
   binding: unknown;
@@ -142,7 +140,6 @@ export function rebindPortedClientCredentials(options: {
   });
 }
 
-/** Doctor supplies the original identity only after a verified byte-identical rewrite. */
 export function rebindRewrittenClientCredentials(options: {
   env: NodeJS.ProcessEnv;
   previousSharedFile: ClientCredentialFileIdentity;
@@ -184,7 +181,6 @@ function prepareMatchedReceipt(options: {
   sharedPath: string;
   originalSharedPath: string;
   originalStateRoot: string;
-  restoredSharedPath: string;
   originalSharedFile?: ClientCredentialFileIdentity;
   postgresStoreId?: string;
   postgresExportDirectory?: string;
@@ -252,16 +248,13 @@ function prepareMatchedReceipt(options: {
             .prepare("SELECT created_at FROM schema_meta WHERE meta_key='primary'")
             .get()?.created_at;
           source.engine = "sqlite";
-          source.identity = `${options.restoredSharedPath}:${String(createdAt)}`;
+          source.identity = `${original.path}:${String(createdAt)}`;
         }
       }
-      // A fresh binding has no migration source. Its verified shared/local capture
-      // still belongs together; the restore owner alone may replace the inode witness.
     } else {
       if (options.postgresStoreId || options.postgresCompanion) {
         throw new Error("Restored client credentials are missing their PostgreSQL anchor.");
       }
-      // A restored predecessor owns its rows; its ignored local orphan remains fenced.
       if (readStateSchemaContentVersion(database) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION) {
         return null;
       }
@@ -273,9 +266,6 @@ function prepareMatchedReceipt(options: {
         (source.engine !== "sqlite" || source.identity !== `${original.path}:${String(createdAt)}`)
       ) {
         throw new Error("Restored client credentials have a different shared database identity.");
-      }
-      if (source) {
-        source.identity = `${options.restoredSharedPath}:${String(createdAt)}`;
       }
     }
   }
@@ -303,8 +293,11 @@ function publishRestoredReceipt(
   if (!owner) {
     throw new Error("Restored local credentials are missing.");
   }
+  const prefix = `${receipt.sharedFile?.path}:`;
   if (receipt.source?.kind === "independent") {
     receipt.source.identity = `${restored.dev}:${restored.ino}`;
+  } else if (receipt.source?.engine === "sqlite" && receipt.source.identity.startsWith(prefix)) {
+    receipt.source.identity = `${restored.path}:${receipt.source.identity.slice(prefix.length)}`;
   }
   receipt.sharedFile = restored;
   runSqliteImmediateTransactionSync(owner.database, () =>
@@ -312,7 +305,6 @@ function publishRestoredReceipt(
   );
 }
 
-/** The snapshot owner supplies only the admitted shared/local pair and its source witness. */
 export function rebindRehearsalClientCredentials(options: ClientCredentialRehearsalBinding): void {
   const receipt = prepareMatchedReceipt({
     localPath: options.localPath,
@@ -322,7 +314,6 @@ export function rebindRehearsalClientCredentials(options: ClientCredentialRehear
     originalSharedPath: options.sourceSharedFile.path,
     originalStateRoot: options.sourceStateRoot,
     originalSharedFile: options.sourceSharedFile,
-    restoredSharedPath: options.sharedPath,
     postgresStoreId: options.postgresStoreId,
     postgresExportDirectory: options.postgresExportDirectory,
     projectPostgresToSqlite: Boolean(options.postgresExportDirectory),
@@ -335,7 +326,6 @@ export function rebindRehearsalClientCredentials(options: ClientCredentialRehear
   }
 }
 
-/** Validate archive captures before their owner publishes the final shared/local pair. */
 export function prepareRestoredClientCredentials(options: {
   manifest: BackupManifest;
   targetPath: string;
@@ -361,8 +351,6 @@ export function prepareRestoredClientCredentials(options: {
     sharedPath,
     originalSharedPath: manifest.paths?.sharedDatabaseSourcePath ?? shared.sourcePath,
     originalStateRoot: manifest.paths?.stateDir ?? state.sourcePath,
-    restoredSharedPath: sharedPath,
-    // A companion preserves its exact live namespace; ordinary backups carry an export.
     ...(manifest.profile === "local-companion"
       ? {
           postgresCompanion: manifest.postgresAnchors?.find(
@@ -377,7 +365,6 @@ export function prepareRestoredClientCredentials(options: {
   return undefined;
 }
 
-/** Validate captured bytes before replacement; publish only under the restore owner's custody. */
 export function prepareUpdateClientCredentialRestore(options: {
   backup: UpdateDatabaseBackup;
   env: NodeJS.ProcessEnv;
@@ -390,7 +377,6 @@ export function prepareUpdateClientCredentialRestore(options: {
   );
   const shared = options.backup.databases.find((entry) => entry.path === sharedPath);
   const local = options.backup.databases.find((entry) => entry.path === localPath);
-  // Published pre-cutover drivers have no local image. Their orphan remains fenced.
   if (!shared || !local) {
     return undefined;
   }
@@ -399,7 +385,6 @@ export function prepareUpdateClientCredentialRestore(options: {
     sharedPath: shared.snapshotPath,
     originalSharedPath: sharedPath,
     originalStateRoot: path.dirname(path.dirname(localPath)),
-    restoredSharedPath: sharedPath,
     postgresStoreId: shared.storeId,
     postgresExportDirectory: shared.exportDirectory,
   });

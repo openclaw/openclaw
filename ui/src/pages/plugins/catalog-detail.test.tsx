@@ -28,6 +28,7 @@ const detailProps = (result = createDiscoveryDetail(), overrides: Partial<Props>
   canInstall: true,
   installBlockedReason: null,
   onInstall: vi.fn(),
+  onOpenMcpServer: vi.fn(),
   iconUrls: {},
   ...overrides,
 });
@@ -61,6 +62,8 @@ it("renders complete catalog content in capability order", () => {
   const result = createDiscoveryDetail(createPlugin({ origin: "official" }));
   const imageUrl = "https://example.com/icon.png";
   result.plugin.catalog.imageUrl = imageUrl;
+  result.plugin.catalog.name = "Media Studio";
+  result.plugin.catalog.summary = "Create videos.";
   result.detail.contracts = {
     videoGenerationProviders: ["heygen", "heygen-alias"],
     gatewayMethodDispatch: ["internal-dispatch"],
@@ -69,19 +72,68 @@ it("renders complete catalog content in capability order", () => {
   result.detail.uiCapabilities = ["link-reader", "widget"];
   result.detail.skills = [{ name: "video-guide" }];
   result.detail.mcpServers = ["media-server"];
+  result.detail.mcpServerDetails = [
+    { name: "media-server", url: "https://mcp.example.com/media", auth: "oauth" },
+  ];
+  const onOpenMcpServer = vi.fn();
   const { query, all, container } = mount(result, {
     iconUrls: { [imageUrl]: "blob:package-icon" },
+    onOpenMcpServer,
   });
   expect(query(".plugin-catalog-detail__icon .plugins-tile--white")).not.toBeNull();
-  expect(query(".plugin-capabilities button, .plugin-capabilities h2 svg")).toBeNull();
+  expect(query(".plugin-capabilities h2 svg, .plugin-capabilities details")).toBeNull();
+  const buttons = [...all<HTMLButtonElement>(".plugin-capabilities button")];
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]!.textContent).toContain("Media Studio");
+  expect(buttons[0]!.textContent).toContain("Create videos.");
+  expect(buttons[0]!.querySelector("img")?.src).toBe("blob:package-icon");
+  expect(container.textContent).not.toContain("https://mcp.example.com/media");
+  buttons[0]!.click();
+  expect(onOpenMcpServer).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ name: "media-server", url: "https://mcp.example.com/media" }),
+  );
   expect([...all(".plugin-capabilities h2")].map((heading) => heading.textContent)).toEqual([
     "Capabilities",
     "Extensions",
     "Skills",
     "Tools",
-    "MCP server",
+    "Apps",
   ]);
   expect(container.textContent).not.toMatch(/internal-dispatch|heygen-alias/);
+});
+
+it("falls back to the server icon rather than publisher artwork if the package icon fails", () => {
+  const result = createDiscoveryDetail();
+  const imageUrl = "https://example.com/icon.png";
+  const authorUrl = "https://example.com/author.png";
+  result.plugin.catalog.imageUrl = imageUrl;
+  result.detail.author = { handle: "acme", official: true, imageUrl: authorUrl };
+  result.detail.mcpServers = ["media-server"];
+  const { query } = mount(result, {
+    iconUrls: { [imageUrl]: "blob:package", [authorUrl]: "blob:author" },
+  });
+  const icon = query(".plugin-capabilities button .plugin-capability__icon")!;
+  icon.querySelector("img")!.dispatchEvent(new Event("error"));
+  flush();
+  expect(icon.querySelector("img")).toBeNull();
+  expect(icon.querySelector("svg")).not.toBeNull();
+});
+
+it("keeps catalog app IDs separate from publisher artwork and same-named skills", () => {
+  const result = createDiscoveryDetail();
+  result.plugin.catalog.name = "Example.com";
+  result.detail.packageName = "@acme/example";
+  const imageUrl = "https://example.com/publisher.png";
+  result.detail.author = { handle: "acme", official: true, imageUrl };
+  result.detail.skills = [{ name: "example-finance", description: "Look up market prices." }];
+  result.detail.mcpServers = ["example", "example-finance", "exampleother-search"];
+  const onOpenMcpServer = vi.fn();
+  const { all } = mount(result, { iconUrls: { [imageUrl]: "blob:publisher" }, onOpenMcpServer });
+  const rows = [...all<HTMLButtonElement>(".plugin-capabilities button")];
+  expect(rows.map((row) => row.textContent)).toEqual(result.detail.mcpServers);
+  expect(rows[1]!.querySelector("img")).toBeNull();
+  rows[1]!.click();
+  expect(onOpenMcpServer).toHaveBeenCalledExactlyOnceWith({ name: "example-finance" });
 });
 
 it("retains catalog controls when the same accepted plugin is enriched", async () => {
@@ -160,7 +212,7 @@ it("uses catalog copy when a compatibility notice has no removal date", () => {
     removalDate: undefined,
   });
   expect(container.textContent).toBe(
-    "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update. Details",
+    "Uses older OpenClaw APIs. Check for a plugin update. Details",
   );
 });
 

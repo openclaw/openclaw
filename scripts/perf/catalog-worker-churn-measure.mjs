@@ -1,15 +1,3 @@
-/**
- * Synthetic catalog decoder idle-churn probe, using the real owner and a built worker.
- * node --import ./scripts/tsx.mjs scripts/perf/catalog-worker-churn-measure.mjs \
- *   --output .local/catalog/candidate.json --build-dir . --rounds 4 --gap-ms 61000
- * Baseline: add --owner-file <original client-catalog-worker.ts>; alternate AB/BA arms.
- * Each round projects 16 large previews, then runs --iterations (default 1000) warm pages.
- * One process/client, no provider or real data. Startup counters include first projection.
- * CPU/allocation counters are exact Node 26.12+ isolate counters; probes run after replies.
- * Residual RSS subtracts main and every live worker's heapTotal/external, not heapUsed.
- * Native memory is a residual, not a leak diagnosis. No forced collections in timed work.
- * This owner probe is not a whole-Gateway stress test; tails need adequate sample counts.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -77,7 +65,6 @@ threads.Worker = class extends NativeWorker {
 syncBuiltinESMExports();
 const { CodexCatalogWorker } = await import(ownerUrl.href);
 const owner = new CodexCatalogWorker();
-// Idle workers and their diagnostics are unref'ed; probes still need a live host.
 const keepAlive = setInterval(() => {}, 1000);
 const id = Number.MAX_SAFE_INTEGER - 2;
 const route = { id, kind: "list" };

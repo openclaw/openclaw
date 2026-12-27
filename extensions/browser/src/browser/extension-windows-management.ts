@@ -6,7 +6,6 @@ import {
   type WindowsManagementResponse,
 } from "./extension-windows-contract.js";
 
-/** No unverified transport output is ever projected as registration state. */
 export class WindowsManagementTransportError extends Error {
   constructor(started: boolean) {
     super(
@@ -29,8 +28,6 @@ export async function runWindowsManagement(
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(NODE_|OPENCLAW_)/i.test(key)),
   );
-  // Buffered process owner closes stdin after input and joins tree termination on
-  // cancellation/timeout/output overflow. Chrome EOF semantics do not apply here.
   const result = await runCommandBuffered([executable, "--manage"], {
     baseEnv: env,
     input,
