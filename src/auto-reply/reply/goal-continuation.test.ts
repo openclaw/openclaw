@@ -975,6 +975,44 @@ describe("Goal parked behind a command turn", () => {
       recordGoalCommandSettlement({ runId, sessionKey, result, succeeded }),
     );
 
+  it("settles a helper through the configured path for the parked SQLite store", async () => {
+    const physicalStorePath = "/fixture/agents/main/agent/openclaw-agent.sqlite";
+    const storePath = "/fixture/agents/main/sessions/sessions.json";
+    const f = fixture(physicalStorePath);
+    const { sessionKey } = f.params;
+    f.params.result = yielded;
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    f.operation.complete();
+    await f.operation.ownerSettlement;
+    const runId = "helper-result";
+    const input = reserveSessionControllerSource(sessionKey, {
+      policy: f.params.settings,
+      target: captureSessionTarget({
+        storeScope: storePath,
+        physicalStorePath,
+        sessionKey,
+        agentId: "main",
+        incarnation: identity.sessionId,
+      }),
+    });
+    await deliverGoalCommandResult({ sessionKey, runId, input }, async () =>
+      recordGoalCommandSettlement({
+        sessionKey,
+        runId,
+        storePath,
+        agentId: "main",
+        result: normal,
+        succeeded: true,
+      }),
+    );
+    retireSessionControllerInput(input);
+    await input.settlement.promise;
+    await resumeParkedGoal(sessionKey, runId, { storePath: physicalStorePath, agentId: "main" });
+    expect(vi.mocked(enqueueFollowupRun).mock.calls.map(([, run]) => run.messageId)).toEqual([
+      ["goal", identity.sessionId, identity.goalId, runId].join(":"),
+    ]);
+  });
+
   it.each(["before", "after"] as const)(
     "keeps a direct child result in charge when the Goal parks %s direct admission",
     async (timing) => {

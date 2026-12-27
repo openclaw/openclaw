@@ -473,7 +473,7 @@ function matchesOwner({ turn }: ParkedGoal, owner: GoalOwner) {
   );
 }
 
-function hasCommandRun(parked: ParkedGoal, runId: string) {
+function hasCommandRun(parked: ParkedGoal, runId: string, owner?: GoalOwner) {
   const commands = resultRuns.get(parked.turn.sessionKey);
   if (!commands) {
     return false;
@@ -483,11 +483,25 @@ function hasCommandRun(parked: ParkedGoal, runId: string) {
       continue;
     }
     const target = command.input?.target;
+    const physical = target?.physicalStorePath;
     if (
-      !target ||
-      matchesOwner(parked, { agentId: target.agentId, storePath: target.storeScope }) ||
-      (target.physicalStorePath &&
-        matchesOwner(parked, { agentId: target.agentId, storePath: target.physicalStorePath }))
+      target &&
+      !matchesOwner(parked, {
+        agentId: target.agentId,
+        storePath:
+          physical && (parked.turn.physicalStorePath || physical === parked.turn.storePath)
+            ? physical
+            : target.storeScope,
+      })
+    ) {
+      continue;
+    }
+    if (
+      !owner ||
+      matchesOwner(parked, owner) ||
+      (physical &&
+        owner.storePath === target.storeScope &&
+        matchesOwner(parked, { agentId: owner.agentId, storePath: physical }))
     ) {
       return true;
     }
@@ -734,10 +748,7 @@ export function recordGoalCommandSettlement(
   params: SettledCommand & GoalOwner & { sessionKey?: string },
 ): void {
   const parked = params.sessionKey
-    ? findParkedGoal(
-        params.sessionKey,
-        (goal) => matchesOwner(goal, params) && hasCommandRun(goal, params.runId),
-      )
+    ? findParkedGoal(params.sessionKey, (goal) => hasCommandRun(goal, params.runId, params))
     : undefined;
   if (!parked) {
     return;
