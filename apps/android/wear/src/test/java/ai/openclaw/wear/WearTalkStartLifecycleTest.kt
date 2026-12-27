@@ -184,10 +184,12 @@ class WearTalkStartLifecycleTest {
       controller
         .restart()
         .start()
+        .newIntent(launch)
         .resume()
         .visible()
       idle()
       assertTrue(client.isCapturing.value)
+      assertFalse("opening the ongoing activity must not end the call", fixture.rpcEntered.isCompleted)
       assertEquals("return is not new recording intent", 1, CountingTalkStartAudioRecord.starts)
       vm.stopRealtimeTalk()
       idle()
@@ -296,27 +298,34 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
-  fun turningTheSettingOnDuringACallTakesTheServiceAndOffReleasesIt() =
-    withLiveTalk(backgroundTalk = false) { controller, vm, client, _ ->
-      WearSettingsStore(app).writeBackgroundTalk(true)
-      vm.refreshBackgroundTalk()
+  fun withdrawingBackgroundLiveKeepsTheCallOnlyWhileVisible() =
+    withLiveTalk(backgroundTalk = true) { controller, vm, client, fixture ->
       val service = deliverMicrophoneServiceStart()
+      assertFalse(holdsDisplay(controller))
       WearSettingsStore(app).writeBackgroundTalk(false)
       vm.refreshBackgroundTalk()
       assertEquals(serviceName, shadowOf(app).nextStoppedService?.component?.className)
       service.destroy()
       idle()
+      assertTrue(holdsDisplay(controller))
       assertTrue("releasing the service does not end a visible call", client.isCapturing.value)
+      assertFalse(fixture.rpcEntered.isCompleted)
       controller.pause()
       controller.stop()
       idle()
       assertFalse(client.isCapturing.value)
+      assertTrue("leaving after withdrawal stops the paired call", fixture.rpcEntered.isCompleted)
+      assertEquals(1, fixture.input.closes.get())
     }
 
   @Test
   fun grantingNotificationsDuringACallRetainsItOnlyAfterResume() =
-    withLiveTalk(backgroundTalk = false, notificationsEnabled = false) { controller, _, client, fixture ->
-      WearSettingsStore(app).writeBackgroundTalk(true)
+    withLiveTalk(backgroundTalk = true, notificationsEnabled = false) { controller, _, client, fixture ->
+      val blocked = deliverMicrophoneServiceStart()
+      assertTrue(shadowOf(blocked.get()).isStoppedBySelf)
+      blocked.destroy()
+      idle()
+      assertTrue(holdsDisplay(controller))
       controller.pause()
       shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
       shadowOf(notifications).setNotificationsEnabled(true)
@@ -325,6 +334,7 @@ class WearTalkStartLifecycleTest {
       controller.resume().visible()
       idle()
       deliverMicrophoneServiceStart()
+      assertFalse(holdsDisplay(controller))
       controller.pause()
       controller.stop()
       idle()
