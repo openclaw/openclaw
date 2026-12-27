@@ -279,6 +279,7 @@ describe("sessions_send dispatch admission", () => {
               config,
             )
           : undefined;
+      const callGateway = mockGateway();
       try {
         const result = await withGatewayToolCallerIdentity(
           {
@@ -289,11 +290,12 @@ describe("sessions_send dispatch admission", () => {
             gatewayContextResolver: () => context,
           },
           () =>
-            createTool({ callGateway: mockGateway() }).execute("peer-delivery", {
+            createTool({ callGateway }).execute("peer-delivery", {
               sessionKey: targetSessionKey,
               message: "Review the updated report",
               timeoutSeconds: 0,
               ...(mode === "notify" ? { mode } : {}),
+              ...(mode === "active" ? { fastMode: true } : {}),
             }),
         );
         if (mode === "notify") {
@@ -307,6 +309,7 @@ describe("sessions_send dispatch admission", () => {
             targetDisposition: "steered",
           });
           expect(queueMessage).toHaveBeenCalledOnce();
+          expect(requestParams(callGateway, "agent")).toEqual([]);
         }
       } finally {
         await close?.();
@@ -347,6 +350,42 @@ describe("sessions_send dispatch admission", () => {
       description,
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it.each([true, false, "auto", "ultrafast"] as const)(
+    "forwards the exact per-turn Fast selection: %s",
+    async (fastMode) => {
+      const callGateway = mockAgentGateway(async (request) => {
+        expect(
+          validateAgentParams(request.params),
+          formatValidationErrors(validateAgentParams.errors),
+        ).toBe(true);
+        expect(request.params).toMatchObject({ fastMode });
+        return { runId };
+      });
+      const result = await execute(createTool({ callGateway }), `fast-${String(fastMode)}`, {
+        fastMode,
+      });
+      expect(result.details).toMatchObject({ status: "accepted" });
+    },
+  );
+
+  it("omits Fast selection when the caller does not provide one", async () => {
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const result = await execute(createTool({ callGateway }), "fast-omitted");
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.not.objectContaining({ fastMode: expect.anything() }),
+    ]);
+  });
+
+  it("rejects Fast selection for passive notifications before any side effect", async () => {
+    const callGateway = vi.fn();
+    await expect(
+      execute(createTool({ callGateway }), "fast-notify", { mode: "notify", fastMode: true }),
+    ).rejects.toThrow("fastMode cannot be used with mode=notify");
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(peekSystemEvents(targetSessionKey)).toEqual([]);
   });
 
   it("allows the global session to notify itself and send without waiting", async () => {

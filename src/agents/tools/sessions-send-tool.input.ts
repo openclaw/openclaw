@@ -1,3 +1,4 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { createSessionVisibilityRowChecker } from "../../plugin-sdk/session-visibility.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { describeAgentIdForName } from "../identity.js";
@@ -108,4 +109,17 @@ export function readSessionsSendMode(params: Record<string, unknown>) {
     throw new ToolInputError("mode must be notify, steer, followup, or resume");
   }
   return mode;
+}
+
+export function readSessionsSendFastMode(params: Record<string, unknown>): FastMode | undefined {
+  const value = params.fastMode;
+  if (
+    value === undefined ||
+    typeof value === "boolean" ||
+    value === "auto" ||
+    value === "ultrafast"
+  ) {
+    return value;
+  }
+  throw new ToolInputError("fastMode must be true, false, auto, or ultrafast");
 }

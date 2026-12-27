@@ -20,6 +20,12 @@ export const SessionsSendToolSchema = Type.Object({
     }),
   ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
+  fastMode: Type.Optional(
+    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")], {
+      description:
+        "Optional Fast selection for a newly started target turn. It does not change the target session's saved preference and has no effect when joining an active run.",
+    }),
+  ),
   mode: Type.Optional(
     Type.Union([
       Type.Literal("notify"),

@@ -146,6 +146,22 @@ describe("startAgentRunExecution Gateway ownership", () => {
 
   afterEach(() => resetSessionControllerStateForTest());
 
+  it.each([true, false, "auto", "ultrafast"] as const)(
+    "forwards the request's per-turn Fast selection into command ingress: %s",
+    async (fastMode) => {
+      const execution = createExecution();
+      execution.params.request = { ...execution.params.request, fastMode };
+      dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+        await dispatch.cleanupAbortController();
+      });
+
+      await startAgentRunExecution(execution.params);
+
+      expect(dispatchAgentRunFromGateway).toHaveBeenCalledOnce();
+      expect(dispatchAgentRunFromGateway.mock.calls[0]?.[0].ingressOpts.fastMode).toBe(fastMode);
+    },
+  );
+
   it.each([
     "success",
     "startup failure",

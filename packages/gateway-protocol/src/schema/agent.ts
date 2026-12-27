@@ -255,6 +255,9 @@ export const AgentParamsSchema = closedObject({
     Type.Union([NonEmptyString, Type.Null()]),
   ),
   thinking: Type.Optional(Type.String()),
+  fastMode: Type.Optional(
+    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
+  ),
   deliver: Type.Optional(Type.Boolean()),
   attachments: Type.Optional(Type.Array(Type.Unknown())),
   channel: Type.Optional(Type.String()),

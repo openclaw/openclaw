@@ -511,6 +511,7 @@ async function executeAgentRun(
                   gatewayContext?.oneShotCliSessionKey !== undefined &&
                   gatewayContext.oneShotCliSessionKey === params.resolvedSessionKey,
                 thinking: prepared.effectiveThinking,
+                fastMode: params.request.fastMode,
                 deliver: params.delivery.deliver,
                 deliveryTargetMode: params.delivery.deliveryTargetMode,
                 channel: params.delivery.originMessageChannel

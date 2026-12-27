@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
@@ -65,6 +66,7 @@ export function buildSessionsSendAgentParams(params: {
   agentId: string;
   sessionKey: string;
   idempotencyKey: string;
+  fastMode?: FastMode;
   nativeChild: boolean;
   inputProvenance: InputProvenance;
   replyDestination?: SessionsSendReplyDestination;
@@ -89,6 +91,7 @@ export function buildSessionsSendAgentParams(params: {
         }
       : {}),
     lane: resolveNestedAgentLaneForSession(params.sessionKey),
+    ...(params.fastMode !== undefined ? { fastMode: params.fastMode } : {}),
     inputProvenance: params.inputProvenance,
   };
 }

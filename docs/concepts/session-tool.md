@@ -345,6 +345,11 @@ For channel posts, use `message`.
 | `notify`   | Adds context without starting a turn. The target reads it on its next turn. Fails when 20 notices are already waiting. |
 | `resume`   | Continues a paused child task. Sending to your own paused child without `mode` does the same.                          |
 
+Set `fastMode` to `true`, `false`, `"auto"`, or `"ultrafast"` to select Fast for a
+new turn started by this send. This one-turn override does not change the target session's
+saved preference. It has no effect when the message joins an active run and is not valid
+with `mode: "notify"` because notifications do not start turns.
+
 A `mode: "followup"` send to a child that paused with `waitFor: "message"` answers it, and
 the task ends without an announcement. `mode: "resume"` does not accept a positive wait.
 A resumed task returns the new `runId`, the original `taskRunId`, and
