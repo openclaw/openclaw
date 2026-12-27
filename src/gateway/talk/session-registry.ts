@@ -101,9 +101,15 @@ export function registerTalkConnectionCleanup(
     talkConnectionCleanups.get(connId) ??
     new Map<TalkConnectionCleanupKind, TalkConnectionCleanup>();
   const previous = cleanups.get(kind);
+  // Provider cleanup snapshots the relays before awaiting their closes. Keep a fresh
+  // registration for the final scan if another relay arrives during that wait,
+  // without dropping the pending close the early scan already owns.
   if (
     !previous?.failed &&
-    (!previous?.pending || kind === "realtime-relay" || kind === "browser-control")
+    (!previous?.pending ||
+      kind === "realtime-relay" ||
+      kind === "browser-control" ||
+      kind === "transcription-relay")
   ) {
     cleanups.set(kind, { run: cleanup, failed: false });
   }
