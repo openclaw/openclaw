@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -235,7 +236,7 @@ internal fun rememberChatReaderScrollController(
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
-  var transcriptGesture by remember(listState) { mutableStateOf(false) }
+  var transcriptDrag by remember(listState) { mutableStateOf<DragInteraction.Start?>(null) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
 
   val navigation =
@@ -244,7 +245,7 @@ internal fun rememberChatReaderScrollController(
         // Explicit reading replaces the gesture; its idle must not restore following.
         // The viewport still hides Jump while the latest content remains visible.
         isUserScrolling = false
-        transcriptGesture = false
+        transcriptDrag = null
         restoring = false
         readerState = readerState.copy(followTarget = null, hasNewerContent = true)
       }
@@ -260,9 +261,9 @@ internal fun rememberChatReaderScrollController(
     listState.interactionSource.interactions.collect { interaction ->
       if (interaction is DragInteraction.Start) {
         navigation.pause()
-        transcriptGesture = true
-      } else if (interaction is DragInteraction.Cancel) {
-        transcriptGesture = false
+        transcriptDrag = interaction
+      } else if (interaction is DragInteraction.Cancel && interaction.start === transcriptDrag) {
+        transcriptDrag = null
       }
     }
   }
@@ -286,11 +287,11 @@ internal fun rememberChatReaderScrollController(
           return Offset.Zero
         }
 
-        override suspend fun onPostFling(
-          consumed: Velocity,
-          available: Velocity,
-        ): Velocity {
-          transcriptGesture = false
+        override suspend fun onPreFling(available: Velocity): Velocity {
+          val drag = transcriptDrag ?: return Velocity.Zero
+          currentCoroutineContext().job.invokeOnCompletion {
+            if (transcriptDrag === drag) transcriptDrag = null
+          }
           return Velocity.Zero
         }
       }
@@ -370,7 +371,7 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
-        if (!transcriptGesture || !listState.lastScrolledForward) return@collect
+        if (transcriptDrag == null || !listState.lastScrolledForward) return@collect
         val oldestVisible =
           viewport.layout.visibleItemsInfo
             .lastOrNull()

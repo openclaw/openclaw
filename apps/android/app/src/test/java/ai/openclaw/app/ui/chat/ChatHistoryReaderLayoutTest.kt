@@ -46,6 +46,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -221,13 +222,52 @@ class ChatHistoryReaderLayoutTest {
         ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
       }
     }
+    flingTowardHistory()
+    composeRule.waitForIdle()
+    assertTrue(requested)
+  }
+
+  @Test
+  fun aScrollThatInterruptsTheTranscriptFlingDoesNotLoadHistory() {
+    var loadCalls = 0
+    lateinit var reader: ChatReaderScrollController
+    lateinit var scope: CoroutineScope
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory((1..35).map { row(it) }, "session", "session").buildTimeline(0, emptyList(), null)
+        reader = rememberChatReaderScrollController("gateway|agent|interrupt", timeline, false, historyPaging = ChatHistoryPaging(hasOlder = true), onLoadOlderHistory = { loadCalls += 1 })
+        scope = rememberCoroutineScope()
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp).testTag("transcript")) { messageRows(timeline) }
+      }
+    }
+    composeRule.waitForIdle()
+    val clock = composeRule.mainClock
+    clock.autoAdvance = false
+    try {
+      flingTowardHistory()
+      clock.advanceTimeUntil(timeoutMillis = 1_000) {
+        reader.listState.isScrollInProgress && reader.listState.firstVisibleItemIndex > 0
+      }
+      assertTrue(
+        reader.listState.layoutInfo.visibleItemsInfo
+          .last()
+          .index < 28,
+      )
+      composeRule.runOnUiThread { scope.launch { reader.listState.animateScrollToItem(28) } }
+    } finally {
+      clock.autoAdvance = true
+    }
+    composeRule.waitForIdle()
+    assertEquals(28, reader.listState.firstVisibleItemIndex)
+    assertEquals(0, loadCalls)
+  }
+
+  private fun flingTowardHistory() {
     val distance = with(composeRule.density) { 48.dp.toPx() }
     val velocity = with(composeRule.density) { 800.dp.toPx() }
     composeRule.onNodeWithTag("transcript").performTouchInput {
       swipeWithVelocity(center, center + Offset(0f, distance), endVelocity = velocity)
     }
-    composeRule.waitForIdle()
-    assertTrue(requested)
   }
 
   @Test
