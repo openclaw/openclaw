@@ -43,6 +43,23 @@ const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
   {
+    outcome: "retained prefix with suffix",
+    raw: "draft answer",
+    id: "m",
+    bound: 20,
+    initial: "<tag>draft",
+    transforms: [{ from: "<tag>", to: "" }],
+  },
+  {
+    outcome: "unmapped conditional removal",
+    raw: "draftfinal",
+    id: "m",
+    bound: 100,
+    visible: "final",
+    legacy: true,
+    transforms: [{ from: /draft(?=final)/, to: "" }],
+  },
+  {
     outcome: "prefix inserted after deletion",
     raw: "draftfinal",
     id: "m",
@@ -111,6 +128,18 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
       ["output_item.done", "response.completed"].flatMap((boundary) => {
         const rows = [
           ...shared,
+          ...(seed === "output_text.done"
+            ? [
+                {
+                  outcome: "omitted index reused as substring",
+                  raw: "final draft",
+                  id: "m",
+                  bound: 70,
+                  later: true,
+                  otherIndex: true,
+                },
+              ]
+            : []),
           ...(kind === "text" ? textCases : []),
           ...(seed.endsWith(".done")
             ? [{ outcome: "part belongs to another ID", raw: "draft", id: "m", bound: 100 }]
@@ -123,6 +152,9 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           boundary,
           outcome: row.outcome,
           raw: row.raw,
+          initial: "initial" in row ? row.initial : "draft",
+          legacy: "legacy" in row,
+          otherIndex: "otherIndex" in row,
           finalId: row.id,
           partId: row.outcome === "part belongs to another ID" ? "other" : "m",
           parts: "parts" in row ? row.parts : undefined,
@@ -144,6 +176,9 @@ it.each(matrix)(
     seed,
     boundary,
     raw,
+    initial,
+    legacy,
+    otherIndex,
     finalId,
     partId,
     live,
@@ -191,15 +226,15 @@ it.each(matrix)(
       yield {
         type: "response.output_item.added",
         output_index: 0,
-        item: item("m", partDone ? "" : "draft"),
+        item: item("m", partDone ? "" : initial),
       };
       if (partDone) {
         yield {
           type: text ? "response.output_text.done" : "response.reasoning_text.done",
           item_id: partId,
           output_index: 0,
-          content_index: 0,
-          text: "draft",
+          content_index: otherIndex ? 1 : 0,
+          text: initial,
         };
       }
       if (live) {
@@ -225,7 +260,7 @@ it.each(matrix)(
           item_id: "m",
           output_index: 0,
           content_index: 0,
-          text: "later",
+          text: otherIndex ? "final draft" : "later",
         };
       }
       now = start + 100;
@@ -242,7 +277,9 @@ it.each(matrix)(
       const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
       const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
         requestObservation: providerRequestObservation.get(options),
-        projectSnapshotText: providerSnapshotText.get(options),
+        projectSnapshotText: legacy
+          ? (value) => value.replace(/draft(?=final)/, "")
+          : providerSnapshotText.get(options),
       });
       source.push({ type: "done", reason: "stop", message }, terminalAt);
       source.end(message);

@@ -61,13 +61,12 @@ type SnapshotPart = { text: string; index: number; refusal: boolean; itemId?: st
 function sameIdentity(a: string | null | undefined, b: string | null | undefined) {
   return !a || !b || a === b;
 }
-type SourceRange = { source: string; start: number; end: number };
 type Snapshot = {
   timestamp: number;
   kind: "initial" | "subsequent";
   confirmed: boolean;
   part?: SnapshotPart;
-  origin?: SourceRange;
+  compactable?: boolean;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -84,35 +83,19 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
 
 function retainedSource(
   seed: string,
-  origin: SourceRange | undefined,
   part: string,
   raw: string,
   offset: number,
   project: ResponsesStreamOptions["projectSnapshotText"],
 ): boolean {
   let start = part.indexOf(seed);
-  if (start < 0) {
-    if (!origin || !project || !part) {
-      return false;
-    }
-    const inside = seed.indexOf(part);
-    if (inside < 0) {
-      return false;
-    }
-    const from = origin.start + inside;
-    const ends = [origin.start, from, from + part.length, origin.end];
-    project(origin.source, ends);
-    if (ends[0] !== ends[1] || ends[2] !== ends[3]) {
-      return false;
-    }
-    start = 0;
+  if (start < 0 || !project) {
+    return start >= 0;
   }
-  if (!project) {
-    return true;
-  }
-  const length = Math.min(seed.length, part.length);
   while (start >= 0) {
-    const ends = [offset + start, offset + start + length, raw.length];
+    const from = offset + start;
+    const to = from + seed.length;
+    const ends = [from, to, raw.length];
     const visible = project(raw, ends, "settled");
     if (visible === undefined) {
       return true;
@@ -120,10 +103,14 @@ function retainedSource(
     if (!visible) {
       return false;
     }
-    if (ends[2] !== visible.length || ends[0] !== ends[1]) {
+    if (
+      ends[2] === visible.length
+        ? ends[0] !== ends[1]
+        : project(raw.slice(0, from) + raw.slice(to), undefined, "settled") !== visible
+    ) {
       return true;
     }
-    start = part.indexOf(seed, start + length);
+    start = part.indexOf(seed, start + seed.length);
   }
   return false;
 }
@@ -232,7 +219,7 @@ export function createResponsesOutputTracker(
       if (!options?.projectSnapshotText) {
         for (const part of update ? [update] : content.map(sourcePart)) {
           if (part.text) {
-            this.observeSnapshot(item, part);
+            this.observeSnapshot(item, part, !update && content.length > 1);
           }
         }
         return;
@@ -270,18 +257,25 @@ export function createResponsesOutputTracker(
           continue;
         }
         const width = mapped ? (ends[position] ?? 0) - (ends[position - 1] ?? 0) : undefined;
-        if (width !== 0) {
-          this.observeSnapshot(
-            item,
-            part,
-            width !== undefined && width < part.text.length
-              ? { source, start, end: offset }
-              : undefined,
-          );
+        if (width === 0) {
+          continue;
         }
+        let retained = part.text;
+        if (projected && width !== undefined && width < part.text.length) {
+          const fragment = projected.slice(ends[position - 1] ?? 0, ends[position]);
+          const inside = part.text.indexOf(fragment);
+          if (inside >= 0) {
+            const range = [start, start + inside, start + inside + width, offset];
+            options.projectSnapshotText(source, range);
+            if (range[0] === range[1] && range[2] === range[3]) {
+              retained = part.text.slice(inside, inside + width);
+            }
+          }
+        }
+        this.observeSnapshot(item, { ...part, text: retained }, !update && parts.length > 1);
       }
     },
-    observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, origin?: SourceRange) {
+    observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, compactable = false) {
       if (hasConfirmedSnapshot || !sameIdentity(item?.id, part?.itemId)) {
         return;
       }
@@ -290,7 +284,7 @@ export function createResponsesOutputTracker(
         timestamp: Date.now(),
         confirmed: !item,
         part,
-        origin,
+        compactable,
       };
       hasConfirmedSnapshot = candidate.confirmed;
       if (item) {
@@ -330,22 +324,19 @@ export function createResponsesOutputTracker(
       });
       for (const candidate of entries) {
         const seed = candidate.part;
-        const index = parts.length === 1 ? 0 : seed?.index;
-        const part = index === undefined ? undefined : parts[index];
+        const part =
+          seed &&
+          (parts[seed.index] ??
+            (candidate.compactable && parts.length === 1 && parts[0]?.text === seed.text
+              ? parts[0]
+              : undefined));
         if (
           sameMessage &&
           seed &&
           sameIdentity(seed.itemId, completed.id) &&
           part?.text &&
           part.refusal === seed.refusal &&
-          retainedSource(
-            seed.text,
-            candidate.origin,
-            part.text,
-            raw,
-            offsets[part.index] ?? 0,
-            project,
-          )
+          retainedSource(seed.text, part.text, raw, offsets[part.index] ?? 0, project)
         ) {
           candidate.confirmed = true;
           hasConfirmedSnapshot = true;
