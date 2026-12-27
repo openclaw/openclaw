@@ -95,18 +95,21 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
-  it.each(["replayed", "edited", "remapped", "forked"])("prepares a %s chat", async (kind) => {
+  it.each(["replayed", "edited", "remapped", "forked", "large"])("%s chat", async (kind) => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     if (kind === "forked") {
       input.preparedStreamRuntime.history.explicitChatFork = true;
     }
     const runtime = input.prepared.sessionRuntime;
+    runtime.agentSession.compactionEnabled = true;
+    input.attempt.contextTokenBudget = 32_768;
+    const original = kind === "large" ? "Batch of apples. ".repeat(3_000).trim() : "Which file?";
     runtime.agentSession.activeSession.agent.state.messages = [
-      { role: "user", content: "Which file?", timestamp: 1 },
+      { role: "user", content: original, timestamp: 1 },
       createAssistant(testModel, "SKILL.md"),
     ];
     const question = "Read /host/demo/SKILL.md";
-    const first = kind === "edited" ? "Where?" : "Which file?";
+    const first = kind === "edited" ? "Where?" : original;
     const entries = [
       { role: "user", entry: { sender: "User", body: first } },
       { role: "assistant", entry: { sender: "Assistant", body: "SKILL.md" } },

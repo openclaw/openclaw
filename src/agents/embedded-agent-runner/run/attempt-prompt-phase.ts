@@ -1,3 +1,4 @@
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
@@ -16,7 +17,10 @@ import {
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
-import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
+import {
+  createFreshLlmBoundaryTokenEstimator,
+  SAFETY_MARGIN,
+} from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { buildAssistantMessage } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
@@ -146,9 +150,11 @@ export async function runEmbeddedAttemptPromptPhase(
     }
     const shouldBoundForkHistory =
       preparedStreamRuntime.history.explicitChatFork || attempt.sessionForkRequest?.recentHistory;
+    const contextWindowTokens = attempt.contextTokenBudget ?? attempt.model.contextWindow;
     const recorder = attempt.userTurnTranscriptRecorder;
     if (
       attempt.clientConversation &&
+      contextWindowTokens !== undefined &&
       !shouldBoundForkHistory &&
       preparedUserTurnMessage?.content === attempt.prompt &&
       recorder?.replaceTextBeforePersistence &&
@@ -160,7 +166,24 @@ export async function runEmbeddedAttemptPromptPhase(
         attempt.clientConversation,
         activeSession.messages,
       );
-      if (current !== undefined) {
+      const needsHistoryForCompaction =
+        current !== undefined &&
+        useRequestBoundary &&
+        createFreshLlmBoundaryTokenEstimator({
+          fixedTokenPressure: estimateFixedRequest({
+            systemPrompt: systemPromptText,
+            tools: activeSession.agent.state.tools,
+          }),
+        })({
+          messages: activeSession.messages,
+          prompt: attempt.prompt,
+          imageCount: attempt.images?.length,
+        }) >=
+          resolveCompactionThreshold({
+            contextWindowTokens,
+            reserveTokensFloor: settingsManager.getCompactionReserveTokens(),
+          });
+      if (current !== undefined && !needsHistoryForCompaction) {
         recorder.replaceTextBeforePersistence(current);
         preparedUserTurnMessage.content = current;
         attempt.transcriptPrompt = current;
