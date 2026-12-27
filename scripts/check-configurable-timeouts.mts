@@ -135,11 +135,12 @@ function rustCallArguments(text: string) {
           const write =
             /^(?:=(?!=)|(?:[+*/%&|^-]|<<|>>)=)/u.test(at(op) + at(op + 1) + at(op + 2)) ||
             (prev === "mut" && at(i - 2) === "&");
-          if (member?.endsWith("(") || (write && member === undefined)) {
+          const setter = member?.match(/^set_(\w+)\s*\($/u)?.[1];
+          if (write && member === undefined) {
             fields.clear();
-          } else if (write) {
+          } else if (write || setter) {
             for (const field of fields) {
-              if (at(field) === member) {
+              if (at(field) === (setter ?? member)) {
                 fields.delete(field);
               }
             }
@@ -170,7 +171,9 @@ function rustCallArguments(text: string) {
 
 function nativeCallArguments(text: string) {
   const offsets = new Set<number>();
-  const groups: boolean[] = [];
+  const groups: ("call" | "signature" | "group")[] = [];
+  const bindings = new Map<string, number>();
+  const assignment = /(\w+)\s*([:=])\s*(\w+)/uy;
   const tokens =
     /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
@@ -178,13 +181,38 @@ function nativeCallArguments(text: string) {
       continue;
     }
     if (token.endsWith("(")) {
-      groups.push(token !== "(" && !/^(?:class|def|fun|func)\s/u.test(token));
+      if (/^(?:class|def|fun|func)\s/u.test(token)) {
+        bindings.clear();
+        groups.push("signature");
+      } else {
+        groups.push(token === "(" ? "group" : "call");
+      }
     } else if (token === "[" || token === "{") {
-      groups.push(false);
+      groups.push("group");
     } else if (token === "]" || token === "}" || token === ")") {
       groups.pop();
-    } else if (groups.at(-1)) {
-      offsets.add(index);
+    } else {
+      assignment.lastIndex = index;
+      const match = assignment.exec(text);
+      if (groups.at(-1) === "call") {
+        offsets.add(index);
+        if (
+          match &&
+          /timeout/iu.test(token) &&
+          /^\s*[,)]/u.test(text.slice(assignment.lastIndex))
+        ) {
+          const binding = bindings.get(match[3]!);
+          if (binding !== undefined) {
+            offsets.add(binding);
+          }
+        }
+      } else if (match?.[2] === "=" && groups.at(-1) !== "signature" && text[index - 1] !== ".") {
+        if (/^[\d_]+$/u.test(match[3]!)) {
+          bindings.set(token, index);
+        } else {
+          bindings.delete(token);
+        }
+      }
     }
   }
   return offsets;
@@ -613,6 +641,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       ? (lists ??= namedJsonLists(source, constants, checker))(name)
       : undefined;
   const requestProperties = new Set<ts.Node>();
+  const transportProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
     value: ts.Expression,
@@ -725,14 +754,37 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         node.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword
           ? node.arguments[1]
           : undefined;
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+      const transport =
+        ts.isIdentifier(name) && /^(?:fetch|Request|request|post|put|patch|send)$/u.test(name.text);
       for (const argument of node.arguments ?? []) {
-        const properties = inspection || argument === payload ? otherProperties : requestProperties;
+        const properties =
+          inspection || argument === payload
+            ? otherProperties
+            : transport
+              ? transportProperties
+              : requestProperties;
         collectOptions(argument, new Map(), new Set(), properties);
+        if (properties === transportProperties) {
+          collectOptions(argument, new Map(), new Set(), requestProperties, undefined, "json");
+        }
       }
     }
     node.forEachChild(collectRequestObjects);
   }
   collectRequestObjects(source);
+  for (const property of transportProperties) {
+    requestProperties.add(property);
+    if (
+      (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+      getPropertyNameText(property.name) === "body"
+    ) {
+      const body = optionValue(property);
+      if (body) {
+        collectOptions(body, new Map(), new Set(), requestProperties, undefined, "json");
+      }
+    }
+  }
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {

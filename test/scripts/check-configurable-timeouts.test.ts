@@ -21,11 +21,40 @@ function timeoutFixture() {
   return { root, write, git };
 }
 
-it("follows effective deadlines through native branches and shell arguments", async () => {
+it("distinguishes defaults and diagnostic data from deadlines that reach a request", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["rs", "checked", rust + "opts.validate()?; client.send(opts);", true],
+    ["rs", "inspect", rust + "opts.is_valid(); client.send(opts);", true],
+    ["rs", "headers", rust + "opts.set_headers(headers); client.send(opts);", true],
+    ["rs", "setter", rust + "opts.set_timeout(configured); client.send(opts);", false],
+    ["py", "named", "timeout = 30\nrequests.get(url, timeout=timeout)", true],
+    [
+      "py",
+      "override",
+      "timeout = 30\ntimeout = cfg.timeout\nrequests.get(url, timeout=timeout)",
+      false,
+    ],
+    ["py", "unrelated", "timeout = 30\nlog(timeout=cfg.value)", false],
+    ["kt", "named", "val timeout = 30\nclient.request<Response>(timeout = timeout)", true],
+    ["swift", "named", "let timeoutInterval = 30\nsend(timeoutInterval: timeoutInterval)", true],
+    ["ts", "body", "fetch(url, { body: JSON.stringify({ timeoutMs: 5000 }) })", true],
+    [
+      "ts",
+      "body-alias",
+      "const body = JSON.stringify({ timeoutMs: 5000 }); const init = {body}; fetch(url, init);",
+      true,
+    ],
+    [
+      "ts",
+      "body-overridden",
+      "fetch(url, { body: JSON.stringify({ timeoutMs: 5000 }), body: configured })",
+      false,
+    ],
+    ["ts", "printed", "console.log({body: JSON.stringify({ timeoutMs: 5000 })})", false],
+    ["ts", "posted", "client.post(url, JSON.stringify({ timeoutMs: 5000 }))", true],
     [
       "rs",
       "optional",
@@ -62,7 +91,8 @@ it("follows effective deadlines through native branches and shell arguments", as
     ["sh", "variable", 'help="--timeout=22"', false],
   ] as const;
   const rows = cases.map(([language, name, source, blocks]) => {
-    const file = language === "rs" ? `crates/example/src/${name}.rs` : `scripts/${name}.sh`;
+    const file =
+      language === "rs" ? `crates/example/src/${name}.rs` : `scripts/${name}.${language}`;
     write(file, source);
     return { file, blocks };
   });
