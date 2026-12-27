@@ -81,7 +81,7 @@ export async function createLiveAuthority(
   onReduced: (id: string) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
-  onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>,
+  onDevicesRemoved?: (peerKeys: readonly string[]) => void,
 ) {
   let initialRead = readStartup;
   const scopeDigest = await ownerScopeDigest();

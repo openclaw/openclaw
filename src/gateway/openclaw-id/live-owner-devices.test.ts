@@ -207,7 +207,7 @@ async function fixture(withMember = false) {
       undefined,
       undefined,
       undefined,
-      async (peerKeys) => {
+      (peerKeys) => {
         stopped.push(peerKeys.toSorted());
       },
     );

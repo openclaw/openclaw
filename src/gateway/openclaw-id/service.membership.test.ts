@@ -28,7 +28,7 @@ const now = () => Math.floor(Date.now() / 1000);
 
 const memoryStore = profileFixture;
 
-async function linkedClaw(onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>) {
+async function linkedClaw(onDevicesRemoved?: (peerKeys: readonly string[]) => void) {
   const store = memoryStore();
   const authority = createOpenClawIdAuthority(
     store,
@@ -130,7 +130,7 @@ describe("Gateway membership authority and enforcement", () => {
   it.each(["tunnel", "mailbox"] as const)(
     "reports only devices removed on purpose over the %s",
     async (channel) => {
-      const removed = vi.fn(async (_peerKeys: readonly string[]) => {});
+      const removed = vi.fn((_peerKeys: readonly string[]) => {});
       const claw = await linkedClaw(removed);
       setRuntimeConfigSnapshot({
         gateway: {

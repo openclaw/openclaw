@@ -3519,7 +3519,8 @@ async function checkMemberAndNodeGrants(
     expect(b.grant.role).toBe("node");
     if (action === "endMember" || action === "endDevice" || action === "endReplacedDevice") {
       let session = a;
-      const stopDeviceWork = vi.fn(async (_peerKeys: readonly string[]) => {});
+      // A stop that never settles must not hold up this or later membership changes.
+      const stopDeviceWork = vi.fn((_peerKeys: readonly string[]) => new Promise<void>(() => {}));
       const captureConnections = vi.fn((peers: readonly string[]) =>
         peers.includes(peer(20)) ? ["member-run"] : [],
       );
@@ -3599,7 +3600,21 @@ async function checkMemberAndNodeGrants(
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
       expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
       // Removing a member stops everything under their profile instead.
-      expect(stopDeviceWork.mock.calls).toEqual(action === "endMember" ? [] : [[[peer(20)]]]);
+      await vi.waitFor(() =>
+        expect(stopDeviceWork.mock.calls).toEqual(action === "endMember" ? [] : [[[peer(20)]]]),
+      );
+      const after = await membership.list(owner, guard);
+      await membership.mutate(
+        owner,
+        {
+          action: "inviteNode",
+          label: "later",
+          expiresAtMs: Date.now() + 60_000,
+          revision: after.revision,
+          digest: after.digest,
+        },
+        guard,
+      );
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
         action !== "endMember",

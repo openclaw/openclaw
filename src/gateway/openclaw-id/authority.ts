@@ -132,7 +132,7 @@ export function createOpenClawIdAuthority(
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
-  onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>,
+  onDevicesRemoved?: (peerKeys: readonly string[]) => void,
 ) {
   const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
@@ -680,7 +680,7 @@ export function createOpenClawIdAuthority(
         };
       }).catch(refuseMemberRole);
       if (removed.length) {
-        await onDevicesRemoved?.(removed);
+        onDevicesRemoved?.(removed);
       }
       return outcome;
     },

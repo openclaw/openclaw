@@ -154,7 +154,7 @@ export function createLiveMembership(owner: {
   source?: ClientRecoveryTrustSource;
   profiles: OpenClawIdMemberProfiles;
   onReduced?: (profileId: string) => Promise<void>;
-  onDevicesRemoved?: (peerKeys: readonly string[]) => Promise<void>;
+  onDevicesRemoved?: (peerKeys: readonly string[]) => void;
 }) {
   const registered = registrationForRun(owner.source);
   async function state(guard: () => void) {
@@ -648,7 +648,7 @@ export function createLiveMembership(owner: {
           await owner.onReduced?.(removedProfile);
         }
         if (removedDevices.length) {
-          await owner.onDevicesRemoved?.(removedDevices);
+          owner.onDevicesRemoved?.(removedDevices);
         }
         return { ok: true };
       });

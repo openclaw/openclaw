@@ -57,6 +57,8 @@ import {
 } from "./tunnel-principal.js";
 import type { TunnelRuntime } from "./tunnel-runtime.js";
 
+const DEVICE_WORK_STOP_WARN_MS = 30_000;
+
 export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 
 export type OpenClawIdEffects = {
@@ -274,16 +276,16 @@ export function createOpenClawIdService(params: {
     browserEffects = await getEffects();
   };
 
-  /** The removal is already saved, so a failed stop is logged, not reported as a failed removal. */
-  const stopDeviceWork = async (peerKeys: readonly string[]) => {
-    if (!peerKeys.length) {
-      return;
-    }
-    try {
-      await (await getEffects())?.stopDeviceWork?.(peerKeys);
-    } catch (error) {
-      params.log.warn(`openclaw-id: could not stop a removed device's work: ${String(error)}`);
-    }
+  /** The removal is already saved, so stopping its work never delays or fails a membership change. */
+  const stopDeviceWork = (peerKeys: readonly string[]) => {
+    const warn = (reason: string) =>
+      params.log.warn(`openclaw-id: a removed device's work may still be running: ${reason}`);
+    const overdue = setTimeout(() => warn("it has not stopped yet"), DEVICE_WORK_STOP_WARN_MS);
+    overdue.unref?.();
+    void getEffects()
+      .then((effects) => effects?.stopDeviceWork?.(peerKeys))
+      .catch((error: unknown) => warn(String(error)))
+      .finally(() => clearTimeout(overdue));
   };
 
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
