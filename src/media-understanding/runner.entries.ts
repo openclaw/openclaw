@@ -626,6 +626,9 @@ type CliEntryParams = Parameters<typeof runUnsharedCliEntry>[0] & {
   sharePreflightAudio?: boolean;
 };
 
+// The transcript cache does not bound the audio each caller reads before joining.
+let availablePreflightAudioBytes = 64 * 1024 * 1024;
+
 export async function runCliEntry(
   params: CliEntryParams,
 ): Promise<MediaUnderstandingOutput | null> {
@@ -637,6 +640,8 @@ export async function runCliEntry(
     params.capability !== "audio" ||
     !params.automaticAudio ||
     !params.sharePreflightAudio ||
+    // Telegram supplies materialized files. Preserve URL buffers across ordinary CLI fallbacks.
+    params.attachment.url ||
     params.assertCurrent ||
     params.execution ||
     captureGuardedFetchRequestAuthority() ||
@@ -664,53 +669,57 @@ export async function runCliEntry(
   ) {
     return runUnsharedCliEntry(params);
   }
-  const publication = runtimeConfigPublication.current;
-  const generation = publication?.config === params.cfg ? publication.revision : params.cfg;
-  const env = { ...process.env };
-  const cwd = process.cwd();
-  const executable = await resolveAutoAudioExecutable(command, cwd);
-  const executableStat = await fs.stat(executable);
   const { maxBytes, maxChars, timeoutMs, prompt } = resolveEntryRunOptions(params);
-  // Every account performs its own bounded, policy-checked read. The owner
-  // stages exactly these hashed bytes; it never borrows another account's path.
-  const media = await params.cache.getBuffer({
-    attachmentIndex: params.attachment.index,
-    maxBytes,
-    timeoutMs,
-  });
-  assertMinAudioSize({ size: media.buffer.length, attachmentIndex: params.attachment.index });
-  const templCtx = cliTemplateContext(params, {
-    mediaPath: "<shared-audio>",
-    outputDir: "<shared-output>",
-    outputBase: "<shared-output-base>",
-    prompt: params.request?.prompt ?? prompt,
-    language: params.request?.language ?? params.entry.language ?? params.config?.language,
-    maxChars,
-  });
-  const key = audioTranscriptionFingerprint(
-    {
-      origin: [ctx.OriginatingChannel, ctx.OriginatingTo, ctx.MessageThreadId, ctx.MessageSid],
-      config: params.cfg,
-      command: [
-        executable,
-        executableStat.dev,
-        executableStat.ino,
-        executableStat.size,
-        executableStat.mtimeMs,
-      ],
-      argv: args.map((arg) => applyTemplate(arg, templCtx)),
-      templates: args,
-      cwd,
-      env: Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
-      mime: media.mime,
-      extension: path.extname(media.fileName),
-      maxBytes,
-      maxChars,
-      timeoutMs,
-    },
-    media.buffer,
-  );
+  if (!(maxBytes > 0 && maxBytes <= availablePreflightAudioBytes)) {
+    return runUnsharedCliEntry(params);
+  }
+  availablePreflightAudioBytes -= maxBytes;
   try {
+    const publication = runtimeConfigPublication.current;
+    const generation = publication?.config === params.cfg ? publication.revision : params.cfg;
+    const env = { ...process.env };
+    const cwd = process.cwd();
+    const executable = await resolveAutoAudioExecutable(command, cwd);
+    const executableStat = await fs.stat(executable);
+    // Every account performs its own bounded, policy-checked read. The owner
+    // stages exactly these hashed bytes; it never borrows another account's path.
+    const media = await params.cache.getBuffer({
+      attachmentIndex: params.attachment.index,
+      maxBytes,
+      timeoutMs,
+    });
+    assertMinAudioSize({ size: media.buffer.length, attachmentIndex: params.attachment.index });
+    const templCtx = cliTemplateContext(params, {
+      mediaPath: "<shared-audio>",
+      outputDir: "<shared-output>",
+      outputBase: "<shared-output-base>",
+      prompt: params.request?.prompt ?? prompt,
+      language: params.request?.language ?? params.entry.language ?? params.config?.language,
+      maxChars,
+    });
+    const key = audioTranscriptionFingerprint(
+      {
+        origin: [ctx.OriginatingChannel, ctx.OriginatingTo, ctx.MessageThreadId, ctx.MessageSid],
+        config: params.cfg,
+        command: [
+          executable,
+          executableStat.dev,
+          executableStat.ino,
+          executableStat.size,
+          executableStat.mtimeMs,
+        ],
+        argv: args.map((arg) => applyTemplate(arg, templCtx)),
+        templates: args,
+        cwd,
+        env: Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b)),
+        mime: media.mime,
+        extension: path.extname(media.fileName),
+        maxBytes,
+        maxChars,
+        timeoutMs,
+      },
+      media.buffer,
+    );
     const transcript = await shareAudioTranscription(generation, key, () =>
       runUnsharedCliEntry(params, { executable, bytes: media.buffer, env, cwd }),
     );
@@ -721,5 +730,8 @@ export async function runCliEntry(
     }
     // Only this caller can use its original attachment; its bytes are not pinned for reuse.
     return runUnsharedCliEntry(params);
+  } finally {
+    params.cache.releaseBuffer(params.attachment.index);
+    availablePreflightAudioBytes += maxBytes;
   }
 }

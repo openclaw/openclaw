@@ -84,6 +84,11 @@ not retained. If a shared attempt fails or produces no transcript, each waiting
 account tries its own transcription. Publishing a new configuration starts a
 separate cache generation.
 
+Before reading a local file for sharing, each account reserves its configured
+audio byte limit from a 64 MiB process-wide budget. If the limit does not fit,
+the account transcribes independently instead of waiting or dropping the message.
+This budget applies only to sharing reads, not to overall Gateway memory.
+
 Provider-backed transcription, explicitly configured/custom CLI commands, and
 operations with caller-owned cancellation or execution authority remain
 independent. This does not share credentials, admission decisions, or transcript

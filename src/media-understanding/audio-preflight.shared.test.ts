@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { MediaAttachmentCache } from "./attachments.cache.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
 import {
   formatLocalAudioSelection,
@@ -150,6 +151,38 @@ accountsTest("requires local media even on a hit", async ({ contexts, invoke, ca
   expect(await calls()).toBe(1);
 });
 
+accountsTest(
+  "reserves sharing capacity before reading and across config publications",
+  async ({ cfg, command, invoke, calls }) => {
+    cfg.tools!.media!.audio!.maxBytes = 40 * 1024 * 1024;
+    const dir = path.dirname(command);
+    await writeWhisperFixture(dir, path.join(dir, "calls.txt"), transcript, {
+      includeInputName: true,
+    });
+    const other = { MessageSid: "43" };
+    let overlapping: { text: string | undefined; reads: number } | undefined;
+    const reads = vi.spyOn(MediaAttachmentCache.prototype, "getBuffer");
+    reads.mockImplementationOnce(async function (this: MediaAttachmentCache, params) {
+      setRuntimeConfigSnapshot(cfg);
+      const text = await invoke(1, other);
+      overlapping = { text, reads: reads.mock.calls.length };
+      reads.mockRestore();
+      return this.getBuffer(params);
+    });
+    try {
+      setRuntimeConfigSnapshot(cfg);
+      expect(await invoke(0)).toBe(transcript + " audio.wav");
+      expect(overlapping).toEqual({ text: transcript + " bob.wav", reads: 1 });
+      expect(await invoke(1, other)).toBe(transcript + " audio.wav");
+      expect(await invoke(0, other)).toBe(transcript + " audio.wav");
+      expect(await calls()).toBe(3);
+    } finally {
+      reads.mockRestore();
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
+
 accountsTest("isolates caller-owned processes", async ({ invoke, calls }) => {
   expect(await invoke(0)).toBe(transcript);
   expect(await withCommandProcessScope(() => invoke(1))).toBe(transcript);
@@ -205,12 +238,17 @@ accountsTest(
   },
 );
 
-accountsTest("retries failed transcriptions", async ({ invoke, calls, failPath }) => {
-  await fs.writeFile(failPath, "fail");
-  expect(await invoke(0)).toBeUndefined();
-  expect(await invoke(1)).toBe(transcript);
-  expect(await calls()).toBe(2);
-});
+accountsTest(
+  "releases sharing capacity after a failed transcription",
+  async ({ cfg, invoke, calls, failPath }) => {
+    cfg.tools!.media!.audio!.maxBytes = 40 * 1024 * 1024;
+    await fs.writeFile(failPath, "fail");
+    expect(await invoke(0)).toBeUndefined();
+    expect(await invoke(1)).toBe(transcript);
+    expect(await invoke(0)).toBe(transcript);
+    expect(await calls()).toBe(2);
+  },
+);
 
 for (const form of ["absolute", "relative"]) {
   accountsTest(
