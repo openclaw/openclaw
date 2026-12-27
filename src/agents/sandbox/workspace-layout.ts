@@ -15,11 +15,13 @@ import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
+import { sandboxDockerUserForWorkspaceOwner } from "./docker-user.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import type { SandboxConfig } from "./types.js";
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
@@ -32,7 +34,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   assertCurrent?: () => void;
   guard?: WorkspaceStateGuard;
   create?: boolean;
-  shared?: { config?: OpenClawConfig; agentWorkspaceDir: string };
+  shared?: { config?: OpenClawConfig; agentWorkspaceDir: string; sandbox: SandboxConfig };
 }): Promise<void> {
   const assertCurrent = () => {
     params.assertCurrent?.();
@@ -74,6 +76,26 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       assertBeforeMutation: assertCurrent,
     });
     await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
+  }
+  const sandbox = params.shared?.sandbox;
+  if (
+    sandbox &&
+    (sandbox.backend === "docker" || sandbox.backend === "podman") &&
+    !sandbox.docker.user?.trim()
+  ) {
+    const workspace =
+      existing ?? (params.create === false ? undefined : await fs.lstat(params.workspaceDir));
+    if (workspace) {
+      const parent = await fs.stat(params.rootDir);
+      if (
+        sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
+        sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
+      ) {
+        throw new Error(
+          `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set sandbox.docker.user explicitly and give that account access to the workspace.`,
+        );
+      }
+    }
   }
   assertCurrent();
 }
@@ -138,7 +160,9 @@ export async function ensureSandboxWorkspaceLayout(
       workspaceDir: sandboxWorkspaceDir,
       assertCurrent,
       guard,
-      ...(scopeKey === "shared" ? { shared: { config: params.config, agentWorkspaceDir } } : {}),
+      ...(scopeKey === "shared"
+        ? { shared: { config: params.config, agentWorkspaceDir, sandbox: cfg } }
+        : {}),
     });
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,

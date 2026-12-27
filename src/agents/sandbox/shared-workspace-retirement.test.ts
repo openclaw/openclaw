@@ -167,6 +167,35 @@ it("stops an owned previous shared runtime before preparing private work, and re
   expect(vi.mocked(execContainer).mock.calls.map(([, args]) => args)).toEqual([]);
 });
 
+it("keeps an implicit shared container user from changing and admits operator recovery", async () => {
+  listed = false;
+  const sandbox = config.agents!.defaults!.sandbox!;
+  sandbox.scope = "shared";
+  let field: "uid" | "gid" = "uid";
+  const stat = fs.stat.bind(fs);
+  using owner = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+    const stats = await stat(...args);
+    if (args[0] === root && stats) {
+      const id = stats[field];
+      if (typeof id === "number") {
+        Reflect.set(stats, field, id + 1);
+      }
+    }
+    return stats;
+  });
+  await expect(prepare()).rejects.toThrow(/would change the container user/u);
+  field = "gid";
+  await expect(prepare()).rejects.toThrow(/would change the container user/u);
+  sandbox.scope = "session";
+  await expect(prepare()).resolves.toBeDefined();
+  sandbox.scope = "shared";
+  sandbox.docker = { user: "1000:1000" };
+  await expect(prepare()).resolves.toBeDefined();
+  sandbox.docker = undefined;
+  owner.mockRestore();
+  await expect(prepare()).resolves.toBeDefined();
+});
+
 it("keeps Gateway retirement running when the first waiting request is canceled", async () => {
   await updateRegistry(legacy());
   vi.spyOn(prune, "runSandboxPrune").mockResolvedValue(undefined);

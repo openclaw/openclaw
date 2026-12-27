@@ -198,7 +198,13 @@ export async function prepareSessionFileWorkspace(
                 assertCurrent,
                 guard: { assertHost: assertCurrent, beforeLegacyApply: assertCurrent },
                 ...(layout.scopeKey === "shared"
-                  ? { shared: { config: cfg, agentWorkspaceDir: layout.agentWorkspaceDir } }
+                  ? {
+                      shared: {
+                        config: cfg,
+                        agentWorkspaceDir: layout.agentWorkspaceDir,
+                        sandbox: sandbox.cfg,
+                      },
+                    }
                   : {}),
               });
             }

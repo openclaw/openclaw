@@ -33,6 +33,11 @@ They hold private workspaces. Update scripts that use the old path. Older chat l
 stop working. With `workspaceAccess: "none"`, open restored files from **Files**. With `ro`,
 **Files** continues to show the agent workspace.
 
+Docker and Podman normally derive the container user from the workspace owner and group.
+If the new directory would change that account, shared workspace access waits. Give the new
+directory the same owner and group as the sandbox root, or set `sandbox.docker.user` explicitly
+and give that account the required access. You can prepare the directory before upgrading.
+
 The Gateway checks the configured Docker and Podman engines and the engines recorded for
 existing sandboxes. It waits for active work in previous shared sandboxes, then stops those
 sandboxes. This includes shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
