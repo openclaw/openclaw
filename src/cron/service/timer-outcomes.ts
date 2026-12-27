@@ -1,4 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
+import { RETRY_AFTER_TEXT_RE } from "@openclaw/ai/internal/retry-after";
+import {
+  isBillingErrorMessage,
+  isProviderRequestSizeCeilingError,
+  isRateLimitErrorMessage,
+} from "../../agents/failover/message-patterns.js";
+import { resolveRetryAfterMs } from "../../agents/failover/retry-evidence.js";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
@@ -58,6 +65,36 @@ import {
 
 type CronScheduleOwnership = "current" | "stale";
 type CronTriggerOwnership = "current" | "stale";
+
+function learningLimitOutcome(
+  result: CronJobRunResult,
+  reason: CronJob["state"]["lastErrorReason"],
+  attempts: number,
+) {
+  const { error = "", endedAt, rateLimitResetAt } = result;
+  if (reason === "billing" || isBillingErrorMessage(error)) {
+    return "pause";
+  }
+  if (reason !== "rate_limit") {
+    return rateLimitResetAt !== undefined || isRateLimitErrorMessage(error) ? "pause" : undefined;
+  }
+  const retryAfter = resolveRetryAfterMs(error, endedAt);
+  if (
+    result.deliveryError ||
+    result.errorKind === "delivery-target" ||
+    !/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(error) ||
+    /(?:quota|daily|weekly|monthly|subscription|usage[_ -]limit|per day|too large)/i.test(error) ||
+    isProviderRequestSizeCeilingError(error.replace(/tokens per min\b/gi, "tokens per minute")) ||
+    (retryAfter === undefined && RETRY_AFTER_TEXT_RE.test(error)) ||
+    !Number.isFinite(retryAfter ?? 0)
+  ) {
+    return "pause";
+  }
+  return Math.max(
+    rateLimitResetAt ?? 0,
+    endedAt + Math.max(errorBackoffMs(attempts), retryAfter ?? 0),
+  );
+}
 
 function resolveCronRunScheduleOwnership(params: {
   admittedJob: CronJob;
@@ -213,6 +250,10 @@ export function applyJobResult(
     !result.parentUnavailable &&
     !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
+  const learningLimit =
+    learning && runFailed
+      ? learningLimitOutcome(result, job.state.lastErrorReason, previousConsecutiveErrors + 1)
+      : undefined;
   const computeNaturalNext = (
     restartInterval: boolean,
     fromMs = Math.max(result.endedAt, retryFloorMs - 1),
@@ -438,24 +479,26 @@ export function applyJobResult(
     } else if (
       learning &&
       runFailed &&
-      (job.state.lastErrorReason === "rate_limit" ||
-        result.rateLimitResetAt !== undefined ||
-        previousConsecutiveErrors >= 2)
+      (learningLimit === "pause" || (learningLimit === undefined && previousConsecutiveErrors >= 2))
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.lastError =
-        job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
+        learningLimit === "pause"
           ? "Paused: provider limit reached. Resume when capacity is available."
           : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
     } else if (
       learning &&
       isJobEnabled(job) &&
-      ((result.nextCheck && result.status === "ok") ||
+      (typeof learningLimit === "number" ||
+        (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
     ) {
-      const due = result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
+      const due =
+        typeof learningLimit === "number"
+          ? learningLimit
+          : result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(
           job.activeHours,
