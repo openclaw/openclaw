@@ -392,7 +392,7 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
           expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(headerBounds.right);
         }
         expect(container.querySelector(".chat-pane__subagents-running")?.textContent).toContain(
-          "12 subagents",
+          "Subagents · 12 running",
         );
         container.style.width = "";
         const menu = await openFallbackPanels(container);

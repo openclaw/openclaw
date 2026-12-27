@@ -8,16 +8,19 @@ import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { WorkingPhrase } from "../../../components/working-phrase-solid.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { themeBrandingProjection } from "../../../lib/reactive/theme-branding.ts";
+import type { ChatSubagentWait, HandoffSessionLinks } from "../chat-subagent-wait.ts";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
 import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { outputTokensLabel, WorkingBrandGlyph } from "./chat-working-indicator-branding.tsx";
 import { selectWorkingClawSurprise } from "./chat-working-indicator-surprise.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 type ReadingIndicator = Extract<ChatItem, { kind: "reading-indicator" }>;
 type ChatWorkingIndicatorOptions = {
@@ -27,7 +30,9 @@ type ChatWorkingIndicatorOptions = {
   workingIndicator?: ThemeWorkingIndicator;
   workingPhrases?: readonly string[];
   waitingApproval?: boolean;
-  subagentLabel?: string;
+  waitingSubagents?: ChatSubagentWait;
+  sessionLinks?: HandoffSessionLinks;
+  runningSubagents?: number;
   onOpenSubagents?: () => void;
   startupLabel?: string;
   retryAt?: number;
@@ -47,7 +52,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
     clawRetiredAt = performance.now();
   });
   const waitingApproval = () => props.options.waitingApproval === true;
-  const waitingSubagents = () => props.part.waitingOn === "subagents";
+  const waitingSubagents = () => Boolean(props.options.waitingSubagents);
   const working = () => !waitingApproval() && !waitingSubagents() && !props.options.startupLabel;
   const continuation = () => props.options.presentation === "continuation";
   const indicator = () =>
@@ -57,6 +62,11 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
         ? "dots"
         : "claw"
       : props.branding.workingIndicator);
+  const runningSubagents = () => props.options.runningSubagents ?? 0;
+  const runningLabel = () =>
+    runningSubagents() === 1
+      ? t("chat.subagentsRunningOne")
+      : t("chat.subagentsRunning", { count: String(runningSubagents()) });
   const statusLabel = () =>
     waitingApproval()
       ? t("chat.waitingForApproval")
@@ -110,7 +120,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
         </div>
       </Show>
       {}
-      <Show when={!waitingApproval() && waitingSubagents()}>
+      <Show when={!waitingApproval() && waitingSubagents() && props.options.waitingSubagents}>
         <span class="chat-working-indicator__status">{t("sessionsView.waitingForSubagents")}</span>
       </Show>
       <Show when={waitingApproval() || !waitingSubagents()}>
@@ -141,7 +151,10 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
             <Show when={props.options.startupLabel || props.options.outputTokens != null}>
               <span aria-hidden="true">·</span>
             </Show>
-            <ElapsedTime class="chat-working-indicator__elapsed" startMs={props.part.startedAt} />
+            <ElapsedTime
+              class="chat-working-indicator__elapsed"
+              startMs={props.options.waitingSubagents?.startedAt ?? props.part.startedAt}
+            />
           </Show>
           <Show when={props.options.outputTokens == null && working() && !props.options.bubbleMode}>
             <WorkingPhrase
@@ -151,20 +164,18 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
               phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
             />
           </Show>
-          <Show when={props.options.subagentLabel}>
+          <Show when={runningSubagents() > 0}>
             <span aria-hidden="true">·</span>
             <Show
               when={props.options.onOpenSubagents}
-              fallback={
-                <span class="chat-working-indicator__subagents">{props.options.subagentLabel}</span>
-              }
+              fallback={<span class="chat-working-indicator__subagents">{runningLabel()}</span>}
             >
               <button
                 class="chat-working-indicator__subagents"
                 type="button"
                 onClick={() => props.options.onOpenSubagents?.()}
               >
-                {props.options.subagentLabel}
+                {runningLabel()}
               </button>
             </Show>
           </Show>
@@ -204,7 +215,7 @@ export function ChatWorkingIndicator(props: WorkingProps) {
   const attention = () => props.options.waitingApproval || props.options.retryAt !== undefined;
   return (
     <Show
-      when={props.options.bubbleMode && props.part.waitingOn !== "subagents"}
+      when={props.options.bubbleMode && !props.options.waitingSubagents?.sessions.length}
       fallback={<WorkingStatus {...props} branding={branding.read()} />}
     >
       <Show when={!props.options.bubbleActivityActive}>

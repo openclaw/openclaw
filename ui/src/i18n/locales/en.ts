@@ -1507,13 +1507,6 @@ const startupEnglish = {
     },
     subagentsRunning: "{count} subagents running",
     subagentsRunningOne: "1 subagent running",
-    subagentSummary: "Subagents: {states}",
-    subagentStates: {
-      running: "{count} running",
-      waiting: "{count} waiting",
-      queued: "{count} queued",
-      paused: "{count} paused",
-    },
     startupStatus: {
       preparingWorkspace: "Preparing workspace",
       namingWorktree: "Naming worktree",

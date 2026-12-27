@@ -46,7 +46,8 @@ export type StreamGroupOptions = MessageRenderOptions & {
   startupLabel?: string;
   retryAt?: number;
   waitingApproval?: boolean;
-  subagentLabel?: string;
+  waitingSubagents?: ChatSubagentWait;
+  runningSubagents?: number;
   onOpenSubagents?: () => void;
   runOutputTokens?: number | null;
   questionPrompts?: ReadonlyMap<string, QuestionPrompt>;
@@ -127,7 +128,10 @@ export function StreamPartView(props: {
               workingIndicator: props.options.branding?.workingIndicator,
               workingPhrases: props.options.branding?.workingPhrases,
               waitingApproval: props.options.waitingApproval === true,
-              subagentLabel: props.options.subagentLabel,
+              waitingSubagents:
+                part().waitingOn === "subagents" ? props.options.waitingSubagents : undefined,
+              sessionLinks: props.options.handoffSessionLinks,
+              runningSubagents: props.options.runningSubagents,
               onOpenSubagents: props.options.onOpenSubagents,
               startupLabel: props.options.startupLabel,
               retryAt: props.options.retryAt,

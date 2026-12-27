@@ -21,7 +21,6 @@ import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
 import { hasOfflineChatDevice } from "../chat-pane-placement.ts";
-import { subagentCountLabel } from "../chat-subagent-wait.ts";
 import { ChatDetails } from "./chat-details.tsx";
 import {
   ChatPanelHeaderActions,
@@ -520,7 +519,7 @@ function RunningSubagents(props: { count?: number }) {
         <span aria-hidden="true">
           <Icon name="bot" />
         </span>
-        {subagentCountLabel(props.count!)}
+        {t("chat.sessionHeader.subagentsRunning", { count: String(props.count) })}
       </span>
     </Show>
   );

@@ -83,6 +83,7 @@ const catalog = {
     },
     activityPills: {
       label: "Session activity",
+      working: "{count} working",
       withBadge: "{label}, {badge}",
       paused: "Paused",
       pending: "Pending",
