@@ -128,10 +128,8 @@ function removeSlackApprovalControls(blocks: unknown[]): (Block | KnownBlock)[] 
 
 type SlackBlockActionAuthorization = Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>;
 
-const UNVERIFIED_REASONS = new Set(["ambiguous-channel-type", "channel-metadata-unavailable"]);
-
 function isConversationUnverified(auth: SlackBlockActionAuthorization): boolean {
-  return !auth.allowed && UNVERIFIED_REASONS.has(auth.reason);
+  return !auth.allowed && auth.reason === "channel-metadata-unavailable";
 }
 
 function refusalText(auth: SlackBlockActionAuthorization): string {
@@ -551,7 +549,7 @@ export function registerSlackBlockActionHandler(params: {
       if (refusedSilently === undefined) {
         await respondEphemeral(respond, "This button didn't reach the agent. Try again.");
       } else if (refusedSilently) {
-        await respondEphemeral(respond, "You are not authorized to use this control.");
+        await respondEphemeral(respond, refusalText(auth));
       }
     };
     const auth = await authorizeSlackBlockAction(

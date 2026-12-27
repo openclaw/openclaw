@@ -361,6 +361,10 @@ export async function authorizeSlackSystemEventSender(params: {
       return { allowed: false, reason: "channel-metadata-unavailable", channelType };
     }
     channelName = info?.name;
+    const lookupMayRecover =
+      info?.lookupFailureCategory === "rate_limited" ||
+      info?.lookupFailureCategory === "network" ||
+      info?.lookupFailureCategory === "unavailable";
     const resolvedTypeSource = params.channelType ?? info?.type;
     channelType = normalizeSlackChannelType(resolvedTypeSource, channelId);
     if (
@@ -383,7 +387,10 @@ export async function authorizeSlackSystemEventSender(params: {
         );
       return {
         allowed: false,
-        reason: nameCouldAdmit ? "channel-metadata-unavailable" : "channel-not-allowed",
+        reason:
+          lookupMayRecover && nameCouldAdmit
+            ? "channel-metadata-unavailable"
+            : "channel-not-allowed",
         channelType,
         channelName,
       };
@@ -392,7 +399,7 @@ export async function authorizeSlackSystemEventSender(params: {
     if (inferSlackChannelType(channelId) !== "im" && !parseSlackChannelType(resolvedTypeSource)) {
       return {
         allowed: false,
-        reason: "ambiguous-channel-type",
+        reason: lookupMayRecover ? "channel-metadata-unavailable" : "ambiguous-channel-type",
         channelType,
         channelName,
       };

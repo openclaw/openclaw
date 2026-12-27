@@ -55,7 +55,10 @@ function setup({
   channelLookupFails = false,
   groupPolicy = "open" as "open" | "allowlist",
 } = {}) {
-  const lookup = { fails: channelLookupFails };
+  const lookup = {
+    fails: channelLookupFails,
+    category: "rate_limited" as "rate_limited" | "permission" | "not_found" | "other",
+  };
   const cfg: OpenClawConfig = {
     session: { store: store.makeTmpStorePath().storePath },
     messages: { inbound: { debounceMs } },
@@ -104,7 +107,7 @@ function setup({
   ctx.resolveUserName = async (id) => ({ name: `name-${id}` });
   ctx.resolveChannelName = async (id) =>
     lookup.fails
-      ? { lookupFailureCategory: "rate_limited" }
+      ? { lookupFailureCategory: lookup.category }
       : { name: id.toLowerCase(), type: "channel" };
   ctx.isSlackAgentView = async () => agentView;
   const account = new AbortController();
@@ -300,6 +303,34 @@ it.each([
     expect(update).not.toHaveBeenCalled();
   },
 );
+
+it.each(["permission", "not_found", "other"] as const)(
+  "does not ask for a retry when the lookup failure is not known to be temporary: %s",
+  async (category) => {
+    const handler = registerProbePlugin();
+    const { tap, lookup, respond } = setup({ channelLookupFails: true, groupPolicy: "allowlist" });
+    lookup.category = category;
+    await tap(OWNER, "C0OPEN", undefined, PLUGIN_BUTTON);
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(respond).not.toHaveBeenCalled();
+
+    await tap(OWNER, "C0NAMED", "1700000004.000001", PLUGIN_BUTTON);
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "You are not authorized to use this control." }),
+    );
+  },
+);
+
+it("asks for a retry of an agent button when the room name cannot be looked up", async () => {
+  const { tap, respond } = setup({ channelLookupFails: true, groupPolicy: "allowlist" });
+  await tap(OWNER, "C0NAMED");
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "Couldn't verify this conversation right now. Try again." }),
+  );
+});
 
 it("runs a DM tap even when the conversation lookup fails", async () => {
   const { tap, respond } = setup({ channelLookupFails: true });

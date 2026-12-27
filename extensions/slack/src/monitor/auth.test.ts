@@ -365,6 +365,33 @@ describe("authorizeSlackSystemEventSender", () => {
     },
   );
 
+  it.each([
+    ["ratelimited", unavailable, unavailable],
+    ["service_unavailable", unavailable, unavailable],
+    ["missing_scope", denied, "ambiguous-channel-type"],
+    ["token_revoked", denied, "ambiguous-channel-type"],
+  ])(
+    "reports the lookup as unavailable only if it can recover: %s",
+    async (error, byName, byId) => {
+      for (const [channelsConfig, reason] of [
+        [named, byName],
+        [{ C0ROOM: {} }, byId],
+      ] as const) {
+        const ctx = createMonitorTestContext({ allowNameMatching: true, channelsConfig });
+        const info = vi.fn(async () => {
+          throw new WebAPIPlatformError({ ok: false, error });
+        });
+        Object.assign(ctx.app.client, { conversations: { info } });
+        await expect(
+          authorizeSlackSystemEventSender({
+            ctx,
+            ...interactiveRequest("U_ALLOWED", { channelId: "C0ROOM" }),
+          }),
+        ).resolves.toMatchObject({ allowed: false, reason });
+      }
+    },
+  );
+
   it("does not use pairing-store allowFrom for MPIM system events", async () => {
     readChannelIngressStoreAllowFromForDmPolicyMock.mockResolvedValue(["U_ATTACKER"]);
     const result = await authorizeSystemEvent(
