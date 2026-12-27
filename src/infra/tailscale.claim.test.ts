@@ -501,7 +501,10 @@ describe("findTailscaleBinary", () => {
     });
 
     await expect(findTailscaleBinary()).resolves.toBe(binary);
-    expect(runExecMock).toHaveBeenCalledExactlyOnceWith(binary, ["version"], { timeoutMs: 3000 });
+    expect(runExecMock).toHaveBeenCalledExactlyOnceWith(binary, ["version"], {
+      env: { TAILSCALE_BE_CLI: "1" },
+      timeoutMs: 3000,
+    });
   });
 
   it.each([
@@ -520,7 +523,10 @@ describe("findTailscaleBinary", () => {
       });
 
       await expect(findTailscaleBinary(platform)).resolves.toBeNull();
-      expect(runExecMock).toHaveBeenCalledWith(binary, ["version"], { timeoutMs: 3000 });
+      expect(runExecMock).toHaveBeenCalledWith(binary, ["version"], {
+        env: { TAILSCALE_BE_CLI: "1" },
+        timeoutMs: 3000,
+      });
       expect(runExecMock.mock.calls.filter(([command]) => command === "locate")).toHaveLength(
         locateCalls,
       );
