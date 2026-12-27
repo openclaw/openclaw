@@ -130,38 +130,31 @@ it("rejects a late bundled transcript after the next account has loaded on the s
   Object.defineProperty(state.client!, "recoveryScope", { get: () => account });
   type Subscription = Awaited<ReturnType<typeof state.sessions.subscribeMessages>>;
   const held = createDeferred<Subscription>();
-  const receipt = (sessionId: string, text: string): Subscription => ({
-    key: state.sessionKey,
-    agentId: null,
-    initialHistory: {
-      ok: true,
-      payload: {
-        sessionId,
-        messages: [historyMessage("assistant", sessionId, 1, text)],
-        hasMore: false,
-      },
-    },
-  });
+  const receipt = (sessionId: string, text: string): Subscription => {
+    const messages = [historyMessage("assistant", sessionId, 1, text)];
+    return {
+      key: state.sessionKey,
+      agentId: null,
+      initialHistory: { ok: true, payload: { sessionId, messages, hasMore: false } },
+    };
+  };
   const retired = receipt("session-a", "Old account");
   const current = receipt("session-b", "Current account");
-  const subscribe = vi
-    .spyOn(state.sessions, "subscribeMessages")
-    .mockReturnValueOnce(held.promise)
-    .mockResolvedValueOnce(current);
+  const subscribe = vi.spyOn(state.sessions, "subscribeMessages");
+  subscribe.mockReturnValueOnce(held.promise).mockResolvedValueOnce(current);
   const release = vi.spyOn(state.sessions, "unsubscribeMessages").mockResolvedValue(undefined);
   const fallback = vi.spyOn(state.client!, "request");
   const load = () => loadChatHistory(state, { startup: true, deferBranches: true });
-  const oldAdmission = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+  const admit = (force = false) =>
+    syncSelectedSessionMessageSubscription(state, { initialHistory: true, force });
+  const oldAdmission = admit();
   const oldHistory = load();
   expect(subscribe).toHaveBeenCalledOnce();
 
   account = "account-b";
   state.connectionEpoch += 1;
   resetChatHistoryProjection(state);
-  const admission = syncSelectedSessionMessageSubscription(state, {
-    force: true,
-    initialHistory: true,
-  });
+  const admission = admit(true);
   const opening = load();
   expect(await admission).toBe(true);
   await opening;

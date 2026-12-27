@@ -70,35 +70,19 @@ async function expectTranscriptReady(page: Page): Promise<void> {
 
 async function storedTranscriptEntries(page: Page, key: string): Promise<boolean[]> {
   return page.evaluate(async (snapshotKey) => {
-    const open = indexedDB.open("openclaw-chat-snapshots");
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      open.addEventListener("success", () => resolve(open.result), { once: true });
-      open.addEventListener(
-        "error",
-        () => reject(open.error ?? new Error("IndexedDB open failed")),
-        {
-          once: true,
-        },
-      );
-    });
+    const read = <T>(request: IDBRequest<T>) =>
+      new Promise<T>((resolve, reject) => {
+        request.addEventListener("success", () => resolve(request.result));
+        const fail = () => reject(request.error ?? new Error("IndexedDB read failed"));
+        request.addEventListener("error", fail);
+      });
+    const db = await read(indexedDB.open("openclaw-chat-snapshots"));
     try {
-      const transaction = db.transaction(["snapshots", "snapshotMetadata"]);
-      return await Promise.all(
-        ["snapshots", "snapshotMetadata"].map(
-          (name) =>
-            new Promise<boolean>((resolve, reject) => {
-              const request = transaction.objectStore(name).getKey(snapshotKey);
-              request.addEventListener("success", () => resolve(request.result !== undefined), {
-                once: true,
-              });
-              request.addEventListener(
-                "error",
-                () => reject(request.error ?? new Error("IndexedDB lookup failed")),
-                { once: true },
-              );
-            }),
-        ),
-      );
+      const names = ["snapshots", "snapshotMetadata"];
+      const tx = db.transaction(names);
+      const exists = async (name: string) =>
+        (await read(tx.objectStore(name).getKey(snapshotKey))) !== undefined;
+      return await Promise.all(names.map(exists));
     } finally {
       db.close();
     }
@@ -286,9 +270,10 @@ suite.define(() => {
             message(1, "Other owner question", "other-1"),
             message(2, "Other owner answer", "other-2"),
           ];
+          const otherScope = "other-history-owner";
           await gateway.setMethodResponse("connect", {
             ...hello,
-            auth: { ...hello.auth, recoveryScope: "other-history-owner" },
+            auth: { ...hello.auth, recoveryScope: otherScope },
           });
           await updateSession(otherSession);
           await gateway.setMethodResponse("chat.startup", {
@@ -298,6 +283,7 @@ suite.define(() => {
             deltaCursor: "other-owner-cursor",
             hasMore: false,
           });
+          await gateway.setHistoryMessages(otherMessages);
           const connects = (await gateway.getRequests("connect")).length;
           const subscriptions = (
             await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
@@ -310,19 +296,14 @@ suite.define(() => {
           const expectReplacementOwner = () =>
             expect
               .poll(() =>
-                evaluateControlUiContext(page, (context) => ({
-                  phase: context.gateway.snapshot.phase,
-                  recoveryScope: context.gateway.snapshot.client?.recoveryScope,
-                  ready: context.gateway.snapshot.client?.recoveryScopeReady,
-                  retired: context.gateway.snapshot.client?.offlineRecoveryRetired,
+                evaluateControlUiContext(page, ({ gateway: { snapshot } }) => ({
+                  phase: snapshot.phase,
+                  scope: snapshot.client?.recoveryScope,
+                  ready: snapshot.client?.recoveryScopeReady,
+                  retired: snapshot.client?.offlineRecoveryRetired,
                 })),
               )
-              .toEqual({
-                phase: "connected",
-                recoveryScope: "other-history-owner",
-                ready: true,
-                retired: false,
-              });
+              .toEqual({ phase: "connected", scope: otherScope, ready: true, retired: false });
           await expectReplacementOwner();
           const replacementSubscription = await gateway.waitForRequest(
             "sessions.messages.subscribe",
@@ -414,7 +395,9 @@ suite.define(() => {
             match: { key: sessionKey },
             after: priorSubscriptions,
           });
+          await expectTranscriptReady(page);
           await expectCurrentAccountChat();
+          const reads = (await gateway.getRequests("chat.history")).length;
           const replay = message(3, "Current owner replay", "other-3");
           await gateway.emitGatewayEvent("session.message", {
             sessionKey,
@@ -422,6 +405,8 @@ suite.define(() => {
             messageId: "other-3",
             messageSeq: 3,
           });
+          await gateway.waitForRequest("chat.history", { after: reads });
+          await expectTranscriptReady(page);
           await expectTranscript(page, [...currentRows, replay.content]);
           return;
         }

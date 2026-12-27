@@ -5,7 +5,7 @@ export type SessionSnapshotInvalidationReason = "cache-eviction";
 
 export type SnapshotInvalidation =
   | { sessionKey: string; scopePrefix?: undefined; reason?: SessionSnapshotInvalidationReason }
-  | { sessionKey?: undefined; scopePrefix: string; reason?: undefined }
+  | { sessionKey?: undefined; scopePrefix: string; reason?: SessionSnapshotInvalidationReason }
   | { sessionKey?: undefined; scopePrefix?: undefined; reason?: undefined };
 
 type SnapshotInvalidationListener = (invalidation: SnapshotInvalidation) => void | Promise<void>;
@@ -14,7 +14,7 @@ export function sidebarSnapshotInvalidationMatches(
   sidebarKey: string,
   { sessionKey, scopePrefix, reason }: SnapshotInvalidation,
 ): boolean {
-  if (reason === "cache-eviction") {
+  if (sessionKey && reason === "cache-eviction") {
     return false;
   }
   if (!sessionKey) {
@@ -56,16 +56,13 @@ function notifySnapshotInvalidation(invalidation: SnapshotInvalidation): Promise
 function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
   try {
     const parsed = asNullableObjectRecord(JSON.parse(value));
+    const eviction =
+      parsed?.reason === "cache-eviction" ? { reason: "cache-eviction" as const } : {};
     if (typeof parsed?.scopePrefix === "string" && parsed.scopePrefix.startsWith("scope:[")) {
-      return { scopePrefix: parsed.scopePrefix };
+      return { scopePrefix: parsed.scopePrefix, ...eviction };
     }
     if (typeof parsed?.sessionKey === "string" && parsed.sessionKey) {
-      return {
-        sessionKey: parsed.sessionKey,
-        ...("reason" in parsed && parsed.reason === "cache-eviction"
-          ? { reason: "cache-eviction" as const }
-          : {}),
-      };
+      return { sessionKey: parsed.sessionKey, ...eviction };
     }
   } catch {}
   return {};

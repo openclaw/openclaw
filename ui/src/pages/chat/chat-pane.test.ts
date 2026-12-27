@@ -47,6 +47,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { openSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { cacheChatSessionSnapshot, type ChatMessageCache } from "./session-message-cache.ts";
+import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 import { openSlot } from "./sidebar-layout.ts";
 
 vi.mock("../../lib/toast.ts", () => ({ showToast: vi.fn() }));
@@ -540,6 +541,30 @@ describe("chat pane initialization", () => {
     } finally {
       pane.disconnectedCallback();
     }
+  });
+
+  it("keeps an authorized peer live on cache eviction but not on sign-out", () => {
+    const { state } = createTestChatPane();
+    const messages = [nativeHistoryMessage(1, "Active conversation")];
+    const scopePrefix = resolveChatSnapshotScopeKey(state) + "\u0000";
+    expect(scopePrefix).toMatch(/^scope:\[/);
+    onTestFinished(subscribeChatPaneSnapshotInvalidation(() => state));
+    const invalidate = (reason?: string) =>
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "openclaw.control.chatSnapshots.invalidate.v1",
+          newValue: JSON.stringify({ scopePrefix, reason }),
+        }),
+      );
+    state.chatMessages = messages;
+    invalidate("cache-eviction");
+    expect(state.chatMessages).toEqual(messages);
+    invalidate();
+    expect(state.chatMessages).toEqual([]);
+    state.connected = false;
+    state.chatMessages = messages;
+    invalidate("cache-eviction");
+    expect(state.chatMessages).toEqual([]);
   });
 
   it("clears a mounted transcript and fences delayed history after cross-tab invalidation", async () => {

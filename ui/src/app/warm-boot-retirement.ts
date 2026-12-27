@@ -1,13 +1,20 @@
 import { clearStoredChatSnapshots } from "../pages/chat/session-snapshot-invalidation.ts";
-import { clearBootRecords, type BootRecordOwner } from "./boot-record.ts";
+import { clearBootRecords, retirePendingBootRecord, type BootRecordOwner } from "./boot-record.ts";
+
+function snapshotPrefix(gatewayScope: string, recoveryScope: string) {
+  return `scope:${JSON.stringify([gatewayScope, recoveryScope])}\u0000`;
+}
 
 export function clearWarmBootState(gatewayScope: string, owner: BootRecordOwner): Promise<void> {
   clearBootRecords(gatewayScope, owner);
-  return owner.recoveryScope
-    ? clearWarmBootSnapshots(gatewayScope, owner.recoveryScope)
-    : Promise.resolve();
+  const recoveryScope = owner.recoveryScope;
+  if (!recoveryScope) {
+    return Promise.resolve();
+  }
+  return clearStoredChatSnapshots(snapshotPrefix(gatewayScope, recoveryScope));
 }
 
-export function clearWarmBootSnapshots(gatewayScope: string, recoveryScope: string): Promise<void> {
-  return clearStoredChatSnapshots(`scope:${JSON.stringify([gatewayScope, recoveryScope])}\u0000`);
+export function evictWarmBootSnapshots(gatewayScope: string, recoveryScope: string): Promise<void> {
+  retirePendingBootRecord(gatewayScope, { recoveryScope });
+  return clearStoredChatSnapshots(snapshotPrefix(gatewayScope, recoveryScope), "cache-eviction");
 }

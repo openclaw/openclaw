@@ -13,7 +13,7 @@ import {
 } from "./boot-record.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { clearWarmBootSnapshots, clearWarmBootState } from "./warm-boot-retirement.ts";
+import { clearWarmBootState, evictWarmBootSnapshots } from "./warm-boot-retirement.ts";
 
 function canConfirmBootOwner(snapshot: ApplicationGateway["snapshot"]) {
   return (
@@ -114,8 +114,7 @@ export function subscribeWarmBootConnection(
       onRejected();
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
       if (scopeMismatch && !owner?.recoveryScope) {
-        retirePendingBootRecord(scope, { recoveryScope: previousScope });
-        void clearWarmBootSnapshots(scope, previousScope);
+        void evictWarmBootSnapshots(scope, previousScope);
       }
       if (owner) {
         void clearWarmBootState(scope, owner);

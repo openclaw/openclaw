@@ -52,14 +52,12 @@ function seedBootRecord(overrides: Partial<BootRecord> = {}): BootRecord {
   return record;
 }
 function captureRecoveryAccount(read: () => { scope?: string; profile?: string | null }) {
+  window.history.replaceState({}, "", "/chat");
   const client = createTestGatewayClient(async (method) => {
     if (method === "agents.list") {
       return makeBootRoster();
     }
-    if (method === "sessions.list") {
-      return { sessions: [] };
-    }
-    return { valid: true, config: {} };
+    return method === "sessions.list" ? { sessions: [] } : { valid: true, config: {} };
   });
   const publish = captureGatewayConnection(() => {
     const { scope, profile } = read();
@@ -323,57 +321,52 @@ describe("warm boot profile validation", () => {
     },
   );
 
-  it("retires each last confirmed account across same-credential A to B to C reconnects", () => {
-    window.history.replaceState({}, "", "/chat");
-    const { scope } = seedBootRecord({ recoveryScope: "account-a", profileId: "account-a" });
-    const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    let account = "account-a";
-    const { client, publish, retireClient } = captureRecoveryAccount(() => ({
-      scope: account,
-      profile: account,
-    }));
-    Object.defineProperty(client, "recoveryScopeReady", { value: false });
-    const runtime = bootstrapApplication();
-    publish("connected");
-    expect(runtime.warmBoot).toBe(true);
-    const peerKey = BOOT_RECORD_PREFIX + scope;
-    const peer = JSON.stringify(
-      makeBootRecord(scope, {
+  it.each([false, true])(
+    "retires only prior accounts across A to B to C reconnects (warm: %s)",
+    (warm) => {
+      let account = "account-a";
+      let profile: string | undefined = account;
+      if (warm) {
+        seedBootRecord({ recoveryScope: account, profileId: profile });
+      }
+      const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
+      const recovery = captureRecoveryAccount(() => ({ scope: account, profile }));
+      const { publish, retireClient } = recovery;
+      if (warm) {
+        Object.defineProperty(recovery.client, "recoveryScopeReady", { value: false });
+      }
+      const runtime = bootstrapApplication();
+      publish("connected");
+      expect(runtime.warmBoot).toBe(warm);
+      const peer = seedBootRecord({
         authMethod: "trusted-proxy",
         credential: "",
         recoveryScope: account,
-      }),
-    );
-    localStorage.setItem(peerKey, peer);
-    publish("reconnecting");
-    account = "account-b";
-    publish("connected");
-    expect(runtime.warmBoot).toBe(false);
-    expect(localStorage.getItem(peerKey)).toBe(peer);
-    expect(clearSnapshots).toHaveBeenCalledTimes(1);
-    expect(clearSnapshots).toHaveBeenCalledWith(
-      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
-    );
-    publish("connected");
-    publish("reconnecting");
-    publish("connected");
-    expect(clearSnapshots).toHaveBeenCalledTimes(1);
-    publish("reconnecting");
-    account = "account-c";
-    publish("connected");
-    expect(clearSnapshots).toHaveBeenCalledTimes(2);
-    expect(clearSnapshots).toHaveBeenNthCalledWith(
-      2,
-      `scope:${JSON.stringify([scope, "account-b"])}\u0000`,
-    );
-    publish("reconnecting");
-    publish("connected");
-    expect(clearSnapshots).toHaveBeenCalledTimes(2);
-    expect(retireClient).not.toHaveBeenCalled();
-  });
+      });
+      for (const [index, next] of ["account-b", "account-c"].entries()) {
+        const previous = account;
+        publish("reconnecting");
+        account = next;
+        profile = undefined;
+        publish("connected");
+        expect(runtime.warmBoot).toBe(false);
+        expect(localStorage.getItem(BOOT_RECORD_PREFIX + peer.scope)).toBe(JSON.stringify(peer));
+        expect(clear).toHaveBeenNthCalledWith(
+          index + 1,
+          `scope:${JSON.stringify([peer.scope, previous])}\u0000`,
+          "cache-eviction",
+        );
+        profile = next;
+        publish("connected");
+        publish("reconnecting");
+        publish("connected");
+        expect(clear).toHaveBeenCalledTimes(index + 1);
+        expect(retireClient).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("waits until the client resolves an omitted scope before retiring the saved account", () => {
-    window.history.replaceState({}, "", "/chat");
     const { scope } = seedBootRecord({ recoveryScope: "account-a" });
     const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
     let profile = "profile-a";
@@ -402,33 +395,9 @@ describe("warm boot profile validation", () => {
     expect(runtime.warmBoot).toBe(false);
     expect(clear).toHaveBeenCalledExactlyOnceWith(
       `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
+      "cache-eviction",
     );
     expect(client.offlineRecoveryRetired).toBe(false);
-  });
-
-  it("tracks a cold-start owner and waits for the replacement profile without retiring it twice", () => {
-    window.history.replaceState({}, "", "/chat");
-    const scope = gatewayCredentialScope(loadSettings().gatewayUrl);
-    const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    let account = "account-a";
-    let profile: string | undefined = "profile-a";
-    const { publish, retireClient } = captureRecoveryAccount(() => ({ scope: account, profile }));
-    bootstrapApplication();
-    publish("connected");
-    publish("reconnecting");
-    account = "account-b";
-    profile = undefined;
-    publish("connected");
-    expect(clearSnapshots).toHaveBeenCalledTimes(1);
-    expect(clearSnapshots).toHaveBeenCalledWith(
-      `scope:${JSON.stringify([scope, "account-a"])}\u0000`,
-    );
-    profile = "profile-b";
-    publish("connected");
-    publish("reconnecting");
-    publish("connected");
-    expect(clearSnapshots).toHaveBeenCalledTimes(1);
-    expect(retireClient).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -438,7 +407,6 @@ describe("warm boot profile validation", () => {
   ] as const)(
     "keeps the replacement cache when a legacy profile is rejected (delayed: %s, profile: %s)",
     (delayed, resolved) => {
-      window.history.replaceState({}, "", "/chat");
       const { scope } = seedBootRecord({ profileId: "legacy-profile" });
       const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
       let profile: string | null | undefined = delayed ? undefined : resolved;
@@ -460,28 +428,19 @@ describe("warm boot profile validation", () => {
   it.each([false, true])(
     "keeps the chat and peer sign-in on a same-account profile refresh (legacy: %s)",
     (legacy) => {
-      window.history.replaceState({}, "", "/chat");
-      const record = seedBootRecord({
-        recoveryScope: legacy ? undefined : "shared-scope",
-        profileId: "profile-a",
-      });
-      const { scope } = record;
+      const scope = "shared-scope";
+      const record = seedBootRecord({ recoveryScope: legacy ? undefined : scope });
       const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
       let profile = "profile-a";
-      const { publish, retireClient } = captureRecoveryAccount(() => ({
-        scope: "shared-scope",
-        profile,
-      }));
+      const { publish, retireClient } = captureRecoveryAccount(() => ({ scope, profile }));
       const runtime = bootstrapApplication();
       publish("connected");
       expect(runtime.warmBoot).toBe(true);
       publish("reconnecting");
       profile = "profile-b";
-      const key = BOOT_RECORD_PREFIX + scope;
+      const key = BOOT_RECORD_PREFIX + record.scope;
       const peer = JSON.stringify(legacy ? record : { ...record, profileId: profile });
-      if (!legacy) {
-        localStorage.setItem(key, peer);
-      }
+      localStorage.setItem(key, peer);
       publish("connected");
       publish("connected");
       expect(localStorage.getItem(key)).toBe(peer);
