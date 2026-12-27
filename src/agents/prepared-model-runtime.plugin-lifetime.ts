@@ -300,12 +300,15 @@ export function createPreparedModelRuntimeLease(
   snapshot: PreparedModelRuntimeSnapshot,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
   onRelease?: () => void,
+  handsOver = true,
 ): PreparedModelRuntimeLease {
   const lifetime = ownPreparedPluginGeneration(pluginGeneration);
   const registryByInstance = lifetime.instances;
   const registry = registryByInstance?.values().next().value;
-  const work = createRuntimePluginWork("prepared-generation-lease", (pluginId, yieldHold) =>
-    handover(pluginId, yieldHold),
+  const work = createRuntimePluginWork(
+    "prepared-generation-lease",
+    (pluginId, yieldHold) => handover(pluginId, yieldHold),
+    handsOver,
   );
   const handover = captureTurnHandoverRequest(
     new Set(registryByInstance?.values()),

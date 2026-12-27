@@ -167,6 +167,7 @@ export type PreparedModelRuntimeLeaseOptions = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   abortSignal?: AbortSignal;
   waitForReplacementPublication?: boolean;
+  standalone?: boolean;
   deriveRuntimePluginSelections?: (context: {
     config: OpenClawConfig;
     metadataSnapshot: PluginMetadataSnapshot;
