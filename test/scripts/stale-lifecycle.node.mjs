@@ -1007,9 +1007,13 @@ describe("Barnacle maintainer handoffs", () => {
   it("requires the current PR source and latest CI workflow, not arbitrary pending checks", () => {
     const seed = snapshot();
     const run = { ...blockedCi(), pull_requests: [{ number: seed.pr.number }] };
-    seed.workflowRuns = [run];
-    assert.equal(evaluateItem(seed, NOW).action, "preserve");
+    for (const path of [run.path, run.path + "@main", run.path + "@refs/heads/feature"]) {
+      seed.workflowRuns = [{ ...run, path }];
+      assert.equal(evaluateItem(seed, NOW).task, "authorize CI");
+    }
     for (const change of [
+      { path: ".github/workflows/other.yml@main" },
+      { path: ".github/workflows/ci.yml.bak@main" },
       { head_sha: "b".repeat(40) },
       { head_branch: "another" },
       { head_repository: { id: 77 } },

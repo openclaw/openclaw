@@ -485,7 +485,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   const candidates = (workflowRuns ?? []).filter(
     (run) =>
       run.event === "pull_request" &&
-      run.path === ".github/workflows/ci.yml" &&
+      run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
       run.head_sha === pr.head.sha &&
       (!run.pull_requests?.length || run.pull_requests.some((ref) => ref.number === pr.number)) &&
       (!run.head_repository?.id ||
