@@ -86,7 +86,11 @@ export async function gatewayStatusCommand(
   const startedAt = monotonicNow();
   const cfg = await readBestEffortConfig();
   const rich = isRich() && opts.json !== true;
-  const defaultTimeoutMs = resolveTimeoutMs("cli.gateway.probe", 3_000, cfg);
+  const defaultTimeoutMs = resolveTimeoutMs(
+    "cli.gateway.probe",
+    resolveTimeoutMs("commands.gateway-status.command", 3_000, cfg),
+    cfg,
+  );
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
     invalidType: "error",
   });

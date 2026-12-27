@@ -233,22 +233,22 @@ describe("gateway-status command", () => {
     vi.useRealTimers();
   });
 
+  const bothTimeouts = { "cli.gateway.probe": 8_000, "commands.gateway-status.command": 5_000 };
   it.each([
-    { configured: undefined, flag: undefined, expected: 3_000 },
-    { configured: 450, flag: undefined, expected: 450 },
-    { configured: 8_000, flag: undefined, expected: 8_000 },
-    { configured: 8_000, flag: "3000", expected: 3_000 },
+    { timeouts: undefined, flag: undefined, expected: 3_000 },
+    { timeouts: { "cli.gateway.probe": 450 }, flag: undefined, expected: 450 },
+    { timeouts: bothTimeouts, flag: undefined, expected: 8_000 },
+    { timeouts: bothTimeouts, flag: "3000", expected: 3_000 },
+    { timeouts: bothTimeouts, flag: "6600", expected: 6_600 },
   ])(
-    "probes with the CLI budget (setting=$configured, flag=$flag)",
-    async ({ configured, flag, expected }) => {
+    "probes with the CLI budget (settings=$timeouts, flag=$flag)",
+    async ({ timeouts, flag, expected }) => {
       vi.useFakeTimers({ toFake: ["performance"] });
       using writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       const program = new Command();
       registerGatewayCli(program);
       expect(readBestEffortConfig).not.toHaveBeenCalled();
-      readBestEffortConfig.mockResolvedValueOnce(
-        configured === undefined ? {} : { timeouts: { "cli.gateway.probe": configured } },
-      );
+      readBestEffortConfig.mockResolvedValueOnce({ timeouts });
       await program.parseAsync(
         [
           "gateway",
@@ -268,6 +268,20 @@ describe("gateway-status command", () => {
       expect(writeJson).toHaveBeenCalledOnce();
     },
   );
+
+  it("uses the command timeout without a CLI override when called directly", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    readBestEffortConfig.mockResolvedValueOnce({
+      timeouts: { "commands.gateway-status.command": 5_000 },
+    });
+
+    await gatewayStatusCommand({ json: true }, capture.runtime);
+
+    expect(probeGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ timeoutMs: 5_000 }),
+    );
+    expect(readBestEffortConfig).toHaveBeenCalledOnce();
+  });
 
   it.each([1000, 2 ** 31 + 5000])("keeps probes active for the %s ms budget", async (timeoutMs) => {
     vi.useFakeTimers();

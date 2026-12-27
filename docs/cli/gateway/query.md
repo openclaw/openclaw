@@ -216,7 +216,7 @@ openclaw gateway probe --port 18789
 | `--ssh-auto`                               | off     | Use the first discovered Gateway host as the SSH target.                                  |
 | `--json`                                   | off     | Print JSON.                                                                               |
 
-Set `timeouts["cli.gateway.probe"]` in `openclaw.json` to change the overall probe timeout. An explicit `--timeout` takes precedence.
+Set `timeouts["cli.gateway.probe"]` in `openclaw.json` to change the overall probe timeout. If unset, the probe uses `timeouts["commands.gateway-status.command"]` or, if neither is set, 3000 ms. An explicit `--timeout` takes precedence.
 
 <a id="interpretation" />
 
