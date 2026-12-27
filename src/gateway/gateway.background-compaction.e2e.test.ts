@@ -478,8 +478,12 @@ it("answers the next message as before when the provider counts the output again
   };
   const off = await run(false);
   const on = await run(true);
-  console.log(JSON.stringify({ off, on }));
-  expect(off).toMatchObject({ ahead: [], paused: 0 });
+  expect(off).toEqual({
+    ahead: [],
+    paused: 0,
+    next: ["answer", "summary", "answer"],
+    compactions: 1,
+  });
   expect(on).toEqual({ ...off, ahead: ["summary"], paused: 1 });
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
 }, 240_000);

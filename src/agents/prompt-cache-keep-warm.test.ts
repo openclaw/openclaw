@@ -1167,6 +1167,10 @@ describe("keep-warm eligibility", () => {
   it("pings once more after a restart when the last ping missed the cache", async () => {
     await withWarmSession("keep-warm-missed-restart", async ({ seed, storePath, workspaceDir }) => {
       await seed("missed");
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:dashboard:missed", storePath },
+        { lastActivityAt: replyTs },
+      );
       const now = await mockWorker(workspaceDir);
       vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue([
         { agentId: "main", storePath },
