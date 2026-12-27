@@ -46,58 +46,68 @@ describe("Models provider login", () => {
     });
   }
 
-  it("retries a settled empty summary after the first Google sign-in completes", async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    focusDocument();
-    const { context, request, answer, setUsageStatus } = googleLogin([]);
-    const original = request.getMockImplementation()!;
-    let saved = false;
-    request.mockImplementation(async (method) => {
-      if (saved && method === "models.authStatus") {
-        return createAuthStatus(
-          [{ ...google, profiles: [profile("google:first", { accountUsage: true })] }],
-          2,
-        );
-      }
-      return original(method);
-    });
-    setUsageStatus({ updatedAt: 1, providers: [] });
-    const page = appendPage(context);
-    try {
-      await openPicker(page);
-      await selectProvider(page, "google");
-      await waitForSolid(() =>
-        expect(page.querySelector<HTMLInputElement>('input[name="wizard-text"]')?.disabled).toBe(
-          false,
-        ),
-      );
-      await submitCredential(page);
-      await waitForSolid(() => expect(requestCount(request, "usage.status")).toBe(1));
-      vi.useFakeTimers();
-      saved = true;
-      answer.resolve({ done: true, status: "done" });
-      const summary = () =>
-        page.querySelector('[data-provider-id="google"] .provider-row__summary')?.textContent;
-      await vi.waitFor(() => expect(summary()).toBeTruthy());
-      expect(requestCount(request, "usage.status")).toBe(1);
-      setUsageStatus({
-        updatedAt: 2,
-        providers: [
-          {
-            ...google,
-            usageSource: "profile",
-            windows: [{ label: "Monthly allowance", usedPercent: 99 }],
-          },
-        ],
+  it.each(["settled", "pending"] as const)(
+    "retries a %s empty summary after the first Google sign-in completes",
+    async (state) => {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      focusDocument();
+      const { context, request, answer, setUsageStatus } = googleLogin([]);
+      const previous = createDeferred<unknown>();
+      const original = request.getMockImplementation()!;
+      let saved = false;
+      request.mockImplementation(async (method) => {
+        if (method === "usage.status" && state === "pending" && !saved) {
+          return previous.promise;
+        }
+        if (saved && method === "models.authStatus") {
+          return createAuthStatus(
+            [{ ...google, profiles: [profile("google:first", { accountUsage: true })] }],
+            2,
+          );
+        }
+        return original(method);
       });
-      await vi.advanceTimersByTimeAsync(5000);
-      await vi.waitFor(() => expect(summary()).toContain("1% left"));
-      expect(requestCount(request, "usage.status")).toBe(2);
-      expect(requestCount(request, "models.probe")).toBe(0);
-    } finally {
-      unmountPage(page);
-    }
-  });
+      setUsageStatus({ updatedAt: 1, providers: [] });
+      const page = appendPage(context);
+      try {
+        await openPicker(page);
+        await selectProvider(page, "google");
+        await waitForSolid(() =>
+          expect(page.querySelector<HTMLInputElement>('input[name="wizard-text"]')?.disabled).toBe(
+            false,
+          ),
+        );
+        await submitCredential(page);
+        await waitForSolid(() => expect(requestCount(request, "usage.status")).toBe(1));
+        vi.useFakeTimers();
+        saved = true;
+        setUsageStatus({
+          updatedAt: 2,
+          providers: [
+            {
+              ...google,
+              usageSource: "profile",
+              windows: [{ label: "Monthly allowance", usedPercent: 99 }],
+            },
+          ],
+        });
+        answer.resolve({ done: true, status: "done" });
+        const summary = () =>
+          page.querySelector('[data-provider-id="google"] .provider-row__summary')?.textContent;
+        await vi.waitFor(() => expect(summary()).toBeTruthy());
+        if (state === "settled") {
+          expect(requestCount(request, "usage.status")).toBe(1);
+        }
+        previous.resolve({ updatedAt: 1, providers: [] });
+        await vi.advanceTimersByTimeAsync(5000);
+        await vi.waitFor(() => expect(summary()).toContain("1% left"));
+        expect(requestCount(request, "usage.status")).toBe(2);
+        expect(requestCount(request, "models.probe")).toBe(0);
+      } finally {
+        unmountPage(page);
+      }
+    },
+  );
 
   it("shows a second account even when the success dialog closes during config refresh", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
@@ -150,6 +160,50 @@ describe("Models provider login", () => {
       expect(request.mock.calls.some(([name]) => name === "models.probe")).toBe(false);
     } finally {
       refresh.resolve();
+      unmountPage(page);
+    }
+  });
+
+  it("refreshes an existing allowance after signing in again under the same ID", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const account = profile("google:work", { displayName: "Work", accountUsage: true });
+    const { context, request, answer } = googleLogin([
+      { ...account, status: "expired", reasonCode: "refresh_failed" },
+    ]);
+    const original = request.getMockImplementation()!;
+    let saved = false;
+    request.mockImplementation(async (method) => {
+      if (saved && method === "models.authStatus") {
+        return createAuthStatus([{ ...google, profiles: [account] }], 2);
+      }
+      if (method === "usage.account") {
+        return {
+          updatedAt: saved ? 2 : 1,
+          providers: [
+            { ...google, windows: [{ label: "Monthly allowance", usedPercent: saved ? 13 : 74 }] },
+          ],
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    try {
+      await openPicker(page);
+      const row = await expandProvider(page, "google");
+      const remaining = () =>
+        row
+          .querySelector('[data-profile-id="google:work"] [role="meter"]')
+          ?.getAttribute("aria-valuenow");
+      await waitForSolid(() => expect(remaining()).toBe("26"));
+      click(row, "[data-models-sign-in-again]");
+      await page.updateComplete;
+      await startSelectedLogin(page, "Google AI Ultra");
+      await submitCredential(page);
+      saved = true;
+      answer.resolve({ done: true, status: "done" });
+      await waitForSolid(() => expect(remaining()).toBe("87"));
+      expect(requestCount(request, "usage.account")).toBe(2);
+    } finally {
       unmountPage(page);
     }
   });

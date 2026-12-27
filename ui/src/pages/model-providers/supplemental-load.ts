@@ -108,9 +108,9 @@ export class ModelProviderSupplementalLoader {
         .map((card) => card.id),
     );
     // The first sign-in has no old row to retire. It still needs the bounded summary retry.
-    this.options.refreshPolicy.markProviderLoaded(null);
+    this.options.refreshPolicy.restartProviderRetries();
     if (!affected.size) {
-      if (this.request && !target) {
+      if (this.request) {
         this.cancelGeneration();
       }
       return;

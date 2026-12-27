@@ -256,6 +256,19 @@ export function createModelProviders(
     state.addStartChat = null;
     setMessage("add", null);
   }
+  function invalidateAccountReadings(profileIds: readonly string[]) {
+    if (profileIds.length === 0) {
+      return;
+    }
+    setCredentialRevisions((revisions) => {
+      const updated = new Map(revisions);
+      for (const id of profileIds) {
+        updated.set(id, (revisions.get(id) ?? 0) + 1);
+      }
+      return updated;
+    });
+  }
+
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -275,7 +288,13 @@ export function createModelProviders(
     onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
     refresh: (providerId) => {
-      supplemental.retireAccountUsage(presentation().cards, { providerId });
+      const cards = presentation().cards;
+      supplemental.retireAccountUsage(cards, { providerId });
+      // A successful sign-in can replace a credential without changing its profile ID.
+      const provider = cards.find((card) => card.id === providerId);
+      if (provider) {
+        invalidateAccountReadings(provider.profiles.map((profile) => profile.profileId));
+      }
       return refresh("replacement", providerId);
     },
   });
@@ -588,9 +607,7 @@ export function createModelProviders(
     refresh: () => refresh("replacement"),
     onKeySaved: (id) => {
       supplemental.retireAccountUsage(presentation().cards, { profileId: id });
-      setCredentialRevisions((revisions) =>
-        new Map(revisions).set(id, (revisions.get(id) ?? 0) + 1),
-      );
+      invalidateAccountReadings([id]);
     },
     setBusy,
     setMessage,

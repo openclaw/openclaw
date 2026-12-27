@@ -627,7 +627,7 @@ describe("ModelProvidersPage usage convergence", () => {
     );
   });
 
-  it.each(["reconnect", "manual refresh"] as const)(
+  it.each(["reconnect", "manual refresh", "credential change"] as const)(
     "restarts an exhausted retry cycle on %s",
     async (trigger) => {
       vi.useFakeTimers();
@@ -643,6 +643,16 @@ describe("ModelProvidersPage usage convergence", () => {
       const usageCallsBeforeRestart = requestCount(harness.request, "usage.status");
       expect(usageCallsBeforeRestart).toBe(4);
 
+      if (trigger === "credential change") {
+        harness.publishEvent({
+          type: "event",
+          event: "chat.metadata.changed",
+          payload: { agentId: "main", authChanged: true, modelCatalogChanged: false },
+        });
+        await vi.advanceTimersByTimeAsync(5500);
+        expect(requestCount(harness.request, "usage.status")).toBe(5);
+        return;
+      }
       if (trigger === "manual refresh") {
         page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
         await page.updateComplete;
