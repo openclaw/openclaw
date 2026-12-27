@@ -69,7 +69,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogRequest = 0;
   private catalogRead?: Promise<TalkCatalogResult> | null;
   #idle?: boolean;
-  #refreshFailed = false;
+  #retry?: "failed" | "selected";
   private stopEvents?: () => void;
   #automaticRead?: ReturnType<typeof readyVoiceByAgent>;
 
@@ -79,13 +79,19 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (status === "deferred") {
       return status;
     }
-    if (status === "unavailable" || status === "unknown" || this.#refreshFailed) {
+    const prior = this.catalogRead;
+    const check =
+      this.#retry === "failed"
+        ? !(await prior?.catch(() => null))?.transcription?.ready
+        : status === "unavailable" || status === "unknown";
+    if (check && prior === this.catalogRead) {
       void this.loadCatalog();
     }
     for (;;) {
       const read = this.catalogRead;
       const catalog = await read;
       if (this.catalogRead === null) {
+        this.#automaticRead = undefined;
         void this.loadCatalog();
       }
       if (read === this.catalogRead) {
@@ -110,12 +116,10 @@ export class ComposerMicrophoneOwner extends EventTarget {
   }
 
   invalidateCatalog() {
-    if (this.catalogRead) {
-      this.catalogRead = null;
-      this.realtimeStatus = this.dictationStatus = "unknown";
-      queueMicrotask(this.refreshOnFocus);
-      this.notify();
-    }
+    this.catalogRead = null;
+    this.realtimeStatus = this.dictationStatus = "unknown";
+    queueMicrotask(this.refreshOnFocus);
+    this.notify();
   }
 
   syncCatalog(
@@ -143,7 +147,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       canRead === this.canConfigure &&
       sessionKey === this.catalogSessionKey
     ) {
-      if (this.#idle && !previous && !this.open) {
+      if (this.#idle && !previous && !this.open && this.realtimeStatus === "unknown") {
         void this.loadCatalog(true);
       }
       return;
@@ -161,7 +165,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.catalogConnected = catalogConnected;
     this.catalogSessionKey = sessionKey;
     this.catalogRequest++;
-    this.#refreshFailed = false;
+    this.#retry = undefined;
     this.catalogRead = undefined;
     this.realtimeStatus = externalCatalog ? "deferred" : canRead ? "unknown" : "unavailable";
     this.dictationStatus = canDictate && !externalCatalog ? "unknown" : this.realtimeStatus;
@@ -173,13 +177,13 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
       return;
     }
-    const retry = () => void this.loadCatalog(!this.open || !this.#refreshFailed);
+    const retry = () => void this.loadCatalog(!this.open || this.#retry !== "failed");
     const focus = idle === undefined ? this.refreshOnFocus : () => queueMicrotask(retry);
     this.stopFocus = listen(window, "focus", focus);
     const agentId = parseAgentSessionKey(sessionKey)?.agentId;
     this.stopEvents = gateway?.subscribeEvents((event) => {
       const settings = event.event === "config.changed" || event.event === "plugins.changed";
-      if (settings || modelAuthEventInvalidates(event, agentId)) {
+      if (this.catalogRead && (settings || modelAuthEventInvalidates(event, agentId))) {
         this.invalidateCatalog();
       }
     });
@@ -187,6 +191,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (ready) {
       this.catalogRead = ready;
       this.realtimeStatus = this.dictationStatus = "ready";
+    }
+    if (ready || (this.#idle === false && !this.open)) {
       this.notify();
       return;
     }
@@ -256,7 +262,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       return;
     }
     const managed = this.#idle !== undefined;
-    const settled = !this.#refreshFailed && this.realtimeStatus !== "unknown";
+    const settled = !this.#retry && this.realtimeStatus !== "unknown";
     if (managed && (this.#automaticRead || (automatic && (!this.#idle || settled)))) {
       return;
     }
@@ -278,7 +284,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     const agentId = parseAgentSessionKey(this.catalogSessionKey)?.agentId;
     const readyVoice = readyVoiceByAgent(client);
     this.#automaticRead = automatic || managed ? readyVoice : undefined;
-    this.#refreshFailed = false;
+    this.#retry = undefined;
     readyVoice.delete(agentId);
     this.setCatalogChecking(true);
     this.notify();
@@ -310,6 +316,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
         this.realtimeStatus = catalog.realtime?.ready === true ? "ready" : "unavailable";
         if (agentId && this.realtimeStatus === "ready" && this.dictationStatus === "ready") {
           readyVoice.set(agentId, this.catalogRead);
+        } else if (catalog.realtime?.activeProvider && !catalog.realtime.ready) {
+          this.#retry = "selected";
         }
         return;
       }
@@ -347,7 +355,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     } catch {
       if (request === this.catalogRequest) {
-        this.#refreshFailed = managed;
+        this.#retry = managed ? "failed" : undefined;
         this.setCatalogChecking(false);
       }
     } finally {

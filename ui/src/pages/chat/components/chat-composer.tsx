@@ -160,9 +160,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       presented:
         currentProps.composerPresented !== false &&
         currentProps.canSend &&
-        !currentProps.queue.length &&
-        !currentProps.runActive &&
-        !currentProps.startupStatus,
+        !(currentProps.queue.length || currentProps.runActive || currentProps.startupStatus),
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),
@@ -201,15 +199,9 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       const idle =
         presented &&
         Boolean(sessionKey && current.canCompose && controls.onToggleVoice) &&
-        !controls.voiceActive &&
-        !controls.isBusy &&
-        !controls.canStop &&
-        !controls.submissionLabel &&
-        !controls.preparingAttachments &&
-        !voice.dictation.locksComposer &&
-        !controls.draft &&
-        !controls.hasAttachments &&
-        !current.submitQueued &&
+        !(controls.voiceActive || controls.isBusy || controls.canStop) &&
+        !(controls.draft || controls.hasAttachments || controls.preparingAttachments) &&
+        !(controls.submissionLabel || current.submitQueued || voice.dictation.locksComposer) &&
         (controls.submitPending
           ? application?.placementStartup?.hasPendingTurn(sessionKey) === false
           : !controls.submitDisabledReason);
