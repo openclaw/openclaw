@@ -72,15 +72,6 @@ function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
   return element instanceof HTMLElement ? element : undefined;
 }
 
-function hasLateContent(element: Element): boolean {
-  for (const child of element.children) {
-    if (child.matches(LATE_CONTENT) || hasLateContent(child)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function readingContent(container: Element, edge: number): Element | null {
   for (const child of container.children) {
     const rect = child.getBoundingClientRect();
@@ -102,7 +93,7 @@ function readingContent(container: Element, edge: number): Element | null {
     ) {
       continue;
     }
-    const late = hasLateContent(child);
+    const late = child.querySelector(LATE_CONTENT) !== null;
     if (rect.top >= edge - 0.5 && !late) {
       return child;
     }
