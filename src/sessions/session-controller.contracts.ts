@@ -553,6 +553,7 @@ export type SessionControllerInput = {
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   scheduledAtAdmission?: true;
+  progressCardRefresh?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
@@ -610,6 +611,12 @@ export type SessionControllerMailboxClaim = {
   /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
   personStreakBefore?: number;
 };
+
+export function isStandaloneProgressCardRefresh(
+  claim: SessionControllerMailboxClaim | undefined,
+): boolean {
+  return claim?.inputs.length === 1 && claim.inputs[0]?.progressCardRefresh === true;
+}
 
 export type ReplyTakeover =
   | { replaced: SessionControllerInput; replacement: SessionControllerInput }
