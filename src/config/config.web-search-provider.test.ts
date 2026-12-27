@@ -98,6 +98,12 @@ it.each([
     'web_search provider is not available: Brave (install or enable plugin "brave", then run openclaw doctor --fix)',
     ["brave"],
   ],
+  [
+    "brave",
+    { ...missingPlugins, env: { OPENCLAW_PROFILE: "default" } },
+    'web_search provider is not available: brave (install or enable plugin "brave", then run openclaw --profile default doctor --fix)',
+    ["brave"],
+  ],
   ["brvae", undefined, "unknown web_search provider: brvae", ["acme-search", "brave", "gemini"]],
 ] as const)("rejects unavailable provider %s", (provider, options, message, allowedValues) => {
   const result = validateWebSearchConfig(searchConfig(provider), options);
