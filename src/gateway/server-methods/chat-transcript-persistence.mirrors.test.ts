@@ -1224,6 +1224,92 @@ describe("assistant display rewrite with hook-edited captions", () => {
         checkReplay: true,
       };
     })(),
+    (() => {
+      const pdfCaption = text("Order confirmed.");
+      const pdfAttachment = {
+        type: "attachment",
+        attachment: {
+          artifactId: "artifact_pdf_3",
+          url: "/api/chat/media/outgoing/s1/artifact_pdf_3/full",
+          openUrl: "/api/chat/media/outgoing/s1/artifact_pdf_3/full",
+          filename: "receipt.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 32,
+        },
+      };
+      return {
+        name: "M15d: tool-authored PDF caption survives inline-media matching when assistant repeats identical text above its own image",
+        message: cliAssistant([text(`Order confirmed.\n\nMEDIA:${localMediaPath}`)]),
+        displayContent: [pdfCaption, pdfAttachment, text("Order confirmed."), managedImage],
+        mediaBySource: new Map([
+          ["/tmp/receipt.pdf", [pdfAttachment]],
+          [normalizedLocalMedia, [managedImage]],
+        ]),
+        preservedDeliveryCaptions: new Set([pdfCaption]),
+        managedMediaUrls: ["/tmp/receipt.pdf", localMediaPath],
+        retainOriginalText: true,
+        expectedDisplay: [text("Order confirmed.\n"), managedImage, pdfCaption, pdfAttachment],
+        checkReplay: true,
+      };
+    })(),
+    (() => {
+      const pdfCaption = text("Order confirmed.");
+      const pdfAttachment = {
+        type: "attachment",
+        attachment: {
+          artifactId: "artifact_pdf_4",
+          url: "/api/chat/media/outgoing/s1/artifact_pdf_4/full",
+          openUrl: "/api/chat/media/outgoing/s1/artifact_pdf_4/full",
+          filename: "receipt.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 32,
+        },
+      };
+      return {
+        name: "M15e: tool-authored PDF caption survives inline-media matching when hook edits repeated assistant text above its own image",
+        message: cliAssistant([text(`Order confirmed.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+        displayContent: [pdfCaption, pdfAttachment, text("Order confirmed."), managedImage],
+        mediaBySource: new Map([
+          ["/tmp/receipt.pdf", [pdfAttachment]],
+          [normalizedLocalMedia, [managedImage]],
+        ]),
+        preservedDeliveryCaptions: new Set([pdfCaption]),
+        managedMediaUrls: ["/tmp/receipt.pdf", localMediaPath],
+        retainOriginalText: true,
+        expectedDisplay: [
+          text("Order confirmed.\n"),
+          managedImage,
+          text("FOOTER LINE"),
+          pdfCaption,
+          pdfAttachment,
+        ],
+        checkReplay: true,
+      };
+    })(),
+    {
+      name: "M16j: indented custom usage footer preserved verbatim on unedited media reply",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("Caption.\n  Usage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "  Usage: 12 in / 3 out",
+      expectedDisplay: [text("Caption.\n  Usage: 12 in / 3 out"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M16k: indented custom usage footer preserved verbatim on hook-edited media reply",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [text("Caption.\n  Usage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "  Usage: 12 in / 3 out",
+      expectedDisplay: [
+        text("Caption.\n"),
+        managedImage,
+        text("FOOTER LINE\n  Usage: 12 in / 3 out"),
+      ],
+      checkReplay: true,
+    },
     {
       name: "M16a: responsePrefix preserved without hook edit on keyed path",
       message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),

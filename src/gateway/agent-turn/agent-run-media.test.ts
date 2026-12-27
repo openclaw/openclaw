@@ -595,6 +595,87 @@ it.each([false, true])(
     }),
 );
 
+it.each([false, true])(
+  "preserves a tool-authored PDF caption when the assistant repeats the caption above its own inline image (hookEdit: %s)",
+  (hookEdit) =>
+    withImage(async (state, { imagePath }) => {
+      const pdfPath = path.join(state.workspaceDir, "receipt.pdf");
+      await fs.writeFile(pdfPath, Buffer.from("%PDF-1.4\n%%EOF\n", "utf8"));
+      const repeatedCaption = "Order confirmed.";
+      const authoredReply = `${repeatedCaption}\n\nMEDIA:${imagePath}`;
+      const { replyItems } = buildSourceReplyPayloadState({
+        sessionKey: "agent:main:dispatch-owner",
+        agentId: "main",
+        payloads: [
+          {
+            text: repeatedCaption,
+            mediaUrls: [pdfPath],
+            idempotencyKey: "run-1:tool-source-reply:tc-repeat",
+            sourceReplyFinal: true,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: "tc-repeat",
+          },
+        ],
+      });
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const turn = await runMediaTurn(state, assistantText(authoredReply), {
+          payloads: [
+            ...replyItems,
+            {
+              text: repeatedCaption,
+              mediaUrls: [imagePath],
+              attachments: [{ path: imagePath, mimeType: "image/png" }],
+            },
+          ],
+        });
+        expectSuccess(turn);
+        expectDisplay(
+          turn.messageAtFinal,
+          displayedText(`${repeatedCaption}\n`),
+          managedImage(),
+          ...(hookEdit ? [displayedText("FOOTER LINE")] : []),
+          displayedText(repeatedCaption),
+          expect.objectContaining({
+            type: "attachment",
+            attachment: expect.objectContaining({
+              kind: "document",
+              label: "receipt.pdf",
+              mimeType: "application/pdf",
+            }),
+          }),
+        );
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },
   { name: "reasoning media", payload: { isReasoning: true } },

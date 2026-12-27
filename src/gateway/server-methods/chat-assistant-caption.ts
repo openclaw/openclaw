@@ -27,7 +27,7 @@ export function findAssistantCaptionBlocks(params: {
   const rawPrefix = params.responsePrefix?.trimStart() ?? "";
   const expectedPrefix =
     rawPrefix.trim().length > 0 ? (rawPrefix.endsWith(" ") ? rawPrefix : `${rawPrefix} `) : "";
-  const usageLine = params.usageLine?.trim() ?? "";
+  const usageLine = params.usageLine && params.usageLine.trim().length > 0 ? params.usageLine : "";
   const suffix = usageLine ? `\n${usageLine}` : "";
   let prefix = "";
   let usage = "";
@@ -118,6 +118,7 @@ export function appendCaptionUsage(
   if (!usage) {
     return;
   }
+  const usageBody = usage.startsWith("\n") ? usage.slice(1) : usage;
   const index = content.findLastIndex(
     (block) =>
       block.type === "text" &&
@@ -128,15 +129,20 @@ export function appendCaptionUsage(
   );
   const block = content[index];
   if (block) {
-    const trimmed = String(block.text).trimEnd();
-    if (trimmed.endsWith(usage) || trimmed === usage.trimStart()) {
+    const raw = String(block.text);
+    const trimmed = raw.trimEnd();
+    if (
+      raw.endsWith(usage) ||
+      raw === usageBody ||
+      trimmed.endsWith(usage) ||
+      trimmed === usageBody
+    ) {
       return;
     }
     content[index] = withPreservedPhaseTextSignature(block, `${trimmed}${usage}`);
     return;
   }
-  const standalone = usage.trimStart();
-  if (standalone) {
-    content.push({ type: "text", text: standalone });
+  if (usageBody.trim().length > 0) {
+    content.push({ type: "text", text: usageBody });
   }
 }

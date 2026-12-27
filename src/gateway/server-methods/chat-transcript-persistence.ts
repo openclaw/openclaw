@@ -589,7 +589,7 @@ export function buildAssistantDisplayRewrite(params: {
           candidate.type === "text" &&
           typeof candidate.text === "string" &&
           candidate.openclawStatusNotice !== true &&
-          !mediaSourceBlocks.has(candidate) &&
+          !excludedCaptionBlocks.has(candidate) &&
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
@@ -632,7 +632,10 @@ export function buildAssistantDisplayRewrite(params: {
       typeof block.text !== "string" ||
       (!retainOriginalText &&
         !prepared.content.some(
-          (candidate) => candidate.type === "text" && candidate.text === block.text,
+          (candidate) =>
+            !excludedCaptionBlocks.has(candidate) &&
+            candidate.type === "text" &&
+            candidate.text === block.text,
         ))
     ) {
       continue;
