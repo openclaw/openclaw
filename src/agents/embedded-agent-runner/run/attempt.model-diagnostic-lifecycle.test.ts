@@ -24,6 +24,7 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import { registerDiagnosticTracePropagationBridge } from "../../../infra/diagnostic-trace-propagation.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { getModelTransportContext } from "../../../llm/model-transport-context.js";
+import { createOpenCodeResponsesStreamWrapper } from "../../../llm/providers/stream-wrappers/opencode-responses.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
@@ -468,9 +469,10 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each([
-    { buffered: true, transform: false },
-    { buffered: false, transform: false },
-    { buffered: false, transform: true },
+    { buffered: true, transform: "none" },
+    { buffered: false, transform: "none" },
+    { buffered: false, transform: "replace" },
+    { buffered: false, transform: "opencode" },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
     async ({ buffered, transform }) => {
@@ -479,12 +481,19 @@ describe("model diagnostic lifecycle", () => {
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
       const producer = createAssistantMessageEventStream();
       const events = await collect(async () => {
-        const source = transform
-          ? wrapStreamFnTextTransforms({
-              streamFn: () => producer,
-              output: [{ from: "first", to: "changed" }],
-            })
-          : () => producer;
+        let source: StreamFn = () => producer;
+        if (transform === "replace") {
+          source = wrapStreamFnTextTransforms({
+            streamFn: source,
+            output: [{ from: "first", to: "changed" }],
+          });
+        } else if (transform === "opencode") {
+          source = createOpenCodeResponsesStreamWrapper({
+            provider: "opencode",
+            modelId: "synthetic",
+            streamFn: source,
+          });
+        }
         const stream = await wrap(source)(responsesModel(), { messages: [] });
         const reader = stream[Symbol.asyncIterator]();
         now += 10;
@@ -508,7 +517,7 @@ describe("model diagnostic lifecycle", () => {
         producer.push({ type: "done", reason: "stop", message: partial });
         now += 1000;
         expect((await reader.next()).value).toMatchObject({
-          delta: transform ? "changedlast" : "firstlast",
+          delta: transform === "replace" ? "changedlast" : "firstlast",
         });
         now += 1000;
         await reader.next();
