@@ -508,9 +508,9 @@ export function renderChatPrimaryActionsSolid(
       </Show>
       <Show
         when={
-          props.waitingForState &&
           props.canStop &&
           hasComposedContent() &&
+          (props.waitingForState || !hasSendableContent()) &&
           !props.voiceActive &&
           !props.readDictation?.()?.active
         }
