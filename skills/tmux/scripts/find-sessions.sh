@@ -48,16 +48,28 @@ if ! command -v tmux >/dev/null 2>&1; then
   exit 1
 fi
 
+# A deleted job TMPDIR should not prevent a lookup of a live socket.
+if ! capture_dir="$(mktemp -d 2>/dev/null)"; then
+  capture_dir="$(mktemp -d /tmp/openclaw-tmux.XXXXXXXXXX)"
+fi
+trap 'rm -rf -- "$capture_dir"' EXIT
+
 list_sessions() {
   local label="$1"; shift
-  local tmux_cmd=(tmux "$@")
-
   local session_format=$'#{session_name}\t#{session_attached}\t#{t:session_created}'
+  local sessions diagnostic
 
-  if ! sessions="$("${tmux_cmd[@]}" list-sessions -F "$session_format" 2>/dev/null)"; then
-    echo "No tmux server found on $label" >&2
+  # tmux can report diagnostics on stderr even when the lookup exits zero.
+  if ! tmux "$@" list-sessions -F "$session_format" >"$capture_dir/stdout" 2>"$capture_dir/stderr"; then
+    diagnostic="$(<"$capture_dir/stderr")"
+    printf 'Could not list tmux sessions on %s: %s\n' "$label" "$diagnostic" >&2
+    if [[ "$scan_all" == true && "$diagnostic" == "no server running on $2" ]]; then
+      return 2
+    fi
     return 1
   fi
+  cat "$capture_dir/stderr" >&2
+  sessions="$(<"$capture_dir/stdout")"
 
   if [[ -n "$query" ]]; then
     sessions="$(printf '%s\n' "$sessions" |
@@ -100,22 +112,23 @@ if [[ "$scan_all" == true ]]; then
     exit 1
   fi
 
+  found_server=false
   exit_code=0
   for sock in "${sockets[@]}"; do
-    list_sessions "socket path '$sock'" -S "$sock" || exit_code=$?
+    if list_sessions "socket path '$sock'" -S "$sock"; then
+      found_server=true
+    elif [[ $? != 2 ]]; then
+      exit_code=1
+    fi
   done
+  [[ "$found_server" == true ]] || exit 1
   exit "$exit_code"
 fi
 
-tmux_cmd=(tmux)
-socket_label="default socket"
-
 if [[ -n "$socket_name" ]]; then
-  tmux_cmd+=(-L "$socket_name")
-  socket_label="socket name '$socket_name'"
+  list_sessions "socket name '$socket_name'" -L "$socket_name"
 elif [[ -n "$socket_path" ]]; then
-  tmux_cmd+=(-S "$socket_path")
-  socket_label="socket path '$socket_path'"
+  list_sessions "socket path '$socket_path'" -S "$socket_path"
+else
+  list_sessions "default socket"
 fi
-
-list_sessions "$socket_label" "${tmux_cmd[@]:1}"
