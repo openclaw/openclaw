@@ -496,7 +496,7 @@ export type AssistantMessageEvent =
       buffered?: true;
     }
   | { type: "thinking_end"; contentIndex: number; content: string; partial: AssistantMessage }
-  | { type: "toolcall_start"; contentIndex: number; partial: AssistantMessage }
+  | { type: "toolcall_start"; contentIndex: number; partial: AssistantMessage; buffered?: true }
   | {
       type: "toolcall_delta";
       contentIndex: number;

@@ -509,6 +509,7 @@ export async function runAnthropicStreamLifecycle(params: {
               eventSink.push({
                 type: "toolcall_start",
                 contentIndex: output.content.length - 1,
+                ...(Object.keys(block.arguments).length > 0 ? { buffered: true } : {}),
                 partial: output,
               });
             }

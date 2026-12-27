@@ -751,7 +751,7 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each(["thinking_end", "text_end", "toolcall_end"] as const)(
+  it.each(["thinking_end", "text_end", "toolcall_end", "toolcall_start"] as const)(
     "bounds a first %s snapshot before live text",
     async (type) => {
       let now = 1_800_000_000_000;
@@ -761,7 +761,9 @@ describe("model diagnostic lifecycle", () => {
         const source = createAssistantMessageEventStream();
         const stream = await wrap(() => source)(responsesModel(), { messages: [] });
         now += 30;
-        if (type === "toolcall_end") {
+        if (type === "toolcall_start") {
+          source.push({ type, contentIndex: 0, partial, buffered: true });
+        } else if (type === "toolcall_end") {
           source.push({
             type,
             contentIndex: 0,

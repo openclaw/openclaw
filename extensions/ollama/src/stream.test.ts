@@ -382,6 +382,19 @@ describe("createOllamaStreamFn thinking events", () => {
     },
   );
 
+  it.each([
+    { thinking: "\n", buffered: true },
+    { thinking: "plan", buffered: false },
+  ])("classifies terminal text after thinking=$thinking", async ({ thinking, buffered }) => {
+    const events = await streamOllamaEvents([
+      chunk({ content: "", thinking }),
+      makeOllamaResponse({ content: "answer", done_reason: "stop" }),
+    ]);
+    const answer = events.find((event) => event.type === "text_delta");
+    expect(answer?.delta).toBe("answer");
+    expect(answer?.buffered === true).toBe(buffered);
+  });
+
   it("emits thinking_start, thinking_delta, and thinking_end events for thinking content", async () => {
     const thinkingChunks = [
       chunk({ content: "", thinking: "Step 1" }),

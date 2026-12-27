@@ -620,6 +620,7 @@ export const streamGoogleInteractions: StreamFunction<
         stream.push({
           type: "toolcall_start",
           contentIndex: currentBlockIndex,
+          ...(toolCall.partialJson ? { buffered: true } : {}),
           partial: output,
         });
         return toolCall;

@@ -1136,6 +1136,7 @@ describe("google-interactions provider", () => {
       frames: string[];
       content: AssistantMessage["content"];
       textDeltas?: [string, boolean][];
+      seededTool?: boolean;
       toolUse?: boolean;
     }> = [
       {
@@ -1146,6 +1147,7 @@ describe("google-interactions provider", () => {
           'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_99","name":"search","arguments":{"q":"gemini"}}}\n\n',
         ],
         toolUse: true,
+        seededTool: true,
         textDeltas: [["Reasoning about tool...", true]],
         content: [
           {
@@ -1214,6 +1216,7 @@ describe("google-interactions provider", () => {
         frames: [
           'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_exec_1","name":"exec","arguments":{"target":9223372036854775807}}}\n\n',
         ],
+        seededTool: true,
         toolUse: true,
         content: [
           {
@@ -1225,7 +1228,7 @@ describe("google-interactions provider", () => {
         ],
       },
     ];
-    for (const { frames, content, textDeltas, toolUse } of cases) {
+    for (const { frames, content, textDeltas, toolUse, seededTool } of cases) {
       mockSse(
         frames.join("") +
           'data: {"event_type":"step.stop"}\n\n' +
@@ -1236,12 +1239,17 @@ describe("google-interactions provider", () => {
         apiKey: "test-key",
       });
       const deltas = [];
+      const toolStarts = [];
       for await (const event of stream) {
+        if (event.type === "toolcall_start") {
+          toolStarts.push(event.buffered === true);
+        }
         if (event.type === "text_delta" || event.type === "thinking_delta") {
           deltas.push([event.delta, event.buffered === true]);
         }
       }
       expect(deltas).toEqual(textDeltas ?? []);
+      expect(toolStarts).toEqual(toolUse ? [seededTool === true] : []);
       const result = await stream.result();
       expect(result.content).toEqual(content);
       expect(result.stopReason).toBe(toolUse ? "toolUse" : "stop");

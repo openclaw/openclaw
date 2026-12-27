@@ -761,7 +761,7 @@ function createRawOllamaStreamFn(
               throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
             }
             refreshTimeout?.();
-            buffered ||= chunk.done && !streamStarted;
+            buffered ||= chunk.done && !textBlockStarted && !accumulatedThinking.trim();
             const thinkingDelta = chunk.message?.thinking || chunk.message?.reasoning;
             if (thinkingDelta && shouldEmitThinking) {
               ensureStreamStarted();

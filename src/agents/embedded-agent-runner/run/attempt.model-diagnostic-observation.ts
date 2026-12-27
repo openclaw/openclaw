@@ -277,6 +277,7 @@ function observeOutputMessageContent(
       (((type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
         typeof chunk.content === "string" &&
         chunk.content.trim().length > 0) ||
+        (type === "toolcall_start" && chunk.buffered === true) ||
         (type === "toolcall_end" && isNormalizedToolCall(chunk.toolCall)))
     ) {
       state.timeToFirstTokenUpperBoundMs = elapsed;

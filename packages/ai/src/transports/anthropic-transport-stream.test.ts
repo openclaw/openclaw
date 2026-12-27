@@ -811,6 +811,35 @@ describe("anthropic transport stream", () => {
     }
   });
 
+  it.each([false, true])(
+    "marks only populated tool starts before later text (seeded=%s)",
+    async (seeded) => {
+      const input = { query: "cats" };
+      mockSse([
+        startMessage("msg_tool", 5),
+        startTool(0, "tool_1", "lookup", seeded ? input : {}),
+        ...(seeded ? [] : [jsonDelta(0, JSON.stringify(input))]),
+        blockStop(0),
+        anthropicContentBlockStart(1, text("")),
+        textDelta(1, "answer"),
+        blockStop(1),
+        endMessage("tool_use", 5, 7),
+        { type: "message_stop" },
+      ]);
+      const { events, eventTypes, result } = await consumeTransportStream();
+      expect(result.stopReason).toBe("toolUse");
+      expect(eventTypes).toContain("text_delta");
+      const start = events.find((event) => event.type === "toolcall_start");
+      expect(start).toBeDefined();
+      expect(start?.buffered === true).toBe(seeded);
+      expect(events.filter((event) => event.type === "toolcall_delta")).toHaveLength(
+        seeded ? 0 : 1,
+      );
+      expect(eventTypes.indexOf("toolcall_end")).toBeGreaterThan(eventTypes.indexOf("text_delta"));
+      expect(result.content[0]).toMatchObject({ type: "toolCall", arguments: input });
+    },
+  );
+
   it("preserves a pre-tool text block without inferring a commentary phase", async () => {
     mockSse([
       startMessage("msg_defer", 5),
