@@ -448,6 +448,7 @@ it.each(["key", "catalog", "read-only"] as const)(
     const owner = "minimax";
     const region = "minimax-cn";
     const cards = buildModelProviderCards({
+      profilesRedacted: access === "read-only",
       providerUsage: null,
       models:
         access === "catalog"
@@ -506,48 +507,62 @@ it.each(["key", "catalog", "read-only"] as const)(
   },
 );
 
-it("opens Manage for a read-only account before its models arrive", () => {
-  const onManageProvider = vi.fn();
-  const cards = buildModelProviderCards({
-    providerUsage: null,
-    models: null,
-    authStatus: {
-      ts: 1,
-      providerCapabilities: [{ provider: "google", apiKeySupported: true, quickApiKeySetup: true }],
-      providers: [{ provider: "google", displayName: "Google", profiles: [], status: "ok" }],
-    },
-  });
-  const container = mount(
-    props({
-      cards,
-      configuredModels: [],
-      canViewProfiles: false,
-      canMutate: false,
-      initialCatalogPending: true,
-      catalogProviders: [
-        {
-          id: "google",
-          label: "Google",
-          choices: [],
-          authProviders: ["google"],
-          apiKeyProviders: ["google"],
-        },
-      ],
-      renderCatalog: (catalog) =>
-        createComponent(ProviderCatalog, merge(catalog, { renderLocal: () => undefined })),
-      onManageProvider,
-    }),
-  );
-  const action = container.querySelector<HTMLButtonElement>(
-    '[data-models-catalog-provider="google"] button',
-  )!;
-  expect(text(action)).toBe("Manage");
-  expect(text(container.querySelector(".model-providers__catalog-heading"))).toContain(
-    "1 connected",
-  );
-  action.click();
-  expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("google");
-});
+it.each([true, false])(
+  "distinguishes hidden profiles from a signed-out account before models arrive (redacted: %s)",
+  (redacted) => {
+    const onManageProvider = vi.fn();
+    const cards = buildModelProviderCards({
+      profilesRedacted: redacted,
+      providerUsage: null,
+      models: null,
+      authStatus: {
+        ts: 1,
+        providerCapabilities: [
+          { provider: "google", apiKeySupported: true, quickApiKeySetup: true },
+        ],
+        providers: [{ provider: "google", displayName: "Google", profiles: [], status: "ok" }],
+      },
+    });
+    const container = mount(
+      props({
+        cards,
+        configuredModels: [],
+        canViewProfiles: !redacted,
+        canMutate: !redacted,
+        initialCatalogPending: true,
+        catalogProviders: [
+          {
+            id: "google",
+            label: "Google",
+            choices: [],
+            authProviders: ["google"],
+            apiKeyProviders: ["google"],
+          },
+        ],
+        renderCatalog: (catalog) =>
+          createComponent(ProviderCatalog, merge(catalog, { renderLocal: () => undefined })),
+        onManageProvider,
+      }),
+    );
+    const action = container.querySelector<HTMLButtonElement>(
+      '[data-models-catalog-provider="google"] button',
+    )!;
+    if (!redacted) {
+      expect(text(action)).toBe("Connect");
+      expect(container.querySelector(".model-providers__profile")).toBeNull();
+      expect(text(container.querySelector(".model-providers__catalog-heading"))).not.toContain(
+        "1 connected",
+      );
+      return;
+    }
+    expect(text(action)).toBe("Manage");
+    expect(text(container.querySelector(".model-providers__catalog-heading"))).toContain(
+      "1 connected",
+    );
+    action.click();
+    expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("google");
+  },
+);
 
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));

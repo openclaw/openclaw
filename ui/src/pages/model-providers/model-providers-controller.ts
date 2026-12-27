@@ -633,6 +633,7 @@ export function createModelProviders(
       data: {
         ...(providerData() ?? EMPTY_MODEL_PROVIDERS_DATA),
         authStatus: mutations.authStatus(),
+        profilesRedacted: readAccess && !profilesVisible,
       },
       agentsState: context.agents.state,
       agentId: selectedAgentId(),

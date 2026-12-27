@@ -109,6 +109,7 @@ type ConfiguredModelProvider = ProviderPresentation & {
 
 type ModelProviderCardsInput = {
   authStatus: ModelAuthStatusResult | null;
+  profilesRedacted?: boolean;
   models: ModelCatalogEntry[] | null;
   providerOutcomes?: ModelCatalogProviderOutcome[];
   pendingProviders?: readonly string[];
@@ -225,7 +226,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
           provider.status !== "missing" &&
           (provider.apiKey ||
             provider.profiles.length ||
-            (provider.status === "ok" && !provider.nativeAuth)),
+            (input.profilesRedacted && provider.status === "ok" && !provider.nativeAuth)),
       )
       .map((provider) => normalizeProviderId(provider.provider)),
   );
