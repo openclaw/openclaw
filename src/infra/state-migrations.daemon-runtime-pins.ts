@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigrationAsync,
   daemonRuntimePinMigrationSourcesMatch,
@@ -10,6 +11,7 @@ import {
   withPreparedDaemonRuntimePinStore,
 } from "../daemon/runtime-pin-store.js";
 import { deleteConfigMachineState } from "../state/config-machine-state-write.js";
+import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openclaw-state-db-readonly.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
@@ -18,12 +20,14 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { formatErrorMessage } from "./errors.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
@@ -150,9 +154,25 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
   return !daemonRuntimePinMigrationComplete(env, resolveOpenClawStateSqlitePath(env));
 }
 
+function formatDamagedDaemonRuntimePinStore(error: unknown, env: NodeJS.ProcessEnv): string {
+  return [
+    'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then run openclaw doctor --fix for the same profile or container.',
+    "Read those steps before you restore or replace the file: it also records that a Gateway was turned off on purpose.",
+    `Docs: ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}/layout#damaged-service-database`,
+    `The damaged file was left unchanged (${formatErrorMessage(error)}): ${resolveDaemonRuntimePinStorePath(env)}`,
+  ].join("\n");
+}
+
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
-  if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
-    return { changes: [], warnings: [] };
+  try {
+    if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
+      return { changes: [], warnings: [] };
+    }
+  } catch (error) {
+    if (!isSqliteCorruptionError(error)) {
+      throw error;
+    }
+    return { changes: [], warnings: [formatDamagedDaemonRuntimePinStore(error, env)] };
   }
   const sourceState = resolveOpenClawStateSqlitePath(env);
   const migrationComplete = (stateEnv: NodeJS.ProcessEnv) =>
@@ -162,7 +182,14 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       return { changes: [], warnings: [] };
     }
   } catch (error) {
-    return { changes: [], warnings: [`Failed migrating daemon runtime pins: ${String(error)}`] };
+    return {
+      changes: [],
+      warnings: [
+        isSqliteCorruptionError(error)
+          ? formatDamagedDaemonRuntimePinStore(error, env)
+          : `Failed migrating daemon runtime pins: ${String(error)}`,
+      ],
+    };
   }
   return await withLegacyMigrationStateLock({
     env,
