@@ -343,12 +343,9 @@ export class DiscordRealtimeConsults {
       return;
     }
     if (recordingInput && fallbackSpeakerContext) {
-      const context = { ...fallbackSpeakerContext };
-      this.talkbackInputs.set(context, recordingInput);
-      this.talkback.enqueue(acceptedText, context);
-    } else {
-      this.talkback.enqueue(acceptedText, fallbackSpeakerContext);
+      this.talkbackInputs.set(fallbackSpeakerContext, recordingInput);
     }
+    this.talkback.enqueue(acceptedText, fallbackSpeakerContext);
   }
 
   private createTalkbackQueue(): RealtimeVoiceAgentTalkbackQueue {

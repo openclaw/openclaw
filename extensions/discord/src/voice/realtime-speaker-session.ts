@@ -329,6 +329,8 @@ export class DiscordRealtimeSpeakerSession {
           this.turns.handlePartialUserTranscript(text);
           return;
         }
+        // A missing earlier final makes the oldest window unsafe for talkback ordering.
+        const talkbackInput = this.pendingQuestions.at(-1);
         const questionInput = text.trim() ? this.recordQuestionFinal(text.trim()) : undefined;
         if (this.policy.handlesAgentConsult) {
           return;
@@ -346,7 +348,7 @@ export class DiscordRealtimeSpeakerSession {
                 this.lastReplyInput = questionInput;
               }
             },
-            questionInput,
+            talkbackInput,
           ),
         ).catch((error: unknown) => this.logRealtimeError(formatErrorMessage(error)));
       },

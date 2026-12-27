@@ -123,7 +123,7 @@ export class DiscordContinuousOutput {
           }
           Atomics.store(this.params.clock, DISCORD_CONTINUOUS_ACTIVE, BigInt(this.outputs.size));
           if (this.outputs.size === 0) {
-            Atomics.store(this.params.clock, DISCORD_CONTINUOUS_PENDING_REPLY, 0n);
+            // Playback can finish before the provider emits the transcript final.
             Atomics.store(this.params.clock, DISCORD_CONTINUOUS_SOURCE_BYTES, 0n);
             this.params.post({ type: "continuous-idle", id: this.params.id, speechEpoch });
           }
