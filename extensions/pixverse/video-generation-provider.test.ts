@@ -106,7 +106,9 @@ describe("pixverse video generation provider", () => {
     "keeps the submitted task ID and error details after %s poll failures",
     async (failure) => {
       vi.useFakeTimers();
-      onTestFinished(() => vi.useRealTimers());
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
       const connectionError = new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
       poll.mockImplementation(async () => {
