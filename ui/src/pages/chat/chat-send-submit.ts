@@ -726,7 +726,7 @@ async function submitChat(
     };
     const foreground = () =>
       submissionOwnerIsCurrent() &&
-      (!reservation ||
+      (!reservation?.ordered ||
         (accountIsCurrent() &&
           chatOutboxPaneBinding(host) !== null &&
           host.isSubmitPanePresented?.() !== false &&
@@ -795,7 +795,7 @@ async function submitChat(
       }
       const canAdmit =
         !reservation?.cancelled &&
-        accountIsCurrent() &&
+        (!reservation?.ordered || accountIsCurrent()) &&
         (submissionOwnerIsCurrent() ||
           (reservation?.ordered && host.sessionKey !== submittedSessionKey)) &&
         editIsCurrent();
