@@ -49,7 +49,7 @@ const PROXY_AUTH_USERNAME = "openclaw";
 const PROXY_AUTH_REALM = "OpenClaw secret egress";
 const MAX_ENDED_TOKENS = 1024;
 const ACCESS_ENDED_BODY =
-  "Secret egress proxy access ended: the command that was given this access has finished or was stopped. Start the program again; use background: true for one that must keep running.\n";
+  "Secret egress proxy access ended with the command that started this program. Start the program again.\n";
 
 export type SecretEgressProxyAuditEvent = {
   kind: "forwarded" | "refused";
