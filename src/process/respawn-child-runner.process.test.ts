@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
 import { withinTest } from "../../test/helpers/promise.js";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 
@@ -124,13 +125,18 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
   "late watcher preserves %s custody after its real launcher exits",
   async (transport, { signal }) => {
     const bound = transport === "preload" || transport === "env";
-    const source = `
+    // Node's Windows launcher owns a kill-on-close Job. Exercise IPC disconnect
+    // while it can observe the watcher, then verify real launcher exit kills a waiting child.
+    const lifetimes = process.platform === "win32" ? ["disconnect", "job-exit"] : ["exit"];
+    for (const lifetime of lifetimes) {
+      const source = `
       import assert from "node:assert/strict";
       import { watchCliRespawnParent, getCliParentPid } from ${moduleUrl("../../cli-parent-lifetime.mjs")};
       const timer = setInterval(() => {}, 1000);
       let signals = 0;
       process.on("SIGTERM", () => { signals++; clearInterval(timer); });
       process.once("disconnect", () => {
+        if (${lifetime === "job-exit"}) return;
         assert.equal(process.connected, false);
         assert.equal(process.channel, null);
         watchCliRespawnParent();
@@ -142,48 +148,59 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
       process.send({ pid: process.pid, parent: getCliParentPid(),
         marker: process.env.OPENCLAW_CLI_RESPAWN_PARENT });
     `;
-    const args = [
-      ...(transport === "preload" ? ["--import", CLI_PARENT_BOUND_PRELOAD] : []),
-      ...moduleArgs,
-      source,
-    ];
-    const launcher = spawn(
-      resolveTestNodeExecPath(),
-      [
+      const args = [
+        ...(transport === "preload" ? ["--import", CLI_PARENT_BOUND_PRELOAD] : []),
         ...moduleArgs,
-        `
+        source,
+      ];
+      const launcher = spawn(
+        resolveTestNodeExecPath(),
+        [
+          ...moduleArgs,
+          `
       import { spawn } from "node:child_process";
       const child = spawn(process.execPath, ${JSON.stringify(args)}, {
         stdio: ["ignore", "inherit", "inherit", "ipc"],
         env: { ...process.env, ...(${transport === "env" || transport === "mismatched"} ? { OPENCLAW_CLI_RESPAWN_PARENT: String(process.pid + ${transport === "mismatched" ? 1 : 0}) } : {}) },
       });
-      child.once("message", message => process.send(message, () => process.exit(0)));
+      child.once("message", message => process.send(message, () => {
+        if (${lifetime === "disconnect"}) {
+          child.once("exit", (code, signal) => { process.exitCode = signal ? 1 : (code ?? 1); });
+          child.disconnect();
+        } else {
+          process.exit(0);
+        }
+      }));
     `,
-      ],
-      { stdio: ["ignore", "pipe", "pipe", "ipc"] },
-    );
-    const closed = once(launcher, "close");
-    let stdout = "";
-    let stderr = "";
-    let childPid: number | undefined;
-    launcher.stdout?.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    launcher.stderr?.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    try {
-      const [message] = await withinTest(once(launcher, "message"), signal);
-      childPid = message.pid;
-      expect(message).toEqual({ pid: childPid, ...(bound ? { parent: launcher.pid } : {}) });
-      expect(await withinTest(closed, signal), stderr).toEqual([0, null]);
-      expect(stdout, stderr).toBe("settled");
-    } finally {
-      killPidIfAlive(childPid);
-      if (launcher.exitCode === null && launcher.signalCode === null) {
-        launcher.kill("SIGKILL");
+        ],
+        { stdio: ["ignore", "pipe", "pipe", "ipc"] },
+      );
+      const closed = once(launcher, "close");
+      let stdout = "";
+      let stderr = "";
+      let childPid: number | undefined;
+      launcher.stdout?.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      launcher.stderr?.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      try {
+        const [message] = await withinTest(once(launcher, "message"), signal);
+        childPid = message.pid;
+        expect(message).toEqual({ pid: childPid, ...(bound ? { parent: launcher.pid } : {}) });
+        expect(await withinTest(closed, signal), stderr).toEqual([0, null]);
+        expect(stdout, stderr).toBe(lifetime === "job-exit" ? "" : "settled");
+        if (process.platform === "win32") {
+          await vi.waitFor(() => expect(isPidDefinitelyDead(message.pid)).toBe(true));
+        }
+      } finally {
+        killPidIfAlive(childPid);
+        if (launcher.exitCode === null && launcher.signalCode === null) {
+          launcher.kill("SIGKILL");
+        }
+        await closed;
       }
-      await closed;
     }
   },
 );

@@ -254,8 +254,8 @@ finally:
  shutil.rmtree(directory)
 `;
 
-function helperArgs(params: ReviewParams, windows: boolean): string[] {
-  const args: string[] = [];
+function reviewSettings(params: ReviewParams, windows: boolean): [string, string][] {
+  const args: [string, string][] = [];
   for (const [flag, value] of [
     ["--model", params.model],
     ["--thinking", params.thinking],
@@ -271,7 +271,7 @@ function helperArgs(params: ReviewParams, windows: boolean): string[] {
       if (flag !== "--prompt" && !value.trim()) {
         throw new Error(`Auto Review requires a nonblank value for ${flag}.`);
       }
-      args.push(flag, value);
+      args.push([flag, value]);
     }
   }
   for (const [flag, values] of [
@@ -289,10 +289,33 @@ function helperArgs(params: ReviewParams, windows: boolean): string[] {
       ) {
         throw new Error(`${flag} requires a path inside the current repository.`);
       }
-      args.push(flag, value);
+      args.push([flag, value.startsWith("-") ? `./${value}` : value]);
     }
   }
   return args;
+}
+
+function helperArgs(settings: [string, string][], guest: boolean): string[] {
+  return settings.flatMap(([flag, value]) => {
+    if (!value.startsWith("-")) {
+      return [flag, value];
+    }
+    if (!guest) {
+      return [`${flag}=${value}`];
+    }
+    // The guest validates detached pairs before its CLI parser runs. That parser
+    // accepts a lone dash, a negative decimal and text containing a space.
+    if (value === "-" || value.includes(" ") || /^-(?:\d+|\d*\.\d+)$/u.test(value)) {
+      return [flag, value];
+    }
+    let guidance = "Supply the reviewer setting without a leading option marker.";
+    if (flag === "--prompt") {
+      guidance = "Put the literal instructions in a repository file and supply promptFiles.";
+    } else if (flag === "--commit" || flag === "--base") {
+      guidance = "Supply the commit SHA or a fully qualified Git ref.";
+    }
+    throw new Error(`Auto Review cannot pass this option-shaped value for ${flag}. ${guidance}`);
+  });
 }
 
 function readPreparedPass(
@@ -705,7 +728,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         };
         let activeReview: ReturnType<typeof review> | undefined;
         try {
-          const settings = helperArgs(params, windows);
+          const settings = reviewSettings(params, windows);
           context.assertInvocationCurrent();
           if (windows && runExchange) {
             stalledPhase = "verifying and starting the installed Auto Review helper";
@@ -713,7 +736,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
               {
                 skillName: "autoreview",
                 executable,
-                args: ["guest", "stream-v1", ...settings],
+                args: ["guest", "stream-v1", ...helperArgs(settings, true)],
                 verify: {
                   args: ["guest", "verify-stream-v1", skillRoot],
                   expectedStdout: "autoreview-stdio-v1",
@@ -792,7 +815,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             context.assertInvocationCurrent();
             stalledPhase = "capturing review changes in the sandbox helper";
             const captureArgs = nativeGuest
-              ? [helper, "guest", "run", directory, ...settings]
+              ? [helper, "guest", "run", directory, ...helperArgs(settings, true)]
               : [
                   PYTHON,
                   "-I",
@@ -809,7 +832,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   `${directory}/report.json`,
                   "--status-output",
                   `${directory}/status.json`,
-                  ...settings,
+                  ...helperArgs(settings, false),
                 ];
             helperRun = sandbox.run({
               argv: [

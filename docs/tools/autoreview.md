@@ -85,7 +85,9 @@ fails, reinstall the skill for that guest. The Gateway selects and runs the revi
 The skill calls the tool by itself. All inputs are optional overrides of the skill's own
 defaults: `mode`, `base`, `commit`, `model`, `thinking`, `maxPriority`, `passes`,
 `timeoutSeconds`, `prompt`, `promptFiles`, `datasets`, `sourceContext`, and
-`sourceContextFiles`. File paths are relative to the sandbox repository.
+`sourceContextFiles`. File paths are relative to the sandbox repository. Filenames may start with
+a dash. To pass a literal instruction such as `--dry-run` to a native helper, put it in a prompt
+file and supply its path in `promptFiles`.
 
 - **Model:** you must be allowed to use an explicit `model`; otherwise the call fails. If you cannot use the skill's default model, your own default is used. A failed review is not retried with another model.
 - **Time:** `timeoutSeconds` limits each review pass and the whole call. Without it, each pass uses `agents.defaults.timeoutSeconds`. A review started from `/btw` has a ten-minute limit. Stop cancels the review.

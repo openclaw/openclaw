@@ -625,6 +625,59 @@ const cleanTerminal = {
 };
 
 it.each(["python", "native", "windows"] as const)(
+  "passes option-shaped repository names as literal paths to %s",
+  async (guest) => {
+    guestKind = guest === "python" ? "python" : "native";
+    const terminal = {
+      ...cleanTerminal,
+      status: { ...cleanTerminal.status, effective_models: ["fixture/preferred"] },
+    };
+    const windows = guest === "windows" ? windowsExchange([request, terminal], 0) : undefined;
+    await execute({
+      mode: "commit",
+      commit: "HEAD",
+      promptFiles: ["--notes.md"],
+      datasets: ["-records.txt"],
+      sourceContext: ["--source.txt"],
+      sourceContextFiles: ["--policy.md"],
+    });
+    const args = windows ? windows.selected.mock.calls[0]![0].args : helperArgv;
+    expect(args?.slice(-8)).toEqual([
+      "--prompt-file",
+      "./--notes.md",
+      "--dataset",
+      "./-records.txt",
+      "--source-context",
+      "./--source.txt",
+      "--source-context-file",
+      "./--policy.md",
+    ]);
+  },
+);
+
+it("binds literal option-shaped instructions to the released Python flag", async () => {
+  guestKind = "python";
+  await execute({ prompt: "--prompt=literal word" });
+  expect(helperArgv).toContain("--prompt=--prompt=literal word");
+});
+
+it.each(["native", "windows"] as const)(
+  "explains an unrepresentable %s option before inference",
+  async (guest) => {
+    guestKind = "native";
+    const selected = guest === "windows" ? windowsExchange([], 2).selected : undefined;
+    await expect(execute({ prompt: "--notes.md" })).rejects.toThrow("supply promptFiles");
+    await expect(execute({ commit: "--notes.md" })).rejects.toThrow("fully qualified Git ref");
+    expect(helperArgv).toBeUndefined();
+    if (selected) {
+      expect(selected).not.toHaveBeenCalled();
+    }
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["python", "native", "windows"] as const)(
   "requires completed reviewer work before returning a %s verdict",
   async (guest) => {
     if (guest === "windows") {
