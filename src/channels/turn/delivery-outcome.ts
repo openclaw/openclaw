@@ -11,6 +11,7 @@ export type ChannelDeliveryOutcome = {
   replyToId?: string;
   visibleReplySent?: boolean;
   content?: string;
+  mediaUrls?: string[];
 };
 
 export type ChannelDeliveryIntent = {

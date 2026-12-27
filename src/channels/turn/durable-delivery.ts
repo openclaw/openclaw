@@ -233,6 +233,8 @@ async function deliverAdmittedInboundReply(
     requesterSenderE164: params.ctxPayload.SenderE164,
   });
   assertCurrent?.();
+  const deliveredContents: string[] = [];
+  const deliveredMediaUrls: string[] = [];
   const send = await sendBatch({
     assertDirectAdapterHandoff: assertCurrent,
     cfg: params.cfg,
@@ -263,6 +265,13 @@ async function deliverAdmittedInboundReply(
       : {}),
     session,
     gatewayClientScopes: params.ctxPayload.GatewayClientScopes ?? [],
+    onDeliveredPayload: (delivered) => {
+      const text = delivered.hookContent ?? delivered.text;
+      if (text) {
+        deliveredContents.push(text);
+      }
+      deliveredMediaUrls.push(...delivered.mediaUrls);
+    },
   });
   if (send.status === "failed") {
     const provenNotSent =
@@ -282,13 +291,16 @@ async function deliverAdmittedInboundReply(
           .map((result) => result.meta?.visibleText)
           .filter((value): value is string => typeof value === "string")
           .join("")
-      : undefined;
+      : deliveredContents.join("\n\n") || undefined;
   const receiptDelivery = createChannelDeliveryResultFromReceipt({
     receipt: send.receipt,
     threadId: threadId == null ? undefined : String(threadId),
     ...(replyToId ? { replyToId } : {}),
     visibleReplySent: send.status !== "suppressed",
     ...(content ? { content } : {}),
+    ...(send.status !== "partial_failed" && deliveredMediaUrls.length > 0
+      ? { mediaUrls: deliveredMediaUrls }
+      : {}),
     ...(send.deliveryIntent
       ? {
           deliveryIntent: {
