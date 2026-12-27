@@ -8,15 +8,15 @@ import {
   type Transport,
 } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
+import { openMcpTraceProbe as openProbe } from "../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { connectMcpClient, isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
-import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { Client as TracingClient, traceMcpHandshake } from "./mcp-tool-call.js";
+import { mcpStdioTraceTarget } from "./mcp-trace-target.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);

@@ -1,0 +1,117 @@
+import fs from "node:fs";
+import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
+import type { McpConfig } from "../config/types.mcp.js";
+import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
+import { mergeProcessEnv } from "../infra/process-env.js";
+import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
+import { parseMcpDockerCommand } from "./mcp-docker-command.js";
+import { normalizedStdioLaunch, sameMcpStdioLaunch } from "./mcp-stdio.js";
+import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
+
+export function mcpStdioTraceTarget(
+  ...args: Parameters<typeof resolveStdioTraceTarget>
+): string | undefined {
+  const result = resolveStdioTraceTarget(...args);
+  return result && "target" in result ? result.target : undefined;
+}
+
+export function resolveStdioTraceTarget(
+  name: string,
+  server: unknown,
+  launchEnv?: NodeJS.ProcessEnv,
+  started?: { pid?: number },
+): { target: string } | { reason: "ambiguous" } | undefined {
+  const launch = normalizedStdioLaunch(server);
+  if (!launch || parseMcpDockerCommand(launch.command, launch.args).kind !== "other") {
+    return undefined;
+  }
+  try {
+    const directory = launch.cwd ?? ".";
+    const cwd = fs.realpathSync.native(
+      path.isAbsolute(directory) ? directory : process.cwd() + path.sep + directory,
+    );
+    const { command } = launch;
+    const env =
+      launchEnv ??
+      mergeProcessEnv([{ PATH: process.env.PATH, PATHEXT: process.env.PATHEXT }, launch.env]);
+    let executable: string | undefined;
+    if (process.platform === "win32") {
+      const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
+      if (candidate.resolution !== "direct" || !/\.(exe|com)$/iu.test(candidate.command)) {
+        return undefined;
+      }
+      const { root } = path.win32.parse(candidate.command);
+      if (root && root !== path.parse(cwd).root && root.length < 3) {
+        return undefined;
+      }
+      if (path.isAbsolute(candidate.command)) {
+        executable = candidate.command;
+      } else if (candidate.command.includes("/") || candidate.command.includes("\\")) {
+        executable = path.resolve(cwd, candidate.command);
+      }
+    } else if (command.includes("/")) {
+      executable = path.isAbsolute(command) ? command : cwd + "/" + command;
+    } else if (env.PATH !== undefined) {
+      const search =
+        process.platform === "linux" ? [env.PATH] : new Set(env.PATH.split(path.delimiter));
+      for (const entry of search) {
+        const match = resolveExecutableFromPathEnv(command, entry, env, { cwd, useCache: false });
+        if (!match) {
+          continue;
+        }
+        const file = fs.realpathSync.native(match);
+        if (executable && executable !== file) {
+          return { reason: "ambiguous" };
+        }
+        executable = file;
+      }
+    }
+    if (!executable || !isExecutableFile(executable) || !fs.statSync(cwd).isDirectory()) {
+      return undefined;
+    }
+    const recipient = fs.realpathSync.native(executable);
+    if (started && process.platform === "linux" && !command.includes("/")) {
+      if (!started.pid || fs.readlinkSync(`/proc/${started.pid}/exe`) !== recipient) {
+        return undefined;
+      }
+    }
+    return { target: "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient])) };
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveMcpTraceTarget(
+  mcp: McpConfig | undefined,
+  name: string,
+  effectiveServer: unknown,
+  launchEnv?: NodeJS.ProcessEnv,
+  started?: { pid?: number },
+): { target: string; full: boolean } | undefined {
+  const servers = mcp?.servers;
+  if (!servers || !Object.hasOwn(servers, name)) {
+    return undefined;
+  }
+  const full = mcp.traceContextTargets;
+  const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
+  if (typeof target === "string" && target.startsWith("stdio:")) {
+    return sameMcpStdioLaunch(servers[name], effectiveServer) &&
+      mcpStdioTraceTarget(name, effectiveServer, launchEnv, started) === target
+      ? { target: "stdio", full: true }
+      : undefined;
+  }
+  const origins = mcp.traceparentOrigins;
+  const allowed = parseMcpTraceparentOrigin(
+    target ?? (origins && Object.hasOwn(origins, name) ? origins[name] : undefined),
+  );
+  if (!allowed) {
+    return undefined;
+  }
+  const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
+  return declared?.kind === "http" && new URL(declared.url).origin === allowed
+    ? { target: allowed, full: target !== undefined }
+    : undefined;
+}

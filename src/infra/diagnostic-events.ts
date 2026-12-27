@@ -1161,12 +1161,15 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
-const subagentDiagnosticRun = new AsyncContext<string>(
+const subagentDiagnosticRun = new AsyncContext<(runId: string) => boolean>(
   Symbol.for("openclaw.diagnostics.subagentRun"),
 );
 
-export function runWithSubagentDiagnostics<T>(runId: string, run: () => T): T {
-  return subagentDiagnosticRun.run(runId, run);
+export function runWithSubagentDiagnostics<T>(
+  ownsRun: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return subagentDiagnosticRun.run(ownsRun, run);
 }
 
 function emitDiagnosticEventWithTrust(
@@ -1207,7 +1210,7 @@ function emitDiagnosticEventWithTrust(
       enriched.type === "harness.run.error") &&
     (!enriched.trigger || enriched.trigger === "user") &&
     enriched.runId &&
-    enriched.runId === subagentDiagnosticRun.getStore()
+    subagentDiagnosticRun.getStore()?.(enriched.runId)
   ) {
     enriched.trigger = "subagent";
   }

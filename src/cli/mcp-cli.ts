@@ -13,7 +13,7 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
-import { resolveStdioTraceTarget } from "../agents/mcp-stdio.js";
+import { resolveStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";

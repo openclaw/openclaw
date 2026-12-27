@@ -21,7 +21,7 @@ import {
   writeUnresolvedAuthProfileTokenRef,
 } from "../../test/helpers/gateway/config-rpc-gateway.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
-import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";

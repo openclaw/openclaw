@@ -7,8 +7,8 @@ import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { withMockedPlatform, withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
-import { mcpStdioTraceTarget } from "./mcp-stdio.js";
-import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
+import { mcpStdioTraceTarget, resolveMcpTraceTarget } from "./mcp-trace-target.js";
+import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 vi.mock("../logger.js", () => ({ logWarn: vi.fn() }));
 

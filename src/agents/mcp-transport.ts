@@ -21,7 +21,8 @@ import {
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
-import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
+import { resolveMcpTraceTarget } from "./mcp-trace-target.js";
+import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 type ResolvedMcpTransport = {
   description: string;

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -84,7 +84,7 @@ it.each(["replace", "remove", "remove last"] as const)(
   "keeps a split MCP server %s within its included file",
   async (change) => {
     const { mcpConfigInternal, listConfiguredMcpServers } = await import("./mcp-config.js");
-    const { resolveMcpTraceTarget } = await import("../agents/mcp-transport-config.js");
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
     const local = { command: process.execPath, args: ["initial.mjs"] };
     const replacement = { command: process.execPath, args: ["replacement.mjs"] };
     const grant = mcpStdioTraceTarget("local", local);

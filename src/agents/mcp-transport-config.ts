@@ -6,16 +6,12 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
-import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
-import type { McpConfig } from "../config/types.mcp.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { resolveHttpMcpServerLaunchConfig, type HttpMcpTransportType } from "./mcp-http.js";
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 import {
   describeStdioMcpServerLaunchConfig,
-  mcpStdioTraceTarget,
-  sameMcpStdioLaunch,
   resolveStdioMcpServerLaunchConfig,
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
@@ -76,38 +72,6 @@ export function resolveMcpRequestTimeoutMs(
     clampPositiveTimerTimeoutMs(asOptionalObjectRecord(rawServer)?.requestTimeoutMs) ??
     resolvePositiveTimerTimeoutMs(fallbackMs, DEFAULT_REQUEST_TIMEOUT_MS)
   );
-}
-
-export function resolveMcpTraceTarget(
-  mcp: McpConfig | undefined,
-  name: string,
-  effectiveServer: unknown,
-  launchEnv?: NodeJS.ProcessEnv,
-  started?: { pid?: number },
-): { target: string; full: boolean } | undefined {
-  const servers = mcp?.servers;
-  if (!servers || !Object.hasOwn(servers, name)) {
-    return undefined;
-  }
-  const full = mcp.traceContextTargets;
-  const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
-  if (typeof target === "string" && target.startsWith("stdio:")) {
-    return sameMcpStdioLaunch(servers[name], effectiveServer) &&
-      mcpStdioTraceTarget(name, effectiveServer, launchEnv, started) === target
-      ? { target: "stdio", full: true }
-      : undefined;
-  }
-  const origins = mcp.traceparentOrigins;
-  const allowed = parseMcpTraceparentOrigin(
-    target ?? (origins && Object.hasOwn(origins, name) ? origins[name] : undefined),
-  );
-  if (!allowed) {
-    return undefined;
-  }
-  const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
-  return declared?.kind === "http" && new URL(declared.url).origin === allowed
-    ? { target: allowed, full: target !== undefined }
-    : undefined;
 }
 
 export function resolveMcpTransportConfig(

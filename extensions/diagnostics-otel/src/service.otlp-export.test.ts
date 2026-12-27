@@ -34,9 +34,9 @@ import {
   runOtelObserverCompletion,
   sendOtelCronAnnouncement,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
+import { openMcpTraceProbe } from "../../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
-import { openMcpTraceProbe } from "../../../test/helpers/mcp-trace-probe.js";
 import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsOtelService } from "./service.js";
 import {

@@ -3,11 +3,11 @@ import { text } from "node:stream/consumers";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, onTestFinished } from "vitest";
-import { createSessionMcpRuntime } from "../../src/agents/agent-bundle-mcp-runtime.js";
-import { writeBundleTextFiles } from "../../src/plugins/bundle-mcp.test-support.js";
-import { createPluginManifestRecordFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { closeHttpServer, listenLoopback } from "./gateway-integration-fixtures.js";
-import { useAutoCleanupTempDirTracker } from "./temp-dir.js";
+import { createSessionMcpRuntime } from "../../../../src/agents/agent-bundle-mcp-runtime.js";
+import { writeBundleTextFiles } from "../../../../src/plugins/bundle-mcp.test-support.js";
+import { createPluginManifestRecordFixture } from "../../../../src/plugins/plugin-metadata.test-support.js";
+import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
+import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 

@@ -115,8 +115,7 @@ export async function traceMcpHandshake(
       }
       pending = undefined;
       if (transport.onmessage === onReply) {
-        // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
-        transport.onmessage = receive;
+        Object.assign(transport, { onmessage: receive });
       }
       span.end(failure);
     };
@@ -138,8 +137,7 @@ export async function traceMcpHandshake(
     };
     pending = finish;
     pendingSignal = options?.requestSignal;
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
-    transport.onmessage = onReply;
+    Object.assign(transport, { onmessage: onReply });
     try {
       await runWithRestoredMcpTrace(span.trace, () => send.call(transport, message, options));
     } catch (error) {
