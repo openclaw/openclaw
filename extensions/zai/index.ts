@@ -190,10 +190,6 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       context,
       options,
       (payload) => {
-        if (omitEffort) {
-          // Response edits still belong to this copy when the scalar is forbidden.
-          prepareCopiedClear(payload, options);
-        }
         const keepThinking = keepsThinking(payload, options);
         const applied = override && payload.reasoning_effort === override ? override : undefined;
         if (turnOff) {
@@ -261,6 +257,11 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
       },
       (payload, restore) => {
+        const retained = prepareCopiedClear(payload, options);
+        if (retained && omitEffort) {
+          delete payload.reasoning_effort;
+          return;
+        }
         const scalar = payload.reasoning_effort;
         const admitted = acceptsEdit(scalar);
         const scalarOff = scalar === "off" || scalar === "none";
@@ -293,11 +294,13 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           ) {
             payload.reasoning_effort = scalar;
           }
-        } else if (configuredSwitch) {
+        } else if (configuredSwitch && !retained) {
+          // A draft already applied this switch. A second write on the
+          // returned copy can let a setter replace the validated clear.
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: !omitEffort },
+      { preserveCopiedClear: true },
     );
   };
 }

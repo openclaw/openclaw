@@ -956,6 +956,10 @@ it.each([
   ["xiaomi", "mimo-v2.5", "high", highOnly, { thinking: { type: "enabled" }, ...clearEffort }],
   ["deepseek", "deepseek-v4-pro", "high", highOnly, clearEffort],
   ["zai", "glm-5.2", "off", highOnly, clearEffort],
+  ["zai", "glm-5.2", "high", highOnly, { enable_thinking: true, ...clearEffort }],
+  ["zai", "glm-5.3", "off", highOnly, { ...clearEffort, enable_thinking: true }],
+  ["zai", "glm-5.2", "high", noEfforts, { enable_thinking: true, ...clearEffort }],
+  ["zai", "glm-5.3", "high", noEfforts, { ...clearEffort, enable_thinking: false }],
 ] as const)(
   "matches an ordinary copy when the %s switch setter changes the effort (case %#)",
   async (providerId, id, level, compat, body) => {
@@ -976,7 +980,7 @@ it.each([
     const key =
       "thinkingFormat" in compat && compat.thinkingFormat === "qwen-chat-template"
         ? "chat_template_kwargs"
-        : providerId.startsWith("qwen")
+        : providerId.startsWith("qwen") || "enable_thinking" in body
           ? "enable_thinking"
           : "thinking";
     for (const linked of [true, false]) {
