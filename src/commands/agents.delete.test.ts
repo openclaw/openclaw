@@ -15,6 +15,7 @@ import * as localCronService from "../cron/local-service.js";
 import { loadCronStore, resolveCronJobsStorePath, saveCronStore } from "../cron/store.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import { defaultRuntime } from "../runtime.js";
 import { reconstructAgentDeletionJournal } from "../state/agent-deletion-journal-recovery.js";
@@ -556,11 +557,18 @@ describe("agents delete command", () => {
     registerOpenClawAgentDatabase({ agentId: "ops", path: sharedDatabasePath });
     await recordAgentProvenance("main", { createdVia: "operator" });
     await recordAgentProvenance("child", { createdVia: "agent", creatorAgentId: "main" });
+    const survivingDatabase = path.join(state.stateDir, "agents/ops/agent/openclaw-agent.sqlite");
+    const openDatabases = () => [...captureSqliteDatabaseDescriptorCustodyLocations()];
+    expect(openDatabases()).toEqual(expect.arrayContaining([mainDatabase, survivingDatabase]));
+    const openDuringTrash: string[] = [];
     moveToTrash.mockImplementation(async (target) => {
+      openDuringTrash.push(...openDatabases());
       await fs.rename(target, `${target}.trashed`);
       return `${target}.trashed`;
     });
     await removeAgent({ id: "main", json: true });
+    expect(openDuringTrash).toContain(survivingDatabase);
+    expect(openDuringTrash).not.toContain(mainDatabase);
     expect(runtime.exit).not.toHaveBeenCalled();
     const written = configMocks.replaceConfigFile.mock.calls[0]?.[0].sourceConfig;
     expect(Object.keys(written?.agents?.entries ?? {})).toEqual(["ops"]);

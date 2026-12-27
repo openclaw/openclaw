@@ -334,6 +334,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       existingJournal ?? { agentId, agentDir, workspaceDir, sessionsDir, deleteFiles },
     );
     let rosterCommitted = !configured;
+    let readerPaths: string[];
     try {
       if (deletion.entry.phase === "draining") {
         await deletion.runWithWorker((scope, guard) =>
@@ -341,7 +342,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
         );
         await deletion.retire();
       }
-      await prepareAgentDeleteDatabases(cfg, agentId, agentDir, {}, deletion);
+      ({ readerPaths } = await prepareAgentDeleteDatabases(cfg, agentId, agentDir, {}, deletion));
       await deletion.assertCurrentAsync();
       const commitRoster = async () =>
         await withAgentExecApprovalsRemoved(
@@ -397,6 +398,8 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       runDatabaseCleanup: deletion.runDatabaseCleanup,
     });
     await deletion.assertCurrentAsync();
+    const { closeDeletedAgentDatabases } = await import("../state/openclaw-agent-db-readers.js");
+    await closeDeletedAgentDatabases(agentId, readerPaths, deletion);
     for (const survivingAgentId of listAgentIds(result.config)) {
       resolveAgentDir(result.config, survivingAgentId);
     }
