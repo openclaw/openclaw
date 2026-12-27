@@ -258,6 +258,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     { outcome: "completed", preview: false, notice: false },
     { outcome: "completed", preview: true, notice: false },
     { outcome: "failed", preview: false, notice: true },
+    { outcome: "run_failed", preview: false, notice: true },
   ] as const)("recovers after final tool delivery ($outcome, preview=$preview)", async (row) => {
     const onObservedReplyDelivery = vi.fn();
     const params = createVisibleDispatchParams(
@@ -267,8 +268,13 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
           await options?.onPartialReply?.({ text: "preview" });
         }
         options?.replyOperation?.markSourceReplyDelivered();
-        options?.onAgentRunTerminalOutcome?.(row.outcome);
-        throw new Error("settlement failed");
+        const error = new Error("settlement failed");
+        if (row.outcome === "run_failed") {
+          options?.replyOperation?.fail("run_failed", error);
+        } else {
+          options?.onAgentRunTerminalOutcome?.(row.outcome);
+        }
+        throw error;
       },
       {
         replyOptions: {

@@ -539,8 +539,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     await releasePendingContinuation();
     await flushDeferredFinalText();
     const failedAgentRun = getAgentRunTerminalOutcome() === "failed";
+    const operation = state.getDispatchReplyOperation();
     const finalReplyDelivered =
-      !failedAgentRun && state.getDispatchReplyOperation()?.sourceReplyDelivered;
+      !failedAgentRun && operation?.result?.kind !== "failed" && operation?.sourceReplyDelivered;
     const adopted = state.turnAdoptionState?.adopted === true;
     if (
       (!failedAgentRun && !didDeliverVisiblePartialReply && !adopted && !finalReplyDelivered) ||
