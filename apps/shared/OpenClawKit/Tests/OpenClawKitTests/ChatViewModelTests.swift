@@ -4154,6 +4154,33 @@ struct ChatViewModelTests {
         #expect(await reads.current() == 2)
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `history without live updates still offers another try`(unconfirmedSend: Bool) async throws {
+        let refusing = Mutex(false)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(userText("Written offline", at: 1))],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let message = try #require(vm.messages.first)
+        if unconfirmedSend {
+            vm.outboxCommandIDsByMessageID[message.id] = "sent-offline"
+            vm.outboxStatesByMessageID[message.id] = .confirming
+        }
+        transport.subscriptionPage.withLock { $0 = textHistory(userText("Written offline", at: 1)) }
+
+        refusing.withLock { $0 = true }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+        #expect(vm.messages.count == 1)
+
+        refusing.withLock { $0 = false }
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+        retry()
+        await waitForObservedState { vm.chatLoadFailure == nil }
+        #expect(vm.errorText == nil)
+    }
+
     @Test @MainActor func `a gap drops confirmed tool edits so another device's change shows`() async throws {
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload()],

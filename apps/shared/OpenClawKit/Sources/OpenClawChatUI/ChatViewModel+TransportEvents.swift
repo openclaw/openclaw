@@ -146,11 +146,12 @@ extension OpenClawChatViewModel {
         let recoveryID = UUID()
         self.pendingTransportRecoveryID = recoveryID
         self.transportRecoveryCount &+= 1
+        let recoveryCount = self.transportRecoveryCount
         return Task { [context] in
             let requestsPage = context.outboxReceiptIDs.isEmpty
             let canBundle = await self.transport.subscriptionCanReturnHistory(sessionKey: context.session.key)
             let subscription = canBundle ? Task {
-                await self.syncActiveSessionSubscription(
+                try await self.attachActiveSession(
                     startingWith: context.session.key,
                     requestingOpeningPage: requestsPage,
                     cursor: context.deltaCursor)
@@ -158,22 +159,25 @@ extension OpenClawChatViewModel {
             let healthConfirmed = await self.confirmHealthAfterRecovery(session: context.session)
             var openingPage: OpenClawChatOpeningPage?
             if requestsPage {
-                if let subscription { openingPage = { await subscription.value?() } }
+                if let subscription { openingPage = { await (try? subscription.value)?() } }
             } else {
-                _ = await subscription?.value
+                _ = await subscription?.result
             }
             let history = await self.refreshHistoryOnOpen(
                 request: context, policy: HistoryRefreshPolicy(), openingPage: openingPage)
             if self.pendingTransportRecoveryID == recoveryID { self.releaseRunsHeldAcrossGap() }
             if let error = history.error, !history.cancelled {
-                await self.reportFailedRecovery(error, recoveryID: recoveryID, session: context.session)
+                await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
             }
             await self.finishTransportRecovery(
                 recoveryID,
                 session: context.session,
                 history: history,
                 healthConfirmed: healthConfirmed && history.applied)
-            _ = await subscription?.value
+            guard case let .failure(error)? = await subscription?.result, !(error is CancellationError),
+                  history.applied, !self.messages.isEmpty,
+                  await self.transport.subscriptionCanReturnHistory(sessionKey: context.session.key) else { return }
+            await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
         }
     }
 
@@ -198,9 +202,9 @@ extension OpenClawChatViewModel {
         return true
     }
 
-    private func reportFailedRecovery(_ error: any Error, recoveryID: UUID, session: SessionSnapshot) async {
+    private func reportFailedRecovery(_ error: any Error, recoveryCount: UInt64, session: SessionSnapshot) async {
         guard await self.transport.hasLiveConnection() != false,
-              self.pendingTransportRecoveryID == recoveryID, self.isCurrentSession(session) else { return }
+              self.transportRecoveryCount == recoveryCount, self.isCurrentSession(session) else { return }
         self.reportChatLoadFailure(error, catchingUp: !self.messages.isEmpty)
     }
 

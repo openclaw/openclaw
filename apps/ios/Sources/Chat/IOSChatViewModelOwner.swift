@@ -131,10 +131,13 @@ final class IOSChatViewModelOwner {
                 guard appModel.isSceneActive else { return }
                 self.needsInitialLoad = false
                 viewModel.load()
-            } else if reconnected, viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
-                viewModel.refresh()
-            } else if reconnected, viewModel.transportRecoveryCount == self.recoveriesBeforeReconnect {
-                viewModel.recoverAfterReconnect()
+            } else if reconnected {
+                let recovering = viewModel.transportRecoveryCount != self.recoveriesBeforeReconnect
+                if viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
+                    if !recovering || viewModel.sessionId == nil { viewModel.refresh() }
+                } else if !recovering {
+                    viewModel.recoverAfterReconnect()
+                }
             }
             return
         }

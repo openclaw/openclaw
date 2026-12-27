@@ -589,6 +589,30 @@ final class ChatSendHydrationTests: XCTestCase {
         await gateway.disconnect()
     }
 
+    func testAnEmptyChatSharesTheReadItsReconnectStarted() throws {
+        for (loadedBefore, recovering) in [(true, true), (true, false), (false, true)] {
+            let app = NodeAppModel()
+            app.connectedGatewayID = ""
+            app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            app.chatPresentation.sync(appModel: app)
+            let model = try XCTUnwrap(app.chatPresentation.viewModel)
+            defer {
+                model.detachTransport()
+                app.voiceWake.stop()
+            }
+            model.sessionId = loadedBefore ? "empty-chat" : nil
+            app.apply(.dropped, to: .operator, route: nil)
+            app.chatPresentation.sync(appModel: app)
+            if recovering { model.recoverAfterReconnect() }
+            let reads = model.lastIssuedHistoryRequestID
+
+            app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            app.chatPresentation.sync(appModel: app)
+            XCTAssertTrue(model.messages.isEmpty)
+            XCTAssertEqual(model.lastIssuedHistoryRequestID, loadedBefore && recovering ? reads : reads + 1)
+        }
+    }
+
     func testReconnectingKeepsTheFirstReplyOnScreen() throws {
         let app = NodeAppModel()
         app.connectedGatewayID = ""
