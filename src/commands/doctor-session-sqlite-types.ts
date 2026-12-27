@@ -101,6 +101,8 @@ export type DoctorSessionSqliteOptions = {
   integrityCheck?: "quick" | "full";
   retainedRecoveryIntegrityCheck?: "quick";
   store?: string;
+  /** A verified target whose database owner differs from its folder name. */
+  ownedTarget?: { agentId: string; storePath: string; sqlitePath: string };
 };
 
 export type DoctorSessionSqliteTargetReport = {

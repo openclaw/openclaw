@@ -61,7 +61,10 @@ export async function prepareDoctorSessionSqliteTargets(
       );
     }
   }
-  const resolved = resolveDoctorSessionSqliteTargets(params);
+  const owned = params.ownedTarget;
+  const resolved = owned
+    ? { targets: [owned], knownTargets: [owned] }
+    : resolveDoctorSessionSqliteTargets(params);
   if (isDestructiveDoctorSessionSqliteMode(params.mode)) {
     assertDoctorSessionSqliteTargetsNotAliased({ ...params, ...resolved });
   }

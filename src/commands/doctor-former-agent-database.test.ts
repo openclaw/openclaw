@@ -152,12 +152,72 @@ it("archives the former database and session files, and leaves other files", asy
     expect(sessionKeys(path.join(target, "agent", "openclaw-agent.sqlite"))).toEqual([
       { session_key: "agent:scribe:retained" },
     ]);
-    expect(fs.existsSync(path.join(target, "sessions", "sessions.json"))).toBe(true);
+    expect(fs.readdirSync(path.join(target, "session-sqlite-import-archive"))).toEqual([
+      expect.stringContaining("sessions.json.imported-"),
+    ]);
     expect(fs.readdirSync(root)).toEqual(["notes.txt"]);
     expect(registeredPaths()).toEqual([current]);
     await repair();
     expect(fs.existsSync(former)).toBe(false);
     expect(fs.existsSync(archiveOf(stateDir, 2))).toBe(false);
+  });
+});
+
+it("imports a session list under the recorded owner before archiving", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessions, "sessions.json"),
+      JSON.stringify({ "agent:scribe:listed": { sessionId: "listed", updatedAt: Date.now() } }),
+    );
+    await repair();
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    expect(sessionKeys(database)).toEqual(
+      expect.arrayContaining([
+        { session_key: "agent:scribe:retained" },
+        { session_key: "agent:scribe:listed" },
+      ]),
+    );
+  });
+});
+
+it("archives an unreadable session list as it is and says so", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, "sessions.json"), "{ broken");
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("the original is archived");
+    const kept = path.join(archiveOf(stateDir, 1), "sessions", "sessions.json");
+    expect(fs.readFileSync(kept, "utf8")).toBe("{ broken");
+  });
+});
+
+it("keeps the folder when the import cannot write, and finishes on the next run", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const list = path.join(sessions, "sessions.json");
+    fs.writeFileSync(
+      list,
+      JSON.stringify({ "agent:scribe:listed": { sessionId: "listed", updatedAt: Date.now() } }),
+    );
+    const sqlite = await import("./doctor-session-sqlite.js");
+    const failure = vi.spyOn(sqlite, "runDoctorSessionSqlite").mockResolvedValueOnce({
+      targets: [{ issues: [{ code: "sqlite_import_failed", message: "disk full" }] }],
+    } as unknown as Awaited<ReturnType<typeof sqlite.runDoctorSessionSqlite>>);
+    const first = await archive(config({ scribe: {} }));
+    expect(first.warnings.join("\n")).toContain("disk full");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(fs.existsSync(list)).toBe(true);
+    expect(registeredPaths()).toContain(former);
+    failure.mockRestore();
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+    expect(
+      sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite")),
+    ).toContainEqual({ session_key: "agent:scribe:listed" });
   });
 });
 

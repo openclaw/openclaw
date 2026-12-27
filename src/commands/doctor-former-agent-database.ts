@@ -33,7 +33,7 @@ import { resolveUserPath } from "../utils.js";
 
 const DATABASE_NAME = "openclaw-agent.sqlite";
 const MANIFEST_NAME = "archive.json";
-const ARCHIVED_DIRECTORIES = ["agent", "sessions"] as const;
+const ARCHIVED_DIRECTORIES = ["agent", "sessions", "session-sqlite-import-archive"] as const;
 
 type FormerDatabase = { agentId: string; path: string };
 type Manifest = {
@@ -570,6 +570,41 @@ async function upgradeArchivedDatabases(env: NodeJS.ProcessEnv) {
   return { changes, warnings };
 }
 
+// The importer reports these when it could not write the database, not when a source is bad.
+const RETRYABLE_IMPORT_ISSUES = new Set(["import_failed", "sqlite_import_failed"]);
+
+async function importSiblingSessionList(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  candidate: { agentId: string; path: string },
+  warnings: string[],
+) {
+  const agentRoot = path.dirname(path.dirname(candidate.path));
+  const storePath = path.join(agentRoot, "sessions", "sessions.json");
+  if (!fs.existsSync(storePath) || !fs.existsSync(candidate.path)) {
+    return;
+  }
+  const { runDoctorSessionSqlite } = await import("./doctor-session-sqlite.js");
+  const report = await runDoctorSessionSqlite({
+    cfg,
+    env,
+    mode: "import",
+    ownedTarget: { agentId: candidate.agentId, storePath, sqlitePath: candidate.path },
+  });
+  const issues = report.targets.flatMap((target) => target.issues);
+  const failed = issues.find((issue) => RETRYABLE_IMPORT_ISSUES.has(issue.code));
+  if (failed) {
+    throw new Error(
+      `Could not import ${storePath}: ${failed.message}. The folder was left in place; fix the cause and run openclaw doctor --fix again.`,
+    );
+  }
+  for (const issue of issues) {
+    warnings.push(
+      `Not every chat in ${storePath} was imported; the original is archived: ${issue.message}`,
+    );
+  }
+}
+
 export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -595,6 +630,7 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
         );
         continue;
       }
+      await importSiblingSessionList(cfg, env, candidate, warnings);
       if (fs.existsSync(candidate.path)) {
         await closeOpenClawAgentDatabaseByPathAsync(candidate.path);
         checkpoint(candidate.path);
