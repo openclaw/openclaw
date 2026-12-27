@@ -569,8 +569,7 @@ async function uniqueCiSource(io, pr) {
     head: `${owner}:${pr.head.ref}`,
   });
   const matching = pulls.filter(
-    ({ head }) =>
-      head?.repo?.id === pr.head.repo.id && head.ref === pr.head.ref && head.sha === pr.head.sha,
+    ({ head }) => head?.repo?.id === pr.head.repo.id && head.ref === pr.head.ref,
   );
   return matching.length === 1 && matching[0].number === pr.number;
 }

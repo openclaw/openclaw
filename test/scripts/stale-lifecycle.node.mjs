@@ -710,6 +710,13 @@ describe("Barnacle maintainer handoffs", () => {
       task: "authorize CI",
       since: new Date(WARNING).toISOString(),
     });
+    const author = statusEvent("status: ⏳ waiting on author", "2026-07-31T00:00:00Z");
+    h.state.timeline.unshift(author);
+    h.state.pr.labels.push(author.label.name);
+    assert.equal((await scan()).maintainerQueue[0]?.since, new Date(WARNING).toISOString());
+    author.created_at = "2026-09-29T00:00:00Z";
+    assert.equal((await scan()).maintainerQueue[0]?.since, "2026-09-30T00:00:00.000Z");
+    author.created_at = "2026-07-31T00:00:00Z";
     h.state.workflowRuns.unshift({
       ...h.state.workflowRuns[0],
       id: 901,
@@ -721,6 +728,8 @@ describe("Barnacle maintainer handoffs", () => {
       since: new Date(WARNING).toISOString(),
     });
     h.state.workflowRuns.shift();
+    h.state.timeline.shift();
+    h.state.pr.labels.pop();
     marker.body = body.replace(
       ` handback=ready_for_maintainer_look handoff_reviewed_at=${WARNING}`,
       "",
@@ -879,6 +888,14 @@ describe("Barnacle maintainer handoffs", () => {
       assert.equal((await scan(NOW)).eligibleAt, "2026-10-21T10:00:00.000Z");
       marker.body = review.body.replace(outgoing, "");
       if (status === READY) {
+        assert.equal((await scan(NOW)).eligibleAt, "2026-10-19T00:00:00.000Z");
+        marker.body =
+          reviewHistory(start, "passed.").replace(
+            "</details>",
+            `- reviewed ${returned} sha ${HEAD} :: needs changes before merge. :: none
+- reviewed 2026-10-13T00:00:00Z sha ${HEAD} :: blocked before merge. :: none
+</details>`,
+          ) + authorVerdict(marker.updated_at, "");
         assert.equal((await scan(NOW)).eligibleAt, "2026-10-19T00:00:00.000Z");
       } else {
         assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
@@ -1548,7 +1565,13 @@ describe("Barnacle maintainer handoffs", () => {
 
   it("does not attribute unassociated runs to a shared fork head across base branches", async () => {
     const h = forkRun("2026-07-02T00:05:00Z");
-    const other = { ...h.state.pr, number: 12, base: { ref: "other" } };
+    const other = {
+      ...h.state.pr,
+      number: 12,
+      state: "closed",
+      head: { ...h.state.pr.head, sha: "b".repeat(40) },
+      base: { ref: "other" },
+    };
     const pending = { ...blockedCi(), id: 899 };
     h.state.workflowRuns.push(pending);
     h.options.github.rest.pulls.list = async ({ head }) => {

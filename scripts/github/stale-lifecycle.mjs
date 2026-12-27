@@ -507,7 +507,7 @@ function contributorReturn(snapshot, marker, applied, removed = Infinity) {
   const confirming = marker.state === "needs-changes" && marker.at > applied;
   const history = confirming ? marker.reviews : [];
   const latestWait = confirming
-    ? marker.prior || history.find((review) => !review.returned)?.at
+    ? marker.prior || history.find((review) => review.ready)?.at
     : marker.at;
   const after = Math.max(applied, latestWait ?? 0);
   const authorReturns = snapshot.timeline
@@ -522,10 +522,12 @@ function contributorReturn(snapshot, marker, applied, removed = Infinity) {
   if (confirming) {
     handbacks.push(marker.at);
     for (const review of history) {
-      if (!review.returned || review.at <= after) {
+      if (review.at <= after) {
         break;
       }
-      handbacks.push(review.at);
+      if (review.returned) {
+        handbacks.push(review.at);
+      }
     }
   }
   return Math.min(removed, ...handbacks);
@@ -708,17 +710,24 @@ function reminderStart(snapshot, ci, handoff) {
   );
   if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
-    if (active.length !== 1 || labels.some((name) => AUTHOR_STATUSES.includes(name))) {
+    if (active.length !== 1) {
       return approvalStart;
     }
     const applied = timeline.findLast(
       (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
     );
     const since = time(applied?.created_at);
+    const reviewed = typedOutgoing(snapshot, marker, active[0], since, approvalStart)
+      ? marker.prior
+      : marker.reviews.find((review) => review.ready && review.at <= approvalStart)?.at;
+    const assigned = Math.max(since, reviewed ?? 0);
+    const author = AUTHOR_STATUSES.filter((name) => labels.includes(name));
+    const authorAt = labelTime({ timeline }, author, "labeled");
     if (
       !since ||
       applied.actor?.id !== CLAWSWEEPER ||
-      (snapshot.changeRequestedAt > since && snapshot.changeRequestedAt <= approvalStart)
+      (author.length && (!authorAt || authorAt >= assigned)) ||
+      (snapshot.changeRequestedAt > assigned && snapshot.changeRequestedAt <= approvalStart)
     ) {
       return approvalStart;
     }
