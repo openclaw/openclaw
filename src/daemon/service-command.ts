@@ -7,10 +7,10 @@ export async function readGatewayServiceCommandLocation(env: GatewayServiceEnv) 
     return location.kind === "command" ? location.command : null;
   }
   if (process.platform === "darwin") {
-    const { readLoadedLaunchAgentState } = await import("./launchd-runtime.js");
-    const loaded = await readLoadedLaunchAgentState(env);
-    if (loaded.command) {
-      return loaded.command;
+    const { readLoadedLaunchAgentCommandLocation } = await import("./launchd-runtime.js");
+    const loaded = await readLoadedLaunchAgentCommandLocation(env);
+    if (loaded) {
+      return loaded;
     }
   }
   return readGatewayServiceCommand(env, {

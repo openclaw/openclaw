@@ -80,9 +80,12 @@ openclaw node start
 
 **Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
 
-To update both in that case, run `npx -y openclaw@latest gateway install --force` first. This restarts the Gateway. Then run the node command below. Use the same version for both commands.
+To update both, update the Gateway first. Then run the node command below with the same version.
 
-To keep the Gateway on its current version, use that exact version instead of `latest` for the node. If the installer still stops because the shared copy needs repair, reinstall the Gateway at that version first, then retry the node command.
+- If a Linux system service runs the Gateway, ask its administrator to update or repair the existing installation and restart the service. Skip `gateway install --force`, which installs a user service.
+- Otherwise, for a Gateway installed with `npx`, run `npx -y openclaw@latest gateway install --force`. This restarts the Gateway.
+
+To keep the Gateway on its current version, use that exact version instead of `latest` for the node. If the shared copy needs repair, follow the steps above at that version, then retry the node command.
 
 For a node with its own copy, run only the node command. You can replace `latest` with `beta` or an exact version.
 
