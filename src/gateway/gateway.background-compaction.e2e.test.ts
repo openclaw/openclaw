@@ -244,11 +244,11 @@ afterEach(async () => {
 }, 120_000);
 afterAll(stop, 120_000);
 
-/** Cases with the same configuration share one Gateway. */
+/** Cases without plugins share one Gateway; memory notes need their own workspace. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
   const wanted = `${plugins ?? "none"}/${retention}`;
-  if (running !== wanted) {
+  if (plugins || running !== wanted) {
     await stop();
     await chat.start();
     running = wanted;
@@ -319,7 +319,7 @@ it.each(["before it was sent", "by a local request policy"])(
   "writes the summary after the next reply when the first one failed %s",
   async (failure) => {
     await start();
-    const key = "agent:main:unsent";
+    const key = `agent:main:unsent-${failure.replaceAll(" ", "-")}`;
     vi.spyOn(sessionFork, "runSessionFork").mockImplementationOnce((params, settle) => {
       if (failure === "before it was sent") {
         return settle({
