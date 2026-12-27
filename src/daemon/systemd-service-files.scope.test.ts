@@ -240,6 +240,15 @@ describe("system-scope effective command", () => {
     },
   );
 
+  it("rules out a masked Gateway location only when the unit is inactive", async () => {
+    state.loadState = "masked";
+    const locate = () => readSystemdServiceCommandLocation(env, target, undefined, false);
+    await expect(locate()).rejects.toMatchObject({ refusal: { reason: "masked" } });
+    state.activeState = "inactive";
+    await expect(locate()).resolves.toEqual({ kind: "not-loaded" });
+    await expect(readLoaded()).rejects.toMatchObject({ refusal: { reason: "masked" } });
+  });
+
   it("lets root inspect an explicitly selected nonroot account with effective environment files", async () => {
     vi.spyOn(process, "geteuid").mockReturnValue(0);
     const environmentFile = path.join(path.dirname(target.unitPath), "gateway.env");

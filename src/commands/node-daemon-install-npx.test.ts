@@ -117,6 +117,11 @@ it.skipIf(process.platform === "win32")(
     const message = writeJson.mock.lastCall?.[0].message;
     expect(message).toContain("update the Gateway first");
     expect(message).not.toContain("node install --force");
+    vi.mocked(readGatewayServiceCommandLocation).mockRejectedValueOnce(new Error("unavailable"));
+    await withEnvAsync(env, install);
+    expect(writeJson).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ok: true, result: "installed" }),
+    );
     const unit = buildSystemdUnit(plan);
     const systemdCommand = parseSystemdExecStart(
       unit

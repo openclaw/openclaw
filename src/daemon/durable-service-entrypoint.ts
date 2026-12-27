@@ -6,6 +6,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { pathExists } from "../infra/fs-safe.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { VERSION } from "../version.js";
 import type { PlannedCliEntrypoint } from "./program-args.js";
 import { readGatewayServiceCommandLocation } from "./service-command.js";
@@ -176,6 +177,19 @@ export async function installDurableServiceCli(params: {
   );
 }
 
+async function gatewayUsesCopy(env: NodeJS.ProcessEnv, packageRoot: string) {
+  const gateway = await readGatewayServiceCommandLocation(env);
+  if (!gateway) {
+    return false;
+  }
+  const { gatewayServiceCommandUsesTree, resolveServiceEntrypoint } =
+    await import("./service-layout.js");
+  if (!resolveServiceEntrypoint(gateway)) {
+    return false;
+  }
+  return gatewayServiceCommandUsesTree(packageRoot, gateway);
+}
+
 async function installUnderPackageLock(
   params: Parameters<typeof installDurableServiceCli>[0] & {
     replacement: DurableServiceCliReplacement;
@@ -186,16 +200,13 @@ async function installUnderPackageLock(
     (await collectDurableCopyErrors(replacement.packageRoot, replacement.version)).length === 0;
   const exists = reusable || (await pathExists(replacement.packageRoot));
   if (exists && replacement.service === "node") {
-    const gateway = await readGatewayServiceCommandLocation(params.env);
-    const { gatewayServiceCommandUsesTree, resolveServiceEntrypoint } =
-      await import("./service-layout.js");
-    if (
-      gateway &&
-      resolveServiceEntrypoint(gateway) &&
-      (await gatewayServiceCommandUsesTree(replacement.packageRoot, gateway))
-    ) {
-      const hint =
-        "The node and Gateway share this copy of OpenClaw. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand";
+    const shared = await gatewayUsesCopy(params.env, replacement.packageRoot).catch(
+      reusable ? ignoreNonCleanupCommandError : undefined,
+    );
+    if (shared !== false) {
+      const hint = shared
+        ? "The node and Gateway share this copy of OpenClaw. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand"
+        : "If this node shares its copy of OpenClaw with the Gateway, update the Gateway first.";
       if (!reusable) {
         throw new Error(`Neither service changed. ${hint}`);
       }
