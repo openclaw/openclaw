@@ -766,13 +766,14 @@ describe("resolveRequesterToolPolicies", () => {
     await writeSession(parent, {
       sessionId: "created-parent-session",
       spawnedBy: requester,
+      spawnDepth: 1,
       inheritedToolPolicyVersion: 1,
       inheritedToolAllow: ["read", "exec"],
       inheritedToolDeny: ["write"],
     });
     await writeChild(child, {
       spawnedBy: parent,
-      spawnDepth: 1,
+      spawnDepth: 2,
       subagentRole: "leaf",
       subagentControlScope: "none",
       inheritedToolAllow: ["read"],
