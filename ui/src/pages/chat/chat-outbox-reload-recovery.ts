@@ -26,6 +26,7 @@ export type CapturedChatOutboxInput<T> = { entry: T; item: ChatQueueItem };
 export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(options: {
   ownerKey: () => string;
   inputs: ReadonlyMap<string, T>;
+  hasWaitingInput?: () => boolean;
   discard: (captured: CapturedChatOutboxInput<T>) => ChatQueueItem | null;
   retainedAttachmentIds: () => ReadonlySet<string>;
 }) {
@@ -115,14 +116,18 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
     }
   };
   const unregister = registerControlUiReloadGuard(
-    () => options.inputs.size === 0,
+    () => options.inputs.size === 0 && !options.hasWaitingInput?.(),
     () =>
       showToast({
         severity: "error",
-        actionPrimary: true,
         message: t("chat.queue.memoryOnlyReloadBlocked"),
-        actionLabel: t("chat.queue.memoryOnlyReview"),
-        onAction: () => void review(),
+        ...(options.inputs.size && binding && ownerIsCurrent(binding.gateway)
+          ? {
+              actionPrimary: true,
+              actionLabel: t("chat.queue.memoryOnlyReview"),
+              onAction: () => void review(),
+            }
+          : {}),
       }),
   );
   return {

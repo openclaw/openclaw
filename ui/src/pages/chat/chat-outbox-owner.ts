@@ -145,6 +145,7 @@ class ChatOutboxGatewayOwner {
   readonly reloadRecovery = protectChatOutboxFromReload({
     ownerKey: () => this.ownerGatewayKey,
     inputs: this.volatile,
+    hasWaitingInput: () => this.admissions.hasWaitingInput,
     discard: (captured) =>
       this.remove(captured.entry.owner, captured.item.id, { discard: true, captured }),
     retainedAttachmentIds: () => {

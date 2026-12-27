@@ -741,9 +741,12 @@ async function submitChat(
         : {}),
       previousGoalDraftMode,
     });
-    let recovery = earlier ? clear() : undefined;
+    const payload = attachments ? await prepareOutboxPayload(host, queued) : undefined;
+    let recovery =
+      earlier && !reservation?.cancelled && payload?.status !== "failed" ? clear() : undefined;
     const composer =
       recovery && captureChatCommandComposerRecovery(host, admission.scope, recovery);
+    const needsFailureRecovery = () => Boolean(earlier || (reservation?.ordered && !foreground()));
     const failWaiting = (error: string) => {
       if (reservation?.cancelled) {
         return false;
@@ -772,7 +775,6 @@ async function submitChat(
       }
       return false;
     };
-    const payload = attachments ? await prepareOutboxPayload(host, queued) : undefined;
     if (earlier) {
       await earlier;
     }
@@ -816,8 +818,8 @@ async function submitChat(
         if (reservation?.cancelled) {
           return false;
         }
-        if (earlier) {
-          return failWaiting(error ?? t("mcpServers.sessionUnavailable"));
+        if (needsFailureRecovery()) {
+          return failWaiting((canAdmit && error) || t("chat.sendErrors.sendFailed"));
         }
         if (error && canAdmit && foreground()) {
           setChatError(host, error);
@@ -855,7 +857,7 @@ async function submitChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    if (admittedDurably || earlier) {
+    if (admittedDurably) {
       guard.releaseAdmission();
     }
     if (admittedDurably && fromComposer && !rawParsedCommand && !intent && foreground()) {
@@ -893,7 +895,7 @@ async function submitChat(
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
       const error = formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit));
-      if (admissionResult !== "unverified" && earlier) {
+      if (admissionResult !== "unverified" && needsFailureRecovery()) {
         return failWaiting(error);
       }
       if (admissionResult !== "unverified") {

@@ -5,6 +5,7 @@ import {
   retryStaleChunkReloadWhenReachable,
   scheduleStaleChunkReload,
 } from "../../app/stale-chunk-reload.ts";
+import * as storedPayload from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
@@ -15,6 +16,7 @@ import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
 } from "./attachment-payload-store.ts";
+import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -192,3 +194,99 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   expect(getChatAttachmentDataUrl(attachment)).toBeNull();
   expect(host.chatQueue).toBe(otherQueue);
 });
+
+it.each(["durable", "failed", "Stop"] as const)(
+  "blocks stale-asset and update reload while a follow-up is waiting, then releases on %s",
+  async (outcome) => {
+    expect(canReloadControlUiDocument()).toBe(true);
+    const host = makeChatHost({
+      connected: false,
+      chatMessage: "First",
+      chatAttachments: [createStagedAttachment("reload-wait")],
+      requestHandlers: {},
+    });
+    const owner = chatOutboxOwner(host);
+    const unsubscribe = owner.subscribe(host);
+    onTestFinished(unsubscribe);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const write = storedPayload.writeOutboxPayload;
+    vi.spyOn(storedPayload, "writeOutboxPayload").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return write(...args);
+    });
+    const first = handleSendChat(host);
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    const replacement = makeChatHost({
+      connected: false,
+      client: host.client,
+      settings: host.settings,
+      sessionKey: host.sessionKey,
+      requestHandlers: {},
+    });
+    const reload = vi.fn();
+    const probe = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", probe);
+    try {
+      await Promise.race([
+        entered.promise,
+        first.then(() => {
+          throw new Error("Attachment never reached storage");
+        }),
+      ]);
+      host.chatAttachments = [];
+      host.chatMessage = "Waiting follow-up";
+      const atClear: boolean[] = [];
+      host.composerDraftChanged = () => {
+        if (!host.chatMessage) {
+          atClear.push(canReloadControlUiDocument());
+        }
+      };
+      second = handleSendChat(host);
+      expect(host.chatMessage).toBe("");
+      expect(atClear).toEqual([false]);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+      expect(host.chatQueue).toEqual([]);
+      unsubscribe();
+      await Promise.resolve();
+      expect(canReloadControlUiDocument()).toBe(false);
+      onTestFinished(chatOutboxOwner(replacement).subscribe(replacement));
+      expect(
+        await scheduleStaleChunkReload({
+          reload,
+          preloadError: new TypeError("Failed to fetch dynamically imported module"),
+        }),
+      ).toBe(false);
+      expect(
+        await scheduleStaleChunkReload({ reload, buildId: "replacement-build", reloadOnce: true }),
+      ).toBe(false);
+      expect(probe).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+      if (outcome === "Stop") {
+        owner.admissions.cancelRequests(replacement, { sessionKey: host.sessionKey });
+        expect(canReloadControlUiDocument()).toBe(true);
+      } else if (outcome === "failed") {
+        const save = sessionStorage.setItem.bind(sessionStorage);
+        vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+          if (value.includes('"text":"Waiting follow-up"')) {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+          }
+          save(key, value);
+        });
+      }
+    } finally {
+      release.resolve();
+      await Promise.all([first, second]);
+    }
+    expect(await second).toBe(outcome === "durable");
+    if (outcome === "failed") {
+      expect(canReloadControlUiDocument()).toBe(false);
+      const row = replacement.chatQueue.find((item) => item.text === "Waiting follow-up");
+      expect(row?.sendState).toBe("failed");
+      expect(removeQueuedMessage(replacement, row!.id, { discard: true })).toBe("removed");
+    }
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(host.request).not.toHaveBeenCalled();
+  },
+);

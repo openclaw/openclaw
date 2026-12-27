@@ -64,12 +64,17 @@ const writePayload = outboxPayloadStore.writeOutboxPayload;
 function holdPayloadWrite(fail = false) {
   const entered = createDeferred();
   const release = createDeferred();
+  const finished = createDeferred();
   vi.spyOn(outboxPayloadStore, "writeOutboxPayload").mockImplementationOnce(async (...args) => {
     entered.resolve();
     await release.promise;
-    return fail ? { status: "failed", reason: "unavailable" } : writePayload(...args);
+    try {
+      return fail ? { status: "failed", reason: "unavailable" } : await writePayload(...args);
+    } finally {
+      finished.resolve();
+    }
   });
-  return { entered, release };
+  return { entered, release, finished };
 }
 
 async function duringAdmission(
@@ -770,6 +775,61 @@ it("preserves attachment and text submission order while payload storage is pend
   expect(host.chatMessage).toBe("Not submitted");
 });
 
+it("delivers two attachments in submission order when the second payload finishes first", async () => {
+  const send = vi.fn((params: unknown) => ({
+    runId: requireRecord(params, "send").idempotencyKey,
+    status: "ok",
+    messageSeq: 1,
+  }));
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = "conversation";
+  const { host, attachments, dataUrls } = admissionFixture("First file", {
+    connected: true,
+    currentSessionId: "conversation",
+    requestHandlers: { "chat.send": send, "chat.history": history },
+  });
+  const seen = new Set<string>();
+  const target = storageTargetForComposer(host);
+  onTestFinished(
+    subscribeStoredChatOutboxChanges(() => {
+      for (const session of Object.values(readStoredOutboxStore(sessionStorage, target).sessions)) {
+        session.queue?.forEach((item) => seen.add(item.text));
+      }
+    }),
+  );
+  const firstWrite = holdPayloadWrite();
+  const secondWrite = holdPayloadWrite();
+  host.chatAttachments = [attachments[0]!];
+  const first = handleSendChat(host);
+  let second: ReturnType<typeof handleSendChat> | undefined;
+  try {
+    await enteredBeforeSettling(firstWrite.entered.promise, first);
+    host.chatAttachments = [attachments[1]!];
+    handleChatDraftChange(host, "Second file");
+    second = handleSendChat(host);
+    await enteredBeforeSettling(secondWrite.entered.promise, second);
+    secondWrite.release.resolve();
+    await secondWrite.finished.promise;
+    expect([...seen]).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    firstWrite.release.resolve();
+    secondWrite.release.resolve();
+    await Promise.all([first, second]);
+  }
+  await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  expect([...seen]).toEqual(["First file", "Second file"]);
+  const received = send.mock.calls.map(([params]) => requireRecord(params, "send"));
+  expect(received.map(({ message }) => message)).toEqual(["First file", "Second file"]);
+  expect(new Set(received.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(2);
+  for (const [i, { fileName, mimeType }] of attachments.entries()) {
+    expect(received[i]?.attachments).toMatchObject([
+      { fileName, mimeType, content: dataUrls[i]!.split(",")[1] },
+    ]);
+  }
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
 it("accepts retyped identical text clicks and keeps an identical unsent draft", async () => {
   const { host } = admissionFixture("With files");
   const gate = holdPayloadWrite();
@@ -1117,7 +1177,7 @@ it("honors Stop from the replacement pane before waiting submissions are admitte
 });
 
 it("recovers two failed waiting submissions separately without replacing a newer draft", async () => {
-  const { original, elsewhere, send, mountPage, visit, target, context, gate, submissions } =
+  const { original, elsewhere, send, mountPage, visit, target, context, gate, submissions, batch } =
     await switchWithWaitingDrafts(true);
   const failures = new Map<string, { id: unknown; sendRunId: unknown }>();
   const write = sessionStorage.setItem.bind(sessionStorage);
@@ -1166,6 +1226,14 @@ it("recovers two failed waiting submissions separately without replacing a newer
   await vi.waitFor(() => expect(pane.composerElement?.value).toBe("A newer draft"));
   expect(state.chatMentions ?? []).toEqual([]);
   expect(state.chatReplyTarget).toBeNull();
+  expect(state.chatQueue.map(({ text }) => text)).toEqual([
+    "With files",
+    ...waitingDrafts.map(({ text }) => text.trim()),
+  ]);
+  const head = state.chatQueue[0]!;
+  expect(head.sendState).toBe("failed");
+  expect(head.attachments?.map(getChatAttachmentDataUrl)).toEqual(batch.dataUrls);
+  state.removeQueuedMessage(head.id, "discard");
   const rows = [...state.chatQueue];
   expect(rows.map(({ text, sendState }) => [text, sendState])).toEqual(
     waitingDrafts.map(({ text }) => [text.trim(), "failed"]),
@@ -1194,6 +1262,59 @@ it("recovers two failed waiting submissions separately without replacing a newer
   expect(state.chatMessage).toBe("A newer draft");
 });
 
+it("retries an account-switched waiting input from its original failed row", async () => {
+  const { original, send, mountPage, visit, context, gate, submissions } =
+    await switchWithWaitingDrafts();
+  const account = vi
+    .spyOn(expectDefined(context.gateway.snapshot.client, "client"), "recoveryScope", "get")
+    .mockReturnValue("different-account");
+  const foreign = mountPage(original);
+  try {
+    const { state } = await visit(foreign, original);
+    gate.release.resolve();
+    expect(await Promise.all(submissions)).toEqual([false, false, false]);
+    expect(state.chatQueue).toEqual([]);
+    expect(state.chatMessage).toBe("");
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    foreign.remove();
+    await Promise.resolve();
+    account.mockRestore();
+  }
+  const { pane, state } = await visit(mountPage(original), original);
+  await vi.waitFor(() => expect(pane.transcriptReady).toBe(true));
+  const draft = waitingDrafts[0]!;
+  const row = expectDefined(
+    state.chatQueue.find((item) => item.text === draft.text.trim()),
+    "original account's waiting input",
+  );
+  expect(row.sendState).toBe("failed");
+  const rendered = await vi.waitFor(() =>
+    expectDefined(pane.querySelector(`[data-chat-queue-item="${row.id}"]`), "failed queue row"),
+  );
+  expect(rendered.querySelector(".chat-queue__error-text")?.textContent).toBe(
+    "Couldn’t send your message. Try again.",
+  );
+  for (const item of state.chatQueue.filter((candidate) => candidate.id !== row.id)) {
+    state.removeQueuedMessage(item.id, "discard");
+  }
+  expect(send).not.toHaveBeenCalled();
+  expectDefined(
+    rendered.querySelector<HTMLButtonElement>('button[aria-label="Retry queued message"]'),
+    "Retry",
+  ).click();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0]?.[1]).toMatchObject({
+    sessionKey: original,
+    message: draft.text.trim(),
+    replyToId: draft.reply.sourceMessageId,
+    mentions: [{ profileId: "alex", start: 4, end: 9, access: "read" }],
+  });
+  await vi.waitFor(() => expect(state.chatQueue).toEqual([]));
+  expect(listStoredChatOutboxes(state)).toEqual([]);
+  expect(state.chatMessage).toBe("A newer draft");
+});
+
 it("sends an attachment draft once when Send is clicked again before it is stored", async () => {
   const { host } = admissionFixture("Send the photo");
   const gate = holdPayloadWrite();
@@ -1218,16 +1339,24 @@ it("sends an attachment draft once when Send is clicked again before it is store
 it("sends the same attachment draft again when it now replies to another message", async () => {
   const { host, dataUrls } = admissionFixture("See photo");
   const gate = holdPayloadWrite();
+  const secondWrite = holdPayloadWrite();
   const click = () => handleSendChat(host, undefined, undefined, new MouseEvent("click"));
   const first = click();
+  let second: ReturnType<typeof click> | undefined;
   try {
     await enteredBeforeSettling(gate.entered.promise, first);
     host.chatReplyTarget = { messageId: "quote", sourceMessageId: "entry", text: "Quote" };
-    await click();
+    second = click();
+    await enteredBeforeSettling(secondWrite.entered.promise, second);
+    secondWrite.release.resolve();
+    await secondWrite.finished.promise;
+    expect(listStoredChatOutboxes(host)).toEqual([]);
   } finally {
     gate.release.resolve();
-    await first;
+    secondWrite.release.resolve();
+    await Promise.all([first, second]);
   }
+  expect(await second).toBe(true);
   expect(host.chatQueue).toHaveLength(2);
   expect(new Set(host.chatQueue.map((item) => item.replyToId))).toEqual(
     new Set([undefined, "entry"]),
@@ -1270,7 +1399,12 @@ it.each(["same owner", "same-account reconnect", "gateway", "recovery owner", "s
       if (changedOwner !== "same owner") {
         host.chatMessage = "Newer draft";
         secondGate.release.resolve();
-        await current;
+        if (changedOwner === "same-account reconnect") {
+          await secondGate.finished.promise;
+          expect(listStoredChatOutboxes(host)).toEqual([]);
+        } else {
+          await current;
+        }
         expect(host).toMatchObject({
           chatMessage: "Newer draft",
           chatAttachments: changedOwner === "same-account reconnect" ? attachments : [],

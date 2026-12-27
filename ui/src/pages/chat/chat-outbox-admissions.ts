@@ -34,12 +34,15 @@ export class ChatOutboxAdmissions {
     return this.requests.size > 0 || this.reservations.size > 0;
   }
 
+  get hasWaitingInput(): boolean {
+    return [...this.reservations].some((entry) => entry.ordered && !entry.cancelled);
+  }
+
   reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
     const earlier = [...this.reservations].filter(
       (entry) =>
         entry.scope.sessionKey === scope.sessionKey &&
         entry.scope.agentId === scope.agentId &&
-        (kind === "text" || entry.ordered) &&
         !entry.cancelled,
     );
     if (!earlier.length && kind === "text") {
