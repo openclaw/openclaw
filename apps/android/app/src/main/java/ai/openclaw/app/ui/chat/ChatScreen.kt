@@ -2040,6 +2040,14 @@ private fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  val previousUriHandler = LocalUriHandler.current
+  val currentOpenLink by rememberUpdatedState(onOpenLink)
+  val chatUriHandler =
+    remember {
+      object : UriHandler {
+        override fun openUri(uri: String) = currentOpenLink(uri)
+      }
+    }
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
@@ -2050,19 +2058,15 @@ private fun ChatMessageList(
     modifier = modifier,
     header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
     status = conversationStatus,
-    composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
+    composer = { compact, tabletop ->
+      CompositionLocalProvider(LocalUriHandler provides chatUriHandler) {
+        composer(onJumpToLatest, compact, tabletop)
+      }
+    },
     transcript = {
-      val previousUriHandler = LocalUriHandler.current
-      val currentOpenLink by rememberUpdatedState(onOpenLink)
-      val messageUriHandler =
-        remember {
-          object : UriHandler {
-            override fun openUri(uri: String) = currentOpenLink(uri)
-          }
-        }
       CompositionLocalProvider(
         LocalChatReaderNavigation provides readerScroll.navigation,
-        LocalUriHandler provides messageUriHandler,
+        LocalUriHandler provides chatUriHandler,
       ) {
         ChatMessageDisclosure(
           messages = messages,

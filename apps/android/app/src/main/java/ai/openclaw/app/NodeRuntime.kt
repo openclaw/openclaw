@@ -5948,7 +5948,6 @@ class NodeRuntime internal constructor(
 
   internal suspend fun openChatSessionLink(link: ChatSessionLink): Boolean {
     val gatewayScope = captureGatewayDataScope() ?: return false
-    val sequence = chatSelectionSeq.get()
     val destination = chatDestinationSeq.get()
     val selectionGeneration = chat.selectionGeneration.value
     val entry =
@@ -5967,7 +5966,7 @@ class NodeRuntime internal constructor(
       ) {
         return@synchronized true
       }
-      if (entry == null || chatSelectionSeq.get() != sequence) return@synchronized false
+      if (entry == null) return@synchronized false
       applyChatSessionSelection(entry.key, entry.ownerAgentId ?: link.agentId)
       true
     }

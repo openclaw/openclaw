@@ -34,7 +34,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -130,9 +132,10 @@ class ChatSessionLinkTapTest {
   private fun startConnectedChat(
     config: JsonObject? = JsonObject(emptyMap()),
     mainKey: String = "main",
+    progressTarget: String? = null,
     sourceMarkdown: (String) -> String = { defaultSourceMarkdown(it) },
   ) {
-    gateway = SessionLinkGateway(config = config, mainKey = mainKey, sourceMarkdown = sourceMarkdown)
+    gateway = SessionLinkGateway(config = config, mainKey = mainKey, progressTarget = progressTarget, sourceMarkdown = sourceMarkdown)
     val prefs = SecurePrefs(app, app.getSharedPreferences("session-link-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     prefs.setManualTls(false)
     prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-session-link-proof")
@@ -186,6 +189,20 @@ class ChatSessionLinkTapTest {
     assertEquals(1, described.size)
     assertEquals("main", described.single()["agentId"]?.jsonPrimitive?.content)
     composeRule.onNodeWithText(TARGET_MESSAGE, useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun progressCardLinkSwitchesInApp() {
+    startConnectedChat(progressTarget = "/chat/main/~key/dashboard/launch-plan")
+    composeRule.onNodeWithContentDescription("Expand progress card", useUnmergedTree = true).performClick()
+    tapLink("tracked thread")
+
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      shadowOf(activity).peekNextStartedActivity() != null || model.chatSessionKey.value == TARGET_CHAT
+    }
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertEquals(TARGET_CHAT, model.chatSessionKey.value)
   }
 
   @Test
@@ -247,6 +264,18 @@ class ChatSessionLinkTapTest {
 
     assertBrowserOpened(linkUrl(gateway.baseUrl, target))
     assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+  }
+
+  @Test
+  fun otherChatDeletedDuringLookupStillSwitchesInApp() {
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, listOf("slow thread" to "/chat/main/~key/dashboard/slow")) }
+
+    tapSlowLink(lookup = 1)
+    gateway.announceDeletedChat()
+    finishSlowLookups("""{"key":"$SLOW_CHAT","agentId":"main"}""")
+
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertEquals(SLOW_CHAT, model.chatSessionKey.value)
   }
 
   @Test
@@ -504,8 +533,8 @@ class ChatSessionLinkTapTest {
 
   private fun Job.descendants(): Sequence<Job> = children.flatMap { sequenceOf(it) + it.descendants() }
 
-  private fun finishSlowLookups() {
-    gateway.finishSlowLookups()
+  private fun finishSlowLookups(session: String = "null") {
+    gateway.finishSlowLookups(session)
     awaitLinkJobs()
   }
 
@@ -555,6 +584,7 @@ class ChatSessionLinkTapTest {
 private class SessionLinkGateway(
   private val config: JsonObject?,
   private val mainKey: String,
+  private val progressTarget: String?,
   private val sourceMarkdown: (String) -> String,
 ) : AutoCloseable {
   val describeRequests = CopyOnWriteArrayList<JsonObject>()
@@ -572,8 +602,13 @@ private class SessionLinkGateway(
       it["key"]?.jsonPrimitive?.content in setOf(TARGET_CHAT, "agent:main:main")
     }
 
-  fun finishSlowLookups() {
-    slowRequests.forEach { assertTrue(it.reply("""{"session":null}""")) }
+  fun announceDeletedChat() {
+    val payload = """{"sessionKey":"agent:main:dashboard:retired","agentId":"main","reason":"delete"}"""
+    assertTrue(slowRequests.single().socket.send("""{"type":"event","event":"sessions.changed","payload":$payload}"""))
+  }
+
+  fun finishSlowLookups(session: String) {
+    slowRequests.forEach { assertTrue(it.reply("""{"session":$session}""")) }
     slowRequests.clear()
   }
 
@@ -604,7 +639,7 @@ private class SessionLinkGateway(
         "connect" -> {
           val role = params.getValue("role").jsonPrimitive.content
           Json.parseToJsonElement(
-            """{"type":"hello-ok","protocol":3,"server":{"host":"session-link-proof","version":"proof"},"features":{"methods":["agents.list","chat.history","chat.metadata","config.get","models.list","health","sessions.describe","sessions.list","sessions.resolve"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:$mainKey","mainKey":"$mainKey"}}}""",
+            """{"type":"hello-ok","protocol":3,"server":{"host":"session-link-proof","version":"proof"},"features":{"methods":["agents.list","chat.history","chat.metadata","config.get","models.list","progressCard.get","health","sessions.describe","sessions.list","sessions.resolve"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:$mainKey","mainKey":"$mainKey"}}}""",
           )
         }
 
@@ -724,6 +759,20 @@ private class SessionLinkGateway(
             put("sessionId", JsonPrimitive("session-link-$key"))
             put("messages", messages)
           }
+        }
+
+        "progressCard.get" -> {
+          val key = params["sessionKey"]?.jsonPrimitive?.content
+          val card =
+            progressTarget?.takeIf { key == SOURCE_CHAT }?.let { target ->
+              buildJsonObject {
+                put("sessionKey", JsonPrimitive(SOURCE_CHAT))
+                put("revision", JsonPrimitive(1))
+                put("updatedAt", JsonPrimitive(1L))
+                put("markdown", JsonPrimitive("See the [tracked thread]($baseUrl$target)."))
+              }
+            }
+          buildJsonObject { put("card", card ?: JsonNull) }
         }
 
         "chat.metadata" -> {
