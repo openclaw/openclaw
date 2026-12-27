@@ -13,6 +13,7 @@ import {
   createConfig,
 } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
+import { attestInstalledSkills } from "../../src/agents/sandbox/installed-skills.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
@@ -76,17 +77,20 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
       config,
       skillFilter: [name, projectOnly],
     });
-    const sandbox = await resolveSandboxContext({
+    const sandboxParams = {
       config,
       workspaceDir: workspace,
       sessionKey: "agent:probe:protected",
       skillsSnapshot,
-    });
-    expect(sandbox).not.toBeNull();
-    if (!sandbox) {
-      throw new Error("MXC sandbox was not created");
+    };
+    async function openTurn() {
+      const sandbox = await resolveSandboxContext(sandboxParams);
+      if (!sandbox) {
+        throw new Error("MXC sandbox was not created");
+      }
+      return sandbox;
     }
-    try {
+    async function readMarker(sandbox: Awaited<ReturnType<typeof openTurn>>) {
       expect(sandbox.backend?.capabilities?.readOnlyResourceMounts).toBeUndefined();
       const prepared = resolveSandboxSkillRuntimeInputs({
         sandbox,
@@ -106,11 +110,38 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe("readonly fixture");
       expect(await fs.readFile(marker, "utf8")).toBe("readonly fixture");
+      return { run: () => command.run({ argv }), marker };
+    }
+    const sandbox = await openTurn();
+    try {
+      // Measure the registration stage on warmed fixture trees before any factory consumes a root.
+      const start = performance.now();
+      const installations = await attestInstalledSkills(sandbox, skillsSnapshot);
+      const elapsedMs = performance.now() - start;
+      expect(installations.map((entry) => entry.name)).toEqual([name]);
+      console.info(
+        "mxc-protected-skill-registration",
+        JSON.stringify({ installations: installations.length, elapsedMs }),
+      );
+      const { run, marker } = await readMarker(sandbox);
       await fs.writeFile(marker, "operator replacement");
-      await expect(command.run({ argv })).rejects.toThrow("Refresh the sandbox");
+      await expect(run()).rejects.toThrow(
+        "move the generated skills directory out of the sandbox workspace",
+      );
       expect(await fs.readFile(path.join(install, "marker.txt"), "utf8")).toBe("readonly fixture");
     } finally {
       sandbox[Symbol.dispose]?.();
+    }
+    const preserved = path.join(state.root, "previous-synchronized-skills");
+    await fs.rename(path.join(sandbox.workspaceDir, "skills"), preserved);
+    const recovered = await openTurn();
+    try {
+      await readMarker(recovered);
+      expect(await fs.readFile(path.join(preserved, name, "marker.txt"), "utf8")).toBe(
+        "operator replacement",
+      );
+    } finally {
+      recovered[Symbol.dispose]?.();
     }
   },
   120_000,

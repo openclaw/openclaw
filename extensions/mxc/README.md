@@ -233,6 +233,10 @@ writable paths before launching commands from a tool factory that accessed the i
 The source and synchronized trees must match, contain only directories and private regular files,
 and fit within 10,000 entries and 128 MiB each. Auto Review continues to require a POSIX guest.
 
+If MXC reports a changed installation, wait until the sandbox is idle and verify or restore the
+trusted source. Move the sandbox workspace's generated `skills` directory outside that workspace
+to preserve the changed copies. The next turn synchronizes a new directory from the sources.
+
 Run the TUI as that agent:
 
 ```powershell

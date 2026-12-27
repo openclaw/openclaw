@@ -70,7 +70,7 @@ it("binds the synchronized source and rechecks the actual command grants", async
   await fs.unlink(sourceFile);
   await expect(check([workspace], [])).rejects.toMatchObject({
     message:
-      "MXC protected skill installation changed. Refresh the sandbox before running a command.",
+      "MXC protected skill installation changed. When the sandbox is idle, restore the trusted source if needed and move the generated skills directory out of the sandbox workspace. Start a new turn to synchronize skills again.",
     cause: { code: "ENOENT" },
   });
 });
