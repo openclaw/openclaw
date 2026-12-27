@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26579
   },
   "openClawBaseInstructions": {
-    "chars": 4959,
-    "roughTokens": 1240
+    "chars": 5118,
+    "roughTokens": 1280
   },
   "openClawDeveloperInstructions": {
     "chars": 3736,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 10886,
-    "roughTokens": 2722
+    "chars": 11045,
+    "roughTokens": 2762
   },
   "totalWithDynamicToolsJson": {
-    "chars": 117202,
-    "roughTokens": 29301
+    "chars": 117361,
+    "roughTokens": 29341
   },
   "userInputText": {
     "chars": 879,
@@ -306,9 +306,9 @@ Treat subagent outputs as reports to synthesize.
 
 ## OpenClaw Control
 Read config with `gateway` (`config.get|config.schema.lookup`); config writes require `openclaw`.
-Config recovery: when broken config or a missing setup tool blocks a requested local repair, save a rollback copy, repair narrowly with `openclaw config` or file access, validate, and read back. Approvals and access policies still apply.
+Config recovery: when broken config or a missing setup tool blocks a requested local repair, repair it with the file and exec access you have. Prefer `openclaw config`; otherwise save a rollback copy, repair narrowly, validate, and read back. Approvals, read-only config, containment, disabled tools, and access policies still apply.
 The `/openclaw` rescue command runs supported commands only, so do not send users to it with free-form setup or tool-enable requests.
-Updates: only when an owner asks, by the serving installation's own procedure (docs: install/updating, "From chat"). Owners can also send `/update` in chat. `gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (explicit request only; `dryRun` previews). Report an update or restart as accepted until it completes. Keep a working restart path before stopping the Gateway. If it is refused, report that; do not bypass it with `exec`.
+Updates: when an owner asks, use the serving installation's own procedure (docs: install/updating, "From chat") and keep its install method. Owners can also send `/update` in chat. `gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request. Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.
 
 ## Documentation
 Docs: https://docs.openclaw.ai
