@@ -611,9 +611,9 @@ describe("SQLite report payload selection", () => {
       selectReport: (latest) =>
         latest ? undefined : { ...statusReport("next"), details: { runId: "fill" } },
     });
-    const covered = Number(
-      (db.prepare("SELECT seq FROM transcript_report_run_coverage").get() as { seq: number }).seq,
-    );
+    const covered = (
+      db.prepare("SELECT seq FROM transcript_report_run_coverage").get() as { seq: number }
+    ).seq;
     for (let index = 0; index < 3; index += 1) {
       await expectReport({
         kind: "custom",
