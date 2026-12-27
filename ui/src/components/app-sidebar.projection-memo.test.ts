@@ -6,6 +6,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
 import * as sessionRename from "../lib/session-rename.ts";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
@@ -48,6 +49,7 @@ import {
   SidebarProjectionMemo,
   SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
+import { removeSidebarSnapshotSession } from "./sidebar-snapshot-data.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
@@ -951,6 +953,564 @@ describe("sidebar projection memo", () => {
     expect(localStorage.getItem(storageKey)).toBe(saved);
   });
 
+  it("keeps a saved group collapsed when an older sidebar snapshot is restored", async () => {
+    const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
+    const saved = JSON.stringify(["category:Alpha"]);
+    localStorage.setItem(storageKey, saved);
+    const { sidebar, sessions } = await mount([session("alpha", { category: "Alpha" })]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const expanded = () =>
+      sidebar
+        .querySelector('[data-session-section="category:Alpha"] .sidebar-session-group-toggle')
+        ?.getAttribute("aria-expanded");
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: [
+        {
+          id: "category:Alpha",
+          category: "Alpha",
+          rows: [],
+          totalRowCount: 1,
+          visibleRowCount: 1,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 1,
+          renderHeader: true,
+        },
+      ],
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(expanded()).toBe("false");
+
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).toBeNull();
+    expect(expanded()).toBe("false");
+    expect(localStorage.getItem(storageKey)).toBe(saved);
+  });
+
+  async function restoreClosedSection(
+    id: "category:Alpha" | "work",
+    options: {
+      visibleLimit?: number;
+      selected?: number;
+      attention?: number;
+      nestedUnder?: number;
+      savedOpen?: boolean;
+    } = {},
+  ) {
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      session(`alpha-${String(index).padStart(2, "0")}`, { category: "Alpha" }),
+    );
+    const { sidebar, sessions } = await mount(rows);
+    const result = sessions.sessions.state.result!;
+    sessions.publishList({ result: { ...result, hasMore: true, nextOffset: 20 } });
+    if (options.selected !== undefined) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[options.selected]!.key });
+    }
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    const saved = snapshotSessions(rows.map((row) => navigation.toSidebarSession(row)));
+    if (options.attention !== undefined) {
+      const row = saved[options.attention]!;
+      saved[options.attention] = { ...row, state: { ...row.state, attention: "error" } };
+    }
+    if (options.nestedUnder !== undefined) {
+      const [child] = snapshotSessions([navigation.toSidebarSession(session("nested"), true)]);
+      saved[options.nestedUnder] = { ...saved[options.nestedUnder]!, children: [child!] };
+    }
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: [
+        {
+          id,
+          ...(id === "work" ? { work: true } : { category: "Alpha" }),
+          rows: saved,
+          totalRowCount: 20,
+          visibleRowCount: options.savedOpen ? 20 : 0,
+          visibleLimit: options.visibleLimit ?? 15,
+          collapsedVisibleRowCount: 15,
+          renderHeader: true,
+        },
+      ],
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    const group = sidebar.querySelector(`[data-session-section="${id}"]`)!;
+    return {
+      sidebar,
+      owner,
+      group,
+      keys: rows.map((row) => row.key),
+      shown: () =>
+        [...group.querySelectorAll("[data-session-key]")].map((row) =>
+          row.getAttribute("data-session-key"),
+        ),
+      pageButton: () =>
+        vi.waitFor(() => {
+          const button = group.querySelector<HTMLButtonElement>(
+            ".sidebar-session-pagination__button",
+          );
+          expect(button).not.toBeNull();
+          return button!;
+        }),
+    };
+  }
+
+  it("pages a snapshot group saved closed only once it is open", async () => {
+    localStorage.setItem(
+      "openclaw:sidebar:sessions:collapsed-sections",
+      JSON.stringify(["category:Alpha"]),
+    );
+    const { sidebar, owner, group, keys, shown, pageButton } = await restoreClosedSection(
+      "category:Alpha",
+      { selected: 19, attention: 17 },
+    );
+    expect(shown()).toEqual([]);
+    expect(group.querySelector(".sidebar-session-group-attention")).not.toBeNull();
+
+    group.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+
+    (await pageButton()).click();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await vi.waitFor(() => expect(shown()).toHaveLength(20));
+  });
+
+  it("shows an off-page chat in a reopened snapshot group once it is selected", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 0,
+    });
+    const visibleRows = () => owner.zonedVisibleSections([]).visibleRows;
+    expect(shown()).toEqual(keys.slice(0, 15));
+    const firstPage = visibleRows();
+
+    await update(sidebar, { sessionKey: keys[1]! });
+    expect(visibleRows()).toBe(firstPage);
+
+    await update(sidebar, { sessionKey: keys[19]! });
+    expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
+    expect(visibleRows()[0]).toBe(firstPage[0]);
+    const routedPage = visibleRows();
+
+    await update(sidebar, { sessionKey: keys[1]! });
+    expect(visibleRows()).toBe(routedPage);
+  });
+
+  it("keeps the last chat of a cached page on screen across a visit outside the page", async () => {
+    const { sidebar, keys, shown, pageButton } = await restoreClosedSection("category:Alpha", {
+      selected: 14,
+    });
+    for (const selected of [19, 14]) {
+      await update(sidebar, { sessionKey: keys[selected]! });
+      expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
+    }
+    await pageButton();
+    for (let repeat = 0; repeat < 2; repeat++) {
+      await update(sidebar, { sessionKey: keys[19]! });
+      await update(sidebar, { sessionKey: keys[14]! });
+      expect(shown()).toHaveLength(16);
+      sidebar.querySelector<HTMLButtonElement>('button[aria-label="Collapse"]')!.click();
+      await settleLitElement(sidebar);
+      expect(shown()).toEqual(keys.slice(0, 15));
+    }
+  });
+
+  it("keeps the cached page size when the route settles on an off-page chat after a first draw", async () => {
+    const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha");
+    expect(shown()).toEqual(keys.slice(0, 15));
+
+    await update(sidebar, { activeRouteId: "chat", sessionKey: keys[19]! });
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+  });
+
+  async function restoreGroups() {
+    const rows = ["A", "B", "C"].flatMap((category) =>
+      Array.from({ length: 20 }, (_, index) =>
+        session(`${category}-${String(index).padStart(2, "0")}`, { category }),
+      ),
+    );
+    const { sidebar, sessions, gateway } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "category",
+      sections: ["A", "B", "C"].map((category) => ({
+        id: `category:${category}`,
+        category,
+        rows: snapshotSessions(
+          rows
+            .filter((row) => row.category === category)
+            .map((row) => navigation.toSidebarSession(row)),
+        ),
+        totalRowCount: 20,
+        visibleRowCount: 0,
+        visibleLimit: 15,
+        collapsedVisibleRowCount: 15,
+        renderHeader: true,
+      })),
+    });
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    const keys = (category: string) =>
+      rows.filter((row) => row.category === category).map((row) => row.key);
+    const shown = (category: string) =>
+      owner
+        .zonedVisibleSections([])
+        .sections.find(({ id }) => id === `category:${category}`)!
+        .rows.map((row) => row.key);
+    return { sidebar, sessions, gateway, owner, keys, shown };
+  }
+
+  it("keeps a visited off-page chat in one cached group while another group changes", async () => {
+    const { sidebar, owner, keys, shown } = await restoreGroups();
+    const [a, b] = [keys("A"), keys("B")];
+    for (const sessionKey of [a[0]!, a[19]!, a[0]!]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey });
+    }
+    const visited = [...a.slice(0, 15), a[19]!];
+    expect(shown("A")).toEqual(visited);
+
+    owner.setVisibleSessionLimit("category:B", 30);
+    expect(shown("B")).toEqual(b);
+    expect(shown("A")).toEqual(visited);
+    owner.sessionOrganizer.toggleSection("category:B");
+    expect(shown("A")).toEqual(visited);
+
+    owner.sessionOrganizer.toggleSection("category:A");
+    await settleLitElement(sidebar);
+    owner.sessionOrganizer.toggleSection("category:A");
+    expect(shown("A")).toEqual(a.slice(0, 15));
+  });
+
+  it.each(["Collapse", "closing and reopening"])(
+    "returns to one page after %s with an off-page chat open",
+    async (reset) => {
+      const { sidebar, owner, keys, shown } = await restoreGroups();
+      const a = keys("A");
+      for (const sessionKey of [a[0]!, a[19]!]) {
+        await update(sidebar, { activeRouteId: "chat", sessionKey });
+      }
+      expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+
+      if (reset === "Collapse") {
+        owner.resetVisibleSessionLimit("category:A");
+      } else {
+        owner.sessionOrganizer.toggleSection("category:A");
+        await settleLitElement(sidebar);
+        owner.sessionOrganizer.toggleSection("category:A");
+      }
+      await settleLitElement(sidebar);
+      expect(shown("A")).toEqual([...a.slice(0, 14), a[19]]);
+    },
+  );
+
+  it("keeps rows on screen when the first listed chat opened is off the cached page", async () => {
+    const { sidebar, keys, shown } = await restoreGroups();
+    const a = keys("A");
+    await update(sidebar, { activeRouteId: "chat", sessionKey: key("main") });
+    await update(sidebar, { sessionKey: a[19]! });
+    expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+  });
+
+  it("keeps a visited off-page chat when another cached chat is deleted", async () => {
+    const { sidebar, owner, keys, shown } = await restoreGroups();
+    const a = keys("A");
+    for (const sessionKey of [a[0]!, a[19]!, a[0]!]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey });
+    }
+    owner.restoreSidebarSnapshot(
+      removeSidebarSnapshotSession(owner.sidebarSnapshot!, keys("B")[3]!),
+    );
+    expect(shown("A")).toEqual([...a.slice(0, 15), a[19]]);
+  });
+
+  it("keeps a cached group expanded when the signed-in profile loads", async () => {
+    const { sidebar, gateway, owner, shown } = await restoreGroups();
+    owner.setVisibleSessionLimit("category:A", 45);
+    await update(sidebar, () => gateway.publish({ selfUser: { id: "ada", name: "Ada" } }));
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(owner.sessionData.visibleSessionLimits.get("category:category:A")).toBe(45);
+    expect(shown("A")).toHaveLength(20);
+
+    await update(sidebar, () => gateway.publish({ selfUser: { id: "bob", name: "Bob" } }));
+    expect(owner.sessionData.visibleSessionLimits.size).toBe(0);
+  });
+
+  it("does not call the archived view empty while its cached groups are closed", async () => {
+    const { sidebar, owner } = await restoreGroups();
+    owner.sessionsStatusFilter = "archived";
+    for (const id of ["category:A", "category:B", "category:C"]) {
+      owner.sessionOrganizer.toggleSection(id);
+    }
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(owner.visibleSessionRowsInOrder()).toEqual([]);
+    expect(sidebar.querySelector(".sidebar-session-empty-hint")).toBeNull();
+  });
+
+  it("leaves a closed subgroup of a cached project out of the selectable order after a grouping change", async () => {
+    const rows = ["", "Closed", "Open"].map((category, index) =>
+      session(`project-${index}`, category ? { category } : {}),
+    );
+    const { sidebar, sessions } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const navigation = sidebar.getSessionNavigationState();
+    owner.sessionsNestProjectGroups = true;
+    owner.sessionOrganizer.toggleSection(projectSessionGroupId("/repo", "Closed"));
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    owner.restoreSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "project",
+      sections: [
+        {
+          id: "project:/repo",
+          project: { path: "/repo", name: "repo" },
+          rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
+          totalRowCount: 3,
+          visibleRowCount: 3,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 3,
+          renderHeader: true,
+        },
+      ],
+    });
+    expect(owner.effectiveSessionsGrouping()).not.toBe("project");
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([
+      rows[0]!.key,
+      rows[2]!.key,
+    ]);
+  });
+
+  it("leaves the rows of a closed cached group out of the selectable order", async () => {
+    const { owner, keys } = await restoreGroups();
+    owner.sessionOrganizer.toggleSection("category:B");
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([
+      ...keys("A").slice(0, 15),
+      ...keys("C").slice(0, 15),
+    ]);
+  });
+
+  it.each([19, 0])(
+    "keeps a visited off-page chat and its neighbors when live rows arrive (then open: %s)",
+    async (selected) => {
+      const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+        selected: 0,
+      });
+      await update(sidebar, { sessionKey: keys[19]! });
+      await update(sidebar, { sessionKey: keys[selected]! });
+      const cached = [...keys.slice(0, 15), keys[19]];
+      expect(shown()).toEqual(cached);
+
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await settleLitElement(sidebar);
+      expect(owner.sidebarSnapshot).toBeNull();
+      expect(shown()).toEqual(cached);
+    },
+  );
+
+  it("keeps a visited off-page live chat when an unused cached copy is cleared", async () => {
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      session(`alpha-${String(index).padStart(2, "0")}`, { category: "Alpha" }),
+    );
+    const { sidebar } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    for (const index of [0, 19, 0]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[index]!.key });
+    }
+    const shown = () =>
+      [
+        ...sidebar.querySelectorAll('[data-session-section="category:Alpha"] [data-session-key]'),
+      ].map((row) => row.getAttribute("data-session-key"));
+    const visited = [...rows.slice(0, 15), rows[19]!].map((row) => row.key);
+    expect(shown()).toEqual(visited);
+
+    owner.clearSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(visited);
+  });
+
+  it.each([
+    { opened: [19, 0], collapse: false },
+    { opened: [19, null, 0], collapse: false },
+    { opened: [19, 0, null], collapse: false },
+    { opened: [0, 19, 0], collapse: true },
+    { opened: [19, 17, 5], collapse: false },
+    { opened: [19, null, 17, 5], collapse: false },
+  ])(
+    "keeps the off-page chat just left when live rows arrive (opened: $opened, Collapse: $collapse)",
+    async ({ opened, collapse }) => {
+      const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+        selected: opened[0]!,
+      });
+      for (const index of opened.slice(1)) {
+        if (collapse && index === 0) {
+          owner.resetVisibleSessionLimit("category:Alpha");
+          await settleLitElement(sidebar);
+        }
+        await update(
+          sidebar,
+          index === null
+            ? { activeRouteId: "chat", sessionKey: "" }
+            : { activeRouteId: "chat", sessionKey: keys[index]! },
+        );
+      }
+      const cached = keys.filter((_, index) => index < 15 || opened.includes(index));
+      expect(shown()).toEqual(cached);
+
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await settleLitElement(sidebar);
+      expect(shown()).toEqual(cached);
+    },
+  );
+
+  it("keeps cached rows still while a chat switch has no route yet", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 19,
+    });
+    const loaded = [...keys.slice(0, 14), keys[19]];
+    expect(shown()).toEqual(loaded);
+    await update(sidebar, { sessionKey: "" });
+    expect(shown()).toEqual(loaded);
+
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(keys.slice(0, 15));
+  });
+
+  it("collapses a cached page around the last open chat while a chat switch loads", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 0,
+    });
+    for (const sessionKey of [keys[19]!, keys[5]!, ""]) {
+      await update(sidebar, { sessionKey });
+    }
+    expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
+    owner.resetVisibleSessionLimit("category:Alpha");
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(keys.slice(0, 15));
+  });
+
+  it("forgets the last open chat when another cached copy is restored", async () => {
+    const { sidebar, owner, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 19,
+    });
+    const snapshot = owner.sidebarSnapshot!;
+    owner.clearSidebarSnapshot();
+    await update(sidebar, { sessionKey: "" });
+    owner.restoreSidebarSnapshot(snapshot);
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(shown()).toEqual(keys.slice(0, 15));
+  });
+
+  it.each(["", "agent:main:elsewhere"])(
+    "keeps a closed cached group closed when its open chat is left (next: '%s')",
+    async (sessionKey) => {
+      const storageKey = "openclaw:sidebar:sessions:collapsed-sections";
+      const saved = JSON.stringify(["category:Alpha"]);
+      localStorage.setItem(storageKey, saved);
+      const { sidebar, owner, shown } = await restoreClosedSection("category:Alpha", {
+        selected: 0,
+      });
+      await update(sidebar, { sessionKey });
+      expect(owner.sidebarSnapshot).not.toBeNull();
+      expect(shown()).toEqual([]);
+      expect(localStorage.getItem(storageKey)).toBe(saved);
+    },
+  );
+
+  it("shows a cached chat that an off-page chat displaced on load", async () => {
+    const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 19,
+    });
+    expect(shown()).toEqual([...keys.slice(0, 14), keys[19]]);
+
+    await update(sidebar, { sessionKey: keys[14]! });
+    expect(shown()).toEqual([...keys.slice(0, 15), keys[19]]);
+  });
+
+  it("redraws cached rows once for repeated requests at the same limit", async () => {
+    const { owner } = await restoreClosedSection("category:Alpha");
+    const invalidate = vi.spyOn(owner, "invalidate");
+    owner.setVisibleSessionLimit("category:Alpha", 30);
+    owner.setVisibleSessionLimit("category:Alpha", 30);
+    expect(invalidate).toHaveBeenCalledOnce();
+  });
+
+  it("shows the off-page parent of a nested chat once that chat is selected", async () => {
+    const { sidebar, keys, shown } = await restoreClosedSection("category:Alpha", {
+      selected: 0,
+      nestedUnder: 19,
+    });
+    expect(shown()).not.toContain(keys[19]);
+
+    await update(sidebar, { sessionKey: key("nested") });
+    expect(shown()).toContain(keys[19]);
+  });
+
+  it("keeps every saved row of a reopened Coding section", async () => {
+    localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
+    const { group, keys, shown } = await restoreClosedSection("work");
+    expect(shown()).toEqual(keys);
+    expect(group.querySelector(".sidebar-session-pagination")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "applies page controls to cached rows before live data (saved open: %s)",
+    async (savedOpen) => {
+      const { sidebar, owner, keys, shown, pageButton } = await restoreClosedSection(
+        "category:Alpha",
+        { visibleLimit: savedOpen ? 30 : 15, savedOpen },
+      );
+      const press = async () => {
+        (await pageButton()).click();
+        await settleLitElement(sidebar);
+      };
+      if (!savedOpen) {
+        expect(shown()).toEqual(keys.slice(0, 15));
+        await press();
+      }
+      expect(shown()).toEqual(keys);
+      await press();
+      expect(shown()).toEqual(keys.slice(0, 15));
+      await press();
+      expect(shown()).toEqual(keys);
+      expect(owner.sidebarSnapshot).not.toBeNull();
+    },
+  );
+
+  it("does not load more after showing less in a reopened snapshot group", async () => {
+    const { owner, pageButton } = await restoreClosedSection("category:Alpha", {
+      visibleLimit: 30,
+    });
+    const showLess = await pageButton();
+    const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+    showLess.click();
+    owner.releaseSidebarSnapshot();
+    expect(owner.sidebarSnapshot).toBeNull();
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
   it("reuses a held roster without enumerating it for each navigation read", async () => {
     const first = session("first");
     const { sidebar } = await mount([first]);
@@ -1126,6 +1686,258 @@ describe("sidebar projection memo", () => {
     },
   );
 
+  it("continues a disclosure the cached rows filled when the live window is smaller", async () => {
+    const rows = Array.from({ length: 40 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 40 - index }),
+    );
+    const mounted = await mount(rows.slice(0, 20));
+    const { sidebar, sessions } = mounted;
+    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 20 };
+    sessions.publishList({ result: first });
+    sessions.refresh.mockImplementation(async (options) => {
+      if (options?.offset) {
+        sessions.publishList({
+          result: { ...first, sessions: rows, count: 40, nextOffset: null, hasMore: false },
+        });
+      }
+    });
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 40, visibleRowCount: 0, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+    expect(shown()).toBe(15);
+    owner.setVisibleSessionLimit("ungrouped", 30);
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(30);
+
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await vi.waitFor(() => expect(sessions.refresh).toHaveBeenCalled());
+    await vi.waitFor(() => expect(shown()).toBe(30));
+  });
+
+  it("pages rows cached under another grouping by the current one, through the live handoff", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 60 - index }),
+    );
+    const mounted = await mount(rows.slice(0, 32));
+    const { sidebar, sessions } = mounted;
+    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 32 };
+    sessions.publishList({ result: first });
+    sessions.refresh.mockImplementation(async (options) => {
+      if (options?.offset) {
+        sessions.publishList({
+          result: { ...first, sessions: rows, count: 60, nextOffset: null, hasMore: false },
+        });
+      }
+    });
+    setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, "none");
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 60, visibleRowCount: 0, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+    const buttons = () =>
+      [...sidebar.querySelectorAll(".sidebar-session-pagination__button")].map((button) =>
+        button.textContent?.trim(),
+      );
+    expect(shown()).toBe(30);
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+
+    owner.setVisibleSessionLimit("ungrouped", 45);
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(45);
+    expect(buttons()).toHaveLength(2);
+    owner.resetVisibleSessionLimit("ungrouped");
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(30);
+    expect(buttons()).toHaveLength(1);
+
+    owner.setVisibleSessionLimit("ungrouped", 45);
+    sessions.publishList({ result: first });
+    const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+    owner.releaseSidebarSnapshot();
+    expect(loadMore).toHaveBeenCalledWith(new Set(["ungrouped"]));
+    owner.invalidate();
+    await vi.waitFor(() => expect(sessions.sessions.state.result!.sessions).toHaveLength(60));
+    await settleLitElement(sidebar);
+    expect(shown()).toBe(45);
+  });
+
+  it("does not page the live list for a cached group the current grouping lacks", async () => {
+    const { sidebar, sessions, owner } = await restoreGroups();
+    owner.sessionsGrouping = "none";
+    owner.setVisibleSessionLimit("category:B", 30);
+    await settleLitElement(sidebar);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 },
+    });
+    sessions.refresh.mockClear();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(sessions.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { savedGrouping: "none", grouping: "category", visible: 30, first: 15, more: 30 },
+    { savedGrouping: "category", grouping: "none", visible: 45, first: 30, more: 45 },
+  ] as const)(
+    "starts an open page cached under $savedGrouping at the first page of $grouping",
+    async ({ savedGrouping, grouping, visible, first, more }) => {
+      const rows = Array.from({ length: visible }, (_, index) => session(`row-${index}`));
+      const mounted = await mount(rows);
+      const { sidebar } = mounted;
+      const buttons = () => sidebar.querySelectorAll(".sidebar-session-pagination__button");
+      setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, grouping);
+      const owner = await restoreCachedRows(
+        mounted,
+        rows,
+        {
+          totalRowCount: 60,
+          visibleRowCount: visible,
+          visibleLimit: visible,
+          collapsedVisibleRowCount: savedGrouping === "none" ? 30 : 15,
+        },
+        savedGrouping,
+      );
+      const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+      expect(owner.sidebarSnapshot).not.toBeNull();
+      expect(shown()).toBe(first);
+      await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+      (buttons()[0] as HTMLButtonElement).click();
+      await settleLitElement(sidebar);
+      expect(shown()).toBe(more);
+      expect(buttons()).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    { savedGrouping: "none", cached: 15, button: "Show more", limit: 30, continues: true },
+    { savedGrouping: "none", cached: 10, button: "Show more", limit: 30, continues: true },
+    { savedGrouping: "category", cached: 15, button: "Show more", limit: 30, continues: true },
+    { savedGrouping: "none", cached: 45, button: "Collapse", limit: 30, continues: false },
+  ] as const)(
+    "hands $button on $cached rows cached under $savedGrouping to the live flat list: $continues",
+    async ({ savedGrouping, cached, button, limit, continues }) => {
+      const rows = Array.from({ length: 60 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 60 - index }),
+      );
+      const mounted = await mount(rows.slice(0, 20));
+      const { sidebar, sessions } = mounted;
+      const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 20 };
+      setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, "none");
+      const owner = await restoreCachedRows(
+        mounted,
+        rows.slice(0, cached),
+        {
+          totalRowCount: 60,
+          visibleRowCount: cached,
+          visibleLimit: savedGrouping === "none" ? Math.max(cached, 30) : 15,
+          collapsedVisibleRowCount: Math.min(cached, 30),
+        },
+        savedGrouping,
+      );
+      const control = await vi.waitFor(() => {
+        const found = sidebar.querySelector<HTMLButtonElement>(
+          `.sidebar-session-pagination__button[aria-label="${button}"]`,
+        );
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      control.click();
+      await settleLitElement(sidebar);
+      expect(owner.sessionData.visibleSessionLimits.get("none:ungrouped")).toBe(limit);
+      sessions.publishList({ result: first });
+      const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+      owner.releaseSidebarSnapshot();
+      expect(loadMore.mock.calls).toEqual(continues ? [[new Set(["ungrouped"])]] : []);
+    },
+  );
+
+  it.each([
+    { grouping: "none", steps: [30, 45, 60, 30, 45] },
+    { grouping: "category", steps: [15, 30, 45, 60, 15, 30] },
+  ] as const)(
+    "adds one page per click after collapsing a large cached page under $grouping",
+    async ({ grouping, steps }) => {
+      const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
+      const mounted = await mount(rows);
+      const { sidebar } = mounted;
+      setSessionsGrouping(getAppSidebarOwner(sidebar.hostElement)!.sessionOrganizer, grouping);
+      await restoreCachedRows(
+        mounted,
+        rows,
+        {
+          totalRowCount: 60,
+          visibleRowCount: 60,
+          visibleLimit: 60,
+          collapsedVisibleRowCount: steps[0],
+        },
+        grouping,
+      );
+      const shown = () => sidebar.querySelectorAll(".sidebar-recent-session").length;
+      expect(shown()).toBe(60);
+      const seen: number[] = [];
+      for (const _ of steps) {
+        // The first button is Show more until every row is shown, then Collapse.
+        const button = await vi.waitFor(() => {
+          const found = sidebar.querySelector<HTMLButtonElement>(
+            ".sidebar-session-pagination__button",
+          );
+          expect(found).not.toBeNull();
+          return found!;
+        });
+        button.click();
+        await settleLitElement(sidebar);
+        seen.push(shown());
+      }
+      expect(seen).toEqual(steps);
+    },
+  );
+
+  it("does not page the live Other for a flat list cached without grouping", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
+    const mounted = await mount(rows.slice(0, 5));
+    const { sessions } = mounted;
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 60, visibleRowCount: 30, visibleLimit: 30, collapsedVisibleRowCount: 30 },
+      "none",
+    );
+    expect(owner.effectiveSessionsGrouping()).toBe("category");
+    owner.setVisibleSessionLimit("ungrouped", 45);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 5 },
+    });
+    const loadMore = vi.spyOn(owner, "loadMoreSidebarSessions");
+    owner.releaseSidebarSnapshot();
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
+  it("collapses cached rows of a headerless Other despite a saved collapse", async () => {
+    const rows = Array.from({ length: 45 }, (_, index) => session(`row-${index}`));
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 45, visibleRowCount: 45, visibleLimit: 45, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+    owner.resetVisibleSessionLimit("ungrouped");
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).not.toBeNull();
+    expect(sidebar.querySelectorAll(".sidebar-recent-session")).toHaveLength(15);
+  });
+
   it.each([
     { savedGrouping: "none", grouping: "none", limit: undefined, expected: 45 },
     { savedGrouping: "none", grouping: "category", limit: undefined, expected: 15 },
@@ -1174,6 +1986,37 @@ describe("sidebar projection memo", () => {
       ).toHaveLength(expected);
     },
   );
+
+  it("starts Other at one page when the grouping changes after visiting an off-page cached chat", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => session(`row-${index}`));
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const shown = () =>
+      sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session").length;
+    setSessionsGrouping(owner.sessionOrganizer, "none");
+    await restoreCachedRows(
+      mounted,
+      rows,
+      {
+        totalRowCount: 60,
+        visibleRowCount: 60,
+        visibleLimit: 60,
+        collapsedVisibleRowCount: 30,
+      },
+      "none",
+    );
+    owner.resetVisibleSessionLimit("ungrouped");
+    for (const index of [0, 40, 0]) {
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[index]!.key });
+    }
+    expect(shown()).toBe(31);
+
+    setSessionsGrouping(owner.sessionOrganizer, "category");
+    await settleLitElement(sidebar);
+    expect(owner.sidebarSnapshot).toBeNull();
+    expect(shown()).toBe(15);
+  });
 
   it("prepares initially hidden session rows from shell inputs while keeping later owner updates parked", async () => {
     const target = session("question-proof");
@@ -1280,6 +2123,61 @@ describe("sidebar projection memo", () => {
     );
     expect(read).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { mode: "chip", profile: "ada", limits: [30] },
+    { mode: "chip", profile: "bob", limits: [] },
+    { mode: "roster", profile: "ada", limits: [30] },
+    { mode: "roster", profile: "bob", limits: [] },
+  ] as const)(
+    "gives $profile the page limits $limits after ada's cached $mode group was expanded",
+    async ({ mode, profile, limits }) => {
+      const pending = createDeferred<SidebarSnapshotModel | null>();
+      vi.spyOn(SessionSnapshotStore.prototype, "readSidebar").mockReturnValue(pending.promise);
+      const sessions = createSessionsHarness("main", [key("cached")]);
+      const client = createQuestionClient();
+      const gateway = createGatewayHarness(client);
+      gateway.publish({ phase: "connecting", client: null, hello: null });
+      const context = createContext(gateway.gateway, sessions.sessions, makeBootRoster());
+      onTestFinished(
+        admitSidebarBootScope(gateway.gateway, {
+          scope: gateway.gateway.connection.gatewayUrl,
+          recoveryScope: "synthetic-account",
+          profileId: "ada",
+        }),
+      );
+      const { sidebar } = await mountSidebarContext(context);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      sidebar.sidebarAgentsMode = mode;
+      vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+      pending.resolve({
+        ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+        mode,
+      });
+      await waitForSolid(() => expect(owner.sidebarSnapshot).not.toBeNull());
+      owner.setVisibleSessionLimit(mode === "roster" ? "agent:main" : "category:A", 30);
+      const raised = () => [
+        ...(mode === "roster"
+          ? owner["rosterVisibleSessionLimits"]
+          : owner.sessionData.visibleSessionLimits
+        ).values(),
+      ];
+      expect(raised()).toEqual([30]);
+
+      const hello = gatewayHelloForMethods([]);
+      gateway.publish({
+        phase: "connected",
+        client,
+        hello: {
+          ...hello,
+          auth: { role: "operator", scopes: [], recoveryScope: "synthetic-account" },
+        },
+        selfUser: { id: profile, name: profile },
+      });
+      await settleLitElement(sidebar);
+      expect(raised()).toEqual(limits);
+    },
+  );
 
   it("adds no sidebar placeholder for a create; the listed row arrives while naming runs", async () => {
     const old = session("old");

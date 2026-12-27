@@ -22,7 +22,9 @@ export default function SessionPagination(params: {
     t(canShowMore() ? "chat.selectors.loadMoreSessions" : "usage.details.collapse");
   const showMore = () => {
     const group = section();
-    host().setVisibleSessionLimit(group.id, group.visibleRowCount + SIDEBAR_SESSION_PAGE_SIZE);
+    // A cached page can hold fewer rows than its limit.
+    const limit = Math.max(group.visibleLimit, group.visibleRowCount + SIDEBAR_SESSION_PAGE_SIZE);
+    host().setVisibleSessionLimit(group.id, limit);
   };
   const collapse = () => {
     host().clearSessionSelection();

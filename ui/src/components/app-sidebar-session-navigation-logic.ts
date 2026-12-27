@@ -24,6 +24,7 @@ import {
 } from "../lib/session-display.ts";
 import { resolveSessionRenameValue } from "../lib/session-rename.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   compareSessionRowsByActivity,
   type filterVisibleSessionRows,
@@ -46,6 +47,7 @@ import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
 import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
+  sidebarSessionPagination,
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
   type SidebarSessionSortMode,
@@ -352,6 +354,25 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
       sessionRows: new Map([...visibleRows, ...pins].map((row) => [row.key, row])),
       pluginTabs: new Map(model.plugins.map((tab) => [tab.key, tab])),
     },
+  };
+}
+
+/** A section cached under another grouping takes the page size of the one in use. */
+export function regroupCachedSection(
+  section: ReturnType<typeof restoreSnapshotNavigation>["sections"][number],
+  grouping: SidebarSessionsGrouping,
+) {
+  if (section.id === "work") {
+    return section;
+  }
+  const { initialLimit } = sidebarSessionPagination(grouping, section.id);
+  return {
+    ...section,
+    visibleLimit: initialLimit,
+    collapsedVisibleRowCount: Math.max(
+      Math.min(section.totalRowCount, initialLimit),
+      section.rows.filter((row) => row.pinned).length,
+    ),
   };
 }
 

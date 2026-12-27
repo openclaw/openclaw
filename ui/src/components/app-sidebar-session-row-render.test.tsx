@@ -604,11 +604,11 @@ it("keeps a restored pin's badges after roster handoff until its own descriptor 
   expect(dom.all(".session-row-badge")).toHaveLength(0);
 });
 
-it("keeps Users visible despite a cached legacy collapse preference", () => {
+it("keeps Users visible despite a saved legacy collapse preference", () => {
   const { host, container, dom } = createHost("chip", {
-    collapsedSections: ["online"],
     onlineUsers: [{ id: "ada", name: "Ada", watchedSessions: [] }],
   });
+  host.sessionOrganizer.collapsedSessionSections = new Set(["online"]);
   host.sessionData.presencePayload = { presence: [{ ts: 1, user: { id: "ada", name: "Ada" } }] };
   const update = mountObservedHost(host, container, (current) => (
     <AppSidebarOnline host={current} />

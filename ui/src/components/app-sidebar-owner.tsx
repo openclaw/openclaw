@@ -118,12 +118,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
+    if (!this.sidebarSnapshot) {
+      this.sessionProjection.resetMembership();
+      this.lastSnapshotRoute = null;
+    }
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
-    this.sessionOrganizer.collapsedSessionSections = new Set([
-      ...model.collapsedSections,
-      ...[...this.collapsedSessionSections].filter((id) => id.startsWith("project-category:")),
-    ]);
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
       rows.push(...row.children);
@@ -141,12 +141,20 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       return;
     }
     const savedGrouping = snapshot.grouping;
+    const grouping = this.effectiveSessionsGrouping();
     const requestedSections = new Set(
       snapshot.mode === "chip" && savedGrouping
         ? snapshot.sections
-            .filter(({ id, visibleRowCount }) => {
-              const key = sidebarSessionPagination(savedGrouping, id).key;
-              return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > visibleRowCount;
+            .filter(({ id, rows }) => {
+              // Under another grouping, only the flat list still means the same chats.
+              if (savedGrouping !== grouping && (grouping !== "none" || id !== "ungrouped")) {
+                return false;
+              }
+              // Cached rows may fill an expansion that the first live window cannot.
+              const { key, initialLimit } = sidebarSessionPagination(grouping, id);
+              const limit = this.sessionData.visibleSessionLimits.get(key) ?? 0;
+              // Collapse also asks for the initial limit, but never on a page this short.
+              return limit > initialLimit || limit > rows.length;
             })
             .map(({ id }) => id)
         : [],
@@ -167,11 +175,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           ] as const,
       );
       this.rosterVisibleSessionLimits = new Map([...limits, ...this.rosterVisibleSessionLimits]);
-    } else if (snapshot.grouping) {
-      const grouping = snapshot.grouping;
+    } else if (savedGrouping) {
       const limits = snapshot.sections.map(
         ({ id, visibleLimit }) =>
-          [sidebarSessionPagination(grouping, id).key, visibleLimit] as const,
+          [sidebarSessionPagination(savedGrouping, id).key, visibleLimit] as const,
       );
       this.sessionData.visibleSessionLimits = new Map([
         ...limits,
@@ -189,6 +196,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   clearSidebarSnapshot(): void {
+    // Also called while the list is live, whose pages must stay. Cached ones may be another account's.
+    if (this.sidebarSnapshot) {
+      this.sessionProjection.resetMembership();
+      this.sessionData.visibleSessionLimits = new Map();
+      this.rosterVisibleSessionLimits = new Map();
+    }
     this.sidebarSnapshot = null;
     this.sidebarPluginSnapshot = null;
     this.sessionProjection.children.restore([]);
@@ -387,6 +400,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const grouped = this.sidebarAgentsMode === "roster" && sectionId.startsWith("agent:");
     const grouping = this.effectiveSessionsGrouping();
     const { key, initialLimit } = sidebarSessionPagination(grouping, sectionId);
+    if (
+      this.sidebarSnapshot &&
+      limit > initialLimit &&
+      this.sessionData.visibleSessionLimits.get(key) === limit
+    ) {
+      return; // Scrolling repeats this while cached rows cannot grow.
+    }
     const previousLimit =
       (grouped ? this.rosterVisibleSessionLimits : this.sessionData.visibleSessionLimits).get(
         key,
@@ -405,10 +425,15 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.invalidate();
     } else {
       this.sessionData.setVisibleSessionLimit(key, limit);
+      if (this.sidebarSnapshot) {
+        // Session data does not redraw the sidebar while cached rows are showing.
+        this.invalidate();
+      }
     }
   }
 
   resetVisibleSessionLimit(sectionId: string): void {
+    this.sessionProjection.resetMembership(sectionId);
     this.setVisibleSessionLimit(
       sectionId,
       sidebarSessionPagination(this.effectiveSessionsGrouping(), sectionId).initialLimit,
