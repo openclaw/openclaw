@@ -470,12 +470,13 @@ export function createAgentFilePanel(
             return;
           }
           const file = state.agentFileEditors[name];
+          const next = { ...file, draft: agentFileDraftFromInput(content, file?.draftSource) };
+          if (!isAgentFileDirty(next)) {
+            next.draftSource = next.content;
+          }
           state.agentFileEditors = {
             ...state.agentFileEditors,
-            [name]: {
-              ...file,
-              draft: agentFileDraftFromInput(content, file?.draftSource),
-            },
+            [name]: next,
           };
         },
         onFileReset(name: string) {
