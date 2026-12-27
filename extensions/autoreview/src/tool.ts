@@ -75,7 +75,7 @@ type RunExchange = NonNullable<
 >;
 type Exchange = Parameters<Parameters<RunExchange>[1]>[0];
 
-function matchesStreamStatus(
+function matchesReportStatus(
   value: unknown,
   report: unknown,
   code: number,
@@ -95,14 +95,17 @@ function matchesStreamStatus(
   }
   const hasFindings = report.findings.length > 0;
   const incorrect = report.overall_correctness === "patch is incorrect";
-  const verdict = hasFindings
-    ? "findings"
-    : Object.hasOwn(report, "priority_filtered_findings")
-      ? "filtered"
-      : incorrect
-        ? "incorrect"
-        : "scoped-clean";
-  if (value.status !== verdict || code !== Number(hasFindings || incorrect)) {
+  const verdict =
+    code === 2
+      ? "incomplete"
+      : hasFindings
+        ? "findings"
+        : Object.hasOwn(report, "priority_filtered_findings")
+          ? "filtered"
+          : incorrect
+            ? "incorrect"
+            : "scoped-clean";
+  if (value.status !== verdict || (code !== 2 && code !== Number(hasFindings || incorrect))) {
     return false;
   }
   const models = value.effective_models;
@@ -427,21 +430,31 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           model?: string,
         ) => {
           context.assertInvocationCurrent();
+          const diagnostic = [completed.stderr, engineFailure].filter(Boolean).join("\n");
           const failureMessage =
-            [completed.stderr, engineFailure].filter(Boolean).join("\n") ||
-            "Auto Review did not produce a complete validated report.";
-          if ((completed.code !== 0 && completed.code !== 1) || !completed.stdout) {
+            diagnostic || "Auto Review did not produce a complete validated report.";
+          if (!completed.stdout || ![0, 1, 2].includes(completed.code)) {
             throw new Error(failureMessage);
           }
-          const result: { code: number; report: unknown; status: unknown } = JSON.parse(
-            completed.stdout,
-          );
+          let result: unknown;
+          try {
+            result = JSON.parse(completed.stdout);
+          } catch {
+            throw new Error(failureMessage);
+          }
           if (
+            !isRecord(result) ||
             result.code !== completed.code ||
             !result.report ||
-            (windows && !matchesStreamStatus(result.status, result.report, completed.code, model))
+            ((windows || completed.code === 2) &&
+              !matchesReportStatus(result.status, result.report, completed.code, model))
           ) {
             throw new Error(failureMessage);
+          }
+          if (completed.code === 2) {
+            const recovery =
+              "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.";
+            throw new Error(diagnostic ? `${diagnostic}\n${recovery}` : recovery);
           }
           const details = { report: result.report, status: result.status };
           const text = JSON.stringify(details);

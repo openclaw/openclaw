@@ -529,6 +529,49 @@ it("uses the verified Windows stream helper and returns findings when its proces
   ]);
 });
 
+const incompleteTerminal = {
+  code: 2,
+  report: { ...report, review_status: "incomplete" },
+  status: {
+    status: "incomplete",
+    report_produced: true,
+    exit_code: 2,
+    effective_models: ["fixture/preferred"],
+  },
+};
+
+it.each(["windows", "native", "python"] as const)(
+  "returns recovery guidance and withholds an incomplete %s report with empty stderr",
+  async (guest) => {
+    if (guest === "windows") {
+      windowsExchange([request, incompleteTerminal], 2);
+    } else {
+      guestKind = guest;
+      const run = context.sandbox!.run;
+      context.sandbox!.run = async (options) => {
+        const reply = await run(options);
+        return options.argv[3] === "autoreview-capture" ? json(incompleteTerminal, 2) : reply;
+      };
+    }
+    const publish = vi.spyOn(context, "assertCompleteResult");
+    await expect(execute({})).rejects.toThrow(
+      "Retry with a smaller scope, such as a single commit.",
+    );
+    expect(publish).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { exit_code: 1 },
+  { status: "findings" },
+  { report_produced: false },
+  { effective_models: ["fixture/other"] },
+])("preserves a helper diagnostic for an inconsistent exit-2 status", async (fields) => {
+  const terminal = { ...incompleteTerminal, status: { ...incompleteTerminal.status, ...fields } };
+  windowsExchange([request, terminal], 2, undefined, "Helper failed.");
+  await expect(execute({})).rejects.toThrow(/^Helper failed\.$/u);
+});
+
 it.each([
   { records: [], code: 0, message: "without a final report" },
   {
