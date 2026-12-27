@@ -1087,7 +1087,7 @@ class ChatController internal constructor(
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
       historyLoadGeneration.incrementAndGet()
-      clearHistoryWindow()
+      clearHistoryWindow(awaitingReconnect = true)
       _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
       restoreRunStateOnReconnect = true
       progressCardNeedsRetry = true
@@ -3327,9 +3327,9 @@ class ChatController internal constructor(
       optimisticMessagesByRunId.values + _messages.value.filter { it.id in sideAnswerState.value }
     }
 
-  private fun clearHistoryWindow() {
+  private fun clearHistoryWindow(awaitingReconnect: Boolean = false) {
     historyWindow = null
-    historyPagingMutable.value = ChatHistoryPaging()
+    historyPagingMutable.value = ChatHistoryPaging(awaitingReconnect = awaitingReconnect)
   }
 
   /** Page reads never reconcile branch/run/outbox state from an older slice. */

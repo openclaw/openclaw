@@ -1873,10 +1873,19 @@ private fun ChatMessageList(
     rememberChatReaderScrollController(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
       timeline = timeline,
-      historyLoading = historyLoading || historyPaging.loading || (historyPaging.hasOlder && (historyPaging.failed || gatewayOffline)),
-      historyFromCache = historyFromCache,
+      historyLoading = historyLoading || historyPaging.loading || historyPaging.failed,
+      historyFromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect,
       olderPagesLoaded = historyPaging.olderPagesLoaded,
-      onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder && !historyPaging.failed },
+      onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder },
+      onRevealReadingItem = { state ->
+        val folded = history.foldedReadingItem(state)
+        if (folded != null && folded !in expandedWorkKeys) {
+          expandedWorkKeys = expandedWorkKeys + folded
+          true
+        } else {
+          false
+        }
+      },
       localSendAdmission = localSendAdmission,
       itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
     )
@@ -2043,6 +2052,7 @@ private fun ChatMessageList(
 
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
+                        readerScroll.navigation.pause()
                         expandedWorkKeys = if (item.expanded) expandedWorkKeys - item.key else expandedWorkKeys + item.key
                       }
                     }
@@ -2098,8 +2108,13 @@ private fun ChatMessageList(
               item(key = "history-older") {
                 // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
                 ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
-                  if (!historyPaging.failed) readerScroll.navigation.pause()
-                  onLoadHistoryPage(true)
+                  val retry = readerScroll.retryReadingRestore
+                  if (historyPaging.failed && retry != null) {
+                    retry()
+                  } else {
+                    readerScroll.navigation.pause()
+                    onLoadHistoryPage(true)
+                  }
                 }
               }
             }
@@ -2707,8 +2722,9 @@ private fun ToolActivityDisclosure(
   val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
-  var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
-  var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
+  val reader = checkNotNull(LocalChatReaderNavigation.current)
+  val limit = reader.expandedTools[item.disclosureKey] ?: 0
+  val expanded = limit > 0
   val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
@@ -2721,8 +2737,8 @@ private fun ToolActivityDisclosure(
   ) {
     Surface(
       onClick = {
-        expanded = !expanded
-        if (!expanded) showAll = false
+        reader.pause()
+        if (expanded) reader.expandedTools.remove(item.disclosureKey) else reader.expandedTools[item.disclosureKey] = COMPLETED_TOOL_DETAIL_LIMIT
       },
       modifier =
         Modifier
@@ -2793,7 +2809,7 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
+        item.tools.take(limit).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
           val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
@@ -2806,9 +2822,12 @@ private fun ToolActivityDisclosure(
             )
           }
         }
-        if (!showAll && tools.size > COMPLETED_TOOL_DETAIL_LIMIT) {
+        if (tools.size > limit) {
           Surface(
-            onClick = { showAll = true },
+            onClick = {
+              reader.pause()
+              reader.expandedTools[item.disclosureKey] = Int.MAX_VALUE
+            },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
             shape = RoundedCornerShape(4.dp),
             color = Color.Transparent,

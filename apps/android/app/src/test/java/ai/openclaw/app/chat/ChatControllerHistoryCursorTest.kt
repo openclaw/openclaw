@@ -527,6 +527,26 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun disconnectedRowsHaveNoAuthoritativePageBoundaryUntilRefresh() =
+    runTest {
+      val controller =
+        backgroundScope.createChatController { method, _ ->
+          if (method == "chat.history") pageWithOlder("older", row("tail")) else emptyChatGatewayResponse(method)
+        }
+      controller.load(key)
+      runCurrent()
+      assertTrue(controller.historyPaging.value.hasOlder)
+      controller.onDisconnected("offline")
+      assertEquals(listOf("tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.awaitingReconnect)
+      assertFalse(controller.historyPaging.value.hasOlder)
+      controller.onGatewayConnected()
+      runCurrent()
+      assertFalse(controller.historyPaging.value.awaitingReconnect)
+      assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
   fun olderHiddenPagesPrependWithoutLosingLiveTailAndRetryKeepsBoundary() =
     runTest {
       val requests = mutableListOf<String?>()

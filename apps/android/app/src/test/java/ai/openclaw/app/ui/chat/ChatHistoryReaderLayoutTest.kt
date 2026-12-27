@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
 import androidx.compose.foundation.layout.height
@@ -212,6 +213,140 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithText("Message 20").assertIsDisplayed()
     composeRule.runOnIdle { assertEquals(10, reader.listState.firstVisibleItemIndex) }
+  }
+
+  @Test
+  fun disconnectWhilePagingResumesFromTheReopenedHistoryWindow() {
+    var restarted = false
+    var offline by mutableStateOf(false)
+    var loads by mutableStateOf(0)
+    val original = (1..30).map { row(it) }
+    val restoration =
+      pausedReader(
+        loadOlder = {
+          loads++
+          if (loads == 1) offline = true
+        },
+        fromCache = { offline },
+      ) { if (restarted && loads < 2) original.takeLast(7) else original }
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.runOnIdle {
+      assertEquals(1, loads)
+      offline = false
+    }
+    composeRule.waitForIdle()
+    assertEquals(2, loads)
+    composeRule.onNodeWithText("Message 20").assertIsDisplayed()
+  }
+
+  @Test
+  fun jumpFromCacheFollowsNewRepliesAfterTheOldPromptLeavesTheWindow() {
+    val original = listOf(row(1, "user")) + (2..30).map { row(it) }
+    var cached by mutableStateOf(true)
+    var live by mutableStateOf(listOf(row(60, "user")) + (61..80).map { row(it) })
+    val restoration = pausedReader(fromCache = { cached }) { if (cached) original else live }
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { reader.jumpToLatest() }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { cached = false }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { live = live + (81..91).map { row(it) } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Message 91").assertIsDisplayed()
+    composeRule.runOnIdle { assertEquals(0, reader.listState.firstVisibleItemIndex) }
+  }
+
+  @Test
+  fun failedRestoreRetriesOnePageAndManualReadingCancelsRetry() {
+    var restarted = false
+    var failed by mutableStateOf(false)
+    var attempts by mutableStateOf(0)
+    val original = (1..30).map { row(it) }
+    val restoration =
+      pausedReader(
+        loadOlder = {
+          attempts++
+          failed = true
+        },
+        loading = { failed },
+      ) { if (restarted) original.takeLast(7) else original }
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.runOnIdle {
+      assertEquals(1, attempts)
+      checkNotNull(reader.retryReadingRestore).invoke()
+    }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle {
+      assertEquals(2, attempts)
+      reader.navigation.pause()
+    }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { assertTrue(reader.retryReadingRestore == null) }
+  }
+
+  @Test
+  fun expandedToolsKeepTheVisibleCallWhenTheWorkKeyChangesAndOlderCallsJoin() {
+    fun tool(index: Int) =
+      row(index).copy(
+        content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call-$index", "read", "file-$index", "done", false))),
+      )
+    val earlier = (1..9).map { row(it) }
+    val later = listOf(row(32), row(33, "user")) + (34..42).map { row(it) }
+    val live = earlier + row(10, "user") + (11..31).map(::tool) + later
+    val cached = live.filterNot { it.id == "row-11" }.map { it.copy(entryId = null, id = "cached-" + it.id) }
+    var restarted = false
+    var expandedWork by mutableStateOf(emptySet<String>())
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      val history = prepareChatHistory(if (restarted) live else cached, "session", "session")
+      val timeline = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = expandedWork)
+      reader =
+        rememberChatReaderScrollController(
+          "gateway|agent|session",
+          timeline,
+          historyLoading = false,
+          onRevealReadingItem = { saved ->
+            val key = history.foldedReadingItem(saved)
+            if (key != null) expandedWork = expandedWork + key
+            key != null
+          },
+        )
+      readerScope = rememberCoroutineScope()
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(timeline.items, key = ::chatTimelineItemKey) { item ->
+          androidx.compose.foundation.layout.Column {
+            Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
+            if (item is ChatTimelineItem.ToolActivity) {
+              val limit = reader.navigation.expandedTools[item.disclosureKey] ?: 0
+              item.tools.take(limit).forEach { Text(checkNotNull(it.activity.detail), modifier = Modifier.height(60.dp)) }
+            }
+          }
+        }
+      }
+    }
+    val history = prepareChatHistory(cached, "session", "session")
+    val beforeKey = history.workSpans.single().key
+    val start = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf(beforeKey))
+    val group = start.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    composeRule.runOnIdle {
+      expandedWork = setOf(beforeKey)
+      reader.navigation.expandedTools[group.disclosureKey] = 20
+    }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(start.items.indexOf(group), 37) } }
+    composeRule.waitForIdle()
+    val before = composeRule.onNodeWithText("file-30").assertIsDisplayed().getUnclippedBoundsInRoot()
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    val after = composeRule.onNodeWithText("file-30").assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertEquals(before.top.value, after.top.value, 1f)
+    assertEquals(37, reader.listState.firstVisibleItemScrollOffset)
   }
 
   @Test

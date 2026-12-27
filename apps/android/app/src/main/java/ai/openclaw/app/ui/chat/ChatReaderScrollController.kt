@@ -11,6 +11,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +54,7 @@ internal data class ChatReaderState(
   val readingItemVersion: String? = null,
   val readingItemCanonicalVersion: String? = null,
   val readingWindowSize: Int = 0,
+  val readingToolLimit: Int = 0,
 )
 
 internal fun createChatReaderStateSaver(
@@ -79,6 +81,7 @@ internal fun createChatReaderStateSaver(
       (state.readingItemVersion ?: item?.let(::chatTimelineItemVersion)).orEmpty(),
       (state.readingItemCanonicalVersion ?: item?.let(::chatTimelineItemCanonicalVersion)).orEmpty(),
       state.readingWindowSize.takeIf { it > 0 } ?: history?.historyMessageCount ?: 0,
+      state.readingToolLimit,
     )
   },
   restore = { saved ->
@@ -97,6 +100,7 @@ internal fun createChatReaderStateSaver(
         readingItemVersion = (saved.getOrNull(13) as? String)?.takeIf(String::isNotEmpty),
         readingItemCanonicalVersion = (saved.getOrNull(14) as? String)?.takeIf(String::isNotEmpty),
         readingWindowSize = (saved.getOrNull(15) as? Int)?.coerceAtLeast(0) ?: 0,
+        readingToolLimit = (saved.getOrNull(16) as? Int)?.coerceAtLeast(0) ?: 0,
       )
     restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
       ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
@@ -113,6 +117,7 @@ internal data class ChatReaderScrollController(
   val listState: LazyListState,
   val showJumpToLatest: Boolean,
   val jumpToLatest: () -> Unit,
+  val retryReadingRestore: (() -> Unit)?,
   val navigation: ChatReaderNavigation,
   val nestedScrollConnection: NestedScrollConnection,
 )
@@ -133,6 +138,8 @@ internal class ChatReaderNavigation(
   private val pauseFollowing: () -> Unit = {},
 ) {
   val anchors = ChatReaderAnchors(listState)
+
+  val expandedTools = mutableStateMapOf<String, Int>()
 
   private data class Request(
     val job: Job,
@@ -226,6 +233,7 @@ internal fun rememberChatReaderScrollController(
   historyFromCache: Boolean = false,
   olderPagesLoaded: Int = 0,
   onRestoreOlderHistory: (() -> Unit)? = null,
+  onRevealReadingItem: (ChatReaderState) -> Boolean = { false },
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
 ): ChatReaderScrollController {
@@ -317,13 +325,27 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, olderPagesLoaded, onRestoreOlderHistory != null) {
-    if (!restoring || (timeline.items.isEmpty() && onRestoreOlderHistory == null)) return@LaunchedEffect
-    val index = timeline.readingIndex(readerState)
-    if (index >= 0) {
+  val readingIndex = if (restoring) remember(timeline, readerState) { timeline.readingIndex(readerState) } else -1
+  val reopenTools =
+    (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.disclosureKey?.takeIf {
+      readerState.readingToolLimit > 0 && it !in navigation.expandedTools
+    }
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, olderPagesLoaded, onRestoreOlderHistory != null, reopenTools) {
+    if (!restoring) return@LaunchedEffect
+    if (historyFromCache) {
+      lastRestoreMessageCount = -1
+      lastRestorePage = olderPagesLoaded
+    }
+    if (timeline.items.isEmpty() && onRestoreOlderHistory == null) return@LaunchedEffect
+    if (reopenTools != null) {
+      navigation.expandedTools[reopenTools] = readerState.readingToolLimit
+      return@LaunchedEffect
+    }
+    if (readingIndex < 0 && onRevealReadingItem(readerState)) return@LaunchedEffect
+    if (readingIndex >= 0) {
       navigation
         .launch(this, automatic = true) {
-          listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
+          listState.scrollToItem(readingIndex + currentItemIndexOffset, readerState.readingOffset)
         }.join()
       if (!historyFromCache) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
@@ -366,6 +388,16 @@ internal fun rememberChatReaderScrollController(
   }
 
   LaunchedEffect(sessionKey) {
+    fun rememberPosition(
+      index: Int,
+      offset: Int,
+    ) {
+      val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset) ?: return
+      val group = item as? ChatTimelineItem.ToolActivity
+      val limit = group?.let { navigation.expandedTools[it.disclosureKey] } ?: 0
+      readerState = readerState.withReadingPosition(item, offset, if (group != null && limit >= group.tools.size && limit > 0) Int.MAX_VALUE else limit)
+    }
+
     var previousViewport: ChatReaderViewport? = null
     snapshotFlow {
       ChatReaderViewport(
@@ -388,8 +420,7 @@ internal fun rememberChatReaderScrollController(
           !viewport.canScroll && viewport.layout.totalItemsCount > 0 &&
           previous.layout.viewportSize != viewport.layout.viewportSize
       if (scrolling) {
-        val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset)
-        if (item != null) readerState = readerState.withReadingPosition(item, offset)
+        rememberPosition(index, offset)
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
@@ -398,10 +429,7 @@ internal fun rememberChatReaderScrollController(
         isUserScrolling = false
         readerState = readerState.onViewportChanged(index - currentItemIndexOffset, offset, currentTimeline, targetTolerancePx)
       }
-      if (readerState.followTarget == null) {
-        val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset)
-        if (item != null) readerState = readerState.withReadingPosition(item, offset)
-      }
+      if (readerState.followTarget == null) rememberPosition(index, offset)
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
       } else if (navigation.anchors.needsCorrection()) {
@@ -430,16 +458,27 @@ internal fun rememberChatReaderScrollController(
     showJumpToLatest = readerState.hasNewerContent && timeline.items.isNotEmpty() && latestContentHidden,
     jumpToLatest = {
       navigation.retire()
+      restoringLiveEdge = historyFromCache
       scope.launch(start = CoroutineStart.UNDISPATCHED) {
         applyTransition(readerState.jumpToLatest(currentTimeline))
       }
     },
+    retryReadingRestore = onRestoreOlderHistory.takeIf { restoring },
     navigation = navigation,
     nestedScrollConnection = nestedScroll,
   )
 }
 
-internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
+internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int = items.readingIndex(state)
+
+internal fun PreparedChatHistory.foldedReadingItem(state: ChatReaderState): String? {
+  if (workSpans.isEmpty()) return null
+  val index = rows.readingIndex(state)
+  return workSpans.firstOrNull { index in it.workRowIndexes }?.key
+}
+
+private fun List<ChatTimelineItem>.readingIndex(state: ChatReaderState): Int {
+  val items = this
   val index = items.indexOfFirst { chatTimelineItemKey(it) == state.readingItemKey }
   if (index >= 0 && (items[index] !is ChatTimelineItem.ToolActivity || state.readingItemVersion == null)) return index
   state.readingItemCanonicalVersion?.let { canonicalVersion ->
@@ -566,9 +605,11 @@ internal fun ChatReaderState.onViewportChanged(
 private fun ChatReaderState.withReadingPosition(
   item: ChatTimelineItem?,
   offset: Int,
+  toolLimit: Int = 0,
 ): ChatReaderState =
   copy(
     readingItemKey = item?.let(::chatTimelineItemKey),
+    readingToolLimit = toolLimit,
     readingOffset = offset,
     readingItemVersion = null,
     readingItemCanonicalVersion = null,

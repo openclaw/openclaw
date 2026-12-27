@@ -669,6 +669,7 @@ internal data class ChatHistoryPaging(
   val failed: Boolean = false,
   val olderComplete: Boolean = false,
   val olderPagesLoaded: Int = 0,
+  val awaitingReconnect: Boolean = false,
 )
 
 /**
