@@ -602,6 +602,15 @@ describe("gatherDaemonStatus", () => {
       expect(probeInput().localStartupEligible).toBe(args.length === 0);
     },
   );
+  it("does not assume a host bind for a service in a Fly environment", async () => {
+    daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local" } };
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["/bin/node", "cli", "gateway", "--port", "18789"],
+      environment: { ...daemonEnvironment, FLY_MACHINE_ID: "test", FLY_APP_NAME: "test" },
+    });
+    await gatherStatus({ probe: true, deep: true });
+    expect(probeInput().localStartupEligible).toBe(false);
+  });
   it("withholds foreground advice when the caller needs a wider bind", async () => {
     daemonLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
     cliLoadedConfig = { gateway: { mode: "local", bind: "lan" } };

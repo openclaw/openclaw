@@ -106,6 +106,8 @@ const defaultConfigReader = expectDefined(
   "default config reader",
 );
 
+const readOwner = vi.hoisted(() => vi.fn());
+vi.mock("../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease: readOwner }));
 vi.mock("../config/config.js", () => ({
   readBestEffortConfigSnapshot: async () => ({
     config: await mocks.readBestEffortConfig(),
@@ -467,6 +469,7 @@ describe("gateway-status command", () => {
   });
 
   it.each([
+    { name: "live owner", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "invalid config", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "local", config: localGatewayConfig(), opts: {}, expected: "gateway run" },
     {
@@ -489,6 +492,9 @@ describe("gateway-status command", () => {
     },
     { name: "unset mode", config: {}, opts: { port: "19080" }, expected: null },
   ])("scopes startup guidance after refusal: $name", async ({ name, config, opts, expected }) => {
+    if (name === "live owner") {
+      readOwner.mockReturnValueOnce({ state: "live", mode: "foreground" });
+    }
     if (name === "invalid config") {
       mocks.configDiagnostics.mockReturnValueOnce({ path: "config.json", issues: [] });
     }

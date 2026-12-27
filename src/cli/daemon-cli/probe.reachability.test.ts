@@ -23,6 +23,8 @@ const { gatherStatus, confirm, startGateway, installGateway, target } = vi.hoist
   installGateway: vi.fn(),
   target: { url: "ws://127.0.0.1:18789" },
 }));
+const readOwner = vi.hoisted(() => vi.fn());
+vi.mock("../../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease: readOwner }));
 vi.mock("./status.gather.js", () => ({ gatherDaemonStatus: gatherStatus }));
 vi.mock("../prompt.js", () => ({ promptYesNo: confirm }));
 vi.mock("./lifecycle.js", () => ({ runDaemonStart: startGateway }));
@@ -230,6 +232,20 @@ describe("Gateway reachability over real sockets", () => {
       }
     },
   );
+
+  it("withholds startup advice while a foreground owner holds the refused port", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    readOwner.mockReturnValueOnce({ state: "live", mode: "foreground" });
+    const rpc = await probeGatewayStatus({
+      url,
+      config: { gateway: { mode: "local" } },
+      timeoutMs: 2000,
+      token: "synthetic-token",
+    });
+    expect(readOwner).toHaveBeenCalledWith({ port: Number(new URL(url).port) });
+    expect(rpc).toMatchObject({ ok: false, connectSocketCode: "ECONNREFUSED", localTarget: false });
+  });
 
   it("preserves the accepted handshake when a subsequent status RPC fails", async () => {
     await createState();

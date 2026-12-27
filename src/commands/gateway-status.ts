@@ -6,7 +6,11 @@ import {
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
-import { formatLocalGatewayStartHint, gatewayStartupBind } from "../cli/gateway-start-hint.js";
+import {
+  canSuggestGatewayStartup,
+  formatLocalGatewayStartHint,
+  gatewayStartupBind,
+} from "../cli/gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
 import { readBestEffortConfigSnapshot, resolveGatewayPort } from "../config/config.js";
@@ -579,7 +583,8 @@ export async function gatewayStatusCommand(
       target.kind === "localLoopback" &&
       cfg.gateway?.mode === "local" &&
       !isProbeReachable(result.probe) &&
-      result.probe.connectSocketCode === "ECONNREFUSED"
+      result.probe.connectSocketCode === "ECONNREFUSED" &&
+      (await canSuggestGatewayStartup(port))
     ) {
       runtime.log(`  ${colorize(rich, theme.info, formatLocalGatewayStartHint(portOverride))}`);
     }

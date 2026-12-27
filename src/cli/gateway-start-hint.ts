@@ -6,12 +6,30 @@ import {
 } from "../infra/gateway-supervision.js";
 import { formatCliCommand } from "./command-format.js";
 
-export function gatewayStartupBind(cfg: OpenClawConfig, serviceArgs?: readonly string[]) {
+export function gatewayStartupBind(
+  cfg: OpenClawConfig,
+  serviceArgs?: readonly string[],
+  serviceEnv?: NodeJS.ProcessEnv,
+) {
   // A launch override makes config-only bind evidence insufficient for startup advice.
   if (serviceArgs?.some((arg) => /^--(?:bind|tailscale)(?:=|$)/u.test(arg))) {
     return undefined;
   }
+  // An installed unit can see a container environment absent from the calling shell.
+  if (!cfg.gateway?.bind && serviceEnv?.FLY_APP_NAME?.trim() && serviceEnv.FLY_MACHINE_ID?.trim()) {
+    return undefined;
+  }
   return cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
+}
+
+export async function canSuggestGatewayStartup(port: number): Promise<boolean> {
+  try {
+    const { readGatewayOwnerLease } = await import("../infra/gateway-owner-lease.js");
+    return readGatewayOwnerLease({ port })?.state !== "live";
+  } catch {
+    // Ownership could not be verified. Preserve the original connection diagnostic.
+    return false;
+  }
 }
 
 export function formatLocalGatewayStartHint(port?: number, stoppedService = false): string {

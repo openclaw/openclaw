@@ -199,7 +199,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
           return (
             summary.valid &&
             cfg.gateway?.mode === "local" &&
-            gatewayStartupBind(cfg, command.programArguments) === "loopback"
+            gatewayStartupBind(cfg, command.programArguments, env) === "loopback"
           );
         })
         .catch(() => false);

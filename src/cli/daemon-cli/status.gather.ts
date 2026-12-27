@@ -435,8 +435,11 @@ async function gatherDaemonStatusImpl(
             daemonCfg.gateway?.mode === "local" &&
             cliCfg.gateway?.mode === "local" &&
             // The diagnostic bind can differ from the actual launch default in containers.
-            gatewayStartupBind(daemonCfg, targetServiceCommand?.programArguments) ===
-              gateway.bindMode &&
+            gatewayStartupBind(
+              daemonCfg,
+              targetServiceCommand?.programArguments,
+              mergedDaemonEnv,
+            ) === gateway.bindMode &&
             gatewayStartupBind(cliCfg) === gateway.bindMode &&
             (gateway.bindMode !== "custom" ||
               cliCfg.gateway.customBindHost === gateway.customBindHost) &&
