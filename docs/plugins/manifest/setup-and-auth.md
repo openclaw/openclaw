@@ -153,6 +153,28 @@ Without an explicit `openclaw.setupEntry`, OpenClaw looks for `setup-api` at the
 
 Use top-level `providerUsageAuthEnvVars` for a billing or organization credential that should activate `resolveUsageAuth` but never be used for inference. These names are also blocked from workspace dotenv files and stripped from ACP child processes and sandboxes.
 
+For a provider in `contracts.usageProviders`, use `providerUsageProfileTypes` to
+list the saved credential types that can report usage for one account. Omit
+this field to keep provider-wide reporting only. This example enables account
+usage for sign-ins and saved API keys.
+
+```json
+{
+  "contracts": { "usageProviders": ["acme"] },
+  "providerUsageProfileTypes": { "acme": ["oauth", "api_key"] }
+}
+```
+
+Use `token` for saved tokens. Only list types whose [usage hooks](/plugins/sdk-provider-plugins/runtime-hooks)
+can honor `requiredAuthProfileId`. A host login or organization report cannot
+stand in for the requested account.
+
+If usage calls reuse the model request credentials, set
+`providerRequest.providers.<id>.appliesToUsage` to `true`. When an operator
+overrides the authorization header or sets a custom `request.auth`, Models
+then shows only the provider summary. The hook must also decline an account
+request if the transport replaces the selected credential.
+
 ### setup.providers reference
 
 | Field          | Type       | What it means                                                                          |

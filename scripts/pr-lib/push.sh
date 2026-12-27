@@ -98,10 +98,9 @@ graphql_push_to_fork() {
         return 1
       fi
 
-      local b64
-      b64=$(pr_git cat-file -p "$file_oid" | base64 | tr -d '\n')
       if [ "$first" = true ]; then first=false; else additions+=","; fi
-      additions+="{\"path\":$(printf '%s' "$fpath" | jq -Rs .),\"contents\":$(printf '%s' "$b64" | jq -Rs .)}"
+      additions+=$(pr_git cat-file -p "$file_oid" | base64 | tr -d '\n' |
+        jq -Rsc --arg path "$fpath" '{path: $path, contents: .}') || return 1
     done <<< "$added_files"
     additions+="]"
   fi
@@ -114,7 +113,7 @@ graphql_push_to_fork() {
     while IFS= read -r fpath; do
       [ -n "$fpath" ] || continue
       if [ "$first" = true ]; then first=false; else deletions+=","; fi
-      deletions+="{\"path\":$(printf '%s' "$fpath" | jq -Rs .)}"
+      deletions+=$(jq -nc --arg path "$fpath" '{path: $path}') || return 1
     done <<< "$deleted_files"
     deletions+="]"
   fi
