@@ -641,41 +641,85 @@ it("bolds only the button name after the sentence around it changes", () => {
   expect(container.querySelector("strong")).toBeNull();
 });
 
-it.each([false, true])(
-  "returns the keyboard to the device in the list after Back, visited through help=%s",
-  async (help) => {
-    const { container, open } = setup(true);
-    document.body.append(container);
-    const page = () => container.querySelector(".access-page");
-    // The phone layout: details replace the list.
-    Object.defineProperty(HTMLElement.prototype, "checkVisibility", {
-      configurable: true,
-      value(this: HTMLElement) {
-        const detail = page()?.classList.contains("access-page--detail") ?? false;
-        return Boolean(this.closest(".access-page__detail")) === detail;
-      },
-    });
-    try {
-      await waitForSolid(() => expect(container.textContent).toContain("Other browser"));
-      const row = () => link(container.querySelector(".access-page__list")!, "Other browser")!;
-      const detail = () => container.querySelector<HTMLElement>(".access-page__detail")!;
-      if (help) {
-        await open("Something wrong?");
-        link(detail(), "I lost a device")!.click();
-        flush();
-        link(detail(), "Other browser")!.click();
-        flush();
-      } else {
-        row().click();
-        flush();
-      }
-      expect(detail().textContent).toContain("Remove this device");
-      container.querySelector<HTMLElement>(".access-back")!.click();
-      flush();
-      await waitForSolid(() => expect(document.activeElement).toBe(row()));
-    } finally {
-      Reflect.deleteProperty(HTMLElement.prototype, "checkVisibility");
-      container.remove();
-    }
-  },
-);
+/** Shows details in place of the list, as on a phone. */
+async function onPhone(
+  view: ReturnType<typeof setup>,
+  check: (list: () => HTMLElement, detail: () => HTMLElement) => Promise<void>,
+) {
+  const { container } = view;
+  document.body.append(container);
+  Object.defineProperty(HTMLElement.prototype, "checkVisibility", {
+    configurable: true,
+    value(this: HTMLElement) {
+      const open = container.querySelector(".access-page--detail") !== null;
+      return Boolean(this.closest(".access-page__detail")) === open;
+    },
+  });
+  try {
+    await waitForSolid(() =>
+      expect(container.querySelector(".access-page__detail")).not.toBeNull(),
+    );
+    await check(
+      () => container.querySelector<HTMLElement>(".access-page__list")!,
+      () => container.querySelector<HTMLElement>(".access-page__detail")!,
+    );
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "checkVisibility");
+    container.remove();
+  }
+}
+
+const goBack = (detail: HTMLElement) => {
+  const back = detail.querySelector<HTMLElement>(".access-back")!;
+  back.focus();
+  back.click();
+  flush();
+};
+
+it.each([
+  ["a device", 'a[href*="device=other"]'],
+  ["a person", 'a[href*="member=acct-a"]'],
+  ["Add", 'a[href*="view=add"]'],
+  ["Invite", 'a[href*="view=invite"]'],
+  ["a join request", 'button[aria-label="Review: invited@example.test"]'],
+  ["Recovery kit", 'a[href*="view=kit"]'],
+  ["Something wrong?", 'a[href*="view=help"]'],
+])("returns the keyboard to %s in the list after Back", async (name, selector) => {
+  await onPhone(setup(name === "a device"), async (list, detail) => {
+    const control = () => list().querySelector<HTMLElement>(selector);
+    await waitForSolid(() => expect(control()).not.toBeNull());
+    control()!.click();
+    flush();
+    goBack(detail());
+    await waitForSolid(() => expect(document.activeElement).toBe(control()));
+  });
+});
+
+it("returns the keyboard to the list after visiting a device through help", async () => {
+  await onPhone(setup(true), async (list, detail) => {
+    link(list(), "Something wrong?")!.click();
+    flush();
+    link(detail(), "I lost a device")!.click();
+    flush();
+    link(detail(), "Other browser")!.click();
+    flush();
+    expect(detail().textContent).toContain("Remove this device");
+    goBack(detail());
+    await waitForSolid(() => expect(document.activeElement).toBe(link(list(), "Other browser")));
+  });
+});
+
+it.each<AccessParams>([
+  { device: "gone" },
+  { member: "gone" },
+  { invite: "gone" },
+  { request: "member:gone" },
+])("moves the keyboard to the page after Back from something that is gone: %o", async (params) => {
+  const view = setup(false, params);
+  await onPhone(view, async (_list, detail) => {
+    goBack(detail());
+    await waitForSolid(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".ocid-access")),
+    );
+  });
+});

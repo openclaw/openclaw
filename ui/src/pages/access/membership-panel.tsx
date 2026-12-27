@@ -224,8 +224,12 @@ export function MembershipPanel(props: {
       } else if (!next && !detail?.checkVisibility()) {
         scroller()?.scrollTo({ top: listScroll });
         const row = rows.get(left);
-        if (row?.isConnected) {
-          focusProgrammatically(row, { preventScroll: true });
+        const target =
+          row?.isConnected && !row.matches(":disabled")
+            ? row
+            : list?.closest<HTMLElement>(".ocid-access");
+        if (target && !messages?.contains(document.activeElement)) {
+          focusProgrammatically(target, { preventScroll: true });
         }
       }
     },

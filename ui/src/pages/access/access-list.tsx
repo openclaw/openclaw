@@ -1,7 +1,8 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, useContext } from "solid-js";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatTimeMs } from "../../lib/reactive/format.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { AccessFocusContext, type AccessFocus } from "./access-focus.ts";
 import { deviceCount, deviceIcon, expiryText, roleTitle, usedText } from "./access-format.ts";
 import type { AccessParams } from "./access-location.ts";
 import { memberTarget, type AccessModel } from "./access-model.ts";
@@ -67,6 +68,7 @@ type Waiting = {
   opening?: boolean;
   review: () => void;
   mounted?: (row: HTMLElement) => void;
+  button?: (element: HTMLElement) => void;
 };
 
 export function waitingDeviceRow(
@@ -92,7 +94,7 @@ export function waitingDeviceRow(
   };
 }
 
-function waitingFor(page: AccessModel): Waiting[] {
+function waitingFor(page: AccessModel, focus: AccessFocus): Waiting[] {
   const rows: Waiting[] = [];
   const device = page.waitingDevice();
   if (device) {
@@ -120,13 +122,15 @@ function waitingFor(page: AccessModel): Waiting[] {
       });
       continue;
     }
+    const params = { request: `member:${invite.inviteId}` };
     rows.push({
       id: invite.inviteId,
       person: invite.label,
       title: invite.label,
       detail: roleText("wantsToJoin", { device: memberTarget(invite.pending)?.label ?? "" }),
       disabled: page.disabled(),
-      review: () => page.go({ request: `member:${invite.inviteId}` }),
+      review: () => page.go(params),
+      button: (element) => focus.row(JSON.stringify(params), element),
     });
   }
   return rows;
@@ -151,6 +155,7 @@ export function WaitingRows(props: { rows: Waiting[] }) {
                   <button
                     type="button"
                     class="btn primary"
+                    ref={(element) => row().button?.(element)}
                     aria-label={roleText("reviewLabel", { title: row().title })}
                     disabled={row().disabled}
                     aria-disabled={row().opening ? "true" : undefined}
@@ -215,6 +220,7 @@ export function AccessList(props: {
   selected?: AccessParams;
   preview?: boolean;
 }) {
+  const focus = useContext(AccessFocusContext);
   const selected = () => props.selected ?? {};
   const openInvites = () => props.page.invites().filter((invite) => !invite.pending);
   const people = () => openInvites().filter((invite) => invite.kind === "member");
@@ -223,7 +229,7 @@ export function AccessList(props: {
   const hasKit = () => props.page.owner() || props.page.self()?.recoveryKit === true;
   return (
     <>
-      <WaitingRows rows={waitingFor(props.page)} />
+      <WaitingRows rows={waitingFor(props.page, focus)} />
       <Section
         title={roleText("yourDevices")}
         action={

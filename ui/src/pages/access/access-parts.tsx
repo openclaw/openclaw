@@ -41,10 +41,12 @@ export function PageLink(props: {
   label?: string;
   children: JSX.Element;
 }) {
+  const focus = useContext(AccessFocusContext);
   return (
     <a
       class={props.class}
       href={props.page.host.pageHref(props.params)}
+      ref={(element) => focus.row(JSON.stringify(props.params), element)}
       aria-label={props.label}
       onClick={(event) => handleNavigationClick(event, () => props.page.go(props.params))}
     >
