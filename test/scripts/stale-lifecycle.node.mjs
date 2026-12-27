@@ -632,6 +632,21 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("does not bind a removed proof label to an earlier interrupted assignment", async () => {
+    const h = harness(handOff(snapshot(), DECISION, firstProof));
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(
+      statusEvent(DECISION, "2026-10-03T00:00:00Z", "unlabeled"),
+      statusEvent(DECISION, "2026-10-04T00:00:00Z"),
+      statusEvent(DECISION, "2026-10-05T00:00:00Z", "unlabeled"),
+    );
+    assert.equal(
+      (await runStaleLifecycle(h.options)).decisions[0].reason,
+      "unknown-maintainer-handoff",
+    );
+    assert.deepEqual(h.writes, []);
+  });
+
   it("distinguishes verified, unpaired and unknown removed PR statuses", async () => {
     const seed = handOff(snapshot(), WAITING);
     seed.pr.labels = ["stale"];
@@ -1269,10 +1284,21 @@ describe("Barnacle maintainer handoffs", () => {
     const run = h.state.workflowRuns[0];
     Object.assign(run, { head_sha: h.state.pr.head.sha, created_at: RECENT });
     h.state.workflowRuns.unshift({ ...run, id: run.id - 1, created_at: OLD });
+    h.state.reviews.push({
+      id: 17,
+      node_id: "review-17",
+      author: { id: 5, __typename: "User" },
+      state: "COMMENTED",
+      commit: { oid: h.state.pr.head.sha },
+      submittedAt: "2026-10-13T00:00:00Z",
+    });
     const scan = async (at) =>
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     const deadline = Date.parse(RECENT) + 7 * DAY;
     assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
+    run.pull_requests = [{ number: 12 }];
+    assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
+    run.pull_requests = [];
     h.state.pr.labels = ["stale"];
     h.state.timeline.push(statusEvent(DECISION, new Date(NOW).toISOString(), "unlabeled"));
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());

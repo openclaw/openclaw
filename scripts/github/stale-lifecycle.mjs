@@ -93,6 +93,7 @@ function headWitnesses(snapshot) {
   const runs = (snapshot.workflowRuns ?? []).filter(
     (run) =>
       sourceMatches(pr, run) &&
+      (!run.pull_requests?.length || run.pull_requests.some((ref) => ref.number === pr.number)) &&
       ["pull_request", "pull_request_target"].includes(run.event) &&
       run.head_sha === pr.head.sha &&
       time(run.created_at) >= time(pr.created_at),
@@ -540,8 +541,9 @@ function matchesHandoff(marker, status) {
 }
 
 function newHeadRelease(snapshot, marker, status, applied, witnesses) {
+  const pushes = witnesses.filter(({ source }) => source.startsWith("workflow-run:"));
   if (marker.head !== snapshot.pr.head.sha) {
-    const witness = witnesses.find(({ at }) => at > Math.max(applied, marker.at));
+    const witness = pushes.find(({ at }) => at > Math.max(applied, marker.at));
     return matchesHandoff(marker, status) && witness ? { released: witness.at } : UNKNOWN_HANDOFF;
   }
   if (
@@ -555,9 +557,8 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
     return marker.previousHeadAt ? UNKNOWN_HANDOFF : null;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
-  const witness = witnesses.find(
-    ({ at, source }) =>
-      at > Math.max(applied, marker.priorHeadAt) && at <= firstReview && source !== "warning-head",
+  const witness = pushes.find(
+    ({ at }) => at > Math.max(applied, marker.priorHeadAt) && at <= firstReview,
   );
   return witness ? { released: witness.at } : UNKNOWN_HANDOFF;
 }
@@ -616,7 +617,10 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
   ) {
     return {};
   }
-  const verified = matchesHandoff(marker, status) && marker.at <= removed;
+  const verified =
+    matchesHandoff(marker, status) &&
+    marker.at <= removed &&
+    reviewInInterval(snapshot, status, marker.at, applied);
   if (verified || assignedInInterval(snapshot, marker, status, applied, removed)) {
     return { released: contributorReturn(snapshot, marker, applied, removed) };
   }
