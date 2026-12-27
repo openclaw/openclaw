@@ -169,18 +169,15 @@ const continuesAgyError = (segment: string, next: string) => {
   const body = matchAgyNotice(segment + next)?.[1];
   const backend = AGY_BACKEND_ERROR.exec(before);
   if (backend) {
-    if (/^\s*\n/.test(next)) {
-      return false;
-    }
     // A wrapped error prints its message twice, so the first copy shows where the second ends.
-    const [, , fullMessage, , , message = ""] = backend;
-    if (fullMessage?.startsWith(message)) {
-      const joined = AGY_BACKEND_ERROR.exec(body ?? "")?.[5];
-      return message !== fullMessage && joined !== undefined && fullMessage.startsWith(joined);
-    }
-    // Otherwise only text that carries on an open sentence belongs to it.
+    // Nothing marks the end of any other message, so text after it stays a separate reply.
+    const [, , fullMessage, , , message] = backend;
+    const joined = AGY_BACKEND_ERROR.exec(body ?? "")?.[5];
     return (
-      !/[.!?]$/.test(message) && (segment.endsWith(" ") || /^[\p{Ll}\p{N} .,:;)'"]/u.test(next))
+      joined !== undefined &&
+      message !== fullMessage &&
+      fullMessage?.startsWith(joined) === true &&
+      !/^\s*\n/.test(next)
     );
   }
   return (
