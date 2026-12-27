@@ -8,6 +8,7 @@ import {
   findErrorProperty,
   isFailoverError,
 } from "../../agents/failover/error.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
@@ -671,7 +672,12 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
-                localModelCooldown: failover?.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+                localModelCooldown:
+                  failover?.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
+                  (failover?.code === MODEL_FALLBACK_SKIPPED_CODE &&
+                    failover.attempts?.length === 1 &&
+                    failover.reason === "rate_limit" &&
+                    failover.rateLimitResetAt !== undefined),
                 errorClassification,
                 ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,

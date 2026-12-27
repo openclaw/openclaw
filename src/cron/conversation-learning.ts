@@ -1,13 +1,14 @@
-import { scribeStatusLine, type LearningProgress } from "../agents/knowledge-scribe-scope.js";
+import {
+  learningRetryEvidence,
+  scribeStatusLine,
+  type LearningProgress,
+} from "../agents/knowledge-scribe-scope.js";
 import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
 import type { CronJobExecutionResult } from "./types.js";
 
 export function settleLearningReport(result: CronJobExecutionResult, progress: LearningProgress) {
   result.nextCheck = undefined;
-  result.throughputRetryAt =
-    progress.throughputRetryAt === undefined && progress.priorRetryAt
-      ? null
-      : progress.throughputRetryAt;
+  result.throughputRetryAt = learningRetryEvidence(progress);
   if (
     result.status !== "ok" ||
     result.executionStarted === false ||

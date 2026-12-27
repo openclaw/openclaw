@@ -189,7 +189,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it.each(["local cooldown", "503", "cancelled", "skipped"])(
+  it.each(["local cooldown", "503", "cancelled", "skipped", "late cancellation", "possible write"])(
     "keeps a provider wait through a manual %s",
     async (kind) => {
       const { storePath } = await makeStorePath();
@@ -199,9 +199,13 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           if (first) {
             first = false;
             await throttle(undefined, { "retry-after": "600" });
-          } else if (kind === "503") {
-            return { status: "error", error: "HTTP 503 Service Unavailable" };
-          } else if (kind === "cancelled") {
+          } else if (kind === "503" || kind === "possible write") {
+            return {
+              status: "error",
+              error: "HTTP 503 Service Unavailable",
+              hadPotentialSideEffects: kind === "possible write",
+            };
+          } else if (kind === "cancelled" || kind === "late cancellation") {
             return {
               status: "error",
               error: "cancelled",
@@ -224,18 +228,20 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         const job = await cron.add(learning);
         vi.setSystemTime(FIRST_RUN_AT);
         await cron.run(job.id, "due");
-        vi.setSystemTime(FIRST_RUN_AT + 10000);
+        const late = kind === "late cancellation";
+        vi.setSystemTime(FIRST_RUN_AT + (late ? 590000 : 10000));
         await cron.run(job.id, "if-enabled");
+        const next = kind === "possible write" ? 24 * 60 * MINUTE : late ? 620000 : 600000;
         expect(await cron.readJob(job.id)).toMatchObject({
           enabled: true,
-          state: { nextRunAtMs: FIRST_RUN_AT + 600000 },
+          state: { nextRunAtMs: FIRST_RUN_AT + next },
         });
       } finally {
         cron.stop();
       }
     },
   );
-  it.each(["insufficient_quota", "unknown", "no-retry", "mixed", "late 503"])(
+  it.each(["insufficient_quota", "unknown", "no-retry", "mixed", "late 503", "missing response"])(
     "pauses on %s despite retry headers",
     async (kind) => {
       const { storePath } = await makeStorePath();
@@ -248,7 +254,10 @@ describe("CronService restart catch-up with dynamic cadence", () => {
             await throttle(undefined, kind === "no-retry" ? { "x-should-retry": "false" } : {});
           }
           beginLearningCandidate();
-          if (kind === "late 503") {
+          if (kind === "missing response") {
+            beginLearningCandidate();
+          }
+          if (kind === "late 503" || kind === "missing response") {
             await observeLearningResponse(new Response(null, { status: 503 }));
             return { status: "error", error: "HTTP 503 Service Unavailable" };
           }

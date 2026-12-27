@@ -162,16 +162,21 @@ it.each(["session-target", "isolated"] as const)(
               modelId: "gpt-4.1",
             });
             clearRuntimeAuthProfileStoreSnapshots();
-            const cooldown = await runCronIsolatedAgentTurn({
-              occurrence: TEST_SCHEDULED_OCCURRENCE,
-              cfg,
-              deps: {},
-              job,
-              deliveryAttemptFence: null,
-              message: "Reply.",
-              sessionKey: `cron:${job.id}:cooldown`,
-              lane: "cron",
-            });
+            const checkCooldown = (suffix: string) =>
+              runCronIsolatedAgentTurn({
+                occurrence: TEST_SCHEDULED_OCCURRENCE,
+                cfg,
+                deps: {},
+                job,
+                deliveryAttemptFence: null,
+                message: "Reply.",
+                sessionKey: `cron:${job.id}:${suffix}`,
+                lane: "cron",
+              });
+            const cooldown = await checkCooldown("cooldown");
+            const skipped = await checkCooldown("second");
+            expect(skipped.localModelCooldown).toBe(true);
+            expect(skipped.rateLimitResetAt).toBe(cooldown.rateLimitResetAt);
             expect(requests).toBe(1);
             expect(cooldown.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
             expect(cooldown.rateLimitResetAt).toBeGreaterThanOrEqual(

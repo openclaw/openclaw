@@ -20,14 +20,18 @@ export const learningProgress = new AsyncContext<LearningProgress>(
   Symbol.for("openclaw.learningProgress"),
 );
 
+export function learningRetryEvidence(progress: LearningProgress) {
+  return progress.throughputRetryAt === undefined && progress.priorRetryAt
+    ? null
+    : progress.throughputRetryAt;
+}
+
 export function beginLearningCandidate() {
   const progress = learningProgress.getStore();
   if (progress) {
-    progress.priorRetryAt =
-      progress.priorRetryAt === undefined ? 0 : (progress.throughputRetryAt ?? null);
-    if (progress.throughputRetryAt !== null) {
-      progress.throughputRetryAt = undefined;
-    }
+    const evidence = learningRetryEvidence(progress);
+    progress.priorRetryAt = progress.priorRetryAt === undefined ? 0 : (evidence ?? null);
+    progress.throughputRetryAt = evidence === null ? null : undefined;
   }
 }
 

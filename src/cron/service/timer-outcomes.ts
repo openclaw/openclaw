@@ -36,6 +36,7 @@ import {
   isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
   recordScheduleComputeError,
+  resolveJobErrorBackoffUntilMs,
   resolveNextRunAtMsOrDisable,
   resolveCronRestartRetryAtMs,
   shouldPreserveEveryAnchor,
@@ -376,6 +377,16 @@ export function applyJobResult(
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
     }
+    if (
+      learning &&
+      result.status !== "ok" &&
+      isJobEnabled(job) &&
+      job.state.nextRunAtMs !== undefined &&
+      pending > result.endedAt &&
+      job.state.nextRunAtMs < pending
+    ) {
+      job.state.pacedNextRunAtMs = job.state.nextRunAtMs = pending;
+    }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
         job,
@@ -508,7 +519,7 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (typeof learningLimit === "number" ||
-        (result.status !== "ok" && pending > result.endedAt) ||
+        (!runFailed && result.status !== "ok" && pending > result.endedAt) ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
@@ -518,10 +529,10 @@ export function applyJobResult(
           ? result.endedAt + result.nextCheck.delayMs
           : Math.max(
               pending,
+              resolveJobErrorBackoffUntilMs(job) ?? 0,
               typeof learningLimit === "number"
                 ? learningLimit
-                : result.endedAt +
-                    (runFailed ? errorBackoffMs(previousConsecutiveErrors + 1) : MIN_REFIRE_GAP_MS),
+                : result.endedAt + MIN_REFIRE_GAP_MS,
             );
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(

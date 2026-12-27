@@ -307,7 +307,9 @@ type `tokens` or `requests`, and `Retry-After` or `retry-after-ms`.
 Learning resumes from checkpoints after the longer of the provider wait and
 cron backoff. Billing, quota, conflicting failures, unclear limits and no-retry
 instructions pause learning. Three consecutive throttled batches without saves
-also pause it. Check the reason and request size before choosing **Enable**.
+also pause it. An ordinary failure pauses learning if it brings the overall
+failure streak to three or more. Check the reason and request size before
+choosing **Enable**.
 
 <a id="example-prompt" />
 
