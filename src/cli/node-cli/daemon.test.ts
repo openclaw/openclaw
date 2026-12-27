@@ -496,6 +496,19 @@ describe("runNodeDaemonInstall", () => {
       }),
     ],
     [
+      "a relative config path in a directory a drop-in clears",
+      () => {
+        const definition = {
+          programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+          environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+        };
+        return {
+          ...definition,
+          managedDefinition: { ...definition, workingDirectory: path.resolve("/srv/base") },
+        };
+      },
+    ],
+    [
       "a relative config path in a directory a drop-in overrides",
       () => {
         const definition = {

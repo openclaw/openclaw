@@ -177,9 +177,7 @@ function formatNodeServiceConfigMismatch(
   const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
   if (
     relative &&
-    (!managed.workingDirectory ||
-      (effectiveWorkingDirectory !== undefined &&
-        effectiveWorkingDirectory !== managed.workingDirectory))
+    (!managed.workingDirectory || effectiveWorkingDirectory !== managed.workingDirectory)
   ) {
     return undefined;
   }
