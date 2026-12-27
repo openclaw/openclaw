@@ -237,7 +237,7 @@ it.each([32, 44])(
     expect(document.hasFocus()).toBe(true);
     const { top, bottom } = scroller.getBoundingClientRect();
     const marks = (inView: boolean) =>
-      [...sidebar.querySelectorAll(".session-glyph__ring")]
+      [...sidebar.querySelectorAll(".session-glyph__ring, .session-glyph__trace")]
         .filter((element) => {
           const box = element.getBoundingClientRect();
           return (box.bottom > top && box.top < bottom) === inView;
@@ -270,6 +270,8 @@ it.each([32, 44])(
     await updateRows({ status: "running", icon: "", ...pair });
     await waitForSolid(() => expect(trace(row(29)!).getAnimations()).toHaveLength(1));
     expect(trace(row(29)!).getAttribute("pathLength")).toBe("100");
+    await expect.poll(() => marks(false).map((mark) => mark.playState)).toContain("paused");
+    await expect.poll(() => marks(true).map((mark) => mark.playState)).toContain("running");
     const viewportTop = scroller.getBoundingClientRect().top;
     const anchor = [...sidebar.querySelectorAll<HTMLElement>("[data-session-key]")].find(
       (element) => element.getBoundingClientRect().top >= viewportTop,

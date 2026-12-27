@@ -1098,6 +1098,7 @@ textarea,
   [data-run-motion] {
   &,
   &.chat-reading-indicator *,
+  & > path,
   &::before,
   &::after {
     animation-play-state: var(--work-paused, paused) !important;

@@ -16,8 +16,10 @@ const MARKS = new Set([
   "text-shimmer",
 ]);
 
+const MOTION_GROUP = ".chat-reading-indicator, .session-glyph__trace";
+
 function motionTarget(element: Element) {
-  return element.closest(".chat-reading-indicator") ?? element;
+  return element.closest(MOTION_GROUP) ?? element;
 }
 
 export function installRunAnimationSync(): () => void {
@@ -48,7 +50,7 @@ export function installRunAnimationSync(): () => void {
       if (MARKS.has(animationName) && target instanceof Element) {
         const owner = motionTarget(target);
         const stillWorking = owner
-          .getAnimations({ subtree: owner.matches(".chat-reading-indicator") })
+          .getAnimations({ subtree: owner.matches(MOTION_GROUP) })
           .some((mark) => mark instanceof CSSAnimation && MARKS.has(mark.animationName));
         if (stillWorking) {
           return;
