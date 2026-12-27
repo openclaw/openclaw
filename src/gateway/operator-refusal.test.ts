@@ -77,6 +77,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  "automation-channel-and-gateway":
+    'OpenClaw did not start this request. This automation has no recorded creator channel. Chat access alone can\'t renew its original Gateway authorization. To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   "automation-owner-unrecorded":
     "OpenClaw did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-edit-chat-unrecorded":

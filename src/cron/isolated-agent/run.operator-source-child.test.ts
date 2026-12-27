@@ -1,23 +1,41 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import {
+  bindActiveCronCreatorAuthorityResolver,
+  createCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityResolver,
+} from "../../agents/cron-creator-authority-context.js";
+import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
+import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { invalidateGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
-import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
+import {
+  captureChannelOperatorRunAuthority,
+  prepareGatewayOperatorRunAuthority,
+} from "../../gateway/operator-run-authority.js";
 import { createOperatorRecoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
+import { callCron } from "../../gateway/server-methods/cron-read.test-support.js";
 import {
   admission,
   cron as creatorCron,
   createCronFixture,
+  inRun,
   SESSION,
   SESSION_ID,
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import { persistDevicePairingStoreState } from "../../infra/device-pairing-store.js";
-import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  clearGatewayContextResolver,
+  withPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -30,6 +48,7 @@ import {
 import type { CronEvent } from "../service.js";
 import { onTimer } from "../service/timer.test-support.js";
 import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
+import type { CronJobCreate } from "../types.js";
 import {
   createControlUiDevice,
   installOperatorRunFixture,
@@ -56,29 +75,31 @@ function requesterActor() {
 const accessor = await installOperatorRunFixture(requesterActor);
 const DEVICE = createControlUiDevice();
 
-it("resumes a recurring job with a saved Gateway source after its creator renews the same tools", async () => {
-  const config = await prepareAuthorityConfig({
-    channels: { whatsapp: { accounts: { work: {} } } },
-  });
-  const { context, read } = createCronFixture(undefined, config);
-  const profileId = ensureProfileForEmail("child-operator@example.test").id;
-  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-  const sessionKey = "agent:main:main:thread:report";
-  const owner = { agentId: "main", sessionKey, accountId: "work" };
-  const { snapshot } = await createOperatorRecoveryFixture({
-    stateDir,
-    context,
-    config,
-    profileId,
-    sessionKey,
-    device: DEVICE,
-  });
-  const toolsAllow = ["read"];
-  const everyMs = 3 * 60 * 60_000;
-  const saved = await creatorCron.add(
-    {
+it.each([false, true])(
+  "recovers a recurring Telegram job through its creator's tools (retained Gateway source=%s)",
+  async (retained) => {
+    const config = await prepareAuthorityConfig({
+      channels: { telegram: { accounts: { work: {} } } },
+      commands: { ownerAllowFrom: ["telegram:123"] },
+      cron: { defaultTools: ["notes__search"] },
+    });
+    const { context, read } = createCronFixture(undefined, config);
+    const profileId = ensureProfileForEmail("child-operator@example.test").id;
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const sessionKey = "agent:main:main:thread:report";
+    const owner = { agentId: "main", sessionKey, accountId: "work" };
+    const { snapshot, client, target } = await createOperatorRecoveryFixture({
+      stateDir,
+      context,
+      config,
+      profileId,
+      sessionKey,
+      device: DEVICE,
+    });
+    const toolsAllow = ["read", "exec", "skills_read", "message"];
+    const everyMs = 3 * 60 * 60_000;
+    const definition: CronJobCreate = {
       name: "Report",
-      owner,
       sessionKey,
       enabled: true,
       schedule: { kind: "every", everyMs },
@@ -86,82 +107,221 @@ it("resumes a recurring job with a saved Gateway source after its creator renews
       wakeMode: "next-heartbeat",
       payload: { kind: "agentTurn", message: "Read the report", toolsAllow },
       delivery: { mode: "none" },
-    },
-    {
-      scheduledToolPolicy: {
-        version: 1,
-        mode: "account",
-        ownerSessionKey: sessionKey,
-        ownerAccountId: owner.accountId,
-      },
-      operatorSource: {
-        version: 1,
-        kind: "gateway",
-        agentId: "main",
-        sourceRunId: "creation",
-        snapshot,
-      },
-    },
-  );
-  creatorCron.stop();
-  await creatorCron.waitForIdle();
-  const stored = expectDefined((await read())[0], "saved automation");
-  expect(stored.operatorSource).toBeDefined();
-  expect(cronJobNeedsCreatorReauthorization({ job: stored })).toBe(true);
-  const clock = createGatewaySchedulerClock(Date.now());
-  const { cron, state } = createOperatorContinuationService({
-    config,
-    stateDir,
-    clock: clock.clock,
-    resolveGatewayContext: () => context,
-    runIsolated: runCronIsolatedAgentTurn,
-    onEvent: undefined,
-  });
-  context.cron = cron;
-  try {
-    await cron.start();
-    const due = expectDefined(cron.getJob(saved.id)?.state.nextRunAtMs, "first occurrence");
-    clock.setTime(due);
-    await onTimer(state);
-    await cron.waitForIdle();
-    const blocked = expectDefined((await read())[0], "blocked automation");
-    expect(blocked.state.lastError).toContain("no recorded creator channel");
-    expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
-    expect(blocked.enabled).toBe(true);
-    expect(blocked.state.nextRunAtMs).toBe(due + everyMs);
-
-    await cron.update(
-      saved.id,
-      { payload: { kind: "agentTurn", toolsAllow } },
+      failureAlert: { after: 1 },
+    };
+    const saved = await creatorCron.add(
+      { ...definition, owner },
       {
-        toolsAllowProvenance: {
+        scheduledToolPolicy: {
           version: 1,
-          source: "authenticated-requester",
-          callerOrigin: { kind: "external", channel: "whatsapp" },
+          mode: "account",
+          ownerSessionKey: sessionKey,
+          ownerAccountId: owner.accountId,
         },
+        operatorSource: retained
+          ? {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "creation",
+              snapshot,
+            }
+          : undefined,
       },
     );
-    getChannelPluginMock.mockReturnValue({ config: { listAccountIds: () => ["work"] } });
-    clock.setTime(due + everyMs);
-    await onTimer(state);
-    await cron.waitForIdle();
-    const renewed = expectDefined((await read())[0], "renewed automation");
-    expect(renewed.state.lastRunStatus, renewed.state.lastError).toBe("ok");
-    expect(renewed).toMatchObject({
-      id: saved.id,
-      enabled: true,
-      owner,
-      operatorSource: stored.operatorSource,
-      state: { consecutiveErrors: 0, nextRunAtMs: due + 2 * everyMs },
+    creatorCron.stop();
+    await creatorCron.waitForIdle();
+    const stored = expectDefined((await read())[0], "saved automation");
+    expect(Boolean(stored.operatorSource)).toBe(retained);
+    expect(cronJobNeedsCreatorReauthorization({ job: stored })).toBe(true);
+    const clock = createGatewaySchedulerClock(Date.now());
+    const { cron, state } = createOperatorContinuationService({
+      config,
+      stateDir,
+      clock: clock.clock,
+      resolveGatewayContext: () => context,
+      runIsolated: runCronIsolatedAgentTurn,
+      onEvent: undefined,
     });
-    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-    expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);
-  } finally {
-    getChannelPluginMock.mockReset();
-    cron.stop();
-    await cron.waitForIdle();
-  }
-});
+    context.cron = cron;
+    const notifyOwner = vi.fn<NonNullable<typeof state.deps.enqueueSessionEvent>>(async () => ({
+      ok: true,
+    }));
+    state.deps.enqueueSessionEvent = notifyOwner;
+    try {
+      await cron.start();
+      const due = expectDefined(cron.getJob(saved.id)?.state.nextRunAtMs, "first occurrence");
+      clock.setTime(due);
+      await onTimer(state);
+      await cron.waitForIdle();
+      const blocked = expectDefined((await read())[0], "blocked automation");
+      expect(blocked.state.lastError).toContain("no recorded creator channel");
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+      expect(blocked.enabled).toBe(true);
+      expect(blocked.state.nextRunAtMs).toBe(due + everyMs);
+
+      expect(notifyOwner).toHaveBeenCalledWith(
+        expect.stringContaining(
+          retained ? "original Gateway authorization" : "creator's conversation",
+        ),
+        expect.objectContaining({ sessionKey, skipRepairAfterPost: true }),
+      );
+
+      const runId = "renew-from-owner-chat";
+      const principal = expectDefined(
+        decideChannelOwnerPrincipal(config, {
+          channelId: "telegram",
+          accountId: owner.accountId,
+          senderId: "123",
+        }),
+        "Telegram owner",
+      );
+      const authority = captureChannelOperatorRunAuthority({
+        ...principal,
+        getRuntimeConfig: () => config,
+      });
+      const capability = expectDefined(
+        createCronCreatorAuthorityCapability(
+          runId,
+          { kind: "external", channel: "telegram" },
+          { source: "channel-owner" },
+        ),
+        "creator",
+      );
+      const tools = toolsAllow.map((name) =>
+        name === "exec"
+          ? { name, execTarget: { host: "gateway" as const, ask: "always" as const } }
+          : name,
+      );
+      const recover = async () => {
+        const tool = createCronTool({
+          runId,
+          agentSessionKey: sessionKey,
+          agentAccountId: owner.accountId,
+          creatorToolAllowlist: tools,
+          creatorToolAllowlistCaptureRef: {
+            value: { version: 1, source: "final-executable-surface" },
+          },
+          resolveCreatorToolAuthority: runWithCronCreatorAuthorityResolver({
+            runId,
+            resolve: async (options) => {
+              if (!options?.visibleToolsOnly) {
+                throw new Error("Unrelated MCP server requires sign-in");
+              }
+              return {
+                tools,
+                provenance: { version: 1, source: "final-executable-surface" },
+              };
+            },
+            run: () =>
+              expectDefined(bindActiveCronCreatorAuthorityResolver(runId), "visible tools"),
+          }),
+        });
+        const renewal = tool.execute("renew", {
+          action: "update",
+          jobId: saved.id,
+          toolsAllowMode: "exact",
+          job: { payload: { toolsAllow } },
+        });
+        if (!retained) {
+          await expect(renewal).resolves.toMatchObject({
+            details: { id: saved.id, reauthorizationRequired: false },
+          });
+          return;
+        }
+        await expect(renewal).rejects.toThrow(/original Gateway authorization/);
+        expect((await read())[0]).toEqual(blocked);
+        const paused = await callCron(
+          context,
+          "cron.update",
+          { id: saved.id, patch: { enabled: false } },
+          { client, hasCurrentClientAuthority: () => true },
+        );
+        expect(paused.mock.calls[0]).toMatchObject([
+          true,
+          expect.objectContaining({ enabled: false }),
+          undefined,
+        ]);
+        await tool.execute("replace", {
+          action: "add",
+          toolsAllowMode: "exact",
+          job: definition,
+        });
+      };
+      await inRun(
+        runId,
+        undefined,
+        async (_identity, admitted) => {
+          bindGatewayContextResolver(admitted, () => context);
+          try {
+            await runWithCronCreatorAuthorityCapability(capability, () =>
+              withPreparedEmbeddedGatewayTools(
+                {
+                  ...owner,
+                  sessionId: target.sessionId,
+                  agentHarnessId: "openclaw",
+                  admittedRunContext: admitted,
+                  cronCreatorAuthorityCapability: capability,
+                  messageChannel: "telegram",
+                  agentAccountId: owner.accountId,
+                },
+                recover,
+              ),
+            );
+          } finally {
+            clearGatewayContextResolver(admitted);
+          }
+        },
+        authority,
+        undefined,
+        target,
+      );
+      const jobs = await read();
+      const active = expectDefined(
+        jobs.find((job) => job.enabled),
+        "active channel job",
+      );
+      expect(jobs.filter((job) => job.enabled)).toHaveLength(1);
+      expect(active.id === saved.id).toBe(!retained);
+      expect(active.operatorSource).toBeUndefined();
+      expect(active.scheduledToolPolicy).toEqual(stored.scheduledToolPolicy);
+      expect(active.toolsAllowExecTarget).toMatchObject({ host: "gateway", ask: "always" });
+      expect(active.toolsAllowProvenance?.callerOrigin).toEqual({
+        kind: "external",
+        channel: "telegram",
+      });
+      if (retained) {
+        expect(jobs.find((job) => job.id === saved.id)).toMatchObject({
+          enabled: false,
+          operatorSource: stored.operatorSource,
+        });
+      }
+      getChannelPluginMock.mockReturnValue({ config: { listAccountIds: () => ["work"] } });
+      const next = expectDefined(active.state.nextRunAtMs, "renewed occurrence");
+      expect(next).toBe(due + everyMs);
+      clock.setTime(next);
+      await onTimer(state);
+      await cron.waitForIdle();
+      const renewed = expectDefined(
+        (await read()).find((job) => job.id === active.id),
+        "renewed automation",
+      );
+      expect(renewed.state.lastRunStatus, renewed.state.lastError).toBe("ok");
+      expect(renewed).toMatchObject({
+        id: active.id,
+        enabled: true,
+        owner,
+        state: { consecutiveErrors: 0, nextRunAtMs: due + 2 * everyMs },
+      });
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
+      expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);
+    } finally {
+      getChannelPluginMock.mockReset();
+      cron.stop();
+      await cron.waitForIdle();
+    }
+  },
+);
 
 it.each([
   "valid",

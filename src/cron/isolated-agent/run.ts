@@ -18,6 +18,7 @@ import {
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -605,12 +606,22 @@ async function runCronIsolatedAgentTurnInTrace(
               const isCronLaneTimeout =
                 isAborted() || isCommandLaneTaskTimeoutError(err, CommandLane.CronNested);
               const recoveryClassification = resolveRecoveryClassification();
+              const missingCreatorChannel =
+                err instanceof MissingCronCreatorChannelError &&
+                !executionStarted &&
+                !isCronLaneTimeout &&
+                !interruptedByRestart &&
+                !lifecycleAbortController.signal.aborted
+                  ? ({ kind: "missing-creator-channel" } as const)
+                  : undefined;
               const error =
                 recoveryClassification?.trim() && !interruptedByRestart
                   ? resolveRecoveryClassification(true)
                   : isCronLaneTimeout
                     ? abortReason()
-                    : normalizeCronRunErrorText(err);
+                    : missingCreatorChannel && params.job.operatorSource?.source.kind === "gateway"
+                      ? operatorRefusalText("automation-channel-and-gateway", "run this automation")
+                      : normalizeCronRunErrorText(err);
               const failover = findErrorProperty(err, (candidate) =>
                 isFailoverError(candidate) ? candidate : undefined,
               );
@@ -633,14 +644,6 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
-              const missingCreatorChannel =
-                err instanceof MissingCronCreatorChannelError &&
-                !executionStarted &&
-                !isCronLaneTimeout &&
-                !interruptedByRestart &&
-                !lifecycleAbortController.signal.aborted
-                  ? ({ kind: "missing-creator-channel" } as const)
-                  : undefined;
               const errorClassification: CronRunErrorClassification | undefined =
                 err instanceof CronOperatorSourceError
                   ? { kind: "permanent" }
