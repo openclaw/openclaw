@@ -17,7 +17,9 @@ import {
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import {
+  deferMcpToolSuccess,
   getMcpTraceOwner,
+  type McpToolTraceOptions,
   runWithRestoredMcpTrace,
   startDiagnosticMcpRequest,
 } from "../infra/diagnostic-trace-propagation.js";
@@ -220,20 +222,25 @@ export class Client extends SdkClient {
       return this.sendRequest(args);
     }
     return runWithDiagnosticTraceContext(span.trace, async () => {
-      let failure;
+      const options: (RequestOptions & McpToolTraceOptions) | undefined = hasExplicitSchema(args)
+        ? args[2]
+        : args[1];
+      let result: unknown;
       try {
-        const result = await this.sendRequest(args);
-        if (isRecord(result) && result.isError === true) {
-          failure = { type: "_OTHER" };
-        }
-        return result;
+        result = await this.sendRequest(args);
       } catch (error) {
-        const options = hasExplicitSchema(args) ? args[2] : args[1];
-        failure = failureForError(error, options?.signal);
+        span.end(failureForError(error, options?.signal));
         throw error;
-      } finally {
-        span.end(failure);
       }
+      const defer = method === "tools/call" && options?.[deferMcpToolSuccess];
+      if (isRecord(result) && result.isError === true) {
+        span.end({ type: "_OTHER" });
+      } else if (defer) {
+        defer((failure) => span.end(failure));
+      } else {
+        span.end();
+      }
+      return result;
     });
   }
 

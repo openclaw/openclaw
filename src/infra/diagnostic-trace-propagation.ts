@@ -207,6 +207,30 @@ export function getMcpTraceOwner(parent: DiagnosticTraceContext): DiagnosticTrac
     : parent;
 }
 
+export const deferMcpToolSuccess = Symbol("deferMcpToolSuccess");
+
+export type McpToolTraceOptions = {
+  [deferMcpToolSuccess]?: (end: EndMcpRequest) => void;
+};
+
+export async function withMcpToolResultTrace<T>(
+  run: (options: McpToolTraceOptions) => Promise<T>,
+): Promise<T> {
+  let pending: EndMcpRequest | undefined;
+  try {
+    const result = await run({
+      [deferMcpToolSuccess]: (end) => {
+        pending = end;
+      },
+    });
+    pending?.();
+    return result;
+  } catch (error) {
+    pending?.({ type: "_OTHER" });
+    throw error;
+  }
+}
+
 export function startDiagnosticMcpRequest(
   request: McpRequest,
   parent = getActiveDiagnosticTraceContext(),

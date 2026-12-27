@@ -4,10 +4,14 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
 import type { McpConfig } from "../config/types.mcp.js";
-import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
+import {
+  isExecutableFile,
+  isRegularFile,
+  resolveExecutableFromPathEnv,
+} from "../infra/executable-path.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
-import { resolveWindowsChildCommand } from "../process/windows-command.js";
+import { isWindowsBatchCommand, resolveWindowsChildCommand } from "../process/windows-command.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { normalizedStdioLaunch, sameMcpStdioLaunch } from "./mcp-stdio.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
@@ -19,11 +23,15 @@ function resolveWindowsTraceExecutable(command: string, env: NodeJS.ProcessEnv, 
   }
   const program = resolveWindowsChildCommand(command, candidate);
   const { root, dir, base } = path.win32.parse(program);
-  if (!dir || (root && root !== path.parse(cwd).root && root.length < 3)) {
+  if (
+    !dir ||
+    isWindowsBatchCommand(program) ||
+    (root && root !== path.parse(cwd).root && root.length < 3)
+  ) {
     return undefined;
   }
   const file = path.isAbsolute(program) ? program : path.resolve(cwd, program);
-  if (base.includes(".")) {
+  if (base.includes(".") && isRegularFile(file)) {
     return /\.(exe|com)$/iu.test(base) ? file : undefined;
   }
   return isExecutableFile(file + ".com") ? file + ".com" : file + ".exe";

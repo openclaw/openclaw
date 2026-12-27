@@ -99,6 +99,21 @@ describe("resolveMcpTransportConfig", () => {
     });
   });
 
+  it("uses the Windows suffix fallback only while a dotted literal is absent", () => {
+    const cwd = dirs.make("mcp-dotted-");
+    const literal = path.join(cwd, "probe.v2");
+    const probe = { cwd, command: "." + path.sep + "probe.v2" };
+    fs.writeFileSync(literal + ".exe", "", { mode: 0o755 });
+    withMockedWindowsPlatform(() => {
+      const grant = mcpStdioTraceTarget("probe", probe);
+      expect(grant).toMatch(/^stdio:/);
+      const mcp = { servers: { probe }, traceContextTargets: { probe: grant! } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
+      fs.writeFileSync(literal, "", { mode: 0o755 });
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+    });
+  });
+
   it("uses the configured Windows cwd before resolving a junction for consent", () => {
     const deploy = dirs.make("mcp-deploy-");
     const releases = dirs.make("mcp-releases-");

@@ -3,7 +3,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
+import {
+  runWithRestoredMcpTrace,
+  withMcpToolResultTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
@@ -833,30 +836,37 @@ function createServerMcpRuntime(
         name: toolName,
         inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? { type: "object" },
       };
-      const result = await runInteractiveMcpRequest(
-        session,
-        (requestOptions) => {
-          options?.assertCurrent?.();
-          return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-            session.client.callTool(
-              {
-                name: toolName,
-                arguments: isRecord(input) ? input : {},
-                ...(options?._meta ? { _meta: options._meta } : {}),
-              },
-              { ...requestOptions, toolDefinition },
-            ),
-          );
-        },
-        undefined,
-        toolDefinition,
-      );
-      const tasks = await import("./mcp-task.js");
-      const handle = tasks.readMcpTaskHandle(result);
-      if (!handle) {
-        validateResult?.(result);
-        return toLegacyMcpCallToolResult(result);
+      const outcome = await withMcpToolResultTrace(async (traceOptions) => {
+        const result = await runInteractiveMcpRequest(
+          session,
+          (requestOptions) => {
+            options?.assertCurrent?.();
+            return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
+              session.client.callTool(
+                {
+                  name: toolName,
+                  arguments: isRecord(input) ? input : {},
+                  ...(options?._meta ? { _meta: options._meta } : {}),
+                },
+                { ...requestOptions, ...traceOptions, toolDefinition },
+              ),
+            );
+          },
+          undefined,
+          toolDefinition,
+        );
+        const tasks = await import("./mcp-task.js");
+        const handle = tasks.readMcpTaskHandle(result);
+        if (!handle) {
+          validateResult?.(result);
+          return { result: toLegacyMcpCallToolResult(result) };
+        }
+        return { handle, tasks };
+      });
+      if (!outcome.handle) {
+        return outcome.result;
       }
+      const { handle, tasks } = outcome;
       const taskTrace = getActiveDiagnosticTraceContext();
       const requestTask = <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
         const execute = async () => {

@@ -18,6 +18,7 @@ import {
   ReadResourceResultSchema,
 } from "@modelcontextprotocol/core";
 import { z } from "zod";
+import { withMcpToolResultTrace } from "../infra/diagnostic-trace-propagation.js";
 import {
   captureGuardedFetchRequestAuthority,
   withGuardedFetchRequestAuthority,
@@ -300,16 +301,22 @@ export function createNativeMcpClientBridge(params: {
       options: NativeMcpRequestOptions,
       validateResult?: (result: T) => void,
     ): Promise<NativeMcpResponse<T>> => {
-      const result = await run(options, (requestOptions) =>
-        params.transportType === "stdio"
-          ? client.request({ method, params: input }, withInputRequired(schema), {
-              ...requestOptions,
-              allowInputRequired: true,
-            })
-          : client.request({ method, params: input }, schema, requestOptions),
-      );
+      const result = await withMcpToolResultTrace(async (traceOptions) => {
+        const response = await run(options, (requestOptions) =>
+          params.transportType === "stdio"
+            ? client.request({ method, params: input }, withInputRequired(schema), {
+                ...requestOptions,
+                ...traceOptions,
+                allowInputRequired: true,
+              })
+            : client.request({ method, params: input }, schema, requestOptions),
+        );
+        if (!isInputRequiredResult(response)) {
+          validateResult?.(response);
+        }
+        return response;
+      });
       if (!isInputRequiredResult(result)) {
-        validateResult?.(result);
         return { kind: "complete", result };
       }
       let resumed = false;
@@ -379,7 +386,9 @@ export function createNativeMcpClientBridge(params: {
         params.validatorForCall(input.name);
         return {
           kind: "complete",
-          result: await run(options, (request) => client.callTool(input, request)),
+          result: await withMcpToolResultTrace((traceOptions) =>
+            run(options, (request) => client.callTool(input, { ...request, ...traceOptions })),
+          ),
         };
       },
       readResource: (input, options) =>
