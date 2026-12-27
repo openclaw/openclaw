@@ -42,9 +42,7 @@ it("uses the midpoint median for even benchmark samples", () => {
 
 it("flags an isolated prepared engine call in its matched request", () => {
   const before = Array.from({ length: 21 }, () => ({ inspect: 1, exec: 2 }));
-  const after = before.map((counts) => ({ ...counts }));
-  after[0].inspect = 0;
-  after[20].inspect = 2;
+  const after = before.with(0, { inspect: 0, exec: 2 }).with(20, { inspect: 2, exec: 2 });
   expect(getSandboxPreparedEngineRegressions(before, after, 6, "warm")).toEqual([
     { sample: 6, phase: "warm", request: 20, operation: "inspect", before: 1, after: 2 },
   ]);
