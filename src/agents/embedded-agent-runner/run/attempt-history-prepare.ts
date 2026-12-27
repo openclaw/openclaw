@@ -119,14 +119,15 @@ function shrinkCompactedTurn(
       results.set(id, results.has(id) ? undefined : index);
     }
   }
+  const latest = turn.findLastIndex((message) => message.role === "toolResult");
   for (const index of results.values()) {
-    if (index === undefined || turn[index]?.role !== "toolResult") {
+    if (index === undefined || index === latest || turn[index]?.role !== "toolResult") {
       continue;
     }
     const message = turn[index];
     const omitted: AgentMessage = {
       ...message,
-      content: [{ type: "text", text: "[Tool result body omitted after compaction]" }],
+      content: [{ type: "text", text: "[Tool result body omitted. You can re-run this read.]" }],
     };
     const saved = estimateMessage(message) - estimateMessage(omitted);
     if (saved > 0) {

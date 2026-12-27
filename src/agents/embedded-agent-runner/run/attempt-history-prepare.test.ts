@@ -1271,6 +1271,23 @@ it("omits only old replay-safe bodies to fit a compacted retry without losing a 
   expect(old.content).toEqual([{ type: "text", text: "logs ".repeat(5000) }]);
 });
 
+it("keeps the newest result under retry pressure even when a correction follows it", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const task = { role: "user" as const, content: "Read", idempotencyKey: "turn", timestamp: 1 };
+  const log = "log ".repeat(3500);
+  const correction = { role: "user" as const, content: "Only report errors", timestamp: 3 };
+  messages.push(task, ...completedRead("latest", log), correction);
+  input.attempt.preserveActiveTurn = {
+    contextTokenBudget: 4096,
+    toolMetas: [{ toolName: "read", toolCallId: "latest", replaySafe: true }],
+  };
+  input.activeContextEngine = createContextEngine({
+    info: { id: "summary", name: "Summary", ownsCompaction: true },
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages.at(-2)).toMatchObject({ content: [{ text: log }] });
+});
+
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
   const earlier = {
