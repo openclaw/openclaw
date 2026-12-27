@@ -13,6 +13,9 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.wearable.ChannelClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -288,21 +291,26 @@ class WearTalkStartLifecycleTest {
 
   @Test
   @Config(qualifiers = "de-rDE")
-  fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() =
+  fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() = assertChannelOpenRecovery(Tasks.forException(IllegalStateException("Audio channel transport failed")))
+
+  @Test
+  fun canceledChannelTaskReleasesLiveForRetry() = assertChannelOpenRecovery(Tasks.forCanceled())
+
+  private fun assertChannelOpenRecovery(failedOpen: Task<ChannelClient.Channel>) =
     withActivity { controller, vm ->
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       val fixture = WearTalkTestFixture(controller.get(), client) { id -> WearRealtimeTalkSnapshot(attemptId = id, active = true) }
       fixture.rpcReply.complete(Unit)
       try {
-        fixture.channelOpenFailure = IllegalStateException("Audio channel transport failed")
+        fixture.channelOpenResult = failedOpen
         vm.startRealtimeTalk()
         idle()
+        assertFalse("A canceled transport task must not leave Live busy", vm.state.value.talkBusy)
         assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
         assertEquals(controller.get().getString(R.string.phone_unavailable), vm.state.value.realtimeTalk.statusText)
-        assertFalse(vm.state.value.talkBusy)
         assertEquals(0, CountingTalkStartAudioRecord.starts)
 
-        fixture.channelOpenFailure = null
+        fixture.channelOpenResult = null
         vm.startRealtimeTalk()
         idle()
         assertTrue(vm.state.value.realtimeTalk.active)

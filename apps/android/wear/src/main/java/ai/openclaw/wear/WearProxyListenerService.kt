@@ -11,9 +11,8 @@ class WearProxyListenerService : WearableListenerService() {
   override fun onCapabilityChanged(capabilityInfo: CapabilityInfo) {
     if (capabilityInfo.name != WearProtocol.PHONE_CAPABILITY) return
     val phones = capabilityInfo.nodes.map { WearReachablePhoneNode(id = it.id, isNearby = it.isNearby) }
-    val preferredNodeId = selectReachablePhoneNodeId(phones)
     val proxyClient = (application as? WearApplication)?.proxyClient ?: return
-    proxyClient.updatePreferredPhoneNodeId(preferredNodeId, ambiguous = preferredNodeId == null && phones.isNotEmpty())
+    proxyClient.updatePreferredPhone(selectReachablePhone(phones))
   }
 
   override fun onMessageReceived(messageEvent: MessageEvent) {

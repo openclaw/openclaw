@@ -204,7 +204,7 @@ internal class WearRealtimeTalkClient(
           output.closeQuietly()
           opened?.let { channel -> runCatching { channelClient.close(channel).awaitWearTask() } }
         }
-        if (err is CancellationException) throw err
+        if (err is CancellationException) currentCoroutineContext().ensureActive()
         lastError = err
         if (attempt + 1 < CHANNEL_OPEN_ATTEMPTS) delay(CHANNEL_RETRY_DELAY_MILLIS)
       }

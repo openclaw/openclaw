@@ -356,7 +356,7 @@ class WearChatFlowTest {
         nodeResolver =
           WearNodeResolver {
             initialConnection?.await()
-            "synthetic-phone"
+            WearPhoneChange("synthetic-phone")
           },
         transport = WearMessageTransport { _, path, bytes -> respond(path, bytes) },
       )

@@ -816,6 +816,7 @@ internal class WearViewModel(
         "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
         "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
         "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.live_start_timeout)
+        "phone_ambiguous" -> app.getString(R.string.try_again)
         "phone_unavailable" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
         "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
         else -> null
@@ -2602,6 +2603,7 @@ internal class WearHistoryLoadTracker {
 internal fun Throwable.toWearConversationFailure(): WearConversationFailure =
   when ((this as? WearProxyException)?.code) {
     "phone_unavailable", "unavailable", "timeout" -> WearConversationFailure.PHONE_UNAVAILABLE
+    "phone_ambiguous" -> WearConversationFailure.PHONE_AMBIGUOUS
     "unsupported_peer" -> WearConversationFailure.INCOMPATIBLE
     "not_found", "selection_not_found" -> WearConversationFailure.NOT_FOUND
     "action_rejected", "rejected", "talk_phone_active", "talk_provider_missing", "talk_start_timeout" -> WearConversationFailure.ACTION_REJECTED

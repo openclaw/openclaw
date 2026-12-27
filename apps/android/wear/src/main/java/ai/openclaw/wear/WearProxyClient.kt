@@ -32,7 +32,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal fun interface WearNodeResolver {
-  suspend fun reachablePhoneNodeId(): String?
+  suspend fun reachablePhone(): WearPhoneChange
 }
 
 internal fun interface WearMessageTransport {
@@ -223,15 +223,17 @@ internal class WearProxyClient(
       }
     }
 
-  private suspend fun resolvePhoneNode(): String =
-    try {
-      nodeResolver.reachablePhoneNodeId()
-    } catch (error: Throwable) {
-      // Play Services can cancel its Task while this request remains active.
-      // Preserve actual caller cancellation; map transport cancellation below.
-      if (error is CancellationException) currentCoroutineContext().ensureActive()
-      throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
-    } ?: throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+  private suspend fun resolvePhoneNode(): String {
+    val phone =
+      try {
+        nodeResolver.reachablePhone()
+      } catch (error: Throwable) {
+        if (error is CancellationException) currentCoroutineContext().ensureActive()
+        throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+      }
+    if (phone == WearPhoneChange.Uncertain) throw WearProxyException("phone_ambiguous", "Multiple phones found")
+    return phone.nodeId ?: throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+  }
 
   private suspend fun acceptEventSource(sourceNodeId: String): Boolean =
     try {
@@ -243,10 +245,8 @@ internal class WearProxyClient(
     }
 
   /** Adopt a unique connected phone, or require rediscovery after an ambiguous capability callback. */
-  fun updatePreferredPhoneNodeId(
-    nodeId: String?,
-    ambiguous: Boolean = false,
-  ) {
+  fun updatePreferredPhone(change: WearPhoneChange) {
+    val nodeId = change.nodeId
     val changed =
       synchronized(preferredPhoneLock) {
         val changed = registeredPhone?.nodeId != nodeId
@@ -254,7 +254,7 @@ internal class WearProxyClient(
         registeredPhone = nodeId?.let { PreferredPhoneRegistration(it, preferredPhoneGeneration) }
         changed
       }
-    if (changed) mutablePreferredPhoneChanges.tryEmit(if (ambiguous) WearPhoneChange.Uncertain else WearPhoneChange(nodeId))
+    if (changed) mutablePreferredPhoneChanges.tryEmit(change)
   }
 
   private suspend fun resolvePreferredPhone(): PreferredPhoneRegistration {
@@ -334,7 +334,7 @@ internal class WearProxyClient(
       return WearProxyClient(
         nodeResolver =
           WearNodeResolver {
-            selectReachablePhoneNodeId(
+            selectReachablePhone(
               capabilityClient
                 .getCapability(WearProtocol.PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
                 .awaitWearTask()
@@ -356,10 +356,12 @@ internal data class WearReachablePhoneNode(
   val isNearby: Boolean,
 )
 
-internal fun selectReachablePhoneNodeId(nodes: Collection<WearReachablePhoneNode>): String? {
+internal fun selectReachablePhone(nodes: Collection<WearReachablePhoneNode>): WearPhoneChange {
+  if (nodes.isEmpty()) return WearPhoneChange(null)
   val distinctNodes = nodes.distinctBy(WearReachablePhoneNode::id)
   val nearbyNodes = distinctNodes.filter(WearReachablePhoneNode::isNearby)
-  return nearbyNodes.ifEmpty { distinctNodes }.singleOrNull()?.id
+  val phone = nearbyNodes.ifEmpty { distinctNodes }.singleOrNull() ?: return WearPhoneChange.Uncertain
+  return WearPhoneChange(phone.id)
 }
 
 private fun WearRpcMethod.requiresPreferredSnapshotSource(): Boolean = this == WearRpcMethod.ProxyStatus || this == WearRpcMethod.SessionsList || this == WearRpcMethod.ChatHistory

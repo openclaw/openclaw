@@ -10,7 +10,7 @@ internal fun attachReleaseWearTransport(app: WearApplication): LocalWearTranspor
   lateinit var transport: LocalWearTransport
   val client =
     WearProxyClient(
-      nodeResolver = WearNodeResolver { transport.reachablePeerNodeId() },
+      nodeResolver = WearNodeResolver { WearPhoneChange(transport.reachablePeerNodeId()) },
       transport = WearMessageTransport { target, path, bytes -> transport.send(target, path, bytes) },
     )
   transport =

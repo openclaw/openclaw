@@ -32,7 +32,7 @@ internal class WearTalkTestFixture(
   val rpcEntered = CompletableDeferred<Unit>()
   val rpcReply = CompletableDeferred<Unit>()
   val channelCloses = AtomicInteger()
-  var channelOpenFailure: Exception? = null
+  var channelOpenResult: Task<ChannelClient.Channel>? = null
   val requester =
     object : WearRpcRequester {
       override suspend fun request(
@@ -98,8 +98,7 @@ internal class WearTalkTestFixture(
           path: String,
         ): Task<Channel> {
           check(startReply != null && nodeId == "phone-a")
-          channelOpenFailure?.let { return Tasks.forException(it) }
-          return Tasks.forResult(channel)
+          return channelOpenResult ?: Tasks.forResult(channel)
         }
 
         override fun getInputStream(channel: Channel): Task<InputStream> = Tasks.forResult(input)

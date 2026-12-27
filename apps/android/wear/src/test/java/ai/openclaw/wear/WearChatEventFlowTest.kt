@@ -534,6 +534,42 @@ class WearChatEventFlowTest {
   fun ambiguousPhonesRediscoverTheOriginalChatWithoutReportingPhoneLoss() = assertPendingLiveRevoked(failedRefresh = false, ambiguous = true)
 
   @Test
+  @Config(qualifiers = "en-rUS-w227dp-h227dp-round-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun persistentPhoneTieKeepsLiveStoppedUntilTheOriginalPhoneReturns() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Voice)
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      val original = checkNotNull(flow.state.selectedSession)
+      val reads = flow.historyRequests
+      val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture = WearTalkTestFixture(app, client) { awaitCancellation() }
+      fixture.rpcReply.complete(Unit)
+      flow.vm.startRealtimeTalk()
+      flow.settleApp()
+      assertTrue(flow.state.talkBusy)
+
+      flow.changeReachablePhone("phone-a", "phone-b")
+      flow.settleApp()
+      flow.captureApp("live-ambiguous-phones")
+      assertNull(flow.state.selectedSession)
+      assertFalse(flow.state.talkBusy)
+      assertEquals(1, fixture.channelCloses.get())
+      assertTrue(flow.hasAppText("Multiple phones"))
+      assertFalse(flow.hasAppText(app.getString(R.string.phone_unavailable)))
+      flow.clickAppAction("Retry")
+      flow.settleApp()
+      assertEquals(reads, flow.historyRequests)
+      assertTrue(flow.hasAppText("Multiple phones"))
+
+      flow.changeReachablePhone("phone-a")
+      flow.settleApp()
+      assertEquals(original, flow.state.selectedSession)
+      assertEquals(app.getString(R.string.try_again), flow.state.realtimeTalk.statusText)
+      assertFalse(client.isCapturing.value)
+    }
+
+  @Test
   fun earlierStatusTimeoutDuringLiveStartRestoresRetryInsteadOfPhoneLoss() =
     withFlow { flow ->
       val app = RuntimeEnvironment.getApplication() as WearApplication
@@ -4486,7 +4522,7 @@ class WearChatEventFlowTest {
     val completedReplies = mutableListOf<WearChatMessage?>()
     val abortRuns = mutableListOf<String?>()
     private var replyObserver: ActivityController<out ComponentActivity>? = null
-    private var reachablePhone: String? = "phone-a"
+    private var reachablePhones = listOf(WearReachablePhoneNode("phone-a", isNearby = true))
     private var discoveryGate: CompletableDeferred<Unit>? = null
     private var client = createProxyClient()
 
@@ -4495,7 +4531,7 @@ class WearChatEventFlowTest {
         nodeResolver =
           WearNodeResolver {
             discoveryGate?.await()
-            reachablePhone
+            selectReachablePhone(reachablePhones)
           },
         transport = WearMessageTransport { nodeId, _, bytes -> respond(nodeId, bytes) },
       )
@@ -4603,7 +4639,7 @@ class WearChatEventFlowTest {
       idle()
       if (coldPhone) {
         discoveryGate = CompletableDeferred()
-        client.updatePreferredPhoneNodeId(null)
+        client.updatePreferredPhone(WearPhoneChange(null))
       }
       val controller = Robolectric.buildActivity(MainActivity::class.java, intent ?: Intent().putExtra(extraWearLaunchTarget, target.rawValue))
       replyObserver = controller
@@ -4805,9 +4841,12 @@ class WearChatEventFlowTest {
       sessionList = """[{"key":"$key","agentId":"$agentId","displayName":"Phone chat"}]"""
     }
 
-    fun changeReachablePhone(nodeId: String?) {
-      reachablePhone = nodeId
-      client.updatePreferredPhoneNodeId(nodeId)
+    fun changeReachablePhone(
+      nodeId: String?,
+      other: String? = null,
+    ) {
+      reachablePhones = listOfNotNull(nodeId, other).map { WearReachablePhoneNode(it, isNearby = true) }
+      client.updatePreferredPhone(selectReachablePhone(reachablePhones))
       idle()
     }
 

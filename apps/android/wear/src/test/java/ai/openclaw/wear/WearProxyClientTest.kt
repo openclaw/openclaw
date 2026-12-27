@@ -117,7 +117,7 @@ class WearProxyClientTest {
       assertEquals("phone-1", client.handleMessage("phone-1", WearProtocol.EVENT_PATH, event)?.sourceNodeId)
 
       preferredNode = "phone-2"
-      client.updatePreferredPhoneNodeId("phone-2")
+      client.updatePreferredPhone(WearPhoneChange("phone-2"))
       assertEquals(null, client.handleMessage("phone-1", WearProtocol.EVENT_PATH, event))
       assertEquals("phone-2", client.handleMessage("phone-2", WearProtocol.EVENT_PATH, event)?.sourceNodeId)
     }
@@ -135,7 +135,7 @@ class WearProxyClientTest {
           },
         )
 
-      client.updatePreferredPhoneNodeId("phone-1")
+      client.updatePreferredPhone(WearPhoneChange("phone-1"))
       val pending =
         async {
           runCatching {
@@ -143,7 +143,7 @@ class WearProxyClientTest {
           }
         }
       runCurrent()
-      client.updatePreferredPhoneNodeId("phone-2")
+      client.updatePreferredPhone(WearPhoneChange("phone-2"))
       client.handleMessage(
         sourceNodeId = "phone-1",
         path = WearProtocol.RESPONSE_PATH,
@@ -218,7 +218,7 @@ class WearProxyClientTest {
       val changed = async { client.preferredPhoneChanges.first() }
       runCurrent()
 
-      client.updatePreferredPhoneNodeId("phone-2")
+      client.updatePreferredPhone(WearPhoneChange("phone-2"))
       val status = client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, expectedNodeId = null)
       val stale =
         runCatching {
@@ -327,7 +327,7 @@ class WearProxyClientTest {
             client.respond(nodeId, data)
           },
         )
-      client.updatePreferredPhoneNodeId("phone-current")
+      client.updatePreferredPhone(WearPhoneChange("phone-current"))
 
       val failure =
         runCatching {
@@ -466,13 +466,13 @@ class WearProxyClientTest {
           transport = { nodeId, _, data ->
             sends += 1
             if (sends == 1) {
-              client.updatePreferredPhoneNodeId(nodeId)
+              client.updatePreferredPhone(WearPhoneChange(nodeId))
               error("stale send")
             }
             client.respond(nodeId, data)
           },
         )
-      client.updatePreferredPhoneNodeId("phone-current")
+      client.updatePreferredPhone(WearPhoneChange("phone-current"))
 
       val first = runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null) }.exceptionOrNull()
       val second = client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null)
@@ -497,13 +497,13 @@ class WearProxyClientTest {
           transport = { nodeId, _, data ->
             sends += 1
             if (sends == 1) {
-              client.updatePreferredPhoneNodeId(nodeId)
+              client.updatePreferredPhone(WearPhoneChange(nodeId))
             } else {
               client.respond(nodeId, data)
             }
           },
         )
-      client.updatePreferredPhoneNodeId("phone-current")
+      client.updatePreferredPhone(WearPhoneChange("phone-current"))
 
       val first = runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null) }.exceptionOrNull()
       val second = client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null)
@@ -532,7 +532,7 @@ class WearProxyClientTest {
             }
           },
         )
-      client.updatePreferredPhoneNodeId("phone-current")
+      client.updatePreferredPhone(WearPhoneChange("phone-current"))
 
       val older = async { runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null) } }
       runCurrent()
@@ -570,7 +570,7 @@ class WearProxyClientTest {
             }
           },
         )
-      client.updatePreferredPhoneNodeId("phone-current")
+      client.updatePreferredPhone(WearPhoneChange("phone-current"))
 
       val older = async { runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null) } }
       val newer = async { runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null) } }
@@ -607,9 +607,9 @@ class WearProxyClientTest {
             client.respond(nodeId, data)
           },
         )
-      client.updatePreferredPhoneNodeId("phone-stale")
+      client.updatePreferredPhone(WearPhoneChange("phone-stale"))
 
-      client.updatePreferredPhoneNodeId(null)
+      client.updatePreferredPhone(WearPhoneChange(null))
       val result = client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null)
 
       assertEquals("phone-reachable", result.sourceNodeId)
@@ -644,7 +644,7 @@ class WearProxyClientTest {
 
       val first = async { runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, null) } }
       discoveryStarted.await()
-      client.updatePreferredPhoneNodeId(null)
+      client.updatePreferredPhone(WearPhoneChange(null))
       resolvedNode = "phone-new"
       releaseDiscovery.complete(Unit)
 
@@ -661,10 +661,11 @@ class WearProxyClientTest {
     val cloud = WearReachablePhoneNode(id = "phone-cloud", isNearby = false)
     val cloudTwo = WearReachablePhoneNode(id = "phone-cloud-2", isNearby = false)
 
-    assertEquals("phone-nearby", selectReachablePhoneNodeId(listOf(cloud, nearby)))
-    assertEquals("phone-cloud", selectReachablePhoneNodeId(listOf(cloud)))
-    assertEquals(null, selectReachablePhoneNodeId(listOf(nearby, nearbyTwo, cloud)))
-    assertEquals(null, selectReachablePhoneNodeId(listOf(cloud, cloudTwo)))
+    assertEquals(WearPhoneChange(null), selectReachablePhone(emptyList()))
+    assertEquals(WearPhoneChange("phone-nearby"), selectReachablePhone(listOf(cloud, nearby)))
+    assertEquals(WearPhoneChange("phone-cloud"), selectReachablePhone(listOf(cloud)))
+    assertEquals(WearPhoneChange.Uncertain, selectReachablePhone(listOf(nearby, nearbyTwo, cloud)))
+    assertEquals(WearPhoneChange.Uncertain, selectReachablePhone(listOf(cloud, cloudTwo)))
   }
 
   @Test
@@ -910,7 +911,7 @@ private fun testProxyClient(
   transport: suspend (String, String, ByteArray) -> Unit,
 ): WearProxyClient =
   WearProxyClient(
-    nodeResolver = WearNodeResolver(nodeResolver),
+    nodeResolver = WearNodeResolver { WearPhoneChange(nodeResolver()) },
     transport = WearMessageTransport(transport),
   )
 

@@ -73,7 +73,7 @@ class WearReplyNotifierTest {
       lateinit var client: WearProxyClient
       client =
         WearProxyClient(
-          nodeResolver = WearNodeResolver { "phone" },
+          nodeResolver = WearNodeResolver { WearPhoneChange("phone") },
           transport =
             WearMessageTransport { node, _, bytes ->
               val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
