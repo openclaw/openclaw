@@ -1167,6 +1167,26 @@ describe("Barnacle maintainer handoffs", () => {
     current.body = handedBack;
     current.updated_at = RECENT;
     assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    const manual = structuredClone(h.state);
+    manual.timeline[0].actor = human;
+    manual.reviews = [];
+    manual.comments.at(-1).body = authorVerdict(
+      RECENT,
+      ` handback=${proofKind} handoff_reviewed_at=${firstProof}`,
+    );
+    const held = harness(manual);
+    const inspect = async (at) =>
+      (await runStaleLifecycle({ ...held.options, now: () => at })).decisions[0];
+    assert.equal((await inspect(due)).action, "preserve");
+    held.state.comments.at(-1).body = handedBack;
+    assert.equal((await inspect(due)).action, "preserve");
+    held.state.comments.at(-1).body = manual.comments.at(-1).body;
+    held.state.pr.labels.pop();
+    held.state.timeline.push({
+      ...statusEvent(READY, new Date(NOW).toISOString(), "unlabeled"),
+      actor: human,
+    });
+    assert.equal((await inspect(due)).eligibleAt, new Date(NOW + 7 * DAY).toISOString());
     current.body = proof;
     const writer = h.state.reviews.pop();
     assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());

@@ -784,7 +784,26 @@ function labelHandoff(snapshot, witnesses) {
       labelTime(snapshot, PR_HANDOFFS, "labeled") === applied &&
       typedOutgoing(snapshot, marker, marker.handback, applied, cleared)
     ) {
-      return clearedPrHandoff(snapshot, cleared, witnesses, marker, outgoing);
+      const superseded = PR_HANDOFFS.every((status) => {
+        if (
+          status === marker.handback ||
+          (!active.includes(status) && labelTime(snapshot, [status], "unlabeled") <= cleared)
+        ) {
+          return true;
+        }
+        const since = labelTime(snapshot, [status], "labeled");
+        return (
+          since &&
+          assignedBySweeper(snapshot, status, since) &&
+          assignedInInterval(snapshot, marker, status, since, applied)
+        );
+      });
+      if (superseded) {
+        return clearedPrHandoff(snapshot, cleared, witnesses, marker, outgoing);
+      }
+      if (active.length) {
+        return UNKNOWN_HANDOFF;
+      }
     }
     const incoming = PR_HANDOFFS.filter(
       (status) => status !== marker.handback && matchesHandoff(marker, status),
