@@ -53,7 +53,7 @@ import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
 
 const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatRunSourcePreviews",
+  export: "ChatSourcePreviews",
 });
 
 type AgentRunFrameOptions = {
@@ -493,14 +493,26 @@ function RunFrame(props: FrameProps) {
       <McpConnectCards groups={state().replyGroups} />
     </Show>,
     <Show when={state().sourcePreviews}>
-      {(input) => (
-        <ChatLazyBoundary>
-          <ChatSourcePreviews
-            input={input()}
-            fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-          />
-        </ChatLazyBoundary>
-      )}
+      {(input) => {
+        const sources = createMemo(async () => {
+          const params = input();
+          const { extractChatSourcePreviews } =
+            await import("../../../lib/chat/source-previews.ts");
+          return extractChatSourcePreviews(params);
+        });
+        return (
+          <ChatLazyBoundary hideError>
+            <Show when={sources().length > 0}>
+              <ChatLazyBoundary>
+                <ChatSourcePreviews
+                  sources={sources()}
+                  fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+                />
+              </ChatLazyBoundary>
+            </Show>
+          </ChatLazyBoundary>
+        );
+      }}
     </Show>,
     <Show when={props.frame.outcome.kind === "interrupted"}>
       <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
