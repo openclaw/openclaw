@@ -173,6 +173,36 @@ class WearTalkStartLifecycleTest {
   fun confirmedRefusalSurvivesPhoneLossWhileStopIsPending() = assertTalkRediscovery(duringCleanup = true, refused = true)
 
   @Test
+  fun pausingDuringStopKeepsTheConfirmedRefusalAndEarlierReply() {
+    val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+    withActivity(WearRealtimeTalkSnapshot(conversation = earlier)) { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture = WearTalkTestFixture(controller.get(), client) { throw WearProxyException("talk_phone_active", "Phone fallback", fromPhone = true) }
+      try {
+        vm.startRealtimeTalk()
+        idle()
+        assertTrue(fixture.rpcEntered.isCompleted)
+        val refusal = vm.state.value.realtimeTalk
+        assertEquals(controller.get().getString(R.string.live_phone_active), refusal.statusText)
+        assertEquals(earlier, refusal.conversation)
+        controller.pause()
+        idle()
+        assertFalse(vm.state.value.talkBusy)
+        assertEquals(null, vm.talkTestField("talkStartJob"))
+        fixture.rpcReply.complete(Unit)
+        controller.resume().visible()
+        idle()
+        assertEquals(refusal, vm.state.value.realtimeTalk)
+        assertTrue(vm.state.value.talkStartFailed)
+        assertEquals(0, CountingTalkStartAudioRecord.starts)
+      } finally {
+        fixture.rpcReply.complete(Unit)
+        client.shutdown()
+      }
+    }
+  }
+
+  @Test
   fun relayErrorBeforePhoneTimeoutStillExplainsTheFailedStart() = assertTalkRediscovery(duringCleanup = true, earlyError = true)
 
   @Test

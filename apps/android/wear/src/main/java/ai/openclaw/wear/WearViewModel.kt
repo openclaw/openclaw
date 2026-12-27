@@ -223,7 +223,9 @@ internal data class WearUiState(
     get() = controlBusy || talkBusy || realtimeTalk.active || realtimeCapturing || realtimePlaying
 }
 
-private fun WearUiState.recoverableTalkStart(): WearRealtimeTalkSnapshot? = talkStartToRestore ?: realtimeTalk.takeIf { talkStartFailed && !it.active && it.status == WearRealtimeTalkStatus.ERROR }
+private fun WearUiState.displayedTalkStartFailure(): WearRealtimeTalkSnapshot? = realtimeTalk.takeIf { talkStartFailed && !it.active && it.status == WearRealtimeTalkStatus.ERROR }
+
+private fun WearUiState.recoverableTalkStart(): WearRealtimeTalkSnapshot? = talkStartToRestore ?: displayedTalkStartFailure()
 
 internal fun WearUiState.resetForPhoneChange(
   nodeId: String?,
@@ -740,7 +742,8 @@ internal class WearViewModel(
     // The canceled start still owns ambiguous phone-side Stop cleanup.
     disconnectRealtimeTalk()
     mutableState.update {
-      it.copy(talkBusy = false, talkStopping = false, talkStartFailed = false, realtimeTalk = WearRealtimeTalkSnapshot())
+      val failure = it.displayedTalkStartFailure()
+      it.copy(talkBusy = false, talkStopping = false, talkStartFailed = failure != null, realtimeTalk = failure ?: WearRealtimeTalkSnapshot())
     }
   }
 
