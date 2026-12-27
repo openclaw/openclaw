@@ -96,7 +96,7 @@ function assertRestoreCapacity(targetPath: string, extractionBytes: number): voi
   );
 }
 
-async function cleanupFailedRestore(targetPath: string, created: boolean): Promise<void> {
+export async function cleanupFailedRestore(targetPath: string, created: boolean): Promise<void> {
   if (created) {
     await fs.rm(targetPath, { recursive: true, force: true });
     return;
@@ -277,7 +277,7 @@ function formatRestoreResult(result: BackupRestoreResult): string {
   ].join("\n");
 }
 
-export async function backupRestoreCommand(
+export async function restoreBackupArchive(
   runtime: RuntimeEnv,
   options: {
     archive: string;
@@ -396,5 +396,12 @@ export async function backupRestoreCommand(
   } else {
     runtime.log(formatRestoreResult(result));
   }
-  return result;
+  return { result, targetCreated: target.created };
+}
+
+export async function backupRestoreCommand(
+  runtime: RuntimeEnv,
+  options: Parameters<typeof restoreBackupArchive>[1],
+) {
+  return (await restoreBackupArchive(runtime, options)).result;
 }

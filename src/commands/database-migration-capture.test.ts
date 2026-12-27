@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as tar from "tar/raw";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { createBackupArchive } from "../infra/backup-create.js";
@@ -12,6 +12,7 @@ import {
   openClientCredentialCustody,
   runClientCredentialOperation,
 } from "../infra/client-credential-store.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { enqueueDelivery } from "../infra/outbound/delivery-queue-storage.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -263,6 +264,56 @@ describe("exact database migration capture", () => {
     expect(database.prepare("SELECT value FROM migration_witness").all()).toEqual([
       { value: "exact retained history" },
     ]);
+  });
+
+  async function restoreWithConflict(target: string) {
+    const capture = target + "-capture";
+    await fs.cp(capsule.directory, capture, { recursive: true });
+    const manifestPath = path.join(capture, "manifest.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    manifest.configs.push({ ...manifest.configs[0], sourcePath: state.statePath("state") });
+    const contents = JSON.stringify(manifest);
+    await fs.writeFile(manifestPath, contents);
+    return restoreDatabaseMigrationCapture(createTestRuntime(), {
+      capture,
+      target,
+      manifestSha256: sha256Hex(contents),
+    });
+  }
+
+  const conflict = "Migration restore may replace only private regular staged files.";
+
+  it("empties a pre-existing staging directory after an overlay failure", async () => {
+    const target = state.path("existing-staging");
+    await fs.mkdir(target, { mode: 0o750 });
+    const { ino, mode } = await fs.stat(target);
+    await expect(restoreWithConflict(target)).rejects.toThrow(conflict);
+    expect(await fs.stat(target)).toMatchObject({ ino, mode });
+    expect(await fs.readdir(target)).toEqual([]);
+  });
+
+  it("removes a newly created staging directory after an overlay failure", async () => {
+    const target = state.path("new-staging");
+    await expect(restoreWithConflict(target)).rejects.toThrow(conflict);
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retains the overlay error as the cause when staging cleanup fails", async () => {
+    const target = state.path("blocked-staging");
+    const denied = new Error("cleanup denied");
+    const rm = fs.rm;
+    using _ = vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (file === target) {
+        throw denied;
+      }
+      return rm(file, options);
+    });
+    const error = await restoreWithConflict(target).catch((cause: unknown) => cause);
+    assert.instanceOf(error, AggregateError);
+    expect(error.message).toContain(conflict);
+    expect(error.message).toContain(denied.message);
+    expect(error.cause).toMatchObject({ message: conflict });
+    expect(error.errors).toEqual([error.cause, denied]);
   });
 
   it("refuses changed capsule contents and producer metadata before creating a restore target", async () => {

@@ -14,6 +14,7 @@ import { rebindRehearsalClientCredentials } from "../infra/client-credential-res
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { hasActiveGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
@@ -21,7 +22,7 @@ import { createUpdateDatabaseBackup } from "../infra/update-database-backup.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { captureDatabaseArtifact, assertDatabaseArtifact } from "../snapshot/database-backup.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { backupRestoreCommand } from "./backup-restore.js";
+import { cleanupFailedRestore, restoreBackupArchive } from "./backup-restore.js";
 import { canonicalizePathForContainment } from "./backup-shared.js";
 import { prepareBackupArchive } from "./backup-verify.js";
 import { createDatabaseMigrationFilesystemBackup } from "./database-migration-filesystem-backup.js";
@@ -376,7 +377,7 @@ export async function restoreDatabaseMigrationCapture(
       file: await privateArtifact(root, entry),
     })),
   );
-  const result = await backupRestoreCommand(
+  const { result, targetCreated } = await restoreBackupArchive(
     { ...runtime, log: () => {} },
     { archive: base, target: options.target, sourceEngine: "sqlite" },
   );
@@ -462,7 +463,16 @@ export async function restoreDatabaseMigrationCapture(
       },
     };
   } catch (error) {
-    await fs.rm(result.targetPath, { recursive: true, force: true });
+    try {
+      await cleanupFailedRestore(result.targetPath, targetCreated);
+    } catch (cleanupError) {
+      // oxlint-disable-next-line preserve-caught-error -- AggregateError.errors preserves the cleanup error.
+      throw new AggregateError(
+        [error, cleanupError],
+        `Migration restore failed (${formatErrorMessage(error)}) and the incomplete target could not be cleaned: ${result.targetPath}. Cleanup error: ${formatErrorMessage(cleanupError)}`,
+        { cause: error },
+      );
+    }
     throw error;
   }
 }

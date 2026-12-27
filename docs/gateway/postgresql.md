@@ -338,7 +338,7 @@ An ordinary backup leaves out pending deliveries and recovery state. To move a S
 
 3. Use the returned `archiveRoot`, `targetPath` and `exactMigration` to put state and config in place, then run the database port.
 
-Both output directories must be new and outside the state and config directories. The new host must use the same state and config paths. The capture contains credentials, so keep it private.
+Use a new capture directory and an absent or empty private restore target, both outside state and config directories. Keep the capture private because it contains credentials. Use identical state and config paths on both hosts.
 
 ## Backup and restore
 
