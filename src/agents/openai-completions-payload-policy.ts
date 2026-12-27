@@ -123,7 +123,15 @@ function completeCopiedValue(saved: unknown, value: unknown): boolean {
       return false;
     }
     seen.add(copy);
-    for (const key of Object.keys(copy)) {
+    const keys = Object.keys(copy);
+    // JSON visits every array index, including holes and hidden accessors.
+    if (
+      Array.isArray(copy) &&
+      (keys.length !== copy.length || keys.some((key, i) => key !== String(i)))
+    ) {
+      return false;
+    }
+    for (const key of keys) {
       const field = Object.getOwnPropertyDescriptor(copy, key);
       if (!field || !("value" in field)) {
         return false;
@@ -171,6 +179,24 @@ function retainsCopiedClear(copy: Record<string, unknown>): boolean {
   });
 }
 
+// These are request-local records. Update only the edited data field.
+// Spreading the whole record here runs getters before provider validation.
+function setCopiedOption(target: Record<string, unknown>, key: string, value: unknown) {
+  const field = Object.getOwnPropertyDescriptor(target, key);
+  if (field) {
+    if (field.writable && field.value !== value) {
+      target[key] = value;
+    }
+  } else if (Object.isExtensible(target)) {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+}
+
 function captureCopiedEdits(
   original: Record<string, unknown>,
   merged: Record<string, unknown>,
@@ -192,72 +218,70 @@ function captureCopiedEdits(
   const returnedThinking = thinking && copiedRecord(merged, "thinking");
   const returnedReasoning = configuredReasoning && copiedRecord(merged, "reasoning");
 
-  const writableRecord = (key: string) => {
-    const field = Object.getOwnPropertyDescriptor(merged, key);
-    return field?.writable ? asOptionalRecord(field.value) : undefined;
-  };
+  const writableRecord = (key: string) =>
+    Object.getOwnPropertyDescriptor(merged, key)?.writable ? copiedRecord(merged, key) : undefined;
 
-  // Capture the returned fields before reapplying extra_body. Prepare their
-  // detached edits once, before a provider validates the merged request.
+  // The hook can replace fields on the original before spreading it. The
+  // second merge reattaches the controls issued for this request, so use
+  // those as the baseline and the captured fields as the proposed edits.
   return () => {
-    const issued = returnedThinking && copiedRecord(original, "thinking");
+    const issued = returnedThinking && writableRecord("thinking");
     const saved = issued && thinking?.get(issued);
-    if (
-      thinking &&
-      saved &&
-      issued &&
-      writableRecord("thinking") === issued &&
-      returnedThinking &&
-      returnedThinking !== issued
-    ) {
-      const edited = copiedValues(returnedThinking, saved);
-      if (edited.type === issued.type && retainsConfiguredKeys(saved, edited)) {
-        // Register only a request-local copy. Reconciliation can reapply the
-        // provider patch without mistaking it for a new thinking mode.
-        thinking.set(edited, saved);
-        merged.thinking = edited;
+    if (thinking && saved && issued && returnedThinking) {
+      if (returnedThinking === issued) {
+        if (!retainsConfiguredKeys(saved, issued)) {
+          const restored = structuredClone(saved);
+          thinking.set(restored, saved);
+          merged.thinking = restored;
+        }
+      } else {
+        const edited = copiedValues(returnedThinking, saved);
+        if (
+          edited.type === Object.getOwnPropertyDescriptor(issued, "type")?.value &&
+          retainsConfiguredKeys(saved, edited)
+        ) {
+          thinking.set(edited, saved);
+          merged.thinking = edited;
+        }
       }
     }
-    const reasoning = returnedReasoning && copiedRecord(original, "reasoning");
-    if (
-      reasoning &&
-      configuredReasoning &&
-      returnedReasoning &&
-      writableRecord("reasoning") === reasoning &&
-      reasoning !== returnedReasoning &&
-      retainsConfiguredKeys(configuredReasoning, returnedReasoning)
-    ) {
-      merged.reasoning = {
-        ...reasoning,
-        ...reasoningResponseOptions(copiedValues(returnedReasoning, configuredReasoning)),
-      };
+    const reasoning = returnedReasoning && writableRecord("reasoning");
+    if (reasoning && configuredReasoning && returnedReasoning) {
+      if (!retainsConfiguredKeys(configuredReasoning, returnedReasoning)) {
+        if (reasoning === returnedReasoning) {
+          merged.reasoning = structuredClone(configuredReasoning);
+        }
+      } else if (reasoning !== returnedReasoning) {
+        const options = reasoningResponseOptions(
+          copiedValues(returnedReasoning, configuredReasoning),
+        );
+        for (const [key, value] of Object.entries(options)) {
+          setCopiedOption(reasoning, key, value);
+        }
+      }
     }
-    if (!configured || !input) {
+    if (!configured || !input || !copiedRecord(original, "chat_template_kwargs")) {
       return;
     }
-    const prior = copiedRecord(original, "chat_template_kwargs");
     const mergedTemplate = writableRecord("chat_template_kwargs");
-    if (
-      prior &&
-      mergedTemplate &&
-      input !== mergedTemplate &&
-      retainsConfiguredKeys(configured, input)
-    ) {
-      // A shallow copy shares the hook's template, but the second merge can
-      // still overwrite an option assigned before that copy. Compare against
-      // the merged value and validate each complete option as one JSON tree.
-      const edited = { ...mergedTemplate };
-      for (const key of Object.keys(configured)) {
-        const option = configured[key];
-        if (!option || typeof option !== "object") {
-          continue;
-        }
-        const returned: unknown = Object.getOwnPropertyDescriptor(input, key)?.value;
-        if (returned !== edited[key] && completeCopiedValue(option, returned)) {
-          edited[key] = returned;
-        }
+    if (!mergedTemplate) {
+      return;
+    }
+    // A shallow copy may still share the merged template. Validate even
+    // shared options against configuration so a partial edit cannot drop keys.
+    const complete = retainsConfiguredKeys(configured, input);
+    for (const [key, option] of Object.entries(configured)) {
+      if (!option || typeof option !== "object") {
+        continue;
       }
-      merged.chat_template_kwargs = edited;
+      const returned: unknown = complete
+        ? Object.getOwnPropertyDescriptor(input, key)?.value
+        : undefined;
+      setCopiedOption(
+        mergedTemplate,
+        key,
+        completeCopiedValue(option, returned) ? returned : structuredClone(option),
+      );
     }
   };
 }

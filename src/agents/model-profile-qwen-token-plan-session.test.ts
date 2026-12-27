@@ -584,6 +584,14 @@ it.each([
     const { send } = captureConfiguredClear(providerId, id, "high", configured);
     const original = await send();
     expect(original).toMatchObject({ reasoning_effort: null, thinking: configured });
+    const shared = await send((body) => {
+      assert(body && typeof body === "object" && "thinking" in body);
+      const control = body.thinking;
+      assert(control && typeof control === "object");
+      Reflect.deleteProperty(control, "clear_thinking");
+      return { ...body };
+    });
+    expect(shared).toEqual(original);
     for (const deep of [false, true]) {
       const partial = await send((body) => {
         assert(body && typeof body === "object");
@@ -593,7 +601,12 @@ it.each([
       expect(partial).toEqual(original);
       const full = await send((body) => {
         assert(body && typeof body === "object");
-        return { ...body, thinking: { ...configured, clear_thinking: true } };
+        const thinking = { ...configured, clear_thinking: true };
+        if (deep) {
+          return structuredClone({ ...body, thinking });
+        }
+        Object.assign(body, { thinking });
+        return { ...body };
       });
       expect(full).toMatchObject({
         reasoning_effort: null,
@@ -1336,21 +1349,29 @@ it.each([
       extra_body: { ...clearEffort, reasoning },
     });
     const { send } = captureCompletion(model, "high");
-    for (const style of ["shallow", "deep", "partial", "controls"]) {
+    for (const style of ["shallow", "assign", "deep", "partial", "shared", "controls"]) {
       const result = await send(stream, (source) => {
         assert(source && typeof source === "object" && "reasoning" in source);
-        const body = style === "shallow" ? { ...source } : structuredClone(source);
+        if (style === "assign") {
+          source.reasoning = { ...reasoning, exclude: false };
+          return { ...source };
+        }
+        const body =
+          style === "shallow" || style === "shared" ? { ...source } : structuredClone(source);
         const options = body.reasoning;
         assert(options && typeof options === "object");
         Object.assign(options, { exclude: false });
-        if (style === "partial") {
+        if (style === "partial" || style === "shared") {
           Reflect.deleteProperty(options, "enabled");
         } else if (style === "controls") {
           Object.assign(options, { enabled: false, effort: "max", max_tokens: 1024 });
         }
         return body;
       });
-      expect(result).toHaveProperty("reasoning", { enabled: true, exclude: style === "partial" });
+      expect(result).toHaveProperty("reasoning", {
+        enabled: true,
+        exclude: style === "partial" || style === "shared",
+      });
       if (tiers.length) {
         expect(result).toHaveProperty("reasoning_effort", null);
       } else {
@@ -1688,7 +1709,38 @@ it.each([true, false])(
   },
 );
 
-it.each(["full", "partial", "getter", "list", "discarded", "shared"])(
+it("serializes a shared template getter after DeepSeek validates the copied switch", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "deepseek-v4-pro",
+    provider: "deepseek",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+  });
+  const stream = configuredTransport(model, "high", {
+    extra_body: {
+      ...clearEffort,
+      chat_template_kwargs: { formatting: { compact: true } },
+    },
+  });
+  const { send } = captureCompletion(model, "high");
+  const sent = await send(stream, (source) => {
+    assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+    const args = source.chat_template_kwargs;
+    assert(args && typeof args === "object");
+    source.chat_template_kwargs = { formatting: { compact: false } };
+    const copy = { ...source, thinking: { type: "disabled" } };
+    Object.defineProperty(args, "mode", { enumerable: true, get: () => copy.thinking.type });
+    return copy;
+  });
+  expect(sent).toMatchObject({
+    ...clearEffort,
+    thinking: { type: "enabled" },
+    chat_template_kwargs: { formatting: { compact: false }, mode: "enabled" },
+  });
+});
+
+it.each(["full", "partial", "getter", "list", "discarded", "shared", "hidden-index"])(
   "only accepts complete data in detached formatting (%s)",
   async (style) => {
     const model = makeProviderModelFixture<"openai-completions">({
@@ -1714,6 +1766,13 @@ it.each(["full", "partial", "getter", "list", "discarded", "shared"])(
           style === "list" ? { compact: false } : style === "shared" ? edit : { ...layout },
         ],
       };
+      if (style === "hidden-index") {
+        Object.defineProperty(option.columns, "1", {
+          get() {
+            throw new Error("JSON serializes non-enumerable array entries");
+          },
+        });
+      }
       const copy = { ...body, chat_template_kwargs: { formatting: option } };
       if (style === "discarded" || style === "getter") {
         Object.defineProperty(
@@ -2288,6 +2347,21 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
         key === "extra_body" ? qwenTemplateCopy(original, true) : original,
       );
     }
+
+    const configuredFormatting = { compact: true, indent: 2 };
+    const multi = configuredTransport(model, "high", params({ formatting: configuredFormatting }));
+    const partial = await send(multi, (source) => {
+      assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+      const args = source.chat_template_kwargs;
+      assert(args && typeof args === "object");
+      Object.assign(args, { formatting: { compact: false } });
+      return { ...source };
+    });
+    expect(partial).toHaveProperty("chat_template_kwargs.formatting", configuredFormatting);
+    expect(await send(multi)).toHaveProperty(
+      "chat_template_kwargs.formatting",
+      configuredFormatting,
+    );
 
     const list = configuredTransport(model, "high", params({ stop_sequences: ["END", "STOP"] }));
     for (const values of [["DONE", "STOP"], ["SHORT"]]) {
