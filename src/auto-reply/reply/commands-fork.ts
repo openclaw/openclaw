@@ -12,6 +12,7 @@ import {
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../../gateway/operator-role-enforcement.js";
 import type { SessionMutationAuthorization } from "../../gateway/server-methods/shared-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
@@ -218,7 +219,11 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
           "There is no conversation context to fork yet. Send a message in this thread first.",
         );
       }
-      if (operatorAuthority && parent.visibility === "draft") {
+      if (
+        operatorAuthority &&
+        parent.visibility === "draft" &&
+        isNamedOperatorRoleEnforcementEnabled(params.cfg)
+      ) {
         return commandReply(
           "/fork is unavailable here. Use a supported channel thread, or Fork conversation in the OpenClaw app.",
         );
