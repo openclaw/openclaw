@@ -84,7 +84,7 @@ function toFetchUrl(resource: RequestInfo | URL): string {
   return resource.url;
 }
 
-const MATRIX_STATE_AFTER_SYNC_PARAM = "org.matrix.msc4222.use_state_after";
+const MATRIX_STATE_AFTER_SYNC_PARAM = "use_state_after";
 
 function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
   const url = new URL(rawUrl);

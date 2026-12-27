@@ -152,7 +152,7 @@ describe("SqliteBackedMatrixSyncStore", () => {
     await writer.flush();
     const room = response.rooms.join?.["!room:example.org"];
     assert(room);
-    room["org.matrix.msc4222.state_after"] = { events: [] };
+    room.state_after = { events: [] };
     const expected = {
       nextBatch: "large-cursor",
       accountData: response.account_data.events,
