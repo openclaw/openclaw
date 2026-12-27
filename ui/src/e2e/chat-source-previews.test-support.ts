@@ -6,8 +6,7 @@ export const sourcePreviewFixture = {
   checklistUrl: "https://cycling.example.com/weekend-checklist",
   forecastUrl: "https://weather.example.org/weekend",
   checklistTitle: "Weekend packing checklist",
-  forecastTitle:
-    "Weekend cycling forecast and safety advice for the riverside route through the valley",
+  forecastTitle: "Weekend hiking weather report and route planning for cyclists",
   answer:
     "Pack a repair kit, lights, and a waterproof layer from the [weekend checklist](https://cycling.example.com/weekend-checklist). " +
     "Check the [wind and rain forecast](https://weather.example.org/weekend) before leaving.",

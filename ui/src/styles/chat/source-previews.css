@@ -33,6 +33,7 @@ openclaw-chat-sources {
 
 .chat-source-reservation {
   visibility: hidden;
+  letter-spacing: normal;
 }
 
 .chat-source-card,
