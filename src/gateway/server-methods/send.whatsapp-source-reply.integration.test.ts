@@ -27,6 +27,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { sentPayloadScope } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -60,7 +61,7 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
-it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leaking cross-chat sends", async () => {
+it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", async () => {
   await withOpenClawTestState({ prefix: "whatsapp-source-reply-" }, async (state) => {
     const sourcePeer = "+12025550123";
     const otherPeer = "+12025550199";
@@ -96,8 +97,9 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
     setWhatsAppRuntime(runtime);
     registerMessageChannel(whatsappPlugin, "bundled");
     const pluginRegistry = expectDefined(getActivePluginRegistry(), "active plugin registry");
-    const rewriteDraft: PluginHookHandlerMap["message_sending"] = (event) =>
-      event.content === "WA-DRAFT-43" ? { content: "WA-APPROVED-43" } : undefined;
+    const rewriteDraft: PluginHookHandlerMap["message_sending"] = ({ content }) => ({
+      content: content.replace("WA-DRAFT-", "WA-APPROVED-"),
+    });
     addTestHook({
       registry: pluginRegistry,
       pluginId: "whatsapp",
@@ -189,13 +191,16 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
         currentMessageId: "wa-run",
       },
     });
-    const tool = createMessageTool({
+    const owner = {
       config: cfg,
       agentId: "main",
       agentSessionKey: sourceSessionKey,
       runSessionKey: sourceSessionKey,
       sessionId,
       runId,
+    };
+    const tool = createMessageTool({
+      ...owner,
       agentAccountId: "default",
       currentChannelProvider: "whatsapp",
       currentChannelId: sourcePeer,
@@ -203,7 +208,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       currentMessageId: "wa-run",
       messageActionTurnCapability: capability,
     });
-    const executeTool = (toolCallId: string, args: Record<string, unknown>) =>
+    const executeTool = (toolCallId: string, args: Record<string, unknown>, sender = tool) =>
       withGatewayToolCallerIdentity(
         {
           agentId: "main",
@@ -216,7 +221,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
             }
           },
         },
-        () => tool.execute(toolCallId, args),
+        () => sender.execute(toolCallId, args),
       );
     const runTurn = async (
       callId: string,
@@ -309,12 +314,12 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       await executeTool("call-wa-other", {
         action: "send",
         to: otherPeer,
-        message: "WA-OTHER-99",
+        message: "WA-DRAFT-99",
       });
       expect(deliveries).toEqual([
         { to: sourcePeer, text: "WA-HISTORY-42" },
         { to: sourcePeer, text: "WA-APPROVED-43" },
-        { to: otherPeer, text: "WA-OTHER-99" },
+        { to: otherPeer, text: "WA-APPROVED-99" },
       ]);
 
       const otherEntry = expectDefined(
@@ -326,7 +331,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
         "cross-chat session entry",
       );
       expect(await readAssistantMessages(otherSessionKey, otherEntry.sessionId)).toMatchObject([
-        { role: "assistant", content: [{ type: "text", text: "WA-OTHER-99" }] },
+        { role: "assistant", content: [{ type: "text", text: "WA-APPROVED-99" }] },
       ]);
       expect(warnLog).not.toHaveBeenCalled();
       expect(await readAssistantMessages(sourceSessionKey, sessionId)).toMatchObject([
@@ -350,7 +355,46 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
             toolCallId: "call-wa-43",
           },
         },
+        {
+          content: [{ type: "text", text: "**To another chat · WhatsApp**\n\nWA-APPROVED-99" }],
+          provenance: { kind: "internal_system", sourceTool: "message" },
+          openclawDeliveryMirror: {
+            kind: "message-tool-source-reply",
+            final: false,
+            toolCallId: "call-wa-other",
+          },
+        },
       ]);
+      const parallel = ["a", "b"].map((id) =>
+        executeTool(id, { action: "send", to: otherPeer, message: "WA-DRAFT-" + id }),
+      );
+      expect(sentPayloadScope.getStore()).toBeUndefined();
+      await Promise.all(parallel);
+      const rows = (await readAssistantMessages(sourceSessionKey, sessionId)).slice(3);
+      expect(rows).toHaveLength(2);
+      for (const text of ["WA-APPROVED-a", "WA-APPROVED-b"]) {
+        expect(rows.map((row) => row?.content)).toContainEqual([
+          { type: "text", text: `**To another chat · WhatsApp**\n\n${text}` },
+        ]);
+      }
+
+      const web = createMessageTool({ ...owner, currentChannelProvider: "webchat" });
+      const send = { action: "send", channel: "whatsapp", target: otherPeer };
+      const file = { buffer: "aGk=", filename: "report.txt", mimeType: "text/plain" };
+      await Promise.all([
+        executeTool("web-text", { ...send, message: "WA-DRAFT-web" }, web),
+        executeTool("web-file", { ...send, ...file }, web),
+      ]);
+      expect(await readAssistantMessages(otherSessionKey, otherEntry.sessionId)).toContainEqual(
+        expect.objectContaining({ content: [{ type: "text", text: "WA-APPROVED-web" }] }),
+      );
+      const sent = (await readAssistantMessages(sourceSessionKey, sessionId)).slice(5);
+      expect(sent).toHaveLength(2);
+      for (const text of ["WA-APPROVED-web", "report.txt"]) {
+        expect
+          .soft(sent.map((row) => row?.content))
+          .toContainEqual([{ type: "text", text: "**To another chat · WhatsApp**\n\n" + text }]);
+      }
 
       const quote = { replyTo: "wa-steered" };
       const marked = {

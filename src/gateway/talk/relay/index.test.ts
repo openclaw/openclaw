@@ -3601,6 +3601,31 @@ describe("talk realtime gateway relay", () => {
     expect(sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))).toEqual(spoken);
   });
 
+  it("speaks the late answer, not a private send from the same consult", async () => {
+    const sendUserMessage = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    emitSessionTranscriptUpdate({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "run-1",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Private note" }],
+        __openclaw: { runId: "run-1" },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+        provenance: { kind: "internal_system", sourceTool: "message" },
+      },
+    });
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    commitAnswer("run-1", "42 tests passed");
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/\n42 tests passed$/),
+    );
+  });
+
   it("stays silent about a result the client asked not to speak", async () => {
     const sendUserMessage = vi.fn();
     const submitToolResult = vi.fn();

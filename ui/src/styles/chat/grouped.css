@@ -111,6 +111,7 @@
       + .chat-bubble:not(.chat-bubble--tool-shell),
     .chat-bubble:not(.chat-bubble--tool-shell)
       + :is(.chat-bubble--tool-shell, .chat-tool-msg-collapse, .chat-activity-group),
+    .chat-bubble--sent-elsewhere + .chat-bubble,
     .chat-work-group + :is(.chat-bubble, .chat-activity-group),
     :is(.chat-bubble, .chat-activity-group) + .chat-work-group
   ) {
@@ -121,6 +122,12 @@
   > .chat-work-group:not(.is-open)
   + .chat-bubble {
   margin-block-start: 0;
+}
+
+.chat-bubble--sent-elsewhere .chat-text {
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-hover);
+  border-radius: var(--radius-md);
 }
 
 .chat-agent-run-body

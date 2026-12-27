@@ -9,6 +9,35 @@ function emitGatewayEvent(state: ChatPageHost, event: "session.message", payload
 
 afterEach(() => vi.restoreAllMocks());
 
+it("shows a private send immediately during an active run and keeps one final reply", () => {
+  const runId = "current-run";
+  const { state } = createSessionEventState({ chatRunId: runId });
+  const note = {
+    role: "assistant",
+    content: [{ type: "text", text: "Private note" }],
+    provenance: { kind: "internal_system", sourceTool: "message" },
+    openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+    __openclaw: { id: "note", seq: 2 },
+  };
+  const sessionKey = state.sessionKey;
+  emitGatewayEvent(state, "session.message", { sessionKey, hasActiveRun: true, message: note });
+  expect(state.chatMessages).toEqual([note]);
+  expect(state.chatRunId).toBe(runId);
+  const message = { role: "assistant", content: [{ type: "text", text: "Done" }] };
+  handlePageGatewayEvent(state, {
+    type: "event",
+    event: "chat",
+    payload: { sessionKey, runId, state: "final", message },
+  });
+  emitGatewayEvent(state, "session.message", {
+    sessionKey,
+    hasActiveRun: false,
+    runId,
+    message: { ...message, __openclaw: { id: "answer", seq: 3, runId } },
+  });
+  expect(state.chatMessages).toMatchObject([note, message]);
+});
+
 it("applies a native plugin notice during an active run without consuming its stream", () => {
   const { state } = createSessionEventState({
     chatRunId: "current-run",

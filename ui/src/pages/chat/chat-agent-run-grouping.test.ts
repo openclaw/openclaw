@@ -122,6 +122,25 @@ describe("coalesceAgentRunFrames", () => {
     },
   );
 
+  it("keeps the turn around a private send in one frame", () => {
+    const note = group("assistant", "note", undefined, {
+      provenance: { kind: "internal_system", sourceTool: "message" },
+      openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+    });
+    const search = toolGroup("search");
+    const answer = assistant("answer", { stopReason: "stop" });
+    const items = coalesceAgentRunFrames([userBoundary(), search, note, answer]);
+    expect(items).toHaveLength(2);
+    const frame = requireFrame(items[1]);
+    expect(frame.parts).toEqual([search, note, answer]);
+    expect(frame.outcome).toEqual({ kind: "completed", actionOwner: answer.messages[0] });
+
+    // A later hidden run's note keeps its own row, not the finished answer's time and actions.
+    const [, finished, later] = coalesceAgentRunFrames([userBoundary(), search, answer, note]);
+    expect(requireFrame(finished).parts).toEqual([search, answer]);
+    expect(later).toBe(note);
+  });
+
   it("keeps one lifecycle-stable frame key while preserving semantic part keys", () => {
     const runId = "run-1";
     const stream = streamRun(runId, "send:send-1", "stream:run-1", 1, "Working on it.");

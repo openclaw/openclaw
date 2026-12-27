@@ -6,6 +6,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
+import { isSentElsewhereMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -48,7 +49,10 @@ export function applySessionMessagePayload(
       ? incoming.runId
       : null;
   let assistantOwnerRunId: string | null = null;
-  const isLiveNotice = incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord);
+  const isLiveNotice =
+    incoming.id &&
+    !incoming.isImported &&
+    (readPluginNoticeView(sourceRecord) || isSentElsewhereMessage(sourceRecord));
   if (source.kind === "live" && incoming.role !== "user" && !isLiveNotice) {
     const isPreviousRunAssistant =
       isAssistant &&
