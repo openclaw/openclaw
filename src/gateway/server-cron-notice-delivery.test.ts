@@ -1,6 +1,8 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -13,7 +15,10 @@ import { cronStoreKey } from "../cron/store/key.js";
 import * as fetchGuard from "../infra/net/fetch-guard.js";
 import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  waitForGatewayRootWorkIdle,
+} from "../process/gateway-work-admission.js";
 import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
@@ -372,7 +377,8 @@ it.each([
       };
       const suppressed = belowThreshold || failureAlert[route] === false;
       if (suppressed) {
-        await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+        await waitForGatewayRootWorkIdle({});
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
         expect(send).not.toHaveBeenCalled();
         expect(enqueue).not.toHaveBeenCalled();
         const text = [
@@ -393,6 +399,18 @@ it.each([
         expect(handoff).not.toHaveBeenCalled();
         expect(peekSystemEvents(SESSION)).toEqual([]);
         checkHistory();
+        const owner = expectDefined(
+          await sessionNotice.captureSessionGeneration({
+            config: getRuntimeConfigSnapshot()!,
+            agentId: "main",
+            sessionKey: SESSION,
+          }),
+          "owner session",
+        );
+        const next = await SessionManager.openAsync(owner);
+        const question = makeUserMessage("What is on the calendar?", Date.now());
+        await next.appendMessageAsync(question);
+        expect(next.buildSessionContext().messages).toEqual([question]);
         return;
       }
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
@@ -405,6 +423,9 @@ it.each([
       });
       if (route === "webhook" || route === "channel") {
         expect(enqueue.mock.calls[0]?.[1]?.deliver).toBe(false);
+        expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+          "not-delivered",
+        );
       }
       if (route === "channel") {
         expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "whatsapp", to: "owner" });
@@ -415,7 +436,8 @@ it.each([
         expect(send.mock.calls[0]?.[0].payload.text).not.toContain("choose a future time");
       }
       const result = await enqueue.mock.results[0]?.value;
-      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      await waitForGatewayRootWorkIdle({});
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
@@ -436,7 +458,11 @@ it.each([
       ).toBeUndefined();
       expect(result).toEqual(
         failedPost
-          ? { ok: false, error: "The notice writer could not post to the original conversation." }
+          ? {
+              ok: false,
+              error: "The notice writer could not post to the original conversation.",
+              deliveryUnknown: true,
+            }
           : { ok: true },
       );
       checkHistory();
@@ -450,6 +476,66 @@ it.each([
       drainSystemEvents(SESSION);
       drainSystemEvents(dashboard);
     }
+  },
+);
+
+it.each(["rejected", "uncertain"] as const)(
+  "settles owner renewal notices when the first post is %s",
+  async (first) => {
+    const detail = {
+      kind: "missing-creator-channel",
+      requiresGatewayAuthorization: false,
+    } as const;
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
+    const { context, job, resolver } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        executionStarted: false,
+        error: new MissingCronCreatorChannelError("scheduled").message,
+        errorClassification: detail,
+        failureNotificationDetail: detail,
+      }),
+      enqueueSessionEvent: enqueue,
+      sendCronFailureAlert: send,
+    });
+    await context.cron.update(job.id, { failureAlert: { after: 1 } });
+    enqueue.mockImplementation(resolver.enqueueSessionEvent);
+    using post = vi
+      .spyOn(sessionNotice, "postSessionNotice")
+      .mockResolvedValueOnce(
+        first === "rejected"
+          ? { status: "skipped", reason: "session-changed" }
+          : { status: "failed", stage: "delivery", error: "lost response" },
+      );
+    const run = async () => {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    };
+    const status = () => context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
+    await run();
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: false });
+    if (first === "uncertain") {
+      await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
+        deliveryUnknown: true,
+      });
+      expect(status()).toBe("unknown");
+      await run();
+      expect(send).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(post).toHaveBeenCalledOnce();
+      return;
+    }
+    await vi.waitFor(() => expect(status()).toBe("not-delivered"));
+    await run();
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+    await expect(enqueue.mock.results[1]?.value).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(status()).toBe("delivered"));
+    await run();
+    expect(send).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(await readProjectedMessages(SESSION)).toMatchObject([{ role: "assistant" }]);
   },
 );
 

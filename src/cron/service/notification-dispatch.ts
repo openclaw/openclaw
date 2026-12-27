@@ -40,7 +40,13 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    await enqueueCronNotification(state, notification, routing);
+    const cycle = failureAlertCycle(state, notification.job);
+    await enqueueCronNotification(state, notification, routing, {
+      onDeliverySettled:
+        notification.noticeMode === "owner-post"
+          ? (outcome) => recordFailureAlertOutcome(state, cycle, outcome)
+          : undefined,
+    });
   } else {
     await transportFailureAlert(state, notification, routing);
   }
@@ -53,13 +59,7 @@ async function requestFailureRepair(
   const jobId = notification.job.id;
   const owner = state.store?.jobs.find((candidate) => candidate.id === jobId)?.owner;
   const sessionKey = owner?.sessionKey?.trim();
-  const cycle: FailureAlertCycle = {
-    jobId,
-    alertAtMs: notification.job.state.lastFailureAlertAtMs,
-    runAtMs: notification.job.state.lastRunAtMs,
-    notificationId: notification.job.state.lastFailureNotificationId,
-    lifecycleGeneration: state.lifecycleGeneration,
-  };
+  const cycle = failureAlertCycle(state, notification.job);
   let accepted = false;
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
@@ -120,20 +120,22 @@ async function requestFailureRepair(
     );
 }
 
-type FailureAlertCycle = {
-  alertAtMs: number | undefined;
-  jobId: string;
-  lifecycleGeneration: number;
-  notificationId: string | undefined;
-  runAtMs: number | undefined;
-};
+function failureAlertCycle(state: CronServiceState, job: CronNotificationIntent["job"]) {
+  return {
+    jobId: job.id,
+    alertAtMs: job.state.lastFailureAlertAtMs,
+    runAtMs: job.state.lastRunAtMs,
+    notificationId: job.state.lastFailureNotificationId,
+    lifecycleGeneration: state.lifecycleGeneration,
+  };
+}
 
 const FAILURE_ALERT_ERROR_MAX_LENGTH = 1_000;
 type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 
 async function recordFailureAlertOutcome(
   state: CronServiceState,
-  cycle: FailureAlertCycle,
+  cycle: ReturnType<typeof failureAlertCycle>,
   outcome: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"]["outcome"],
 ): Promise<FailureAlertRecordResult> {
   const canSettle = () =>
@@ -199,11 +201,7 @@ async function transportFailureAlert(
   params: Extract<CronNotificationIntent, { kind: "failure-alert" }>,
   routing: CronNotificationRouting,
 ): Promise<void> {
-  const jobId = params.job.id;
-  const alertAtMs = params.job.state.lastFailureAlertAtMs;
-  const lifecycleGeneration = state.lifecycleGeneration;
-  const notificationId = params.job.state.lastFailureNotificationId;
-  const runAtMs = params.job.state.lastRunAtMs;
+  const cycle = failureAlertCycle(state, params.job);
   if (!state.deps.sendCronFailureAlert) {
     if (params.skipSessionFallback) {
       return;
@@ -226,11 +224,7 @@ async function transportFailureAlert(
       threadId: params.route.threadId,
       ...(params.route.alternateRoute ? { inheritSessionThread: false as const } : {}),
       onDeliverySettled: async (outcome) => {
-        const recordResult = await recordFailureAlertOutcome(
-          state,
-          { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
-          outcome,
-        );
+        const recordResult = await recordFailureAlertOutcome(state, cycle, outcome);
         if (
           !params.skipSessionFallback &&
           recordResult !== "stale" &&

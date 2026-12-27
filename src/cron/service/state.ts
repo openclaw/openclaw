@@ -180,7 +180,7 @@ export type CronServiceDeps = {
       assertAcceptanceCurrent?: () => void;
       jobId?: string;
     },
-  ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => void | Promise<{ ok: true } | { ok: false; error: string; deliveryUnknown?: true }>;
   postScriptNotice?: (
     text: string,
     target: SessionEventTarget,

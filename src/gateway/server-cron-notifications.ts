@@ -729,6 +729,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         runStartedAt: params.evt.runAtMs,
         conversation: { sessionKey },
         payloads: [{ text: redactSensitiveText(text) }],
+        ...(renewal ? { displayOnly: true } : {}),
         deliveryAttemptFence: null,
       });
       if (!result.ok) {

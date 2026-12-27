@@ -1022,6 +1022,9 @@ export function createGatewayCronTargetResolver(
           posted = true;
         } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
+          if (noticeMode === "owner-post") {
+            return { ...postFailed, deliveryUnknown: true as const };
+          }
         }
       }
       if (noticeMode === "owner-post") {

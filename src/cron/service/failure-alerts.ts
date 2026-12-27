@@ -1082,7 +1082,7 @@ function maybeEmitFailureAlert(
     if (!notification) {
       return;
     }
-    transportOnly ||= notification === "retry";
+    transportOnly ||= notification === "retry" && !(ownerConversation && missingCreatorChannel);
   }
   const job = cronNotificationJob(params.job);
   const sessionNotice: CronSessionNotice = missingCreatorChannel

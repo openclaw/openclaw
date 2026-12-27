@@ -16,7 +16,7 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
-import type { CronJob, CronStoredJob } from "../types.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
@@ -278,7 +278,10 @@ export async function enqueueCronNotification(
   state: CronServiceState,
   notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport: true },
+  options?: {
+    failedTransport?: true;
+    onDeliverySettled?: (outcome: CronFailureNotificationDelivery) => Promise<unknown>;
+  },
 ): Promise<void> {
   const { job, kind } = notification;
   const text =
@@ -327,10 +330,18 @@ export async function enqueueCronNotification(
     ...(deliveryContext ? { deliveryContext } : {}),
   });
   pending
-    ?.then((result) => {
-      if (!result.ok) {
-        throw new Error(result.error);
+    ?.then(async (result) => {
+      if (result.ok) {
+        return options?.onDeliverySettled?.({ delivered: true, status: "delivered" });
       }
+      if (!result.deliveryUnknown) {
+        await options?.onDeliverySettled?.({
+          delivered: false,
+          status: "not-delivered",
+          error: result.error,
+        });
+      }
+      throw new Error(result.error);
     })
     .catch((error: unknown) => {
       state.deps.log.warn(
