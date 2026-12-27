@@ -28,6 +28,7 @@ import {
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
 import { resolveProviderFailureAudience } from "./get-reply-run-helpers.js";
+import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 const ownerId = "100000000000000001";
@@ -109,6 +110,44 @@ function expectMemberNotice(text: string | undefined) {
 }
 
 describe("provider failures in configured shared rooms", () => {
+  it.each([member, dm])("keeps the public allowance notice in $ChatType", async (sessionCtx) => {
+    const text = "Your plan allowance is exhausted. It refreshes in two days.";
+    const raw = "429 Monthly usage limit reached for private-account";
+    const payloads = buildPayloads({
+      provider: "external",
+      model: "requested-model",
+      providerOwner: { id: "external", formatUserFacingError: () => text },
+      lastAssistant: makePayloadAssistant({
+        provider: "external",
+        content: [],
+        errorType: "usage_limit_reached",
+        errorMessage: raw,
+      }),
+      rateLimitRetriesExhausted: 1,
+    });
+    const followupRun = await admit(sessionCtx);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads,
+      meta: {
+        durationMs: 0,
+        replayInvalid: true,
+        error: { kind: "incomplete_turn", message: raw, fallbackSafe: false },
+      },
+    });
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+    const returned = result.kind === "success" ? result.runResult.payloads : undefined;
+    if (returned?.length !== 1 || !returned[0]) {
+      throw new Error("Expected one returned failure notice");
+    }
+    const notice = prepareProviderFailurePayload(returned[0], { channel: sessionCtx.Provider });
+    expect(notice).toMatchObject({
+      text,
+      isError: true,
+      failure: { provider: "external", model: "requested-model", failoverReason: "rate_limit" },
+    });
+  });
+
   it.each([
     { label: "a missing API key", error: missingKey, cause: missingSetup },
     {
