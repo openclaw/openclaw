@@ -17,6 +17,12 @@ export function normalizeChatBubbleSessionKeys(value: unknown): string[] | undef
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function isChatHomeSession(sessionKey: string, mainKey = "main"): boolean {
+  const key = normalizeStoredUiSessionKey(sessionKey);
+  const rest = parseAgentSessionKey(key)?.rest ?? key;
+  return rest === "main" || rest === mainKey.trim().toLowerCase() || key === "global";
+}
+
 export function isChatBubbleMode(
   settings: ChatBubbleSettings,
   sessionKey: string,
@@ -34,9 +40,7 @@ export function isChatBubbleMode(
   if (includes(settings.chatBubbleSessionKeys)) {
     return true;
   }
-  const key = normalizeStoredUiSessionKey(sessionKey);
-  const rest = parseAgentSessionKey(key)?.rest ?? key;
-  return rest === "main" || rest === mainKey.trim().toLowerCase() || key === "global";
+  return isChatHomeSession(sessionKey, mainKey);
 }
 
 export function setChatBubbleMode(

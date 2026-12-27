@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyEmbeddedToolGrant } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
+  resolveCodexRecordingReader,
   captureFinalCodexCronCreatorToolAllowlist,
   formatMcpCodexApprovalRemedy,
   materializeStaticMcpToolsForHarnessRun,
@@ -46,6 +47,7 @@ import { CodexCompactionPlanState } from "./plan-compaction-state.js";
 import { requestPluginApprovalOutcome } from "./plugin-approval-roundtrip.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { usesCodexDirectToolEndpoint } from "./provider-capabilities.js";
+import { createReadAudioStore } from "./read-audio.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
@@ -221,7 +223,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   const runtimeYieldCompletionClaim: {
     current?: () => boolean | { pendingChildren: NativePendingChild[] };
   } = {};
+  const takeRecording = resolveCodexRecordingReader(params.hostCapabilities);
+  const localRecordingWorkspace =
+    !connection.appServer.remoteWorkspaceRoot || sandbox?.enabled === true;
+  if (takeRecording) {
+    takeRecording.enabled = localRecordingWorkspace;
+  }
   const commonToolParams = {
+    localRecordingWorkspace,
     nativeExecutionPolicy: runtime.nativeExecutionPolicy,
     nodeExecAvailability: {},
     params: dynamicToolParams,
@@ -624,6 +633,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       }
     }
     const toolBridge = createCodexDynamicToolBridge({
+      readAudio: takeRecording?.enabled ? createReadAudioStore(takeRecording) : undefined,
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,

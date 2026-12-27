@@ -41,18 +41,18 @@ export function UtilityOverrides(props: {
   return (
     <span>
       {t("modelProviders.defaults.utilityOverridesTitle")}
-      <For each={props.overrides}>
+      <For each={props.overrides} keyed={(entry) => entry.agentId}>
         {(entry) => (
-          <span data-agent-id={entry.agentId}>
+          <span data-agent-id={entry().agentId}>
             <br />
             <a
               class="model-providers__agent-link"
-              href={pathForAgentPanel(entry.agentId, null, props.basePath)}
-              onClick={(event) => handleNavigationClick(event, () => props.onOpen(entry.agentId))}
+              href={pathForAgentPanel(entry().agentId, null, props.basePath)}
+              onClick={(event) => handleNavigationClick(event, () => props.onOpen(entry().agentId))}
             >
-              {entry.label}
+              {entry().label}
             </a>
-            {`: ${selection(entry)}`}
+            {`: ${selection(entry())}`}
           </span>
         )}
       </For>

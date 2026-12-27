@@ -79,13 +79,22 @@ export function extractProviderWrappedHttpStatus(
   return extractHttpStatusMatch(raw.match(PROVIDER_WRAPPED_HTTP_STATUS_RE));
 }
 
-export function extractErrorHttpStatus(raw: string): { code: number; rest: string } | null {
+export function extractErrorHttpStatus(
+  raw: string,
+  purpose: ErrorDetailPurpose = "display",
+): { code: number; rest: string } | null {
   const candidate = raw.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
-  return (
+  const outer =
     extractLeadingHttpStatus(candidate) ??
     extractProviderWrappedHttpStatus(candidate) ??
-    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE))
-  );
+    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE));
+  if (purpose !== "rejection" || !outer) {
+    return outer;
+  }
+  const inner = extractErrorHttpStatus(outer.rest);
+  return inner && isErrorStatus(inner.code)
+    ? { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest }
+    : outer;
 }
 
 // The transport appends timing after a complete body. Leave the original
@@ -103,7 +112,9 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
   }
 
   const httpPrefix =
-    purpose === "rejection" ? extractErrorHttpStatus(trimmed) : extractLeadingHttpStatus(trimmed);
+    purpose === "rejection"
+      ? extractErrorHttpStatus(trimmed, purpose)
+      : extractLeadingHttpStatus(trimmed);
   const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.
@@ -236,6 +247,7 @@ export type ApiRejection = {
   errorType?: string;
   rejection?: {
     message: string;
+    codePrefixed?: boolean;
     param?: string;
     code?: string;
     type?: string;
@@ -299,6 +311,7 @@ export function rememberProviderFailure(
     detail &&
     Object.freeze({
       message: truncateUtf16Safe(detail.message, 4096),
+      ...(detail.codePrefixed && { codePrefixed: true }),
       ...(detail.param ? { param: label(detail.param) } : {}),
       ...(detail.code ? { code: label(detail.code) } : {}),
       ...(detail.type ? { type: label(detail.type) } : {}),
@@ -372,8 +385,12 @@ export function captureApiRejection(
     result.status = status;
   }
   const text = (value: string) =>
-    stripRetryTiming(extractErrorHttpStatus(value)?.rest ?? value.trim());
+    stripRetryTiming(extractErrorHttpStatus(value, "rejection")?.rest ?? value.trim());
   const actual = text(message);
+  // The transport may prepend one status to an already wrapped SDK message.
+  // Match that exact remainder before normalizing both sides independently,
+  // or the extra prefix can detach the field or the final proxy attempt.
+  const unwrapped = extractErrorHttpStatus(stripRetryTiming(message.trim()))?.rest;
   // A proxy attempt is self-contained. Prefer the complete SDK attempt
   // when available since a bounded preview may contain only its labels.
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
@@ -388,6 +405,7 @@ export function captureApiRejection(
   const rendered = readDiagnostic(actual);
   const statuses: unknown[] = [];
   let selectedProxy = false;
+  let directField: { param: string; message: string } | undefined;
   for (const body of [rendered, ...sources]) {
     if (!body) {
       continue;
@@ -401,12 +419,21 @@ export function captureApiRejection(
     // Responses adds the provider code to error and response.failed events.
     // Match only that diagnostic's code so a different error cannot supply the field.
     const detail = info.message && text(info.message);
-    const tagged = detail && info.code && `${info.code}: ${detail}`;
+    const matchesDetail = detail && (detail === actual || info.message === unwrapped);
+    // A status inside the provider message follows the Responses code.
+    // Compare the intact explanation before stripping those inner statuses.
+    const matchesCode =
+      info.code &&
+      info.message &&
+      [stripRetryTiming(info.message), detail].some((value) => {
+        const tagged = `${info.code}: ${value}`;
+        return tagged === actual || `Error Code ${tagged}` === actual;
+      });
     const matched =
       body === rendered ||
-      (detail && detail === actual) ||
-      (tagged && (tagged === actual || `Error Code ${tagged}` === actual)) ||
-      (wrapped && text(wrapped) === actual);
+      matchesDetail ||
+      matchesCode ||
+      (wrapped && (wrapped === unwrapped || text(wrapped) === actual));
     if (!matched) {
       continue;
     }
@@ -438,11 +465,25 @@ export function captureApiRejection(
     ) {
       continue;
     }
-    const param = prior?.param ?? info.param;
+    // The SDK can print a second JSON error as the entire message of a
+    // named field. Keep the outer field and message together so a quoted
+    // effort offer cannot override it. A proxy still owns its final attempt.
+    if (rendered && body !== rendered && !proxy && info.param && info.message && matchesDetail) {
+      directField ??= { param: info.param, message: info.message };
+    }
+    const selected = proxy ? prior : (directField ?? prior);
+    const selectedMessage = selected?.message ?? info.message ?? "";
+    // Only the message that matched the displayed Responses code is public.
+    // Do not transfer that match to a different attempt or a quoted child.
+    const codePrefixed =
+      (matchesCode && selectedMessage === info.message) ||
+      (prior?.codePrefixed && selectedMessage === prior.message);
+    const param = selected?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
     result.rejection = {
-      message: prior?.message ?? info.message ?? "",
+      message: selectedMessage,
+      ...(codePrefixed ? { codePrefixed: true } : {}),
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),

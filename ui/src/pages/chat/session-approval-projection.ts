@@ -165,14 +165,23 @@ export function currentInlineSessionApproval(
   agentId: string,
   globalQueue: readonly ExecApprovalRequest[] | undefined,
   matchesConversation: (request: ExecApprovalRequest["request"]) => boolean,
-): ExecApprovalRequest | null {
+) {
   const pendingReplay = chatHistoryRequests(state).pendingApprovalReplay;
   const isPending = (id: string) => pendingReplay?.events.get(id)?.phase !== "terminal";
-  const session = state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id));
-  if (session) {
-    if (session.kind !== "exec") {
-      return session;
-    }
+  const pending = state.chatSessionApprovalQueue?.filter((approval) => isPending(approval.id));
+  const fallback = currentSessionApprovalReplay(state, agentId)?.complete
+    ? undefined
+    : globalQueue?.find(
+        (approval) => isPending(approval.id) && matchesConversation(approval.request),
+      );
+  const hasOwnApproval =
+    pending?.some(
+      ({ sourceSessionKey: source }) =>
+        !source || approvalStreamMatchesSession(source, state.sessionKey, agentId),
+    ) || Boolean(fallback);
+  const session = pending?.[0];
+  let inlineApproval = session ?? fallback ?? null;
+  if (session?.kind === "exec") {
     const envKeys = globalQueue?.find(
       (entry) =>
         entry.kind === "exec" &&
@@ -186,16 +195,11 @@ export function currentInlineSessionApproval(
             )
           : matchesConversation(entry.request)),
     )?.request.envKeys;
-    return envKeys?.length ? { ...session, request: { ...session.request, envKeys } } : session;
+    if (envKeys?.length) {
+      inlineApproval = { ...session, request: { ...session.request, envKeys } };
+    }
   }
-  if (currentSessionApprovalReplay(state, agentId)?.complete) {
-    return null;
-  }
-  return (
-    globalQueue?.find(
-      (approval) => isPending(approval.id) && matchesConversation(approval.request),
-    ) ?? null
-  );
+  return { inlineApproval, hasOwnApproval };
 }
 
 export function recordSessionApprovalReplay(

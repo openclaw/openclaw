@@ -110,3 +110,11 @@ it("allows shipped Markdown reference guides", () => {
   paths.push(String.raw`docs\reference\test\docker.md`);
   expect(collectPackedTestCargoErrors(paths)).toStrictEqual([]);
 });
+
+it("allows Playwright's bundled component starter specs", () => {
+  const root =
+    "node_modules/playwright-core/lib/tools/skills/playwright-component-testing/templates";
+  expect(
+    collectPackedTestCargoErrors([`${root}/react/button.spec.ts`, `${root}/vue/button.spec.ts`]),
+  ).toEqual([]);
+});

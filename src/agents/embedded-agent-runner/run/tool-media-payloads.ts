@@ -5,6 +5,7 @@ import {
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
+  type ReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
@@ -22,6 +23,8 @@ type ToolMediaBatch = {
   hostOwnedToolMediaUrls?: readonly string[];
   toolAutoDeliveryMediaUrls?: readonly string[];
   toolAudioAsVoice?: boolean;
+  toolVoiceMediaUrls?: readonly string[];
+  carriedMediaSends?: ReplyPayloadMetadata["carriedMediaSends"];
   toolTrustedLocalMedia?: boolean;
 };
 
@@ -86,12 +89,35 @@ function mergeSelectedToolMedia(
     return params.payloads;
   }
 
-  const buildMediaPayload = (urls: string[], includeAudio: boolean): EmbeddedRunPayload => ({
-    mediaUrls: urls.length ? urls : undefined,
-    mediaUrl: urls[0],
-    audioAsVoice: (includeAudio && params.toolAudioAsVoice) || undefined,
-    trustedLocalMedia: params.toolTrustedLocalMedia || undefined,
-  });
+  // A retained batch can outlive its voice note. Only delivery of the
+  // original audio may apply its voice setting to the selected files.
+  const voiceFor = (urls: string[]) =>
+    params.toolAudioAsVoice &&
+    (!params.toolVoiceMediaUrls?.length ||
+      params.toolVoiceMediaUrls.some((url) => urls.includes(url)));
+  // A generated file can be split out of the answer that originally
+  // referenced it. Both projections need the same delivery evidence.
+  const markToolMedia = (payload: EmbeddedRunPayload, toolVoice: boolean) => {
+    if (toolVoice && params.toolVoiceMediaUrls?.length) {
+      setReplyPayloadMetadata(payload, { toolVoiceMediaUrls: params.toolVoiceMediaUrls });
+    }
+    if (params.carriedMediaSends?.length) {
+      setReplyPayloadMetadata(payload, { carriedMediaSends: params.carriedMediaSends });
+    }
+    return payload;
+  };
+  const buildMediaPayload = (urls: string[], includeAudio: boolean): EmbeddedRunPayload => {
+    const voice = Boolean(includeAudio && voiceFor(urls));
+    return markToolMedia(
+      {
+        mediaUrls: urls.length ? urls : undefined,
+        mediaUrl: urls[0],
+        audioAsVoice: voice || undefined,
+        trustedLocalMedia: params.toolTrustedLocalMedia || undefined,
+      },
+      voice,
+    );
+  };
   const shouldSplitHostOwnedMedia =
     params.sourceReplyDeliveryMode === "message_tool_only" && hostOwnedMediaUrls.length > 0;
   const hostOwnedMediaUrlSet = new Set(hostOwnedMediaUrls);
@@ -135,18 +161,32 @@ function mergeSelectedToolMedia(
     const mergedMediaUrls = Array.from(
       new Set([...(payload.mediaUrls ?? []), ...mergeableMediaUrls]),
     );
+    const explicit = new Set([
+      ...(payload.mediaUrls ?? []),
+      ...(payload.mediaUrl ? [payload.mediaUrl] : []),
+    ]);
+    // Trust covers the entire payload. Combining an explicit file with a
+    // generated one cannot extend either source's trust to unrelated files.
+    const combined = new Set([...explicit, ...mergeableMediaUrls]);
+    const trusted =
+      combined.size > 0 &&
+      [...combined].every(
+        (url) =>
+          (payload.trustedLocalMedia && explicit.has(url)) ||
+          (params.toolTrustedLocalMedia && mediaUrlSet.has(url)),
+      );
     payloads[payloadIndex] = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrls: mergedMediaUrls.length ? mergedMediaUrls : undefined,
       mediaUrl: payload.mediaUrl ?? mergedMediaUrls[0],
-      audioAsVoice: payload.audioAsVoice || params.toolAudioAsVoice || undefined,
-      trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
+      audioAsVoice: payload.audioAsVoice || voiceFor(mergedMediaUrls) || undefined,
+      trustedLocalMedia: trusted || undefined,
     });
+    markToolMedia(
+      payloads[payloadIndex],
+      !payload.audioAsVoice && Boolean(voiceFor(mergedMediaUrls)),
+    );
     if (params.inspectedImageUrls?.length) {
-      const explicit = new Set([
-        ...(payload.mediaUrls ?? []),
-        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
-      ]);
       const inspected = mergeableMediaUrls.filter(
         (url) => params.inspectedImageUrls?.includes(url) && !explicit.has(url),
       );
@@ -169,19 +209,78 @@ function mergeSelectedToolMedia(
 export function createPendingToolMediaCarry() {
   const batches: ToolMediaBatch[] = [];
   return {
-    capture(attempt: ToolMediaBatch): void {
-      if (!attempt.toolMediaUrls?.length && !attempt.toolAudioAsVoice) {
+    capture(attempt: ToolMediaBatch, toolMediaUrls = attempt.toolMediaUrls): void {
+      if (!toolMediaUrls?.length && !attempt.toolAudioAsVoice) {
         return;
       }
       batches.push(
         copyCoreTtsAttemptResultProvenance(attempt, {
-          toolMediaUrls: attempt.toolMediaUrls,
+          toolMediaUrls,
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
+          toolVoiceMediaUrls: attempt.toolVoiceMediaUrls,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
         }),
       );
+    },
+    get hasMedia() {
+      return batches.some((batch) => batch.toolMediaUrls?.length);
+    },
+    takeForAnswer() {
+      const pending = batches.splice(0);
+      return {
+        toolMediaUrls: pending.flatMap((batch) => batch.toolMediaUrls ?? []),
+        toolAudioAsVoice: pending.some((batch) => batch.toolAudioAsVoice),
+        toolVoiceMediaUrls: pending.flatMap((batch) =>
+          batch.toolAudioAsVoice ? (batch.toolVoiceMediaUrls ?? batch.toolMediaUrls ?? []) : [],
+        ),
+        toolTrustedLocalMedia: pending.every((batch) => batch.toolTrustedLocalMedia),
+        carriedMediaSends: pending.flatMap((batch) => batch.carriedMediaSends ?? []),
+      };
+    },
+    retainSends(
+      receipts: Pick<
+        NonNullable<ReplyPayloadMetadata["carriedMediaSends"]>[number],
+        "messagingToolSentTargets" | "messagingToolSentMediaUrls"
+      >,
+      regenerated?: ReadonlySet<string>,
+    ) {
+      // A new generation owns its URL even if the earlier answer had no
+      // text to consume its pending batch. Drop both the old file and receipt.
+      if (regenerated?.size) {
+        for (let i = batches.length - 1; i >= 0; i--) {
+          const batch = batches[i]!;
+          const urls = batch.toolMediaUrls?.filter((url) => !regenerated.has(url));
+          if (urls?.length === batch.toolMediaUrls?.length) {
+            continue;
+          }
+          if (!urls?.length) {
+            batches.splice(i, 1);
+            continue;
+          }
+          batch.toolMediaUrls = urls;
+          batch.carriedMediaSends = batch.carriedMediaSends?.map((send) =>
+            Object.assign({}, send, { sources: urls }),
+          );
+        }
+      }
+      const { messagingToolSentTargets, messagingToolSentMediaUrls } = receipts;
+      if (
+        !messagingToolSentMediaUrls.length &&
+        !messagingToolSentTargets.some((sent) => sent.mediaUrls?.length)
+      ) {
+        return;
+      }
+      for (const batch of batches) {
+        if (batch.toolMediaUrls?.length) {
+          // Delay comparison until reply threading and path normalization.
+          // Only these files were pending when the input changed.
+          batch.carriedMediaSends ??= [
+            { sources: batch.toolMediaUrls, messagingToolSentTargets, messagingToolSentMediaUrls },
+          ];
+        }
+      }
     },
     merge(
       this: void,

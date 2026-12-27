@@ -149,11 +149,13 @@
   border-radius: 999px;
   animation: btn-spinner-spin 1.6s linear infinite;
 }
-.chat-activity-pills .activity-pill__badge .activity-pill__spinner {
+.chat-activity-pills .activity-pill__spinner--running {
   --spinner-art: var(--spinner-mask-small);
+  animation: run-breathe 4.8s ease-in-out infinite;
+}
+.chat-activity-pills .activity-pill__badge .activity-pill__spinner {
   width: 9px;
   height: 9px;
-  animation-duration: 1.5s;
 }
 .chat-activity-pills [data-family="progress"] {
   gap: 7px;
@@ -211,7 +213,7 @@
   border-radius: var(--radius-sm);
   background: var(--avatar-bg);
   color: var(--avatar-ink);
-  animation: activity-pill-wave 10.6s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  animation: activity-pill-wave 10.8s infinite;
   animation-delay: var(--wave-delay);
 }
 .chat-activity-pills .activity-pill__avatar + .activity-pill__avatar {
@@ -248,7 +250,7 @@
   left: 0;
   width: 100%;
   height: 6100%;
-  animation: activity-pill-frames 1.8s steps(60, end) infinite;
+  animation: activity-pill-frames 12s steps(60, end) infinite;
   will-change: transform;
 }
 .chat-activity-pills .activity-pill__atlas::before {
@@ -291,20 +293,15 @@
 }
 .chat-activity-pills:is([data-document-hidden], [data-presented="false"])
   :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas),
-.chat-activity-pills
-  [data-out-of-view]
-  :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas) {
+.chat-activity-pills [data-out-of-view] .activity-pill__spinner--spinner {
   animation-play-state: paused;
   will-change: auto;
 }
 @keyframes activity-pill-wave {
   0% {
-    transform: translateY(0);
-  }
-  1.69811% {
     transform: translateY(-3px);
   }
-  3.39623%,
+  3.7037%,
   100% {
     transform: translateY(0);
   }

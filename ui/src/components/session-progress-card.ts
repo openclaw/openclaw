@@ -61,12 +61,6 @@ function unfinishedProgressStep(steps: readonly ProgressCardStep[]): ProgressCar
   );
 }
 
-function isProgressCardStaleForRun(card: ProgressCard, startedAt?: number): boolean {
-  const runStart = asDateTimestampMs(startedAt);
-  const cardUpdate = asDateTimestampMs(card.updatedAt);
-  return runStart !== undefined && cardUpdate !== undefined && cardUpdate < runStart;
-}
-
 function progressCardRunOutcome(
   card: ProgressCard | null | undefined,
   sessionStatus?: SessionRunStatus,
@@ -95,7 +89,6 @@ export function progressCardHeadsUp(
   hasActiveSubagentRun = false,
   endedAt?: number,
 ): ProgressCardHeadsUp | null {
-  const staleForRun = card ? isProgressCardStaleForRun(card, startedAt) : false;
   if (!hasActiveSubagentRun && progressCardRunOutcome(card, sessionStatus, startedAt, endedAt)) {
     return null;
   }
@@ -109,7 +102,8 @@ export function progressCardHeadsUp(
   }
   const status =
     step.status === "in_progress" &&
-    (staleForRun || (!hasActiveSubagentRun && (!hasActiveRun || sessionStatus === "done")))
+    !hasActiveSubagentRun &&
+    (!hasActiveRun || sessionStatus === "queued")
       ? "paused"
       : step.status;
   return { ...counts, status, step: step.step };
@@ -160,18 +154,13 @@ export function progressCardPresentation(
         total: String(counts.total),
       })
     : t("sessionProgressCard.noteLabel");
-  const validStartedAt = asDateTimestampMs(startedAt);
   const validEndedAt = asDateTimestampMs(endedAt);
   const validUpdatedAt = asDateTimestampMs(card.updatedAt);
   const runOutcome = progressCardRunOutcome(card, sessionStatus, startedAt, endedAt);
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&
-    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "done")) &&
-    !isProgressCardStaleForRun(card, startedAt) &&
-    (validUpdatedAt === undefined ||
-      (sessionStatus !== "queued" &&
-        (validStartedAt !== undefined || sessionStatus === undefined)));
+    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "queued"));
   const terminalTimestamp =
     runOutcome &&
     !runtime?.hasActiveSubagentRun &&

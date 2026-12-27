@@ -58,44 +58,55 @@ export function recordDatabaseRequest(
   durationMs: number,
   endTimeMs: number,
   postgres: OtelDiagnosticEventPrivateData["postgres"],
-  sqliteParent?: Context,
+  workerParent?: Context,
+  workerDatabase?: OtelDiagnosticEventPrivateData["workerDatabase"],
 ) {
   const parentContext = postgres
     ? contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent), "local")
-    : sqliteParent;
+    : workerParent;
   if (!parentContext) {
     return;
   }
-  attrs["db.system.name"] = postgres ? "postgresql" : "sqlite";
+  const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
+  const system = engine === "postgres" ? "postgresql" : "sqlite";
+  attrs["db.system.name"] = system;
+  const store = postgres?.statements[0]?.store;
+  if (
+    engine === "postgres" &&
+    store &&
+    postgres?.statements.every((item) => item.store === store)
+  ) {
+    attrs["openclaw.postgresql.store"] = store;
+  }
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
   }
-  const request = runtime.spanWithDuration(
-    postgres ? "openclaw.postgresql.request" : "openclaw.sqlite.request",
-    attrs,
-    durationMs,
-    {
-      endTimeMs,
-      parentContext,
-      kind: SpanKind.CLIENT,
-    },
-  );
+  const request = runtime.spanWithDuration(`openclaw.${system}.request`, attrs, durationMs, {
+    endTimeMs,
+    parentContext,
+    kind: SpanKind.CLIENT,
+  });
   const parent =
     postgres && request.isRecording()
       ? trace.setSpanContext(parentContext, request.spanContext())
       : undefined;
-  if (postgres?.failed) {
+  if (workerDatabase?.failed || postgres?.failed) {
     request.setStatus({ code: SpanStatusCode.ERROR });
   }
   request.end(endTimeMs);
   if (postgres && parent) {
     for (const statement of postgres.statements) {
-      const summary = `${statement.operation} ${statement.store}`;
+      const summary = statement.collection
+        ? `${statement.operation} ${statement.collection}`
+        : statement.operation;
       const span = runtime.spanWithDuration(
         summary,
         {
           "db.system.name": "postgresql",
+          "openclaw.postgresql.store": statement.store,
+          ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
+          ...(statement.collection ? { "db.collection.name": statement.collection } : {}),
           "db.query.summary": summary,
         },
         undefined,
@@ -205,7 +216,7 @@ export function createOperationsRecorders(
         runtime.sessionEventRowsResetCounter.add(evt.count, { cause: evt.cause });
       }
     },
-    "worker.request"(evt, metadata, { postgres, retainPostgres }) {
+    "worker.request"(evt, metadata, { postgres, retainPostgres, workerDatabase }) {
       if (
         !runtime.tracesEnabled ||
         !metadata.trusted ||
@@ -217,7 +228,7 @@ export function createOperationsRecorders(
         return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      const sqliteParent = postgres
+      const workerParent = postgres
         ? undefined
         : (dispatchSpans.liveContext(traceContext) ??
           runtime.exportedInternalOrTrustedContext(evt, metadata) ??
@@ -253,10 +264,26 @@ export function createOperationsRecorders(
       const { durationMs, ts } = evt;
       if (postgres) {
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(runtime, attrs, durationMs, ts, batch),
+          recordDatabaseRequest(
+            runtime,
+            attrs,
+            durationMs,
+            ts,
+            batch,
+            workerParent,
+            workerDatabase,
+          ),
         );
       } else {
-        recordDatabaseRequest(runtime, attrs, durationMs, ts, undefined, sqliteParent);
+        recordDatabaseRequest(
+          runtime,
+          attrs,
+          durationMs,
+          ts,
+          undefined,
+          workerParent,
+          workerDatabase,
+        );
       }
     },
     "gateway.rpc"(evt, metadata) {

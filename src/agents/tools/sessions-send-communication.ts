@@ -60,6 +60,9 @@ const log = createSubsystemLogger("gateway/session-communication");
 
 class SessionCommunicationDeniedError extends Error {}
 
+export const THREAD_TARGET_REFUSAL =
+  "sessions_send cannot target a thread session unless tools.sessions.allowThreadTargets is enabled. Nothing was queued. Continue in the original thread or ask the user for a new turn.";
+
 export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
   sourcePermissionPolicy?: PreparedSessionPermissionPolicy;
@@ -169,9 +172,7 @@ export async function prepareSessionsSendCommunication(params: {
         (policyConfig) => policyConfig.tools?.sessions?.allowThreadTargets !== true,
       )
     ) {
-      throw new Error(
-        "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      );
+      throw new Error(THREAD_TARGET_REFUSAL);
     }
   };
   const unsubscribe = sessionChanges.subscribeFacts((change) => {

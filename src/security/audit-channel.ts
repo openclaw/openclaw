@@ -8,6 +8,7 @@ import {
   hasResolvedCredentialValue,
 } from "../channels/account-snapshot-fields.js";
 import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
+import { findBundledChannelCatalogMetadata } from "../channels/bundled-channel-catalog-read.js";
 import { resolveDmAllowAuditState } from "../channels/message-access/dm-allow-state.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -242,7 +243,7 @@ export async function collectChannelSecurityAuditCore(params: {
       return auditState;
     }
 
-    if (input.dmPolicy !== "open" && auditState.admittedPrincipals.length === 0) {
+    if (input.dmPolicy !== "open" && !hasWildcard && auditState.admittedPrincipals.length === 0) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
@@ -371,7 +372,10 @@ export async function collectChannelSecurityAuditCore(params: {
           policyPath: dmPolicy.policyPath,
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
-          supportsPairing: Boolean(plugin.pairing),
+          supportsPairing:
+            Boolean(plugin.pairing) ||
+            findBundledChannelCatalogMetadata(plugin.id)?.doctorCapabilities?.dmSupportsPairing ===
+              true,
           normalizeEntry: dmPolicy.normalizeEntry,
         });
         if (dmPolicy.policy !== "disabled") {

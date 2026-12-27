@@ -20,6 +20,13 @@ import { captureEnv } from "../test-utils/env.js";
 const requireHost = createRequire(import.meta.url);
 requireHost("../agents/prepared-model-runtime.ts");
 requireHost("./server-start.ts");
+// Load the native host's lazy RPC and reply modules before the first timed recovery run.
+requireHost("./server-methods/chat-send-external-entry.ts");
+requireHost("./server-methods/agent.ts");
+const { prewarmConfigDrivenReplyRuntime } = requireHost(
+  "../auto-reply/reply/get-reply-from-config.runtime.ts",
+) as typeof import("../auto-reply/reply/get-reply-from-config.runtime.js");
+await prewarmConfigDrivenReplyRuntime();
 const { createPluginStateKeyedStore } = requireHost(
   "../plugin-state/plugin-state-store.ts",
 ) as typeof import("../plugin-state/plugin-state-store.js");
@@ -212,6 +219,7 @@ module.exports = {
     const wakeCompleted = createDeferred<string>();
     let mainWakeArmed = false;
     const finalRuns = new Set<string>();
+    const firstPrimaryReceived = createDeferred();
     const siblingReceived = createDeferred<ProviderRequest>();
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
@@ -247,6 +255,7 @@ module.exports = {
           return;
         }
         primaryRequests.push(request);
+        firstPrimaryReceived.resolve();
         if (failFirst && primaryRequests.length === 1) {
           res.writeHead(400, { "content-type": "application/json" }).end(
             JSON.stringify({
@@ -467,6 +476,8 @@ module.exports = {
       idleThread = await ready(idle.runId);
     }
     const first = await start("Remember HISTORY_ALPHA.", "first");
+    // Start the settlement budget after cold native startup reaches the controlled provider.
+    await withinTest(firstPrimaryReceived.promise, signal);
     const settled = await wait(first.runId);
     expect(settled).toMatchObject({ status: failFirst ? "error" : "ok" });
     if (failFirst) {

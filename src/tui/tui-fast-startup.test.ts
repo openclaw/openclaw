@@ -10,6 +10,7 @@ import {
   getRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { TuiAgentsList, TuiBackend } from "./tui-backend.js";
 import { createTuiLastSessionRestore } from "./tui-last-session-restore.js";
@@ -788,6 +789,7 @@ describe("runTui progressive non-blocking startup", () => {
       });
     } finally {
       clearRuntimeConfigSnapshot();
+      await closeOpenClawStateDatabaseAsync();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

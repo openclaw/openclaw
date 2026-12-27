@@ -7,6 +7,7 @@ import type {
 import { createProviderBrowserAuthSession } from "../gateway/provider-browser-auth.js";
 import {
   formatProviderLoginChoiceRef,
+  formatProviderLoginControlUiHandoff,
   formatProviderOAuthLoginRef,
   resolveProviderChannelLoginChoice,
   type ProviderChannelLoginChoice,
@@ -355,21 +356,6 @@ export async function runProviderChannelLoginFlow(params: {
   } finally {
     browser.close();
   }
-}
-
-function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
-  if (choice.mode === "setup") {
-    if (choice.appGuidedDiscovery) {
-      return `${choice.label} is set up through local discovery. In the OpenClaw app, open Models → Find local models, then choose “${choice.label}”.`;
-    }
-    if (choice.appSetupWizardOnly) {
-      return `${choice.label} needs provider setup. In the OpenClaw app, open Models → Find local models, then set up “${choice.label}”.`;
-    }
-    return `${choice.label} needs provider setup. In the OpenClaw app, open Models and select Connect on the provider’s card.`;
-  }
-  return choice.mode === "secret"
-    ? `${choice.label} needs secure input that chat must not store. In the OpenClaw app, open Models → Connect provider, then choose “${choice.label}”.`
-    : `${choice.label} needs provider sign-in. In the OpenClaw app, open Models → Connect provider, then choose “${choice.label}”.`;
 }
 
 export function buildProviderLoginChoicesReply(
